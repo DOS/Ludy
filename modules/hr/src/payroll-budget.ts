@@ -60,6 +60,7 @@ import {
   money,
   projectPayrollCashOutflow,
   simulateHireImpact,
+  vietnamPublicHolidays,
   type BudgetForecastActiveEmployee,
   type BudgetForecastCommittedOffer,
   type BudgetForecastPlannedHire,
@@ -1455,6 +1456,62 @@ function nextIsoDay(dateIso: string): string {
   return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
+function prevIsoDay(dateIso: string): string {
+  const [yStr, mStr, dStr] = dateIso.split('-');
+  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) - 1));
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+const DEFAULT_SCHEDULED_HOURS_PER_DAY = money('8');
+
+interface PayBasisTerms {
+  pay_basis: string;
+  base_wage: string;
+  hourly_rate: string | null;
+  piece_rate: string | null;
+  scheduled_hours_per_day: string | null;
+}
+
+function monthlyWageFromTerms(
+  terms: PayBasisTerms,
+  overrideRate?: string | null,
+  latestLockedPieceGross?: string | null,
+): ReturnType<typeof money> {
+  if (terms.pay_basis === 'hourly') {
+    const hourly = money(overrideRate ?? terms.hourly_rate ?? '0');
+    const hoursPerDay = terms.scheduled_hours_per_day
+      ? money(terms.scheduled_hours_per_day)
+      : DEFAULT_SCHEDULED_HOURS_PER_DAY;
+    return hourly.times(hoursPerDay).times(DEFAULT_PER_DAY_WORKDAYS).toDecimalPlaces(0);
+  }
+  if (terms.pay_basis === 'piece_rate') {
+    if (latestLockedPieceGross !== undefined && latestLockedPieceGross !== null) {
+      const locked = money(latestLockedPieceGross).toDecimalPlaces(0);
+      if (locked.greaterThan(ZERO)) return locked;
+    }
+    return money(terms.base_wage).toDecimalPlaces(0);
+  }
+  return money(overrideRate ?? terms.base_wage).toDecimalPlaces(0);
+}
+
+function deriveDefaultTetPayoutMonth(
+  horizonMonthKeys: readonly string[],
+  touchedFiscalYears: readonly number[],
+): string | null {
+  const horizonSet = new Set(horizonMonthKeys);
+  for (const fy of touchedFiscalYears) {
+    const tetHoliday = vietnamPublicHolidays(fy).find((h) => h.name === 'Tết Nguyên đán');
+    if (!tetHoliday) continue;
+    const tetMonth = tetHoliday.date.slice(0, 7);
+    const tetDay = Number(tetHoliday.date.slice(8, 10));
+    const payoutMonth = tetDay < 10 ? addMonthsYm(tetMonth, -1) : tetMonth;
+    if (horizonSet.has(payoutMonth)) {
+      return payoutMonth;
+    }
+  }
+  return null;
+}
+
 function normalizeRegion(raw: string | null | undefined): Region {
   if (raw && VALID_REGIONS.has(raw)) return raw as Region;
   return 'I';
@@ -1825,7 +1882,6 @@ async function computeBudgetForecastSnapshotInner(
   const startMonth = options.startMonth ?? currentVietnamMonth();
   const horizonMonths = options.horizonMonths ?? 6;
   const includeTetAccrual = options.includeTetAccrual ?? true;
-  const tetPayoutMonth = options.tetPayoutMonth ?? null;
   const tetBonusMonths = options.tetBonusMonths ?? '1';
   const includeUnionFee = options.includeUnionFee ?? true;
   const includePendingOffers = options.includePendingOffers ?? true;
@@ -1837,7 +1893,6 @@ async function computeBudgetForecastSnapshotInner(
   );
   const endMonth = horizonMonthKeys[horizonMonthKeys.length - 1]!;
   const startMonthFirstDay = monthStartDate(startMonth);
-  const startMonthLastDay = monthEndDate(startMonth);
   const horizonEndLastDay = monthEndDate(endMonth);
   const prior3Months = [
     addMonthsYm(startMonth, -3),
@@ -1847,6 +1902,12 @@ async function computeBudgetForecastSnapshotInner(
   const allRelevantMonths = [...prior3Months, ...horizonMonthKeys];
   const touchedFiscalYears = [...new Set(horizonMonthKeys.map((ym) => Number(ym.slice(0, 4))))];
   const planFiscalYears = [...new Set(allRelevantMonths.map((ym) => Number(ym.slice(0, 4))))];
+  const tetPayoutMonth =
+    options.tetPayoutMonth !== undefined
+      ? options.tetPayoutMonth
+      : includeTetAccrual
+        ? deriveDefaultTetPayoutMonth(horizonMonthKeys, touchedFiscalYears)
+        : null;
 
   const offerStatuses = includePendingOffers
     ? (['accepted', 'approved', 'sent'] as const)
@@ -1957,6 +2018,13 @@ async function computeBudgetForecastSnapshotInner(
       .where('jo.org_id', '=', ctx.orgId)
       .where('jo.legal_entity_id', '=', legalEntityId)
       .where('jo.status', 'in', [...offerStatuses])
+      .where((eb) =>
+        eb.or([
+          eb('jo.status', '=', 'accepted'),
+          eb('jo.expires_on', 'is', null),
+          eb('jo.expires_on', '>=', vietnamToday()),
+        ]),
+      )
       .where('jo.start_on', '<=', horizonEndLastDay)
       .where('c.hired_employee_id', 'is', null)
       .where('c.stage', 'not in', ['rejected', 'hired'])
@@ -2005,129 +2073,165 @@ async function computeBudgetForecastSnapshotInner(
   const employeeIds = employees.map((e) => e.id);
   const runIds = runsRaw.map((r) => r.id);
 
-  const [employmentsRaw, allowancesRaw, probationReviewsRaw, addendaRaw, payrollLinesRaw] =
-    await Promise.all([
-      employeeIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_employment')
-            .select([
-              'id',
-              'employee_id',
-              'effective_from',
-              'contract_type',
-              'region',
-              'base_wage',
-              'probation_end_on',
-              'probation_wage',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('employee_id', 'in', employeeIds)
-            .orderBy('effective_from', 'asc')
-            .orderBy('created_at', 'asc')
-            .orderBy('id', 'asc')
-            .execute()
-        : Promise.resolve([]),
-      employeeIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.recurring_allowance')
-            .select([
-              'employee_id',
-              'amount',
-              'calc_basis',
-              'prorate_cap_days',
-              'effective_from',
-              'effective_to',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('employee_id', 'in', employeeIds)
-            .where('active', '=', true)
-            .execute()
-        : Promise.resolve([]),
-      employeeIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.probation_review')
-            .select([
-              'employee_id',
-              'probation_end_on',
-              'period_end',
-              'decision',
-              'extended_until',
-              'decided_at',
-              'id',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('employee_id', 'in', employeeIds)
-            .orderBy('decided_at', 'desc')
-            .orderBy('id', 'desc')
-            .execute()
-        : Promise.resolve([]),
-      employeeIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.contract_addendum')
-            .select([
-              'id',
-              'employee_id',
-              'addendum_number',
-              'effective_on',
-              'new_pay_rate',
-              'new_title',
-              'status',
-              'synced_employment_id',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('employee_id', 'in', employeeIds)
-            .where('status', '=', 'issued')
-            .where('new_pay_rate', 'is not', null)
-            .where('effective_on', '<=', horizonEndLastDay)
-            .where('synced_employment_id', 'is', null)
-            .orderBy('effective_on', 'asc')
-            .orderBy('id', 'asc')
-            .execute()
-        : Promise.resolve([]),
-      runIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_line as pl')
-            .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-              j.onRef('e.org_id', '=', 'pl.org_id').onRef('e.id', '=', 'pl.employee_id'),
-            )
-            .select([
-              'pl.run_id',
-              'pl.employee_id',
-              'pl.gross',
-              'pl.employer_cost',
-              'pl.status',
-              'e.department_id',
-              'e.home_location_id',
-            ])
-            .where('pl.org_id', '=', ctx.orgId)
-            .where('pl.legal_entity_id', '=', legalEntityId)
-            .where('pl.run_id', 'in', runIds)
-            .where('pl.status', '!=', 'refused')
-            .execute()
-        : Promise.resolve([]),
-    ]);
+  const [
+    employmentsRaw,
+    allowancesRaw,
+    probationReviewsRaw,
+    addendaRaw,
+    payrollLinesRaw,
+    latestLockedPieceLinesRaw,
+  ] = await Promise.all([
+    employeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select([
+            'id',
+            'employee_id',
+            'effective_from',
+            'contract_type',
+            'region',
+            'pay_basis',
+            'base_wage',
+            'hourly_rate',
+            'piece_rate',
+            'scheduled_hours_per_day',
+            'probation_end_on',
+            'probation_wage',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('employee_id', 'in', employeeIds)
+          .orderBy('effective_from', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute()
+      : Promise.resolve([]),
+    employeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.recurring_allowance')
+          .select([
+            'employee_id',
+            'amount',
+            'calc_basis',
+            'prorate_cap_days',
+            'effective_from',
+            'effective_to',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('employee_id', 'in', employeeIds)
+          .where('active', '=', true)
+          .execute()
+      : Promise.resolve([]),
+    employeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.probation_review')
+          .select([
+            'employee_id',
+            'probation_end_on',
+            'period_end',
+            'decision',
+            'extended_until',
+            'decided_at',
+            'id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('employee_id', 'in', employeeIds)
+          .orderBy('decided_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute()
+      : Promise.resolve([]),
+    employeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.contract_addendum')
+          .select([
+            'id',
+            'employee_id',
+            'addendum_number',
+            'effective_on',
+            'new_pay_rate',
+            'new_title',
+            'status',
+            'synced_employment_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('employee_id', 'in', employeeIds)
+          .where('status', '=', 'issued')
+          .where('new_pay_rate', 'is not', null)
+          .where('effective_on', '<=', horizonEndLastDay)
+          .where('synced_employment_id', 'is', null)
+          .orderBy('effective_on', 'asc')
+          .orderBy('id', 'asc')
+          .execute()
+      : Promise.resolve([]),
+    runIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_line as pl')
+          .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+            j.onRef('e.org_id', '=', 'pl.org_id').onRef('e.id', '=', 'pl.employee_id'),
+          )
+          .select([
+            'pl.run_id',
+            'pl.employee_id',
+            'pl.gross',
+            'pl.employer_cost',
+            'pl.status',
+            'e.department_id',
+            'e.home_location_id',
+          ])
+          .where('pl.org_id', '=', ctx.orgId)
+          .where('pl.legal_entity_id', '=', legalEntityId)
+          .where('pl.run_id', 'in', runIds)
+          .where('pl.status', '!=', 'refused')
+          .execute()
+      : Promise.resolve([]),
+    employeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_line as pl')
+          .innerJoin('ludy_hr.payroll_run as pr', (j) =>
+            j.onRef('pr.org_id', '=', 'pl.org_id').onRef('pr.id', '=', 'pl.run_id'),
+          )
+          .distinctOn('pl.employee_id')
+          .select(['pl.employee_id', 'pl.gross'])
+          .where('pl.org_id', '=', ctx.orgId)
+          .where('pl.legal_entity_id', '=', legalEntityId)
+          .where('pl.employee_id', 'in', employeeIds)
+          .where('pl.kind', '=', 'pay')
+          .where('pl.status', '!=', 'refused')
+          .where('pr.status', 'in', ['approved', 'paid', 'closed'])
+          .orderBy('pl.employee_id', 'asc')
+          .orderBy('pr.month', 'desc')
+          .orderBy('pl.id', 'desc')
+          .execute()
+      : Promise.resolve([]),
+  ]);
+
+  const latestLockedGrossByEmp = new Map<string, string>();
+  for (const row of latestLockedPieceLinesRaw) {
+    if (row.gross !== null) {
+      latestLockedGrossByEmp.set(row.employee_id, row.gross);
+    }
+  }
 
   const deptNameMap = new Map<string, string>(activeDepts.map((d) => [d.id, d.name]));
   const locNameMap = new Map<string, string>(activeLocs.map((l) => [l.id, l.name]));
 
-  // Group recurring allowances per employee so active dates respect future-dated hires too.
+  // Group recurring allowances per employee so each month resolves exact effective_from / effective_to bounds.
   const allowanceRowsByEmp = new Map<string, typeof allowancesRaw>();
   for (const a of allowancesRaw) {
     const list = allowanceRowsByEmp.get(a.employee_id) ?? [];
     list.push(a);
     allowanceRowsByEmp.set(a.employee_id, list);
   }
-  const allowanceTotalForEmployee = (employeeId: string, refStart: string, refEnd: string): ReturnType<typeof money> => {
+  const allowanceTotalOnDate = (employeeId: string, onDate: string): ReturnType<typeof money> => {
     let total = ZERO;
     for (const a of allowanceRowsByEmp.get(employeeId) ?? []) {
       const effFrom = a.effective_from ? isoDate(a.effective_from) : null;
       const effTo = a.effective_to ? isoDate(a.effective_to) : null;
-      if (effFrom !== null && effFrom > refEnd) continue;
-      if (effTo !== null && effTo < refStart) continue;
+      if (effFrom !== null && effFrom > onDate) continue;
+      if (effTo !== null && effTo < onDate) continue;
       const monthlyAmt =
         a.calc_basis === 'per_worked_day'
           ? money(a.amount)
@@ -2176,31 +2280,25 @@ async function computeBudgetForecastSnapshotInner(
     const history = employmentsByEmp.get(emp.id) ?? [];
     if (history.length === 0) continue;
 
-    // Pick latest employment effective on or before startMonthLastDay (else earliest upcoming).
+    // Pick latest employment effective on or before startMonthFirstDay (else earliest upcoming).
     const earliestEff = isoDate(history[0]!.effective_from);
     if (earliestEff > horizonEndLastDay) continue;
+    const startOn = earliestEff > startMonthFirstDay ? earliestEff : null;
+    const baseRefDate = startOn ?? startMonthFirstDay;
+
     let current = history[0]!;
     for (const h of history) {
-      if (isoDate(h.effective_from) <= startMonthLastDay) {
+      if (isoDate(h.effective_from) <= baseRefDate) {
         current = h;
       }
     }
 
-    const startOn = earliestEff > startMonthFirstDay ? earliestEff : null;
-    const refStart = startOn !== null && startOn > startMonthFirstDay ? startOn : startMonthFirstDay;
-    const refEnd = startOn !== null && startOn > startMonthLastDay ? startOn : startMonthLastDay;
-    const allowanceMonthly = allowanceTotalForEmployee(emp.id, refStart, refEnd);
-    let baseGross = money(current.base_wage).plus(allowanceMonthly).toDecimalPlaces(0);
-    const region = normalizeRegion(current.region);
-    const insured = current.contract_type !== 'none';
-
-    let probationEndOn = current.probation_end_on ? isoDate(current.probation_end_on) : null;
-    const probationGross =
-      current.probation_wage !== null
-        ? money(current.probation_wage).plus(allowanceMonthly).toDecimalPlaces(0)
-        : null;
+    const latestPieceGross = latestLockedGrossByEmp.get(emp.id) ?? null;
+    const empAddenda = addendaByEmp.get(emp.id) ?? [];
+    const empAllowances = allowanceRowsByEmp.get(emp.id) ?? [];
 
     let endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
+    let probationEndOn = current.probation_end_on ? isoDate(current.probation_end_on) : null;
     const probReview = latestProbationByEmp.get(emp.id);
     if (probReview) {
       if (probReview.decision === 'extend' && probReview.extended_until) {
@@ -2216,59 +2314,97 @@ async function computeBudgetForecastSnapshotInner(
       }
     }
 
-    const currentEff = isoDate(current.effective_from);
-    // Apply any issued unsynced contract addendum already effective before startMonthFirstDay.
-    for (const add of addendaByEmp.get(emp.id) ?? []) {
-      if (add.new_pay_rate === null) continue;
-      const effOn = isoDate(add.effective_on);
-      if (effOn <= currentEff || effOn >= startMonthFirstDay) continue;
-      if (endedOn !== null && effOn > endedOn) continue;
-      baseGross = money(add.new_pay_rate).plus(allowanceMonthly).toDecimalPlaces(0);
+    const termsOnDate = (onDate: string) => {
+      let activeRow = history[0]!;
+      for (const h of history) {
+        if (isoDate(h.effective_from) <= onDate) {
+          activeRow = h;
+        }
+      }
+      return activeRow;
+    };
+
+    const baseWageOnDate = (onDate: string): ReturnType<typeof money> => {
+      const activeRow = termsOnDate(onDate);
+      const activeEff = isoDate(activeRow.effective_from);
+      let wage = monthlyWageFromTerms(activeRow, null, latestPieceGross);
+      for (const add of empAddenda) {
+        if (add.new_pay_rate === null) continue;
+        const addEff = isoDate(add.effective_on);
+        if (addEff <= activeEff || addEff > onDate) continue;
+        if (endedOn !== null && addEff > endedOn) continue;
+        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceGross);
+      }
+      return wage;
+    };
+
+    const totalGrossOnDate = (onDate: string): ReturnType<typeof money> =>
+      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate)).toDecimalPlaces(0);
+
+    const baseAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate);
+    const baseGross = totalGrossOnDate(baseRefDate);
+    const region = normalizeRegion(current.region);
+    const insured = current.contract_type !== 'none';
+    const probationGross =
+      current.probation_wage !== null
+        ? money(current.probation_wage).plus(baseAllowanceMonthly).toDecimalPlaces(0)
+        : null;
+
+    // Collect every exact date inside (baseRefDate..horizonEndLastDay] where pay terms,
+    // unsynced addenda, or recurring allowance windows change the monthly gross.
+    const changeDates = new Set<string>();
+    const addChangeDate = (d: string) => {
+      if (d > baseRefDate && d <= horizonEndLastDay && (endedOn === null || d <= endedOn)) {
+        changeDates.add(d);
+      }
+    };
+    for (const h of history) {
+      addChangeDate(isoDate(h.effective_from));
+    }
+    for (const add of empAddenda) {
+      if (add.new_pay_rate !== null) addChangeDate(isoDate(add.effective_on));
+    }
+    for (const a of empAllowances) {
+      if (a.effective_from) addChangeDate(isoDate(a.effective_from));
+      if (a.effective_to) addChangeDate(nextIsoDay(isoDate(a.effective_to)));
     }
 
+    const sortedChangeDates = [...changeDates].sort();
     const scheduledRaises: ScheduledRaiseEvent[] = [];
-    // Include future payroll_employment rows (synced addenda / scheduled contract steps).
-    for (const h of history) {
-      const hEff = isoDate(h.effective_from);
-      if (hEff > currentEff && hEff >= startMonthFirstDay && hEff <= horizonEndLastDay) {
-        if (endedOn !== null && hEff > endedOn) continue;
-        const nextGross = money(h.base_wage).plus(allowanceMonthly).toDecimalPlaces(0);
+    for (const d of sortedChangeDates) {
+      const prevGross = totalGrossOnDate(prevIsoDay(d));
+      const nextGross = totalGrossOnDate(d);
+      if (!nextGross.equals(prevGross)) {
         scheduledRaises.push({
-          effectiveOn: hEff,
+          effectiveOn: d,
           newMonthlyGrossVnd: dongStr(nextGross),
         });
-        if (nextGross.greaterThan(baseGross)) {
-          raiseMonths.add(hEff.slice(0, 7));
+        if (nextGross.greaterThan(prevGross)) {
+          raiseMonths.add(d.slice(0, 7));
         }
       }
     }
 
-    // Include unsynced issued contract addenda with new_pay_rate inside horizon.
-    for (const add of addendaByEmp.get(emp.id) ?? []) {
-      if (add.new_pay_rate === null) continue;
-      const effOn = isoDate(add.effective_on);
-      if (effOn < startMonthFirstDay || effOn <= currentEff) continue;
-      if (endedOn !== null && effOn > endedOn) continue;
-      const nextGross = money(add.new_pay_rate).plus(allowanceMonthly).toDecimalPlaces(0);
-      scheduledRaises.push({
-        effectiveOn: effOn,
-        newMonthlyGrossVnd: dongStr(nextGross),
-      });
-      const grossDelta = nextGross.minus(baseGross);
-      if (grossDelta.greaterThan(ZERO)) {
-        raiseMonths.add(effOn.slice(0, 7));
-      }
+    const pushRaisePipelineItem = (params: {
+      id: string;
+      label: string;
+      effectiveOn: string;
+      status: string;
+      prevGross: ReturnType<typeof money>;
+      nextGross: ReturnType<typeof money>;
+    }) => {
+      const grossDelta = params.nextGross.minus(params.prevGross);
       const beforeCost = calculateEmployerStatutoryBurden({
-        month: effOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(baseGross),
+        month: params.effectiveOn.slice(0, 7),
+        monthlyGrossVnd: dongStr(params.prevGross),
         region,
         insured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
       const afterCost = calculateEmployerStatutoryBurden({
-        month: effOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(nextGross),
+        month: params.effectiveOn.slice(0, 7),
+        monthlyGrossVnd: dongStr(params.nextGross),
         region,
         insured,
         isForeign: emp.is_foreign,
@@ -2279,8 +2415,8 @@ async function computeBudgetForecastSnapshotInner(
       );
       committedPipeline.push({
         itemKind: 'contract_addendum_raise',
-        id: add.id,
-        label: add.new_title ?? emp.job_title ?? add.addendum_number,
+        id: params.id,
+        label: params.label,
         scopeType: emp.department_id
           ? 'department'
           : emp.home_location_id
@@ -2290,10 +2426,46 @@ async function computeBudgetForecastSnapshotInner(
         departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
         workLocationId: emp.home_location_id,
         workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
-        effectiveOn: effOn,
+        effectiveOn: params.effectiveOn,
         monthlyGrossDeltaVnd: dongStr(grossDelta),
         monthlyEmployerCostDeltaVnd: dongStr(costDelta),
+        status: params.status,
+      });
+    };
+
+    // Include synced future payroll_employment changes in Committed Pipeline using exact prior wage.
+    for (const h of history) {
+      const hEff = isoDate(h.effective_from);
+      if (hEff <= baseRefDate || hEff > horizonEndLastDay) continue;
+      if (endedOn !== null && hEff > endedOn) continue;
+      const prevGross = totalGrossOnDate(prevIsoDay(hEff));
+      const nextGross = totalGrossOnDate(hEff);
+      if (nextGross.equals(prevGross)) continue;
+      pushRaisePipelineItem({
+        id: h.id,
+        label: emp.job_title ?? 'Scheduled salary change',
+        effectiveOn: hEff,
+        status: 'synced',
+        prevGross,
+        nextGross,
+      });
+    }
+
+    // Include unsynced issued contract addenda in Committed Pipeline using exact prior wage.
+    for (const add of empAddenda) {
+      if (add.new_pay_rate === null) continue;
+      const effOn = isoDate(add.effective_on);
+      if (effOn < startMonthFirstDay || effOn <= baseRefDate || effOn > horizonEndLastDay) continue;
+      if (endedOn !== null && effOn > endedOn) continue;
+      const prevGross = totalGrossOnDate(prevIsoDay(effOn));
+      const nextGross = totalGrossOnDate(effOn);
+      pushRaisePipelineItem({
+        id: add.id,
+        label: add.new_title ?? emp.job_title ?? add.addendum_number,
+        effectiveOn: effOn,
         status: add.status,
+        prevGross,
+        nextGross,
       });
     }
 
@@ -2349,9 +2521,10 @@ async function computeBudgetForecastSnapshotInner(
 
     // Track scheduled exit inside horizon window.
     if (endedOn !== null && endedOn >= startMonthFirstDay && endedOn <= horizonEndLastDay) {
+      const exitGross = totalGrossOnDate(endedOn);
       const exitCost = calculateEmployerStatutoryBurden({
         month: endedOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(baseGross),
+        monthlyGrossVnd: dongStr(exitGross),
         region,
         insured,
         isForeign: emp.is_foreign,
@@ -2371,7 +2544,7 @@ async function computeBudgetForecastSnapshotInner(
         workLocationId: emp.home_location_id,
         workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
         effectiveOn: endedOn,
-        monthlyGrossDeltaVnd: dongStr(baseGross.negated()),
+        monthlyGrossDeltaVnd: dongStr(exitGross.negated()),
         monthlyEmployerCostDeltaVnd: dongStr(money(exitCost.employerTotalCostVnd).negated()),
         status: emp.status,
       });
@@ -2583,7 +2756,7 @@ async function computeBudgetForecastSnapshotInner(
         }
 
         const plannedEndMonth =
-          nextFyScopeKeys.has(sKey) || (sample.scope_type === 'org' && hasAnyNextFyPlan)
+          hasAnyNextFyPlan || nextFyScopeKeys.has(sKey)
             ? `${String(fy).padStart(4, '0')}-12`
             : null;
 
@@ -3107,7 +3280,18 @@ async function maybeEmitPayrollBudgetOverrunAlert(
       : money(saved.payroll_cap_vnd).div(MONTHS_PER_YEAR).toDecimalPlaces(0);
   if (!capMonthly.greaterThan(ZERO)) return;
 
-  const checkMonth = saved.period_month ?? currentVietnamMonth();
+  const todayMonth = currentVietnamMonth();
+  const todayYear = Number(todayMonth.slice(0, 4));
+  let checkMonth: string;
+  if (saved.period_month !== null) {
+    checkMonth = saved.period_month;
+  } else if (saved.fiscal_year === todayYear) {
+    checkMonth = todayMonth;
+  } else if (saved.fiscal_year > todayYear) {
+    checkMonth = `${String(saved.fiscal_year).padStart(4, '0')}-01`;
+  } else {
+    return;
+  }
   let computed: ComputedBudgetForecastInternal;
   try {
     computed = await computeBudgetForecastSnapshot(ctx, {

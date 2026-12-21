@@ -1206,4 +1206,167 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(deptSim.simulation.exceedsBudget).toBe(false);
     expect(deptSim.simulation.budgetVarianceAfterVnd).toBe('3000000');
   });
+
+  it('costs hourly and piece-rate staff accurately, respects allowance date windows, prevents dept-to-org year-boundary double-counting, and scopes annual overrun alerts to fiscal year', async () => {
+    const o = await setupOrg('basis-allowances-fy');
+
+    // 1. Hourly employee (50,000 VND/h * 8h * 22d = 8,800,000 VND/month) + hourly addendum raising to 80,000 VND/h (14,080,000 VND/month) on 2027-01-01.
+    const hourlyEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Vien Theo Gio',
+      departmentId: o.deptAId!,
+      jobTitle: 'Barista',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        payBasis: 'hourly',
+        hourlyRate: '50000',
+        scheduledHoursPerDay: '8',
+      },
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contract_addendum
+         (org_id, id, legal_entity_id, employee_id, addendum_number, effective_on, change_summary, previous_pay_rate, new_pay_rate, status, issued_at)
+       VALUES ($1, $2, $3, $4, 'PL-H-01', '2027-01-01', 'Tang luong gio', 50000, 80000, 'issued', now())`,
+      [o.orgId, randomUUID(), o.legalEntityId, hourlyEmp.employeeId],
+    );
+
+    // Expiring allowance (1,000,000 ends 2026-12-31) + starting allowance (2,000,000 starts 2027-01-01).
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: hourlyEmp.employeeId,
+      code: 'lunch',
+      label: 'Phu cap het han',
+      amount: '1000000',
+      effectiveFrom: '2026-10-01',
+      effectiveTo: '2026-12-31',
+    });
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: hourlyEmp.employeeId,
+      code: 'transport',
+      label: 'Phu cap moi 2027',
+      amount: '2000000',
+      effectiveFrom: '2027-01-01',
+    });
+
+    // 2. Piece-rate employee whose latest locked run had 12,000,000 VND gross.
+    const pieceEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Vien Khoan San Pham',
+      departmentId: o.deptAId!,
+      jobTitle: 'Assembler',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        payBasis: 'piece_rate',
+        pieceRate: '10000',
+      },
+    });
+    const pieceEmploymentId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2 LIMIT 1`,
+        [o.orgId, pieceEmp.employeeId],
+      )
+    ).rows[0]!.id;
+    const lockedRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval, created_by)
+       VALUES ($1, $2, $3, '2026-11', 'approved', 22, $4, now(), '{}'::jsonb, $4)`,
+      [o.orgId, lockedRunId, o.legalEntityId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 12000000, 14820000, $6)`,
+      [o.orgId, o.legalEntityId, lockedRunId, pieceEmp.employeeId, pieceEmploymentId, o.owner],
+    );
+
+    // 3. Expired 'sent' offer MUST NOT count in committed pipeline or outflow.
+    const openId = randomUUID();
+    const expiredCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, department_id, title, region, status)
+       VALUES ($1, $2, $3, $4, 'Expired Role', 'I', 'open')`,
+      [o.orgId, openId, o.legalEntityId, o.deptAId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Offer Het Han', 'offer')`,
+      [o.orgId, expiredCandId, o.legalEntityId, openId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, expires_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-EXPIRED', 'Expired Offer', 25000000, 0, 0, '2026-12-01', '2026-01-01', 'sent')`,
+      [o.orgId, o.legalEntityId, expiredCandId, openId],
+    );
+
+    // 4. Dept-to-org headcount transition across fiscal year boundary (2026 dept line -> 2027 org line).
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'New Dev 2026',
+      approvedHeadcount: 3, // 2 existing in deptA -> 1 unfilled in 2026-12
+      plannedStartMonth: '2026-12',
+      plannedMonthlyGrossVnd: '10000000',
+    });
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2027,
+      scopeType: 'org',
+      roleTitle: 'Org Growth 2027',
+      approvedHeadcount: 3, // 2 existing in org -> 1 unfilled in 2027-01 (must NOT add 2026 dept hire on top!)
+      plannedStartMonth: '2027-01',
+      plannedMonthlyGrossVnd: '15000000',
+    });
+
+    const forecast = await o.query<HrBudgetForecastResult>(o.owner, 'hr.budget.forecast.get', {
+      legalEntityId: o.legalEntityId,
+      startMonth: '2026-12',
+      horizonMonths: 3,
+      includeTetAccrual: false,
+      includePlannedHeadcount: true,
+    });
+
+    // Dec 2026: hourly (8,800,000 + 1,000,000 expiring allowance = 9,800,000) + piece-rate (12,000,000) = 21,800,000 active gross;
+    // 0 committed offers (expired offer excluded); 1 planned hire (10,000,000).
+    expect(forecast.months[0]!.activeGrossVnd).toBe('21800000');
+    expect(forecast.months[0]!.committedOfferHeadcount).toBe(0);
+    expect(forecast.months[0]!.plannedHireHeadcount).toBe(1);
+    expect(forecast.months[0]!.plannedHireGrossVnd).toBe('10000000');
+
+    // Jan 2027: hourly addendum (14,080,000 + 2,000,000 new allowance, 1,000,000 expired = 16,080,000) + piece-rate (12,000,000) = 28,080,000 active gross;
+    // planned hires = ONLY 1 from 2027 org line (15,000,000), NOT 2!
+    expect(forecast.months[1]!.activeGrossVnd).toBe('28080000');
+    expect(forecast.months[1]!.plannedHireHeadcount).toBe(1);
+    expect(forecast.months[1]!.plannedHireGrossVnd).toBe('15000000');
+
+    // 5. Annual plan overrun alert checks its own fiscal year (2027-01), NOT 2026-12.
+    // 2026 cap is tight (10M/mo -> over budget), but 2027 annual cap is generous (600M/yr = 50M/mo -> within budget).
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '10000000',
+    });
+    const plan2027 = await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2027,
+      periodMonth: null,
+      scopeType: 'org',
+      payrollCapVnd: '600000000',
+    });
+    const { rows: spurious2027Alerts } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+       WHERE org_id = $1 AND type = 'hr.approval.waiting'
+         AND payload->>'requestKind' = 'payroll_budget_overrun'
+         AND payload->>'requestId' = $2`,
+      [o.orgId, plan2027.plan.id],
+    );
+    expect(spurious2027Alerts).toHaveLength(0);
+  });
 });
