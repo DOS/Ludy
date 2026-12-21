@@ -45587,6 +45587,9 @@ export const vi = {
       supplier_risk: {
         scan: 'Quét rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu của một tháng',
       },
+      cit_evidence: {
+        period: 'Xem danh mục hồ sơ chứng từ chi phí được trừ thuế TNDN của một tháng',
+      },
       working_capital: {
         workbench: 'Xem vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả, độ tập trung đối tác và danh sách cảnh báo tín dụng',
       },

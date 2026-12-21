@@ -99,7 +99,7 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
     await adminQuery(
       `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
        VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 1024, 'upload', $7::uuid)`,
-      [org.orgId, id, sha256, `org/${org.orgId}/${id}.pdf`, filename, contentType, org.owner],
+      [org.orgId, id, sha256, `org/${org.orgId}/${sha256}`, filename, contentType, org.owner],
     );
     return { id, sha256 };
   }
@@ -673,6 +673,9 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
         [orgB.orgId, partyB, orgB.entity],
       );
       await bulkClient.query('COMMIT');
+      await bulkClient.query(
+        'ANALYZE ludy_finance.purchase_document, ludy_finance.journal_entry, ludy_finance.journal_line',
+      );
     } catch (err) {
       await bulkClient.query('ROLLBACK');
       throw err;

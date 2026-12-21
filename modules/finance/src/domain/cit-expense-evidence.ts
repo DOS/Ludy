@@ -81,6 +81,7 @@ export interface CitEvidenceDocumentInput {
   supplierPaymentSettledVnd: Money;
   supplierPaymentSettledForeign?: Money | undefined;
   bankVoucherSettledVnd: Money;
+  fxBankVoucherSettledVnd?: Money | undefined;
   hasFixedAssetRecord: boolean;
   hasPurchaseLineSourceLink: boolean;
   // Linked bank line & Wave 6A Document Request:
@@ -521,6 +522,28 @@ function isNonCashSettled(doc: CitEvidenceDocumentInput): {
   return { settled: false, source: null };
 }
 
+function isFxBankTransferSettled(doc: CitEvidenceDocumentInput): {
+  settled: boolean;
+  source: 'input_vat_check' | 'supplier_payment' | 'cash_voucher' | null;
+} {
+  if (doc.paidByInputVatCheck) {
+    return { settled: true, source: 'input_vat_check' };
+  }
+  if (doc.currency.trim().toUpperCase() !== 'VND' && doc.foreignTotal) {
+    const foreignTotal = money(doc.foreignTotal);
+    const spForeign = Decimal.max(money(0), money(doc.supplierPaymentSettledForeign ?? '0'));
+    if (foreignTotal.greaterThan(0) && spForeign.greaterThanOrEqualTo(foreignTotal)) {
+      return { settled: true, source: 'supplier_payment' };
+    }
+  }
+  const totalVnd = money(doc.total);
+  const fxVoucherVnd = Decimal.max(money(0), money(doc.fxBankVoucherSettledVnd ?? '0'));
+  if (totalVnd.greaterThan(0) && fxVoucherVnd.greaterThanOrEqualTo(totalVnd)) {
+    return { settled: true, source: 'cash_voucher' };
+  }
+  return { settled: false, source: null };
+}
+
 function deriveInvoiceStatus(items: readonly CitEvidenceItem[]): CitEvidenceInvoiceStatus {
   if (items.every((item) => item.state === 'uploaded')) return 'complete';
   const hasMissing = items.some((item) => item.state === 'missing');
@@ -603,8 +626,10 @@ export function buildCitEvidenceReminderDraftVi(
         .map((item) => CIT_EVIDENCE_ITEM_LABELS_VI[item.kind]);
       missingItemCount += missingKinds.length;
       const invRef = `${inv.invoiceSeries ? `${inv.invoiceSeries}-` : ''}${inv.invoiceNumber}`;
+      const origCurrency = inv.currency.trim().toUpperCase();
+      const currencyNote = origCurrency && origCurrency !== 'VND' ? `, nguyên tệ ${origCurrency}` : '';
       lines.push(
-        `- Hóa đơn ${invRef} ngày ${formatIsoDateVn(inv.invoiceDate)} (tổng ${formatVndDots(inv.total)} ${inv.currency}): thiếu ${missingKinds.join('; ')}.`,
+        `- Hóa đơn ${invRef} ngày ${formatIsoDateVn(inv.invoiceDate)} (tổng ${formatVndDots(inv.total)} VND${currencyNote}): thiếu ${missingKinds.join('; ')}.`,
       );
     }
 
@@ -813,6 +838,7 @@ export function evaluateCitExpenseEvidence(
     }
 
     const bankSettled = isNonCashSettled(doc);
+    const fxBankSettled = isFxBankTransferSettled(doc);
     const req = doc.documentRequest;
     const reqIsOpen =
       req !== null &&
@@ -835,13 +861,24 @@ export function evaluateCitExpenseEvidence(
       const reqCats = [...acc.categories].sort((a, b) => CATEGORY_ORDER[a] - CATEGORY_ORDER[b]);
 
       // Step 1: Deterministic structural auto-detection
-      if ((kind === 'non_cash_payment' || kind === 'fx_bank_transfer') && bankSettled.settled && bankSettled.source !== null) {
+      if (kind === 'non_cash_payment' && bankSettled.settled && bankSettled.source !== null) {
         return {
           kind,
           requiredByCategories: reqCats,
           state: 'uploaded',
           autoDetected: true,
           source: bankSettled.source,
+          matchedFiles: verifiedFilesByKind.get(kind) ?? [],
+          legalRefId: acc.legalRefId,
+        };
+      }
+      if (kind === 'fx_bank_transfer' && fxBankSettled.settled && fxBankSettled.source !== null) {
+        return {
+          kind,
+          requiredByCategories: reqCats,
+          state: 'uploaded',
+          autoDetected: true,
+          source: fxBankSettled.source,
           matchedFiles: verifiedFilesByKind.get(kind) ?? [],
           legalRefId: acc.legalRefId,
         };

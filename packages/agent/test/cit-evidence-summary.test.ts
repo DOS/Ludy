@@ -174,7 +174,7 @@ describe('finance.cit_evidence_summary (#11093)', () => {
       {
         orgId: 'org-1',
         meter: {
-          allow: async () => ({ allowed: true }),
+          admit: async () => {},
           record: async () => {},
         },
       },

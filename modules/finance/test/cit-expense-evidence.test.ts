@@ -77,11 +77,14 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
     // 20% of 4,545,455 = 909,091 VND
     expect(postInv.citExposure).toBe('909091');
 
-    // Pre-2025-07-01: 15,000,000 VND is below 20M -> NOT flagged; 20,000,000 VND IS flagged with vn/tt/219-2013-btc/art-15
+    // Pre-2025-07-01: distinct sellers so single-invoice threshold is tested independently of same-day aggregation.
+    // 15,000,000 VND is below 20M -> NOT flagged; 20,000,000 VND IS flagged with vn/tt/219-2013-btc/art-15
     const preRes = evaluateCitExpenseEvidence(
       [
         makeDoc({
           id: '00000000-0000-4000-8000-000000000011',
+          partyId: '00000000-0000-4000-8000-000000000111',
+          sellerTaxCode: '0101111111',
           invoiceDate: '2025-06-30',
           subtotal: '13636364',
           vatAmount: '1363636',
@@ -89,6 +92,8 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
         }),
         makeDoc({
           id: '00000000-0000-4000-8000-000000000012',
+          partyId: '00000000-0000-4000-8000-000000000112',
+          sellerTaxCode: '0102222222',
           invoiceDate: '2025-06-30',
           subtotal: '18181818',
           vatAmount: '1818182',
@@ -467,5 +472,53 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
     expect(res.summary.totalCitExposureVnd).toBe('6000000');
     expect(res.sourceTruncated).toBe(true);
     expect(res.summary.sourceTruncated).toBe(true);
+  });
+
+  it('requires FX bank settlement (not domestic VND voucher) to auto-detect fx_bank_transfer and labels reminder totals in VND', () => {
+    const vndOnly = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000081',
+          currency: 'USD',
+          foreignTotal: '1000',
+          debitAccounts: ['1561'],
+          lineDescriptions: ['Import machinery parts'],
+          subtotal: '25000000',
+          vatAmount: '0',
+          total: '25000000',
+          bankVoucherSettledVnd: '25000000',
+          fxBankVoucherSettledVnd: '0',
+          bankLineId: null,
+          bankLineMatchKind: 'none',
+        }),
+      ],
+      BASE_OPTS,
+    );
+    const vndRow = vndOnly.invoices[0]!;
+    expect(vndRow.items.find((i) => i.kind === 'non_cash_payment')?.state).toBe('uploaded');
+    expect(vndRow.items.find((i) => i.kind === 'fx_bank_transfer')?.state).toBe('missing');
+    expect(vndOnly.reminderDraftVi).toContain('25.000.000 VND');
+    expect(vndOnly.reminderDraftVi).toContain('nguyên tệ USD');
+    expect(vndOnly.reminderDraftVi).not.toContain('25.000.000 USD');
+
+    const fxSettled = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000082',
+          currency: 'USD',
+          foreignTotal: '1000',
+          debitAccounts: ['1561'],
+          lineDescriptions: ['Import machinery parts'],
+          subtotal: '25000000',
+          vatAmount: '0',
+          total: '25000000',
+          bankVoucherSettledVnd: '25000000',
+          fxBankVoucherSettledVnd: '25000000',
+        }),
+      ],
+      BASE_OPTS,
+    );
+    expect(fxSettled.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.state).toBe('uploaded');
+    expect(fxSettled.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.autoDetected).toBe(true);
   });
 });

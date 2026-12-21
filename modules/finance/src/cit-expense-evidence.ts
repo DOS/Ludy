@@ -133,14 +133,49 @@ function hasAnyInvoiceToken(normalizedHaystack: string, needles: readonly string
   return needles.some((n) => hasExactToken(normalizedHaystack, n));
 }
 
+function hasBoundedDigits(raw: string, digits: string): boolean {
+  if (digits.length === 0 || raw.length < digits.length) return false;
+  let idx = raw.indexOf(digits);
+  while (idx !== -1) {
+    const beforeOk = idx === 0 || raw.charCodeAt(idx - 1) < 48 || raw.charCodeAt(idx - 1) > 57;
+    const end = idx + digits.length;
+    const afterOk = end === raw.length || raw.charCodeAt(end) < 48 || raw.charCodeAt(end) > 57;
+    if (beforeOk && afterOk) return true;
+    idx = raw.indexOf(digits, idx + 1);
+  }
+  return false;
+}
+
+const SELLER_STOP_TOKENS = new Set([
+  'cong',
+  'tnhh',
+  'co',
+  'phan',
+  'dich',
+  'thuong',
+  'trach',
+  'nhiem',
+  'huu',
+  'han',
+  'mot',
+  'thanh',
+  'vien',
+]);
+
+function distinctiveSellerTokens(sellerName: string): string[] {
+  return normalizeToken(sellerName)
+    .split(' ')
+    .filter((t) => t.length >= 4 && !SELLER_STOP_TOKENS.has(t));
+}
+
 function matchesReceiptForDoc(
+  receiptRaw: string,
   receiptNorm: string,
-  receiptDigits: string,
   docInvoiceNeedles: readonly string[],
   sellerTaxDigits: string,
 ): boolean {
   if (hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles)) return true;
-  if (sellerTaxDigits.length >= 10 && receiptDigits.includes(sellerTaxDigits)) return true;
+  if (sellerTaxDigits.length >= 10 && hasBoundedDigits(receiptRaw, sellerTaxDigits)) return true;
   return false;
 }
 
@@ -216,9 +251,9 @@ export async function evaluateCitExpenseEvidencePeriod(
   const today = await databaseToday(ctx.trx);
 
   // Stage 1: bounded purchase document scan (in-period by invoice_date hitting
-  // purchase_document_direction_date_idx UNION cross-period posted in selected month) + CIT rate.
-  const [rawDocsRes, citRate] = await Promise.all([
-    sql<{
+  // purchase_document_direction_date_idx UNION ALL strictly disjoint cross-period posted in
+  // selected month) + CIT rate, awaited sequentially on ctx.trx (single pg.Client).
+  const rawDocsRes = await sql<{
       id: string;
       invoice_date: string;
       due_date: string | null;
@@ -235,7 +270,7 @@ export async function evaluateCitExpenseEvidencePeriod(
       foreign_total: string | null;
       payment_method: string | null;
     }>`
-      WITH scoped_doc_ids AS (
+      WITH in_period_ids AS (
         SELECT d.id
         FROM ludy_finance.purchase_document d
         WHERE d.org_id = ${ctx.orgId}::uuid
@@ -243,8 +278,13 @@ export async function evaluateCitExpenseEvidencePeriod(
           AND d.invoice_date >= ${b.from}::date
           AND d.invoice_date <= ${b.last}::date
           AND d.legal_entity_id = ${entity}::uuid
-        UNION
-        SELECT d.id
+      ),
+      cross_period_candidates AS MATERIALIZED (
+        SELECT
+          d.id,
+          e.id AS entry_id,
+          e.source_id,
+          e.source_revision
         FROM ludy_finance.journal_entry e
         JOIN ludy_finance.purchase_document d
           ON d.org_id = e.org_id
@@ -257,12 +297,28 @@ export async function evaluateCitExpenseEvidencePeriod(
           AND e.entry_date >= ${b.from}::date
           AND e.entry_date <= ${b.last}::date
           AND e.reverses_entry_id IS NULL
-          AND ${latestRevision('e')}
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_finance.journal_entry r
-            WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
-          )
           AND (d.invoice_date < ${b.from}::date OR d.invoice_date > ${b.last}::date)
+      ),
+      cross_period_ids AS (
+        SELECT DISTINCT c.id
+        FROM cross_period_candidates c
+        WHERE NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry later
+          WHERE later.org_id = ${ctx.orgId}::uuid
+            AND later.source_type = ${INVOICE_SOURCE}
+            AND later.source_id = c.source_id
+            AND later.source_revision > c.source_revision
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.reverses_entry_id = c.entry_id
+        )
+      ),
+      scoped_doc_ids AS (
+        SELECT id FROM in_period_ids
+        UNION ALL
+        SELECT id FROM cross_period_ids
       )
       SELECT
         d.id::text AS id,
@@ -292,9 +348,8 @@ export async function evaluateCitExpenseEvidencePeriod(
         WHERE v.org_id = d.org_id AND v.document_id = d.id
       )
       ORDER BY d.invoice_date DESC, d.id ASC
-      LIMIT ${CIT_EVIDENCE_SCAN_DOC_LIMIT + 1}`.execute(ctx.trx),
-    resolveCitRate(ctx, entity, b),
-  ]);
+      LIMIT ${CIT_EVIDENCE_SCAN_DOC_LIMIT + 1}`.execute(ctx.trx);
+  const citRate = await resolveCitRate(ctx, entity, b);
 
   const rawDocs = rawDocsRes.rows;
   const sourceTruncated = rawDocs.length > CIT_EVIDENCE_SCAN_DOC_LIMIT;
@@ -324,25 +379,14 @@ export async function evaluateCitExpenseEvidencePeriod(
   const bankWindowTo = addDays(maxInvoiceDate, BANK_MATCH_AFTER_DAYS);
   const receiptPeriods = receiptPeriodsForMonth(b.month);
 
-  // Stage 2: batched sargable enrichment queries across all scanned docIds (zero N+1).
-  const [
-    purchaseLinesRes,
-    journalMetaRes,
-    vatChecksRes,
-    supplierPaymentsRes,
-    matchedVouchersRes,
-    fixedAssetsRes,
-    explanationsRes,
-    intakeItemsRes,
-    taxReceiptsRes,
-    candidateBankLinesRes,
-  ] = await Promise.all([
-    sql<{
-      document_id: string;
-      debit_account: string | null;
-      description: string;
-      has_source_link: boolean;
-    }>`
+  // Stage 2: batched sargable enrichment queries across all scanned docIds (zero N+1),
+  // awaited sequentially on ctx.trx so a single pg.Client never queues concurrent queries.
+  const purchaseLinesRes = await sql<{
+    document_id: string;
+    debit_account: string | null;
+    description: string;
+    has_source_link: boolean;
+  }>`
       SELECT
         pl.document_id::text AS document_id,
         pl.debit_account,
@@ -351,34 +395,55 @@ export async function evaluateCitExpenseEvidencePeriod(
       FROM ludy_finance.purchase_line pl
       WHERE pl.org_id = ${ctx.orgId}::uuid
         AND pl.legal_entity_id = ${entity}::uuid
-        AND pl.document_id = ANY(${docIds}::uuid[])`.execute(ctx.trx),
-    sql<{
-      document_id: string;
-      entry_date: string;
-      description: string;
-      account_code: string;
-    }>`
+        AND pl.document_id = ANY(${docIds}::uuid[])`.execute(ctx.trx);
+
+  const journalMetaRes = await sql<{
+    document_id: string;
+    entry_date: string;
+    description: string;
+    account_code: string;
+  }>`
+      WITH target_ids AS MATERIALIZED (
+        SELECT DISTINCT u.id
+        FROM pg_catalog.unnest(${docIds}::uuid[]) AS u(id)
+      ),
+      live_entries AS MATERIALIZED (
+        SELECT
+          e.id,
+          e.source_id,
+          e.entry_date,
+          e.description,
+          pg_catalog.row_number() OVER (
+            PARTITION BY e.source_id
+            ORDER BY e.source_revision DESC
+          ) AS rn
+        FROM target_ids t
+        JOIN ludy_finance.journal_entry e
+          ON e.org_id = ${ctx.orgId}::uuid
+         AND e.source_type = ${INVOICE_SOURCE}
+         AND e.source_id = t.id
+        WHERE e.legal_entity_id = ${entity}::uuid
+          AND e.reverses_entry_id IS NULL
+      )
       SELECT
-        e.source_id::text AS document_id,
-        pg_catalog.to_char(e.entry_date, 'YYYY-MM-DD') AS entry_date,
-        COALESCE(e.description, '') AS description,
+        le.source_id::text AS document_id,
+        pg_catalog.to_char(le.entry_date, 'YYYY-MM-DD') AS entry_date,
+        COALESCE(le.description, '') AS description,
         jl.account_code
-      FROM ludy_finance.journal_entry e
+      FROM live_entries le
       JOIN ludy_finance.journal_line jl
-        ON jl.org_id = e.org_id AND jl.entry_id = e.id
-      WHERE e.org_id = ${ctx.orgId}::uuid
-        AND e.legal_entity_id = ${entity}::uuid
-        AND e.source_type = ${INVOICE_SOURCE}
-        AND e.source_id = ANY(${docIds}::uuid[])
-        AND e.reverses_entry_id IS NULL
-        AND ${latestRevision('e')}
+        ON jl.org_id = ${ctx.orgId}::uuid
+       AND jl.legal_entity_id = ${entity}::uuid
+       AND jl.entry_id = le.id
+      WHERE le.rn = 1
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry r
-          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+          WHERE r.org_id = ${ctx.orgId}::uuid AND r.reverses_entry_id = le.id
         )
         AND jl.debit > 0
-        AND jl.account_code NOT LIKE '133%'`.execute(ctx.trx),
-    sql<{ document_id: string; outcome: string }>`
+        AND jl.account_code NOT LIKE '133%'`.execute(ctx.trx);
+
+  const vatChecksRes = await sql<{ document_id: string; outcome: string }>`
       SELECT DISTINCT ON (c.document_id)
         c.document_id::text AS document_id,
         c.outcome
@@ -386,13 +451,14 @@ export async function evaluateCitExpenseEvidencePeriod(
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.legal_entity_id = ${entity}::uuid
         AND c.document_id = ANY(${docIds}::uuid[])
-      ORDER BY c.document_id, c.created_at DESC, c.id DESC`.execute(ctx.trx),
-    sql<{
-      document_id: string;
-      currency: string;
-      paid_amount: string;
-      bank_line_id: string | null;
-    }>`
+      ORDER BY c.document_id, c.created_at DESC, c.id DESC`.execute(ctx.trx);
+
+  const supplierPaymentsRes = await sql<{
+    document_id: string;
+    currency: string;
+    paid_amount: string;
+    bank_line_id: string | null;
+  }>`
       SELECT
         sp.purchase_document_id::text AS document_id,
         pg_catalog.upper(pg_catalog.btrim(sp.currency)) AS currency,
@@ -432,32 +498,49 @@ export async function evaluateCitExpenseEvidencePeriod(
             AND cvr.supplier_payment_id = sp.id
             AND ${reversedSource('cvr', VOUCHER_SOURCE)}
         )
-      GROUP BY sp.purchase_document_id, pg_catalog.upper(pg_catalog.btrim(sp.currency))`.execute(ctx.trx),
-    // Reuses the 4-way non-cash bank cash_voucher settlement CTE from tax-risk-audit.ts
-    // while surfacing bank_line_id via cash_voucher.bank_line_id or active bank_line_voucher_link.
-    sql<{ document_id: string; voucher_amount: string; bank_line_id: string | null }>`
-      WITH target_docs AS (
+      GROUP BY sp.purchase_document_id, pg_catalog.upper(pg_catalog.btrim(sp.currency))`.execute(ctx.trx);
+
+  // Reuses the 4-way non-cash bank cash_voucher settlement CTE from tax-risk-audit.ts
+  // while surfacing bank_line_id via cash_voucher.bank_line_id or active bank_line_voucher_link
+  // and separating FX settlements (cash_voucher.fx_settlements) for fx_bank_transfer auto-detection.
+  const matchedVouchersRes = await sql<{
+    document_id: string;
+    voucher_amount: string;
+    fx_voucher_amount: string;
+    bank_line_id: string | null;
+  }>`
+      WITH target_ids AS MATERIALIZED (
+        SELECT DISTINCT u.id
+        FROM pg_catalog.unnest(${docIds}::uuid[]) AS u(id)
+      ),
+      target_docs AS MATERIALIZED (
         SELECT
           d.id,
           COALESCE(pd.duplicate_of, d.party_id) AS party_group_id,
           d.invoice_series,
           d.invoice_number
-        FROM ludy_finance.purchase_document d
+        FROM target_ids t
+        JOIN ludy_finance.purchase_document d
+          ON d.org_id = ${ctx.orgId}::uuid
+         AND d.id = t.id
+         AND d.legal_entity_id = ${entity}::uuid
         LEFT JOIN ludy_kernel.party pd
           ON pd.org_id = d.org_id AND pd.id = d.party_id
-        WHERE d.org_id = ${ctx.orgId}::uuid
-          AND d.legal_entity_id = ${entity}::uuid
-          AND d.id = ANY(${docIds}::uuid[])
       ),
-      target_party_ids AS (
+      distinct_party_groups AS MATERIALIZED (
+        SELECT DISTINCT party_group_id
+        FROM target_docs
+        WHERE party_group_id IS NOT NULL
+      ),
+      target_party_ids AS MATERIALIZED (
         SELECT
           p.id AS raw_party_id,
           COALESCE(p.duplicate_of, p.id) AS party_group_id
         FROM ludy_kernel.party p
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND (
-            p.id IN (SELECT party_group_id FROM target_docs WHERE party_group_id IS NOT NULL)
-            OR p.duplicate_of IN (SELECT party_group_id FROM target_docs WHERE party_group_id IS NOT NULL)
+            p.id IN (SELECT party_group_id FROM distinct_party_groups)
+            OR p.duplicate_of IN (SELECT party_group_id FROM distinct_party_groups)
           )
       ),
       active_bank_vouchers AS (
@@ -500,7 +583,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.org_id,
           bv.voucher_id,
           bv.resolved_bank_line_id,
-          (elem ->> 'amount')::numeric AS applied
+          (elem ->> 'amount')::numeric AS applied,
+          0::numeric AS fx_applied
         FROM active_bank_vouchers bv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
           CASE
@@ -513,7 +597,7 @@ export async function evaluateCitExpenseEvidencePeriod(
         JOIN target_docs td
           ON td.party_group_id = bv.party_group_id
          AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
-        WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'
+        WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}(\\.[0-9]+)?$'
         UNION ALL
         -- 2. Net-of-fee bank settlements (payload.feeSettlement)
         SELECT
@@ -521,14 +605,15 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.org_id,
           bv.voucher_id,
           bv.resolved_bank_line_id,
-          (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric AS applied
+          (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric AS applied,
+          0::numeric AS fx_applied
         FROM active_bank_vouchers bv
         JOIN target_docs td
           ON td.party_group_id = bv.party_group_id
          AND td.id::text = pg_catalog.lower(bv.proposal_payload #>> '{feeSettlement,documentId}')
         WHERE bv.proposal_payload IS NOT NULL
           AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') = 'object'
-          AND (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
+          AND (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}(\\.[0-9]+)?$'
         UNION ALL
         -- 3. FX settlements (cash_voucher.fx_settlements bookVnd)
         SELECT
@@ -536,7 +621,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.org_id,
           bv.voucher_id,
           bv.resolved_bank_line_id,
-          (elem ->> 'bookVnd')::numeric AS applied
+          (elem ->> 'bookVnd')::numeric AS applied,
+          (elem ->> 'bookVnd')::numeric AS fx_applied
         FROM active_bank_vouchers bv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
           CASE
@@ -556,7 +642,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.org_id,
           bv.voucher_id,
           bv.resolved_bank_line_id,
-          GREATEST(0, LEAST(bv.amount::numeric, COALESCE(x.settled_331, 0))) AS applied
+          GREATEST(0, LEAST(bv.amount::numeric, COALESCE(x.settled_331, 0))) AS applied,
+          0::numeric AS fx_applied
         FROM active_bank_vouchers bv
         JOIN target_docs td
           ON td.party_group_id = bv.party_group_id
@@ -581,13 +668,15 @@ export async function evaluateCitExpenseEvidencePeriod(
           AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') IS DISTINCT FROM 'object'
           AND bv.proposal_payload #>> '{matchedBy,invoice,number}' IS NOT NULL
         UNION ALL
-        -- 5a. Active bank cash_voucher linked directly via cash_voucher.bank_line_id (hits cash_voucher_bank_line_idx)
+        -- 5a. Active bank cash_voucher linked directly via cash_voucher.bank_line_id (hits cash_voucher_bank_line_idx);
+        --     excluded when the voucher carries explicit invoiceAllocations / feeSettlement / fx_settlements.
         SELECT
           td.id AS document_id,
           cv.org_id,
           cv.id AS voucher_id,
           dri.bank_line_id AS resolved_bank_line_id,
-          cv.amount::numeric AS applied
+          cv.amount::numeric AS applied,
+          0::numeric AS fx_applied
         FROM ludy_finance.document_request_item dri
         JOIN target_docs td
           ON td.id = dri.matched_document_id
@@ -597,18 +686,31 @@ export async function evaluateCitExpenseEvidencePeriod(
          AND cv.legal_entity_id = ${entity}::uuid
          AND cv.voucher_type = 'bank_debit'
          AND cv.supplier_payment_id IS NULL
+         AND cv.fx_settlements IS NULL
+        LEFT JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
         WHERE dri.org_id = ${ctx.orgId}::uuid
           AND dri.legal_entity_id = ${entity}::uuid
           AND dri.matched_document_id IS NOT NULL
           AND dri.status = 'matched'
+          AND (
+            q.payload IS NULL
+            OR (
+              pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
+              AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') IS DISTINCT FROM 'object'
+            )
+          )
         UNION ALL
-        -- 5b. Active bank cash_voucher linked via active bank_line_voucher_link (hits bank_line_voucher_link index)
+        -- 5b. Active bank cash_voucher linked via active bank_line_voucher_link;
+        --     excluded when the voucher carries explicit invoiceAllocations / feeSettlement / fx_settlements.
         SELECT
           td.id AS document_id,
           cv.org_id,
           cv.id AS voucher_id,
           dri.bank_line_id AS resolved_bank_line_id,
-          cv.amount::numeric AS applied
+          cv.amount::numeric AS applied,
+          0::numeric AS fx_applied
         FROM ludy_finance.document_request_item dri
         JOIN target_docs td
           ON td.id = dri.matched_document_id
@@ -623,10 +725,21 @@ export async function evaluateCitExpenseEvidencePeriod(
          AND cv.legal_entity_id = ${entity}::uuid
          AND cv.voucher_type = 'bank_debit'
          AND cv.supplier_payment_id IS NULL
+         AND cv.fx_settlements IS NULL
+        LEFT JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
         WHERE dri.org_id = ${ctx.orgId}::uuid
           AND dri.legal_entity_id = ${entity}::uuid
           AND dri.matched_document_id IS NOT NULL
           AND dri.status = 'matched'
+          AND (
+            q.payload IS NULL
+            OR (
+              pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
+              AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') IS DISTINCT FROM 'object'
+            )
+          )
       ),
       deduped AS (
         SELECT
@@ -634,36 +747,40 @@ export async function evaluateCitExpenseEvidencePeriod(
           org_id,
           voucher_id AS id,
           (pg_catalog.array_agg(resolved_bank_line_id) FILTER (WHERE resolved_bank_line_id IS NOT NULL))[1] AS bank_line_id,
-          pg_catalog.max(applied) AS applied
+          pg_catalog.max(applied) AS applied,
+          pg_catalog.max(fx_applied) AS fx_applied
         FROM per_voucher_doc
         GROUP BY document_id, org_id, voucher_id
       ),
       live_deduped AS (
-        SELECT d.document_id, d.bank_line_id, d.applied
+        SELECT d.document_id, d.bank_line_id, d.applied, d.fx_applied
         FROM deduped d
         WHERE NOT ${reversedSource('d', VOUCHER_SOURCE)}
       )
       SELECT
         document_id::text AS document_id,
         COALESCE(pg_catalog.sum(applied), 0)::text AS voucher_amount,
+        COALESCE(pg_catalog.sum(fx_applied), 0)::text AS fx_voucher_amount,
         (pg_catalog.array_agg(bank_line_id ORDER BY bank_line_id) FILTER (WHERE bank_line_id IS NOT NULL))[1]::text AS bank_line_id
       FROM live_deduped
-      GROUP BY document_id`.execute(ctx.trx),
-    // Hits fixed_asset_source_uq (org_id, source_document_id, source_line_no)
-    sql<{ document_id: string }>`
+      GROUP BY document_id`.execute(ctx.trx);
+
+  // Hits fixed_asset_source_uq (org_id, source_document_id, source_line_no)
+  const fixedAssetsRes = await sql<{ document_id: string }>`
       SELECT DISTINCT fa.source_document_id::text AS document_id
       FROM ludy_finance.fixed_asset fa
       WHERE fa.org_id = ${ctx.orgId}::uuid
         AND fa.legal_entity_id = ${entity}::uuid
-        AND fa.source_document_id = ANY(${docIds}::uuid[])`.execute(ctx.trx),
-    // Hits tax_risk_explanation_entity_period_finding_idx (org_id, legal_entity_id, period, finding_key, version DESC)
-    sql<{
-      finding_key: string;
-      finding_code: string;
-      evidence_snapshot: unknown;
-      file_id: string;
-      filename: string;
-    }>`
+        AND fa.source_document_id = ANY(${docIds}::uuid[])`.execute(ctx.trx);
+
+  // Hits tax_risk_explanation_entity_period_finding_idx (org_id, legal_entity_id, period, finding_key, version DESC)
+  const explanationsRes = await sql<{
+    finding_key: string;
+    finding_code: string;
+    evidence_snapshot: unknown;
+    file_id: string;
+    filename: string;
+  }>`
       SELECT DISTINCT ON (e.finding_key)
         e.finding_key,
         e.finding_code,
@@ -678,16 +795,17 @@ export async function evaluateCitExpenseEvidencePeriod(
         AND e.period = ${b.month}
         AND e.attachment_file_id IS NOT NULL
       ORDER BY e.finding_key, e.version DESC
-      LIMIT ${EXPLANATION_ROWS_CAP}`.execute(ctx.trx),
-    // Hits intake_item_org_le_status_idx (org_id, legal_entity_id, status, created_at DESC)
-    sql<{
-      file_id: string;
-      filename: string;
-      status: string;
-      target_kind: string;
-      routed_entity_id: string | null;
-      extracted_preview: unknown;
-    }>`
+      LIMIT ${EXPLANATION_ROWS_CAP}`.execute(ctx.trx);
+
+  // Hits intake_item_org_le_status_idx (org_id, legal_entity_id, status, created_at DESC)
+  const intakeItemsRes = await sql<{
+    file_id: string;
+    filename: string;
+    status: string;
+    target_kind: string;
+    routed_entity_id: string | null;
+    extracted_preview: unknown;
+  }>`
       SELECT
         i.file_id::text AS file_id,
         i.filename,
@@ -710,13 +828,14 @@ export async function evaluateCitExpenseEvidencePeriod(
       ORDER BY
         CASE WHEN i.routed_entity_id = ANY(${docIds}::uuid[]) THEN 0 ELSE 1 END ASC,
         i.created_at DESC
-      LIMIT ${SUPPORT_ROWS_CAP}`.execute(ctx.trx),
-    sql<{
-      file_id: string;
-      file_name: string;
-      return_kind: string;
-      receipt_number: string | null;
-    }>`
+      LIMIT ${SUPPORT_ROWS_CAP}`.execute(ctx.trx);
+
+  const taxReceiptsRes = await sql<{
+    file_id: string;
+    file_name: string;
+    return_kind: string;
+    receipt_number: string | null;
+  }>`
       SELECT
         r.file_id::text AS file_id,
         r.file_name,
@@ -731,14 +850,15 @@ export async function evaluateCitExpenseEvidencePeriod(
           WHERE s.org_id = r.org_id AND s.supersedes_receipt_id = r.id
         )
       ORDER BY r.submitted_on DESC, r.created_at DESC
-      LIMIT ${RECEIPT_ROWS_CAP}`.execute(ctx.trx),
-    sql<{
-      id: string;
-      value_date: string;
-      amount: string;
-      description: string;
-      bank_ref: string | null;
-    }>`
+      LIMIT ${RECEIPT_ROWS_CAP}`.execute(ctx.trx);
+
+  const candidateBankLinesRes = await sql<{
+    id: string;
+    value_date: string;
+    amount: string;
+    description: string;
+    bank_ref: string | null;
+  }>`
       SELECT
         bl.id::text AS id,
         pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD') AS value_date,
@@ -752,8 +872,7 @@ export async function evaluateCitExpenseEvidencePeriod(
         AND bl.value_date >= ${bankWindowFrom}::date
         AND bl.value_date <= ${bankWindowTo}::date
       ORDER BY bl.value_date DESC, bl.id ASC
-      LIMIT ${CANDIDATE_BANK_LINES_CAP}`.execute(ctx.trx),
-  ]);
+      LIMIT ${CANDIDATE_BANK_LINES_CAP}`.execute(ctx.trx);
 
   // Index Stage 2 outputs in memory per document_id.
   const lineAccountsByDoc = new Map<string, Set<string>>();
@@ -819,8 +938,10 @@ export async function evaluateCitExpenseEvidencePeriod(
   }
 
   const bankVoucherSettledByDoc = new Map<string, ReturnType<typeof money>>();
+  const fxBankVoucherSettledByDoc = new Map<string, ReturnType<typeof money>>();
   for (const r of matchedVouchersRes.rows) {
     bankVoucherSettledByDoc.set(r.document_id, money(r.voucher_amount));
+    fxBankVoucherSettledByDoc.set(r.document_id, money(r.fx_voucher_amount));
     if (r.bank_line_id && !matchedBankLineByDoc.has(r.document_id)) {
       matchedBankLineByDoc.set(r.document_id, r.bank_line_id);
     }
@@ -1007,6 +1128,7 @@ export async function evaluateCitExpenseEvidencePeriod(
     fileId: string;
     filename: string;
     verified: boolean;
+    rawCombined: string;
     fnameNorm: string;
     previewNorm: string;
   }> = [];
@@ -1017,14 +1139,15 @@ export async function evaluateCitExpenseEvidencePeriod(
       const entry = { fileId: item.file_id, filename: item.filename, verified };
       if (list) list.push(entry);
       else intakeByRoutedDoc.set(item.routed_entity_id, [entry]);
-    }
-    if (item.target_kind === 'supporting_doc') {
+    } else if (item.target_kind === 'supporting_doc') {
+      const previewStr = item.extracted_preview ? JSON.stringify(item.extracted_preview) : '';
       supportingIntakeItems.push({
         fileId: item.file_id,
         filename: item.filename,
         verified,
+        rawCombined: `${item.filename} ${previewStr}`,
         fnameNorm: normalizeToken(item.filename),
-        previewNorm: item.extracted_preview ? normalizeToken(JSON.stringify(item.extracted_preview)) : '',
+        previewNorm: previewStr ? normalizeToken(previewStr) : '',
       });
     }
   }
@@ -1034,8 +1157,8 @@ export async function evaluateCitExpenseEvidencePeriod(
     return {
       fileId: r.file_id,
       filename: r.file_name,
+      raw: combined,
       norm: normalizeToken(combined),
-      digits: combined.replace(/\D/g, ''),
     };
   });
 
@@ -1123,7 +1246,9 @@ export async function evaluateCitExpenseEvidencePeriod(
     }
 
     // 3. intake_item linked directly via routed_entity_id (O(1)) or token-bounded invoice number match;
-    //    only approved/routed items are verified, pending/classified items stay received_pending_review.
+    //    heuristic supporting_doc matches without direct routed_entity_id require corroborating
+    //    invoice series / seller MST / seller name token to remain verified (otherwise capped at
+    //    received_pending_review to prevent cross-supplier invoice number collisions).
     for (const direct of intakeByRoutedDoc.get(d.id) ?? []) {
       pushFile({
         fileId: direct.fileId,
@@ -1133,22 +1258,31 @@ export async function evaluateCitExpenseEvidencePeriod(
       });
     }
     if (invNeedles.length > 0) {
+      const seriesToken = normalizeToken(d.invoice_series);
+      const sellerTokens = distinctiveSellerTokens(d.party_name ?? '');
       for (const item of supportingIntakeItems) {
         if (hasAnyInvoiceToken(item.fnameNorm, invNeedles) || hasAnyInvoiceToken(item.previewNorm, invNeedles)) {
+          const corroborated =
+            (seriesToken.length >= 3 &&
+              (hasExactToken(item.fnameNorm, seriesToken) || hasExactToken(item.previewNorm, seriesToken))) ||
+            (sellerTaxDigits.length >= 10 && hasBoundedDigits(item.rawCombined, sellerTaxDigits)) ||
+            sellerTokens.some(
+              (tok) => hasExactToken(item.fnameNorm, tok) || hasExactToken(item.previewNorm, tok),
+            );
           pushFile({
             fileId: item.fileId,
             filename: item.filename,
             source: 'intake_item',
-            verified: item.verified,
+            verified: item.verified && corroborated,
           });
         }
       }
     }
 
-    // 4. tax_filing_receipt (matched strictly via invoice number token or seller MST, never period-wide)
+    // 4. tax_filing_receipt (matched strictly via invoice number token or bounded seller MST, never period-wide)
     if (invNeedles.length > 0 || sellerTaxDigits.length >= 10) {
       for (const receipt of preppedReceipts) {
-        if (matchesReceiptForDoc(receipt.norm, receipt.digits, invNeedles, sellerTaxDigits)) {
+        if (matchesReceiptForDoc(receipt.raw, receipt.norm, invNeedles, sellerTaxDigits)) {
           pushFile({
             fileId: receipt.fileId,
             filename: receipt.filename,
@@ -1183,6 +1317,7 @@ export async function evaluateCitExpenseEvidencePeriod(
       supplierPaymentSettledVnd: canonical(supplierPaidVndByDoc.get(d.id) ?? money(0)),
       supplierPaymentSettledForeign: canonical(supplierPaidForeignByDoc.get(d.id) ?? money(0)),
       bankVoucherSettledVnd: canonical(bankVoucherSettledByDoc.get(d.id) ?? money(0)),
+      fxBankVoucherSettledVnd: canonical(fxBankVoucherSettledByDoc.get(d.id) ?? money(0)),
       hasFixedAssetRecord: fixedAssetDocs.has(d.id),
       hasPurchaseLineSourceLink: purchaseLineSourceLinkedDocs.has(d.id),
       bankLineId: effectiveBankLineId,

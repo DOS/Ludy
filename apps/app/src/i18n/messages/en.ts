@@ -45563,6 +45563,9 @@ export const en = {
       supplier_risk: {
         scan: 'Scan supplier risk and 5M split-invoice patterns for a month',
       },
+      cit_evidence: {
+        period: 'Read the per-invoice CIT deductible expense evidence checklist of a month',
+      },
       working_capital: {
         workbench: 'Read working capital (DSO/DPO), live AR/AP aging, party concentration, and credit-risk watchlist',
       },

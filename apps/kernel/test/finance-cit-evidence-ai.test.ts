@@ -231,7 +231,7 @@ describe('finance-cit-evidence-ai (#11093)', () => {
     expect(expiringAi.kept.size).toBe(0);
 
     // DraftBudget busy fallback
-    const busyBudget = new DraftBudget(1, 0);
+    const busyBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const held = busyBudget.take('org-1', 'user-1');
     expect(held.allowed).toBe(true);
     const busyAi = citEvidenceSummaryAi(
@@ -244,7 +244,7 @@ describe('finance-cit-evidence-ai (#11093)', () => {
       busyBudget,
     );
     const busyOut = await explainCitEvidenceSummary(busyAi, 'org-1', 'entity-1', 'user-1', '2026-07', SAMPLE_CHECKLIST, 'vi');
-    held.release();
+    if (held.allowed) held.release();
     expect(busyOut.ai).toBe('busy');
     expect(busyOut.fallback).toBe(true);
 
