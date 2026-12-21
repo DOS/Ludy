@@ -8964,3 +8964,76 @@ export const zSignDriveImportResult = z.discriminatedUnion('status', [
   zSignDriveImportPendingResult,
 ]);
 export type SignDriveImportResult = z.infer<typeof zSignDriveImportResult>;
+
+// Wave 37D (Slice 106, #11286): Opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM) + MISA eSign 2FA OTP (122).
+export const SIGN_SEAL_MODES = ['self_signed', 'pkcs12', 'csc'] as const;
+export type SignSealMode = (typeof SIGN_SEAL_MODES)[number];
+
+export const SIGN_SEAL_EXPIRY_STATUSES = ['none', 'valid', 'expiring_soon', 'expired'] as const;
+export type SignSealExpiryStatus = (typeof SIGN_SEAL_EXPIRY_STATUSES)[number];
+
+export const zSignSealConfigView = z.strictObject({
+  configured: z.boolean(),
+  mode: z.enum(SIGN_SEAL_MODES),
+  enabled: z.boolean(),
+  label: z.string().nullable(),
+  cscBaseUrl: z.string().nullable(),
+  cscCredentialId: z.string().nullable(),
+  credentialConfigured: z.boolean(),
+  credentialHint: z.string().nullable(),
+  certSubject: z.string().nullable(),
+  certIssuer: z.string().nullable(),
+  certSerial: z.string().nullable(),
+  certValidFrom: z.string().nullable(),
+  certValidUntil: z.string().nullable(),
+  daysUntilExpiry: z.number().int().nullable(),
+  expiryStatus: z.enum(SIGN_SEAL_EXPIRY_STATUSES),
+  updatedAt: z.string().nullable(),
+});
+export type SignSealConfigView = z.infer<typeof zSignSealConfigView>;
+
+export const zSignSealConfigUpsertInput = z.strictObject({
+  mode: z.enum(SIGN_SEAL_MODES),
+  enabled: z.boolean(),
+  label: z.string().trim().min(1).max(120).nullable().optional(),
+  pkcs12Base64: z.string().trim().min(1).max(200_000).optional(),
+  pkcs12Passphrase: z.string().max(512).optional(),
+  certPem: z.string().trim().min(32).max(65_536).optional(),
+  privateKeyPem: z.string().trim().min(32).max(65_536).optional(),
+  cscBaseUrl: z.string().trim().min(8).max(2048).nullable().optional(),
+  cscCredentialId: z.string().trim().min(1).max(256).nullable().optional(),
+  cscApiSecret: z.string().trim().min(1).max(4096).optional(),
+  clearCredential: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignSealConfigUpsertInput = z.infer<typeof zSignSealConfigUpsertInput>;
+
+export const zSignSealConfigDisableInput = z.strictObject({
+  clearCredential: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignSealConfigDisableInput = z.infer<typeof zSignSealConfigDisableInput>;
+
+export const zSignSealConfigExplainInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignSealConfigExplainInput = z.infer<typeof zSignSealConfigExplainInput>;
+
+export const zSignSealConfigExplainResult = z.strictObject({
+  ai: z.enum(['ok', 'off', 'busy', 'over_budget', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  summary: z.string().min(1).max(1000),
+  adobeTrustStatus: z.string().min(1).max(600),
+  renewalSteps: z.array(z.string().min(1).max(400)).max(6),
+  language: z.enum(['vi', 'en']),
+});
+export type SignSealConfigExplainResult = z.infer<typeof zSignSealConfigExplainResult>;
+
+export const zSignCaMisaVerifyOtpInput = z.strictObject({
+  connectionId: zId,
+  otp: z.string().trim().regex(/^[A-Za-z0-9]{4,16}$/, 'Mã OTP MISA phải gồm 4 đến 16 ký tự chữ hoặc số'),
+  challengeId: z.string().trim().min(1).max(128).optional(),
+});
+export type SignCaMisaVerifyOtpInput = z.infer<typeof zSignCaMisaVerifyOtpInput>;

@@ -276,8 +276,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #11262 (eSign Wave 37 Step 0 -> 37D, 37C, 37A-2): opt-in BYO PDF document sealing config, privacy-preserving page-by-page signer engagement telemetry, and opt-in external template catalog sources. Land before their tables.
-  'ludy_sign.org_seal_config',
+  // #11262 (eSign Wave 37 Step 0 -> 37C, 37A-2): privacy-preserving page-by-page signer engagement telemetry and opt-in external template catalog sources. Land before their tables. (ludy_sign.org_seal_config graduated in #11286 Wave 37D.)
   'ludy_sign.signer_page_view',
   'ludy_sign.template_catalog_source',
   // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): ludy_sign.messaging_delivery and ludy_sign.messaging_settings graduated to active RLS checks.

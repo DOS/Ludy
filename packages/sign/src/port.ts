@@ -120,6 +120,7 @@ export interface CaSigningAdapter {
   readonly connectFields: readonly string[];
   readonly capabilities: CaSigningCapabilities;
   testConnection(secret: string): Promise<CaConnectionState>;
+  verifyTwoFactorOtp?(secret: string, otp: string, challengeId?: string): Promise<CaConnectionState>;
   initiateSign(secret: string, request: CaInitiateRequest): Promise<CaSignSession>;
   pollStatus(secret: string, query: CaPollQuery | string): Promise<CaSignSession>;
   fetchSignedCms(secret: string, query: CaFetchCmsQuery | string): Promise<CaSignedCms>;

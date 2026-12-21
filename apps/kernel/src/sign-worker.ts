@@ -52,6 +52,7 @@ import {
   type SignInspectJobData,
   type SignKycInspectJobData,
   type SignPreExpirySweepResult,
+  type SignSealConfigSystemRecord,
   type SignSealJobData,
 } from '@ludy/mod-sign';
 import {
@@ -63,6 +64,11 @@ import {
   type CaSigningAdapter,
 } from '@ludy/sign';
 import { sweepSignPendingBulkWork } from './sign-bulk-worker.ts';
+import {
+  openOrgSealCredential,
+  signDigestWithCscCloudHsm,
+  signDigestWithLocalSealKey,
+} from './sign-seal-config.ts';
 
 export const SIGN_ACTOR = { type: 'system' as const, component: 'sign.worker' };
 export const SIGN_EXPIRE_SWEEP_CRON = '*/5 * * * *';
@@ -135,6 +141,7 @@ export interface SignWorkerDeps {
   runtime: Runtime;
   store: BlobStore;
   extract: ExtractClient;
+  broker?: CredentialBroker | undefined;
   publicUrl?: string | undefined;
 }
 
@@ -648,7 +655,7 @@ export async function runSignPdfSealJob(
     throw new Error(`crove-extract pdf_seal ${res.code}: ${res.message}`);
   }
 
-  const sealedBytes = Buffer.from(res.sealedPdfBase64, 'base64');
+  let sealedBytes: Uint8Array = Buffer.from(res.sealedPdfBase64, 'base64');
   if (sealedBytes.byteLength === 0) {
     await deps.runtime.execute(
       'sign.envelope.seal_complete',
@@ -656,6 +663,106 @@ export async function runSignPdfSealJob(
       options,
     );
     return { status: 'failed' };
+  }
+
+  // Wave 37D (#11286): apply opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM) when enabled;
+  // orgs with mode = 'self_signed' or enabled = false keep the $0 self-signed sealed PDF unchanged.
+  const sealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+    'sign.seal_config.system_get',
+    {},
+    options,
+  );
+  if (
+    sealConfig &&
+    sealConfig.enabled &&
+    sealConfig.mode !== 'self_signed' &&
+    sealConfig.credentialKeyId &&
+    sealConfig.credentialEnvelopeBase64 &&
+    deps.broker &&
+    deps.broker.id !== 'none'
+  ) {
+    try {
+      if (sealConfig.certValidUntil && new Date(sealConfig.certValidUntil).getTime() <= Date.now()) {
+        throw new DomainError('SIGN_SEAL_CERT_EXPIRED', 422, 'Configured BYO sealing certificate has expired');
+      }
+      const secretPayload = openOrgSealCredential(
+        deps.broker,
+        job.orgId,
+        sealConfig.credentialKeyId,
+        sealConfig.credentialEnvelopeBase64,
+      );
+      const canSignLocal =
+        sealConfig.mode === 'pkcs12' && Boolean(secretPayload.certPem && secretPayload.privateKeyPem);
+      const canSignCsc =
+        sealConfig.mode === 'csc' &&
+        Boolean(sealConfig.cscBaseUrl && sealConfig.cscCredentialId && secretPayload.cscApiSecret);
+      if (canSignLocal || canSignCsc) {
+        const signerName = sealConfig.label?.trim() || 'Ludy eSign BYO Seal';
+        const reason = `Document seal for ${envelope.title.slice(0, 120)}`;
+        const fieldName = `LudySeal_${envelope.id.replace(/-/g, '').slice(0, 16)}`;
+        const prepPayload = encodePdfEmbedCmsInput({
+          pdfBase64: Buffer.from(sealedBytes).toString('base64'),
+          cmsDerBase64: PLACEHOLDER_DER_SEQUENCE_BASE64,
+          placeholderBytes: PADES_PLACEHOLDER_BYTES,
+          signerName,
+          reason,
+          signedAtIso: completedAtIso,
+          fieldName,
+          subFilter: 'ETSI.CAdES.detached',
+        });
+        const prepRes = await deps.extract.extract('pdf_embed_cms', prepPayload);
+        if (!prepRes.ok) {
+          throw new Error(`pdf_embed_cms placeholder failed (${prepRes.code}): ${prepRes.message}`);
+        }
+        const prepBytes = Uint8Array.from(Buffer.from(prepRes.pdfBase64, 'base64'));
+        const digestSha256 = byteRangeSha256Hex(prepBytes, prepRes.byteRange);
+        const signed = canSignLocal
+          ? signDigestWithLocalSealKey({
+              digestSha256,
+              certPem: secretPayload.certPem!,
+              privateKeyPem: secretPayload.privateKeyPem!,
+              ...(secretPayload.pkcs12Passphrase ? { passphrase: secretPayload.pkcs12Passphrase } : {}),
+            })
+          : await signDigestWithCscCloudHsm({
+              cscBaseUrl: sealConfig.cscBaseUrl!,
+              cscCredentialId: sealConfig.cscCredentialId!,
+              cscApiSecret: secretPayload.cscApiSecret!,
+              digestSha256,
+              ...(secretPayload.certPem ? { certPem: secretPayload.certPem } : {}),
+            });
+        const finalPayload = encodePdfEmbedCmsInput({
+          pdfBase64: Buffer.from(sealedBytes).toString('base64'),
+          cmsDerBase64: Buffer.from(signed.cmsDer).toString('base64'),
+          placeholderBytes: PADES_PLACEHOLDER_BYTES,
+          signerName,
+          reason,
+          signedAtIso: completedAtIso,
+          fieldName,
+          subFilter: signed.subFilter,
+        });
+        const finalRes = await deps.extract.extract('pdf_embed_cms', finalPayload);
+        if (!finalRes.ok) {
+          throw new Error(`pdf_embed_cms final embed failed (${finalRes.code}): ${finalRes.message}`);
+        }
+        const byoSealedBytes = Uint8Array.from(Buffer.from(finalRes.pdfBase64, 'base64'));
+        const verifiedDigest = byteRangeSha256Hex(byoSealedBytes, finalRes.byteRange);
+        if (verifiedDigest !== digestSha256) {
+          throw new Error('BYO seal ByteRange digest mismatch after CMS embedding');
+        }
+        if (byoSealedBytes.byteLength > EXTRACT_LIMITS.maxFileBytes) {
+          throw new Error('BYO sealed PDF exceeds maximum allowed file size');
+        }
+        sealedBytes = byoSealedBytes;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'BYO PDF sealing failed';
+      await deps.runtime.execute(
+        'sign.envelope.seal_complete',
+        { envelopeId: job.envelopeId, outcome: 'failed', error: msg.slice(0, 500) },
+        options,
+      );
+      return { status: 'failed' };
+    }
   }
 
   const sealedSha256 = sha256Hex(sealedBytes);

@@ -1706,6 +1706,8 @@ export const signApi = {
   }) => client.sign.ca.save_connection({ status: 'active', ...input }),
   disableCaConnection: (connectionId: string) => client.sign.ca.disable_connection({ connectionId }),
   testCaConnection: (connectionId: string) => client.sign.ca.test_connection({ connectionId }),
+  verifyMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
+    client.sign.ca.verify_misa_otp(input),
   listCaRequests: (envelopeId: string) => client.sign.ca.list_requests({ envelopeId }),
   initiateCaRequest: (input: { envelopeId: string; caConnectionId?: string; signerId?: string }) =>
     client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),

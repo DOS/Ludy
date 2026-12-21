@@ -30,12 +30,14 @@ import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
+  buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
   neutralizeContractInputText,
   renderStarterContractPdf,
   validateSignaturePngBase64,
+  type SealedCaConnectionSecret,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
+import { SANDBOX_CA_SECRET, createMisaWeSignAdapter, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
@@ -63,6 +65,12 @@ import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
+import {
+  assertSafeCscBaseUrl,
+  parseAndValidateSealCertPem,
+  sealOrgSealCredential,
+  validatePkcs12Bundle,
+} from './sign-seal-config.ts';
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
@@ -16455,6 +16463,48 @@ export function createRpcHandler(
             );
           }),
         ),
+        verify_misa_otp: os.sign.ca.verify_misa_otp.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xác nhận được OTP 2FA của MISA eSign');
+            assertSignCaProviderAllowed('misa_wesign');
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn || conn.provider !== 'misa_wesign') {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign');
+            }
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none') {
+              throw new DomainError(
+                'BROKER_NOT_CONFIGURED',
+                503,
+                'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+              );
+            }
+            const sealedSecret = await runtime.query<SealedCaConnectionSecret>(
+              'sign.ca.connection.secret',
+              { connectionId: conn.id },
+              { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
+            );
+            const rawSecret = broker.open(
+              {
+                keyId: sealedSecret.keyId,
+                envelope: Buffer.from(sealedSecret.secretEnvelope, 'base64'),
+              },
+              {
+                orgId,
+                provider: 'sign_ca:misa_wesign',
+                externalAccountId: conn.id,
+              },
+            );
+            const misaAdapter = createMisaWeSignAdapter();
+            const state = await misaAdapter.verifyTwoFactorOtp!(rawSecret, input.otp, input.challengeId);
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.connection.record_test',
+              { connectionId: conn.id, state },
+              { actor, orgId },
+            );
+          }),
+        ),
         list_requests: os.sign.ca.list_requests.handler(signQuery('sign.ca.requests.by_envelope')),
         initiate_request: os.sign.ca.initiate_request.handler(signCommand('sign.ca.request.initiate')),
       },
@@ -16841,6 +16891,163 @@ export function createRpcHandler(
               },
               { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
             );
+          }),
+        ),
+      },
+      sealConfig: {
+        get: os.sign.sealConfig.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.seal_config.get', {}, { actor, orgId })),
+        ),
+        upsert: os.sign.sealConfig.upsert.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được chứng thư niêm phong PDF');
+            const {
+              pkcs12Base64,
+              pkcs12Passphrase,
+              certPem,
+              privateKeyPem,
+              cscApiSecret,
+              idempotencyKey,
+              ...rest
+            } = input;
+
+            let safeCscUrl = rest.cscBaseUrl;
+            if (rest.mode === 'csc' && rest.cscBaseUrl) {
+              safeCscUrl = assertSafeCscBaseUrl(rest.cscBaseUrl);
+              await assertWakeHostPublic(safeCscUrl, channels?.wakeResolve);
+            }
+
+            let certPatch: {
+              certSubject?: string | null;
+              certIssuer?: string | null;
+              certSerial?: string | null;
+              certValidFrom?: string | null;
+              certValidUntil?: string | null;
+            } = {};
+            let sealedPatch: {
+              credentialKeyId?: string;
+              credentialEnvelopeBase64?: string;
+              credentialHint?: string;
+            } = {};
+
+            if (rest.mode === 'pkcs12' && (pkcs12Base64 || privateKeyPem)) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              const validated = validatePkcs12Bundle({
+                pkcs12Base64,
+                pkcs12Passphrase,
+                certPem,
+                privateKeyPem,
+              });
+              const sealed = sealOrgSealCredential(
+                broker,
+                orgId,
+                'pkcs12',
+                validated.secretPayload,
+                validated.hintSuffix,
+              );
+              sealedPatch = {
+                credentialKeyId: sealed.keyId,
+                credentialEnvelopeBase64: sealed.envelopeBase64,
+                credentialHint: sealed.hint,
+              };
+              if (validated.certMeta) {
+                certPatch = {
+                  certSubject: validated.certMeta.subject,
+                  certIssuer: validated.certMeta.issuer,
+                  certSerial: validated.certMeta.serial,
+                  certValidFrom: validated.certMeta.validFromIso,
+                  certValidUntil: validated.certMeta.validUntilIso,
+                };
+              }
+            } else if (rest.mode === 'csc') {
+              if (certPem) {
+                const certMeta = parseAndValidateSealCertPem(certPem);
+                certPatch = {
+                  certSubject: certMeta.subject,
+                  certIssuer: certMeta.issuer,
+                  certSerial: certMeta.serial,
+                  certValidFrom: certMeta.validFromIso,
+                  certValidUntil: certMeta.validUntilIso,
+                };
+              }
+              if (cscApiSecret) {
+                const broker = channels?.broker;
+                if (!broker || broker.id === 'none') {
+                  throw new DomainError(
+                    'BROKER_NOT_CONFIGURED',
+                    503,
+                    'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                  );
+                }
+                const sealed = sealOrgSealCredential(
+                  broker,
+                  orgId,
+                  'csc',
+                  {
+                    mode: 'csc',
+                    cscApiSecret,
+                    ...(certPem ? { certPem: certPem.trim() } : {}),
+                  },
+                  cscApiSecret.slice(-4),
+                );
+                sealedPatch = {
+                  credentialKeyId: sealed.keyId,
+                  credentialEnvelopeBase64: sealed.envelopeBase64,
+                  credentialHint: sealed.hint,
+                };
+              }
+            }
+
+            return runtime.execute(
+              'sign.seal_config.upsert',
+              {
+                ...rest,
+                ...(safeCscUrl !== undefined ? { cscBaseUrl: safeCscUrl } : {}),
+                ...certPatch,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        disable: os.sign.sealConfig.disable.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tắt được chứng thư niêm phong PDF');
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute(
+              'sign.seal_config.disable',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        explain: os.sign.sealConfig.explain.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const view = await runtime.query<import('@ludy/kernel-contract').SignSealConfigView>(
+              'sign.seal_config.get',
+              {},
+              { actor, orgId },
+            );
+            const language = input.language ?? 'vi';
+            const deterministic = buildDeterministicSealExplanation(view, language);
+            const aiStatus = signCoworker.reader ? 'ok' : 'off';
+            return {
+              ai: aiStatus,
+              source: 'deterministic' as const,
+              tainted: true as const,
+              proposedByAi: false,
+              summary: deterministic.summary,
+              adobeTrustStatus: deterministic.adobeTrustStatus,
+              renewalSteps: deterministic.renewalSteps,
+              language,
+            };
           }),
         ),
       },

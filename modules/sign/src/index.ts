@@ -42,6 +42,14 @@ export {
   signMessagingQueries,
   type SignMessagingDeliveryReadResult,
 } from './messaging.ts';
+export {
+  SIGN_SEAL_EXPIRY_WARNING_DAYS,
+  buildDeterministicSealExplanation,
+  classifySealCertExpiry,
+  signSealConfigCommands,
+  signSealConfigQueries,
+  type SignSealConfigSystemRecord,
+} from './seal-config.ts';
 export { signManifest } from './manifest.ts';
 export {
   applyEnvelopeVisibilityFilter,

@@ -2576,6 +2576,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             runtime: deps.runtime,
             store: deps.store,
             extract: deps.extract,
+            broker: deps.channels?.broker,
             ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
           },
           job.data,

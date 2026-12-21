@@ -36,6 +36,7 @@ import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-
 import { SignMessagingSettingsCard } from '../components/sign/sign-messaging-settings-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
 import { SignReminderTemplatesCard } from '../components/sign/sign-reminder-templates-card.tsx';
+import { SignSealConfigCard } from '../components/sign/sign-seal-config-card.tsx';
 import { SignSettingsReadinessBar } from '../components/sign/sign-settings-readiness-bar.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
@@ -170,6 +171,7 @@ export interface SignSettingsViewProps {
   busyProvider?: SignCaProvider | null;
   onSaveSandbox?: (input: { label: string; certRef: string }) => void;
   onTestConnection?: (connectionId: string, provider: SignCaProvider) => void;
+  onVerifyMisaOtp?: (connectionId: string, otp: string) => void;
   onDisableConnection?: (connectionId: string, provider: SignCaProvider) => void;
   onSaveLiveProvider?: (
     provider: Exclude<SignCaProvider, 'sandbox'>,
@@ -183,6 +185,7 @@ export function SignSettingsView({
   busyProvider = null,
   onSaveSandbox,
   onTestConnection,
+  onVerifyMisaOtp,
   onDisableConnection,
   onSaveLiveProvider,
 }: SignSettingsViewProps) {
@@ -200,6 +203,7 @@ export function SignSettingsView({
   const sandboxConn = byProvider.get('sandbox') ?? null;
   const [sandboxLabel, setSandboxLabel] = useState(sandboxConn?.label ?? 'Sandbox PAdES');
   const [sandboxCertRef, setSandboxCertRef] = useState(sandboxConn?.certRef ?? 'sandbox-default');
+  const [misaOtpCode, setMisaOtpCode] = useState('');
 
   useEffect(() => {
     if (sandboxConn) {
@@ -658,6 +662,50 @@ export function SignSettingsView({
                             </Button>
                           ) : null}
                         </div>
+                        {provider === 'misa_wesign' &&
+                        conn?.status === 'active' &&
+                        conn.lastTestState === 'signing_needs_person' ? (
+                          <div
+                            className="mt-3 space-y-2 rounded-md border border-border bg-muted/40 p-3"
+                            data-testid="sign-ca-misa-otp-section"
+                          >
+                            <Label
+                              htmlFor="ca-misa_wesign-otp"
+                              className="block text-xs font-medium text-foreground"
+                            >
+                              {t('misaOtpPrompt')}
+                            </Label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                id="ca-misa_wesign-otp"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={16}
+                                className="min-h-11 w-40"
+                                placeholder={t('misaOtpPlaceholder')}
+                                value={misaOtpCode}
+                                onChange={(e) => setMisaOtpCode(e.target.value)}
+                                data-testid="sign-ca-misa-otp-input"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="min-h-11"
+                                loading={isBusy}
+                                disabled={misaOtpCode.trim().length < 4}
+                                onClick={() => {
+                                  const clean = misaOtpCode.trim();
+                                  if (clean.length < 4) return;
+                                  onVerifyMisaOtp?.(conn.id, clean);
+                                  setMisaOtpCode('');
+                                }}
+                                data-testid="sign-ca-misa-otp-submit"
+                              >
+                                {t('misaOtpSubmitButton')}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                     ) : conn ? (
                       <div className="text-muted-foreground">
@@ -2296,6 +2344,19 @@ export function SignSettingsPage() {
     onSettled: () => setBusyProvider(null),
   });
 
+  const verifyMisaOtpMutation = useMutation({
+    mutationFn: async (input: { connectionId: string; otp: string }) => {
+      setBusyProvider('misa_wesign');
+      return signApi.verifyMisaCaOtp(input);
+    },
+    onSuccess: async () => {
+      toast(t('misaOtpVerifiedToast'));
+      await invalidateCa();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+    onSettled: () => setBusyProvider(null),
+  });
+
   const disableMutation = useMutation({
     mutationFn: async (input: { connectionId: string; provider: SignCaProvider }) => {
       setBusyProvider(input.provider);
@@ -2488,7 +2549,10 @@ export function SignSettingsPage() {
         </TabsContent>
 
         <TabsContent value="settings-ca" keepMounted>
-          <section id="settings-ca" className="scroll-mt-20">
+          <section id="settings-ca" className="scroll-mt-20 space-y-6">
+            {!orgQuery.isPending ? (
+              <SignSealConfigCard slug={slug} role={orgQuery.data?.role} />
+            ) : null}
             {orgQuery.isPending || settingsQuery.isPending ? (
               <ListSkeleton />
             ) : settingsQuery.error ? (
@@ -2511,6 +2575,9 @@ export function SignSettingsPage() {
                 }
                 onTestConnection={(connectionId, provider) =>
                   testMutation.mutate({ connectionId, provider })
+                }
+                onVerifyMisaOtp={(connectionId, otp) =>
+                  verifyMisaOtpMutation.mutate({ connectionId, otp })
                 }
                 onDisableConnection={(connectionId, provider) =>
                   disableMutation.mutate({ connectionId, provider })

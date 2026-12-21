@@ -4710,6 +4710,7 @@ type Refined = Tables<{
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
+  'ludy_sign.org_seal_config': G.SignOrgSealConfigTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;

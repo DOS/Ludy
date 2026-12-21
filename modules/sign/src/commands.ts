@@ -124,6 +124,7 @@ import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signMessagingCommands } from './messaging.ts';
+import { signSealConfigCommands } from './seal-config.ts';
 import { signProfileCommands } from './profiles.ts';
 import {
   envelopeCadenceColumnsOf,
@@ -4248,6 +4249,7 @@ export const signCommands: SignCommandList = [
   ...signFolderCommands,
   ...signClauseSnippetCommands,
   ...signMessagingCommands,
+  ...signSealConfigCommands,
   ...signReminderCommands,
   ...signScheduledSendCommands,
   ...signNotificationCommands,
