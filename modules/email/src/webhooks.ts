@@ -24,6 +24,7 @@ import {
   zEmailWebhookPingInput,
   zEmailWebhookPingResult,
   zEmailWebhookRecord,
+  zEmailWebhookReplayInput,
   zEmailWebhookRotateSecretCommandInput,
   zEmailWebhookUpdateInput,
   type EmailHookDeliveryRow,
@@ -33,6 +34,7 @@ import {
   type EmailWebhookEventType,
   type EmailWebhookPingResult,
   type EmailWebhookRecord,
+  type EmailWebhookReplayResult,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -60,14 +62,14 @@ export const EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE = tableWrite(
   emailManifest.tables,
   'ludy_email',
   'webhook_delivery',
-  ['org_id', 'id', 'endpoint_id', 'message_id', 'contact_point_id', 'event_type', 'status', 'payload_json', 'created_at'],
+  ['org_id', 'id', 'endpoint_id', 'message_id', 'contact_point_id', 'event_type', 'status', 'payload_json', 'replayed_from_id', 'is_replay', 'created_at'],
 );
 
 const endpointTarget = (input: { endpointId: string }) => ({ type: 'email.webhook_endpoint', id: input.endpointId });
 const deliveryTarget = (input: { id: string }) => ({ type: 'email.webhook_delivery', id: input.id });
 
 function assertWebhookAdminUser(ctx: CommandContext | QueryContext, actionLabel: string): void {
-  if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
+  if (ctx.actor.type !== 'user' || ctx.actor.mcp || ctx.actor.extension) {
     throw new DomainError('FORBIDDEN', 403, `Only signed-in workspace admins can ${actionLabel}`);
   }
   if (ctx.role !== 'owner' && ctx.role !== 'admin') {
@@ -102,8 +104,34 @@ function mapEmailWebhookSqlError(error: unknown): never {
       throw new DomainError('MODULE_OFF', 404, 'Ứng dụng email đã được tắt cho công ty này', { module: 'email' });
     case 'EMAIL_WEBHOOK_NOT_FOUND':
       throw new DomainError('EMAIL_WEBHOOK_NOT_FOUND', 404, 'Email webhook endpoint not found');
+    case 'EMAIL_WEBHOOK_DELIVERY_NOT_FOUND':
+      throw new DomainError('EMAIL_WEBHOOK_DELIVERY_NOT_FOUND', 404, 'Email webhook delivery not found');
     case 'EMAIL_WEBHOOK_DISABLED':
       throw new DomainError('EMAIL_WEBHOOK_DISABLED', 409, 'Email webhook endpoint is currently disabled');
+    case 'EMAIL_WEBHOOK_REPLAY_NOT_FAILED':
+      throw new DomainError(
+        'EMAIL_WEBHOOK_REPLAY_NOT_FAILED',
+        409,
+        'Only failed webhook deliveries can be replayed',
+      );
+    case 'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD':
+      throw new DomainError(
+        'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD',
+        422,
+        'This delivery no longer has a stored payload to replay',
+      );
+    case 'EMAIL_WEBHOOK_REPLAY_PENDING':
+      throw new DomainError(
+        'EMAIL_WEBHOOK_REPLAY_PENDING',
+        409,
+        'This failed delivery already has a queued or sent replay',
+      );
+    case 'EMAIL_WEBHOOK_REPLAY_RATE_LIMITED':
+      throw new DomainError(
+        'EMAIL_WEBHOOK_REPLAY_RATE_LIMITED',
+        429,
+        'Webhook replays are limited to 10 per minute and 100 per hour per workspace',
+      );
     case 'EMAIL_WEBHOOKS_MAX':
       throw new DomainError(
         'EMAIL_WEBHOOKS_MAX',
@@ -183,7 +211,11 @@ const emailWebhookDeliveries = defineQuery({
   handler: async (ctx, input): Promise<{ items: EmailWebhookDeliveryRecord[] }> => {
     assertWebhookAdminUser(ctx, 'view email webhook deliveries');
     const { rows } = await sql<{ items: unknown }>`
-      SELECT ludy_email.webhook_deliveries_list(${input.endpointId ?? null}::uuid, ${input.limit}::int) AS items
+      SELECT ludy_email.webhook_deliveries_list(
+        ${input.endpointId ?? null}::uuid,
+        ${input.limit}::int,
+        ${input.status ?? null}::text
+      ) AS items
     `
       .execute(ctx.trx)
       .catch(mapEmailWebhookSqlError);
@@ -398,6 +430,33 @@ const emailWebhookPing = defineCommand({
   },
 });
 
+const emailWebhookReplay = defineCommand({
+  name: 'email.webhook.replay',
+  input: zEmailWebhookReplayInput.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EMAIL_WEBHOOK_ADMINS,
+  target: (input) => ({ type: 'email.webhook_delivery', id: input.deliveryId }),
+  writes: [EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE],
+  handler: async (ctx, input): Promise<EmailWebhookReplayResult> => {
+    assertWebhookAdminUser(ctx, 'replay a failed email webhook delivery');
+    assertWebhookStepUp(ctx, 'replay a failed email webhook delivery');
+    const { rows } = await sql<{ item: unknown }>`
+      SELECT ludy_email.webhook_replay(${input.deliveryId}::uuid) AS item
+    `
+      .execute(ctx.trx)
+      .catch(mapEmailWebhookSqlError);
+    const delivery = zEmailWebhookDeliveryRecord.parse(rows[0]?.item);
+    ctx.audit({
+      deliveryId: delivery.id,
+      replayedFromId: input.deliveryId,
+      endpointId: delivery.endpointId,
+      eventType: delivery.eventType,
+    });
+    return { delivery };
+  },
+});
+
 // ---------------------------------------------------------------------------
 // System worker commands & queries (mail-events / email-hook-sweep / email-hook-deliver)
 // ---------------------------------------------------------------------------
@@ -580,6 +639,7 @@ export const emailWebhookCommands = [
   emailWebhookRotateSecret,
   emailWebhookDelete,
   emailWebhookPing,
+  emailWebhookReplay,
   emailWebhookEnqueueMailEvent,
   emailHookQueued,
   emailHookRecord,

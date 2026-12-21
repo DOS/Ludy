@@ -174,6 +174,9 @@ function makeDelivery(overrides: Partial<EmailWebhookDeliveryRecord> = {}): Emai
     sentAt: '2026-12-20T01:30:02.000Z',
     createdAt: '2026-12-20T01:30:00.000Z',
     payload: null,
+    replayedFromId: null,
+    isReplay: false,
+    hasActiveReplay: false,
     ...overrides,
   };
 }

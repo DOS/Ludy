@@ -172,6 +172,18 @@ describe('EmailApiUsagePanel (#10559)', () => {
       expect(html).toContain('aria-valuemax="1000"');
       expect(html).toContain('aria-valuenow="120"');
 
+      // Read-only API Limits & Idempotency Policy summary bar (#10876)
+      expect(html).toContain('data-testid="email-api-limits-policy-card"');
+      expect(html).toContain('data-testid="email-api-limits-policy-grid"');
+      expect(html).toContain('120');
+      expect(html).toContain('60');
+      expect(html).toContain('64 KB');
+      expect(html).toContain('X-RateLimit-Limit');
+      expect(html).toContain('X-RateLimit-Remaining');
+      expect(html).toContain('X-RateLimit-Reset');
+      expect(html).not.toContain('ludy.vn');
+      expect(html).not.toContain('ludy.so');
+
       // Primary 7 counters + non-zero sending & suppressed (ambiguous is 0 so hidden).
       for (const key of ['total', 'queued', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'sending', 'suppressed']) {
         expect(html).toContain(`data-testid="email-api-count-${key}"`);

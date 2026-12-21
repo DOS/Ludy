@@ -290,7 +290,7 @@ import { createInviteMailSender } from './invite-mail.ts';
 import { createCredentialBroker } from './credentials.ts';
 import { pgBossSchemaVersion } from './jobs-schema.ts';
 import type { MailProvider } from './mail.ts';
-import { RateLimiter } from './rate-limit.ts';
+import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
@@ -4564,6 +4564,32 @@ export function createHttpApp(deps: HttpDeps) {
     const emailApiV1IpLimit = deps.emailApiV1Limits?.ip ?? new RateLimiter({ perMinute: EMAIL_API_V1_IP_PER_MINUTE });
     const emailApiV1KeyLimit = deps.emailApiV1Limits?.key ?? new RateLimiter({ perMinute: EMAIL_API_V1_KEY_PER_MINUTE });
 
+    const emailApiV1IpDecision = new WeakMap<Request, RateLimitDecision>();
+
+    const setEmailApiV1RateLimitHeaders = (c: Context, decision: RateLimitDecision) => {
+      if (decision.limit !== undefined) c.header('x-ratelimit-limit', String(decision.limit));
+      if (decision.remaining !== undefined) c.header('x-ratelimit-remaining', String(decision.remaining));
+      if (decision.resetEpochSeconds !== undefined) c.header('x-ratelimit-reset', String(decision.resetEpochSeconds));
+    };
+
+    const applyEmailApiV1KeyLimit = (c: Context, decision: RateLimitDecision): RateLimitDecision => {
+      const ipDecision = emailApiV1IpDecision.get(c.req.raw);
+      const ipRemaining = ipDecision?.remaining ?? Number.POSITIVE_INFINITY;
+      if (!decision.allowed || (decision.remaining !== undefined && decision.remaining <= ipRemaining)) {
+        setEmailApiV1RateLimitHeaders(c, decision);
+      }
+      return decision;
+    };
+
+    const takeEmailApiV1KeyLimit = (c: Context) => (hash: string) =>
+      applyEmailApiV1KeyLimit(c, emailApiV1KeyLimit.take(hash));
+
+    const peekEmailApiV1KeyLimit = (c: Context) => (hash: string) => {
+      const decision = emailApiV1KeyLimit.peek(hash);
+      if (!decision.allowed) setEmailApiV1RateLimitHeaders(c, decision);
+      return decision;
+    };
+
     const setEmailApiV1SecurityHeaders = (c: Context) => {
       c.header('referrer-policy', 'no-referrer');
       c.header('cache-control', 'no-store');
@@ -4594,6 +4620,8 @@ export function createHttpApp(deps: HttpDeps) {
         );
       }
       const decision = emailApiV1IpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      setEmailApiV1RateLimitHeaders(c, decision);
+      emailApiV1IpDecision.set(c.req.raw, decision);
       if (!decision.allowed) {
         warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
         c.header('retry-after', String(decision.retryAfterSeconds));
@@ -4647,8 +4675,8 @@ export function createHttpApp(deps: HttpDeps) {
             mailProvider: config.MAIL_PROVIDER,
             smtpFrom: config.SMTP_FROM,
           },
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         if (res.replayed) c.header('idempotency-replayed', 'true');
@@ -4665,8 +4693,8 @@ export function createHttpApp(deps: HttpDeps) {
           emailApiV1Billing,
           c.req.header('authorization'),
           c.req.param('id'),
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4687,8 +4715,8 @@ export function createHttpApp(deps: HttpDeps) {
             limit: c.req.query('limit'),
             offset: c.req.query('offset'),
           },
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4704,8 +4732,8 @@ export function createHttpApp(deps: HttpDeps) {
           emailApiV1Billing,
           c.req.header('authorization'),
           c.req.param('id'),
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4725,8 +4753,8 @@ export function createHttpApp(deps: HttpDeps) {
             mailProvider: config.MAIL_PROVIDER,
             smtpFrom: config.SMTP_FROM,
           },
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4744,8 +4772,8 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.header('authorization'),
           c.req.header('idempotency-key'),
           rawBody,
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         if (res.replayed) c.header('idempotency-replayed', 'true');
@@ -4764,8 +4792,8 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.header('authorization'),
           c.req.header('idempotency-key'),
           rawBody,
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         if (res.replayed) c.header('idempotency-replayed', 'true');
@@ -4785,8 +4813,8 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.param('id'),
           'add',
           rawBody,
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4805,8 +4833,8 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.param('id'),
           'remove',
           rawBody,
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
@@ -4825,8 +4853,8 @@ export function createHttpApp(deps: HttpDeps) {
           c.req.header('idempotency-key'),
           c.req.param('id'),
           rawBody,
-          (hash) => emailApiV1KeyLimit.take(hash),
-          (hash) => emailApiV1KeyLimit.peek(hash),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         if (res.replayed) c.header('idempotency-replayed', 'true');

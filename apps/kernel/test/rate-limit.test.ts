@@ -41,9 +41,21 @@ describe('RateLimiter', () => {
     const limiter = new RateLimiter({ perMinute: 3, now: time.now });
     expect([1, 2, 3].map(() => limiter.take('a').allowed)).toEqual([true, true, true]);
     // One request back every 20 seconds.
-    expect(limiter.take('a')).toEqual({ allowed: false, retryAfterSeconds: 20 });
+    expect(limiter.take('a')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 20,
+      limit: 3,
+      remaining: 0,
+      resetEpochSeconds: 1020,
+    });
     time.advance(15_000);
-    expect(limiter.take('a')).toEqual({ allowed: false, retryAfterSeconds: 5 });
+    expect(limiter.take('a')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 5,
+      limit: 3,
+      remaining: 0,
+      resetEpochSeconds: 1020,
+    });
     time.advance(5_000);
     expect(limiter.take('a').allowed).toBe(true);
     expect(limiter.take('a').allowed).toBe(false);
@@ -52,13 +64,31 @@ describe('RateLimiter', () => {
   it('peeks without spending or tracking: unknown keys pass, an empty bucket answers like take (issue #281)', () => {
     const time = clock();
     const limiter = new RateLimiter({ perMinute: 2, now: time.now });
-    expect(limiter.peek('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.peek('a')).toEqual({
+      allowed: true,
+      retryAfterSeconds: 0,
+      limit: 2,
+      remaining: 2,
+      resetEpochSeconds: 1000,
+    });
     expect(limiter.size).toBe(0);
     limiter.take('a');
     expect(limiter.peek('a').allowed).toBe(true);
     limiter.take('a');
-    expect(limiter.peek('a')).toEqual({ allowed: false, retryAfterSeconds: 30 });
-    expect(limiter.peek('a')).toEqual({ allowed: false, retryAfterSeconds: 30 });
+    expect(limiter.peek('a')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+      limit: 2,
+      remaining: 0,
+      resetEpochSeconds: 1030,
+    });
+    expect(limiter.peek('a')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+      limit: 2,
+      remaining: 0,
+      resetEpochSeconds: 1030,
+    });
     time.advance(30_000);
     expect(limiter.peek('a').allowed).toBe(true);
     expect(limiter.take('a').allowed).toBe(true);
@@ -88,11 +118,23 @@ describe('RateLimiter', () => {
     const limiter = new RateLimiter({ perMinute: 2, maxKeys: 3, now: time.now });
     for (const key of ['a', 'b', 'c']) limiter.take(key);
     // Every tracked bucket is still spending: a new key is refused, nobody's bucket is reset.
-    expect(limiter.take('new')).toEqual({ allowed: false, retryAfterSeconds: 30 });
+    expect(limiter.take('new')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+      limit: 2,
+      remaining: 0,
+      resetEpochSeconds: 1030,
+    });
     expect(limiter.size).toBe(3);
     // Refused again without another sweep until a bucket can be full again.
     time.advance(10_000);
-    expect(limiter.take('other')).toEqual({ allowed: false, retryAfterSeconds: 20 });
+    expect(limiter.take('other')).toEqual({
+      allowed: false,
+      retryAfterSeconds: 20,
+      limit: 2,
+      remaining: 0,
+      resetEpochSeconds: 1030,
+    });
     // Known keys keep their own budget meanwhile.
     expect(limiter.take('a').allowed).toBe(true);
     expect(limiter.take('a').allowed).toBe(false);

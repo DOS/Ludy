@@ -124,21 +124,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)',
-    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: zero-downtime org API key rotation definer)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_email.webhook_deliveries_list(uuid,integer,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); status-filtered webhook delivery listing returning PII-minimal payload JSON only after Runtime enforces MODULE_OFF and entitlement (#10876)',
-    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: 3-arg status-filtered webhook deliveries list definer)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_email.webhook_replay(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id, owner/admin role, and human user actor); enqueues a fresh queued delivery row for a failed delivery on an enabled endpoint with 10/min and 100/hr per-org caps only after Runtime enforces MODULE_OFF and entitlement (#10876)',
-    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: manual dead-letter webhook replay definer)', expires: '2027-07-31' },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -353,9 +338,11 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_email.webhook_create(uuid,text,text[],boolean,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_delete(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_deliveries_list(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_deliveries_list(uuid,integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); status-filtered webhook delivery listing returning PII-minimal payload JSON only after Runtime enforces MODULE_OFF and entitlement (#10876)'],
   ['ludy_email.webhook_enqueue_event(text,uuid,text,timestamp with time zone,uuid,uuid)', 'sealed-context definer (requires ctx_org_id and org_app_on email; enforces mail_message.source = email.api_v1 and contact_is_api_managed); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_ping(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_replay(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id, owner/admin role, and human user actor); enqueues a fresh queued delivery row for a failed delivery on an enabled endpoint with 10/min and 100/hr per-org caps only after Runtime enforces MODULE_OFF and entitlement (#10876)'],
   ['ludy_email.webhook_rotate_secret(uuid,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_update(uuid,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries'],
@@ -785,6 +772,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); reachable only through authenticated org API key creation command (#10368)'],
   ['ludy_kernel.api_key_list()', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)'],
   ['ludy_kernel.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)'],
+  ['ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)'],
   ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
   ['ludy_email.api_guard_resume(timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)'],
 ];
