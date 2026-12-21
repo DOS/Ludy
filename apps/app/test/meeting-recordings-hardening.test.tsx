@@ -579,7 +579,7 @@ describe('PlatformRecordings & ImportForm StrictMode DOM hardening (#10946)', ()
     expect(state.discardEmptyCalls).toHaveLength(0);
     expect(invalidateSpy).not.toHaveBeenCalled();
 
-    // Now test importStart fencing across org switch (including CONSENT_METHOD_NOT_ALLOWED error fence).
+    // Now test importStart fencing across org switch (both success and CONSENT_METHOD_NOT_ALLOWED error fences).
     const importDeferred = deferred<{ meetingId: string }>();
     state.importStartHandler = () => importDeferred.promise;
     const readyRow = sampleRecording({ id: 'ready-1', status: 'suggested' });
@@ -604,6 +604,87 @@ describe('PlatformRecordings & ImportForm StrictMode DOM hardening (#10946)', ()
 
     expect(state.toastCalls).toHaveLength(0);
     expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Fenced CONSENT_METHOD_NOT_ALLOWED rejection across org switch must not invalidate consentPolicy in org-d.
+    const importErrDeferred = deferred<{ meetingId: string }>();
+    state.importStartHandler = () => importErrDeferred.promise;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-recording-import"]'));
+    });
+    await act(async () => {
+      submitForm(container.querySelector('[data-testid="meeting-import-form"]'));
+    });
+    expect(state.importStartCalls).toHaveLength(2);
+
+    await renderNode(qc, <PlatformRecordings slug="org-d" />);
+    await act(async () => {
+      importErrDeferred.reject(Object.assign(new Error('CONSENT_METHOD_NOT_ALLOWED'), { data: { code: 'CONSENT_METHOD_NOT_ALLOWED' } }));
+    });
+    await flushMicrotasks();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('completes same-org dismiss cleanup and Google Picker pick RPC even if the row unmounts from a filter change', async () => {
+    state.googlePicker = { apiKey: 'test-key', appId: 'test-app', clientId: 'test-client' };
+    const dismissDeferred = deferred<{ ok: true }>();
+    state.dismissHandler = () => dismissDeferred.promise;
+    const pickDeferred = deferred<GooglePickResult>();
+    state.pickDriveHandler = () => pickDeferred.promise;
+
+    const failedRow = sampleRecording({
+      id: 'fail-same-org',
+      provider: 'zoom',
+      status: 'failed',
+      errorCode: 'download_failed',
+      meetingId: 'm-empty-same-org',
+    });
+    const meetRow = sampleRecording({
+      id: 'meet-same-org',
+      provider: 'google_meet',
+      hasAudio: false,
+      hasVideo: true,
+      hasTranscript: false,
+      videoImportMaxBytes: 2 * 1024 ** 3,
+      picked: false,
+      status: 'suggested',
+    });
+    const qc = makeQueryClient({ connections: [sampleConnection()], recordings: [failedRow, meetRow] });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
+    await renderNode(qc, <PlatformRecordings slug="org-a" />);
+
+    // Start dismiss on failedRow and pick on meetRow, then switch bucket filter to hide both rows in the same org.
+    await act(async () => {
+      const rows = container.querySelectorAll('[data-testid="meeting-recording"]');
+      clickNode(rows[0]?.querySelector('[data-testid="meeting-recording-dismiss"]') ?? null);
+      clickNode(rows[1]?.querySelector('[data-testid="meeting-recording-pick"]') ?? null);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-recordings-filter-failed"]'));
+    });
+    // Now filter to ready so failedRow unmounts while its dismiss is still in flight; then switch back to failed so meetRow unmounts while its pick is in flight.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-recordings-filter-ready"]'));
+    });
+    await act(async () => {
+      dismissDeferred.resolve({ ok: true });
+    });
+    await flushMicrotasks();
+
+    expect(state.discardEmptyCalls).toEqual([{ recordingId: 'fail-same-org' }]);
+    expect(invalidateSpy).toHaveBeenCalled();
+
+    invalidateSpy.mockClear();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-recordings-filter-failed"]'));
+    });
+    await act(async () => {
+      pickDeferred.resolve({ status: 'picked', fileId: 'drive-file-same-org' });
+    });
+    await flushMicrotasks();
+
+    expect(state.pickRpcCalls).toEqual([{ recordingId: 'meet-same-org', fileId: 'drive-file-same-org' }]);
+    expect(invalidateSpy).toHaveBeenCalled();
   });
 
   it('enforces synchronous ref locks on manualRefresh, ImportForm.submit, and per-row mutual exclusion between pick and dismiss, and blocks mid-flight dialog dismissal', async () => {

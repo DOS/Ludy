@@ -4,7 +4,7 @@
 // platform's copy and transcribes the audio itself. The core works with AI off, and Ludy never joins or records a call. The list is the member's alone (the server's row security).
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   IMPORT_CONSENT_METHODS,
@@ -63,6 +63,7 @@ import { ErrorText, RowsSkeleton } from './ui.tsx';
 const IMPORT_TITLE_MAX = 200;
 const IMPORT_CONSENT_METHOD_SET: ReadonlySet<string> = new Set(IMPORT_CONSENT_METHODS);
 const INVISIBLE_TITLE_RE = new RegExp(`(?:[\\p{Cc}\\p{Cf}\\u2028\\u2029]|${INVISIBLE_PATTERN})+`, 'gu');
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function isImportConsentMethod(value: unknown): value is ImportConsentMethod {
   return typeof value === 'string' && IMPORT_CONSENT_METHOD_SET.has(value);
@@ -199,11 +200,11 @@ export function ImportForm({ recording, onDone, onCancel, orgEpochRef, mountedRe
   const activeParentMountedRef = mountedRef ?? fallbackMountedRef;
   const submitLockRef = inFlightRef ?? fallbackInFlightRef;
   const onPendingChangeRef = useRef(onPendingChange);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     onPendingChangeRef.current = onPendingChange;
   }, [onPendingChange]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     formMountedRef.current = true;
     return () => {
       formMountedRef.current = false;
@@ -405,9 +406,9 @@ export function ImportForm({ recording, onDone, onCancel, orgEpochRef, mountedRe
               aria-describedby={consentMethodDescribedBy}
               data-testid="meeting-import-consent-method"
               onChange={(e) => {
-                const next = e.target.value;
-                setConsentMethod(isImportConsentMethod(next) && next !== 'platform_notice' ? next : '');
+                setConsentMethod(resolveImportConsentMethod(policy, e.target.value) ?? '');
                 setTicked(false);
+                if (start.error) start.reset();
               }}
               required
             >
@@ -548,7 +549,7 @@ function RecordingRow({
   const [pickError, setPickError] = useState<unknown>(null);
   const [pickNote, setPickNote] = useState<'cancelled' | 'denied' | 'failed' | null>(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     rowMountedRef.current = true;
     return () => {
       rowMountedRef.current = false;
@@ -556,23 +557,24 @@ function RecordingRow({
     };
   }, []);
 
-  const isRowLive = (reqEpoch: number) => rowMountedRef.current && mountedRef.current && orgEpochRef.current === reqEpoch;
+  const isOrgLive = (reqEpoch: number) => mountedRef.current && orgEpochRef.current === reqEpoch;
+  const isRowLive = (reqEpoch: number) => rowMountedRef.current && isOrgLive(reqEpoch);
 
   // A failed try may have left an empty meeting in the member's list: it is removed after the dismissal, by the same rule as a retry (own, never edited, holding nothing). The clean-up is best effort,
   // so a failure of it never undoes the dismissal; the meeting list is read again either way.
   const dismiss = useMutation({
     mutationFn: async ({ reqEpoch, recordingId, wasFailed }: { reqEpoch: number; recordingId: string; wasFailed: boolean }) => {
       const done = await orpc.meetingPlatform.dismiss.call({ recordingId });
-      if (!isRowLive(reqEpoch)) return { done, stale: true as const };
+      if (!isOrgLive(reqEpoch)) return { done, stale: true as const };
       // Only a failed try can have made a meeting: dismissing a plain suggestion has nothing to clean.
       if (wasFailed) {
         await orpc.meetings.importDiscardEmpty.call({ recordingId }).catch(() => undefined);
       }
-      return { done, stale: !isRowLive(reqEpoch) };
+      return { done, stale: !isOrgLive(reqEpoch) };
     },
     onSuccess: ({ stale }, { reqEpoch }) => {
-      if (stale || !isRowLive(reqEpoch)) return;
-      setDismissError(null);
+      if (stale || !isOrgLive(reqEpoch)) return;
+      if (isRowLive(reqEpoch)) setDismissError(null);
       void refreshRecordings(qc);
     },
     onError: (err, { reqEpoch }) => {
@@ -580,7 +582,7 @@ function RecordingRow({
       setDismissError(err);
     },
     onSettled: (_data, _err, { reqEpoch }) => {
-      if (orgEpochRef.current === reqEpoch && rowMountedRef.current) {
+      if (isRowLive(reqEpoch)) {
         if (rowActionLockRef.current === 'dismiss') rowActionLockRef.current = null;
         setRowBusy((cur) => (cur === 'dismiss' ? null : cur));
       }
@@ -603,23 +605,25 @@ function RecordingRow({
   const pick = useMutation({
     mutationFn: async ({ reqEpoch, recordingId, pickerConfig }: { reqEpoch: number; recordingId: string; pickerConfig: GooglePickerConfig }) => {
       const result = await pickDriveFile(pickerConfig);
-      if (!isRowLive(reqEpoch)) {
+      if (!isOrgLive(reqEpoch)) {
         return { result, stale: true as const };
       }
       if (result.status === 'picked') {
         await orpc.meetingPlatform.pick.call({ recordingId, fileId: result.fileId });
-        if (!isRowLive(reqEpoch)) {
+        if (!isOrgLive(reqEpoch)) {
           return { result, stale: true as const };
         }
       }
       return { result, stale: false as const };
     },
     onSuccess: ({ result, stale }, { reqEpoch }) => {
-      if (stale || !isRowLive(reqEpoch)) return;
-      setPickError(null);
-      setPickNote(result.status === 'picked' ? null : result.status);
+      if (stale || !isOrgLive(reqEpoch)) return;
+      if (isRowLive(reqEpoch)) {
+        setPickError(null);
+        setPickNote(result.status === 'picked' ? null : result.status);
+        if (result.status === 'picked') refocus.current = true;
+      }
       if (result.status === 'picked') {
-        refocus.current = true;
         void refreshRecordings(qc);
       }
     },
@@ -628,7 +632,7 @@ function RecordingRow({
       setPickError(err);
     },
     onSettled: (_data, _err, { reqEpoch }) => {
-      if (orgEpochRef.current === reqEpoch && rowMountedRef.current) {
+      if (isRowLive(reqEpoch)) {
         if (rowActionLockRef.current === 'pick') rowActionLockRef.current = null;
         setRowBusy((cur) => (cur === 'pick' ? null : cur));
       }
@@ -644,7 +648,7 @@ function RecordingRow({
     try {
       dismiss.mutate({ reqEpoch, recordingId: row.id, wasFailed: row.status === 'failed' });
     } catch (err) {
-      if (orgEpochRef.current === reqEpoch && rowMountedRef.current) {
+      if (isRowLive(reqEpoch)) {
         rowActionLockRef.current = null;
         setRowBusy(null);
         setDismissError(err);
@@ -660,10 +664,11 @@ function RecordingRow({
     rowActionLockRef.current = 'pick';
     setRowBusy('pick');
     setPickError(null);
+    setPickNote(null);
     try {
       pick.mutate({ reqEpoch, recordingId: row.id, pickerConfig });
     } catch (err) {
-      if (orgEpochRef.current === reqEpoch && rowMountedRef.current) {
+      if (isRowLive(reqEpoch)) {
         rowActionLockRef.current = null;
         setRowBusy(null);
         setPickError(err);
@@ -997,7 +1002,7 @@ export function PlatformRecordings({ slug }: { slug: string }) {
     setManualRefreshState({ epoch: -1, pending: false, error: null });
   }
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -1008,21 +1013,21 @@ export function PlatformRecordings({ slug }: { slug: string }) {
     };
   }, [cancelPendingFocus]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (activeSlugRef.current === slug) return;
     activeSlugRef.current = slug;
     orgEpochRef.current += 1;
     manualRefreshLockRef.current = false;
     importInFlightRef.current = false;
     cancelPendingFocus();
-    setTarget(null);
-    setImportPending(false);
-    setBucketFilter('all');
-    setProviderFilter('all');
-    setQuery('');
-    setManualRefreshState({ epoch: orgEpochRef.current, pending: false, error: null });
+  }, [slug, cancelPendingFocus]);
+
+  const lastResetSlugRef = useRef(slug);
+  useEffect(() => {
+    if (lastResetSlugRef.current === slug) return;
+    lastResetSlugRef.current = slug;
     resetManualRefresh();
-  }, [slug, resetManualRefresh, cancelPendingFocus]);
+  }, [slug, resetManualRefresh]);
 
   if (!on) return null;
   const rows = recordings.data ?? [];
