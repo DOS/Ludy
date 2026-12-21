@@ -175,6 +175,7 @@ const FILE_UUID = '0190a000-0000-7000-8000-000000000301';
 const RAW_SELLER_UUID = '550e8400-e29b-41d4-a716-446655440000';
 
 const REAL_BANK_LINE_VOUCHER: BankLineVoucher = {
+  bankAccount: '1121',
   line: {
     id: BANK_LINE_1,
     date: '2025-08-22',
