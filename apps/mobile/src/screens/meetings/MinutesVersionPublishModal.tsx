@@ -84,6 +84,28 @@ function segmentTitleLabel(key: string, decisionOrdinal: number, itemOrdinal: nu
   });
 }
 
+const LONE_SURROGATE_RE =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const INVISIBLE_TEXT_RE =
+  /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180d\u2028\u2029\u2800\u3164\uffa0]/gu;
+
+function hasVisibleSegmentText(raw: string): boolean {
+  return raw.replace(LONE_SURROGATE_RE, '').replace(INVISIBLE_TEXT_RE, '').trim().length > 0;
+}
+
+function deduplicateTargetLanguages(
+  languages: readonly TranslationTarget[],
+): TranslationTarget[] {
+  const seen = new Set<TranslationTarget>();
+  const unique: TranslationTarget[] = [];
+  for (const lang of languages) {
+    if (seen.has(lang)) continue;
+    seen.add(lang);
+    unique.push(lang);
+  }
+  return unique;
+}
+
 export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProps) {
   const {
     visible,
@@ -182,9 +204,18 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     resetModalState();
   }, [currentScope]);
 
+  const uniqueTargetLanguages = useMemo(
+    () => deduplicateTargetLanguages(targetLanguages),
+    [targetLanguages],
+  );
+
   const wasOpenRef = useRef(false);
-  const effectiveLang: TranslationTarget =
+  const candidateLang: TranslationTarget =
     isOpen && !wasOpenRef.current ? initialLanguage : selectedLang;
+  const effectiveLang: TranslationTarget =
+    uniqueTargetLanguages.length > 0 && !uniqueTargetLanguages.includes(candidateLang)
+      ? uniqueTargetLanguages[0]!
+      : candidateLang;
 
   const activeFresh = useMemo(
     () =>
@@ -217,7 +248,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
-      setSelectedLang(initialLanguage);
+      setSelectedLang(effectiveLang);
       setSubmitError(null);
       setIsStaleError(false);
     } else if (!isOpen && wasOpenRef.current) {
@@ -226,21 +257,35 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       if (visible) {
         onCloseRef.current();
       }
+    } else if (isOpen && selectedLang !== effectiveLang) {
+      resetModalState();
+      setSelectedLang(effectiveLang);
     }
-  }, [isOpen, visible, initialLanguage]);
+  }, [isOpen, visible, effectiveLang, selectedLang]);
+
+  function isBoundOnlineTenantSession(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      typeof userId === 'string' &&
+      userId.length > 0 &&
+      typeof serverUrl === 'string' &&
+      serverUrl.length > 0 &&
+      typeof orgSlug === 'string' &&
+      orgSlug.length > 0 &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      bound !== null &&
+      bound === userId
+    );
+  }
 
   useEffect(() => {
     if (!visible) return;
     return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
+      if (!isBoundOnlineTenantSession() && mountedRef.current) {
         resetModalState();
         onCloseRef.current();
       }
@@ -248,16 +293,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   }, [visible, serverUrl, orgSlug, userId]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
+    return meetingsCache.epoch() === startEpoch && isBoundOnlineTenantSession();
   }
 
   useEffect(() => {
@@ -284,7 +320,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       {
         client,
         isOffline: isReadOnly,
-        onKernelError: (err) => void session.reportKernelError(err),
+        onKernelError: (err) => {
+          if (
+            !mountedRef.current ||
+            scopeRef.current !== activeScope ||
+            sourceLoadSeqRef.current !== seq ||
+            !isSameOnlineTenantEpoch(startEpoch)
+          ) {
+            return;
+          }
+          void session.reportKernelError(err);
+        },
       },
       {
         meetingId,
@@ -379,11 +425,15 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
 
   const missingCount = useMemo(() => {
     if (!source) return 0;
-    return source.segments.filter((seg) => (draft[seg.key] ?? '').trim() === '').length;
+    return source.segments.filter((seg) => {
+      const raw = Object.hasOwn(draft, seg.key) ? (draft[seg.key] ?? '') : '';
+      return !hasVisibleSegmentText(raw);
+    }).length;
   }, [source, draft]);
 
   const submitDisabled =
     !source ||
+    source.segments.length === 0 ||
     submitting ||
     sourceLoading ||
     isStaleError ||
@@ -397,13 +447,21 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     missingCount > 0;
 
   function handleRequestClose() {
-    if (submitting) return;
+    if (submitting || publishActingRef.current) return;
     resetModalState();
     onCloseRef.current();
   }
 
   function handleSelectLanguage(lang: TranslationTarget) {
-    if (lang === effectiveLang || submitting || sourceLoading || isReadOnly) return;
+    if (
+      lang === effectiveLang ||
+      submitting ||
+      publishActingRef.current ||
+      sourceLoading ||
+      isReadOnly
+    ) {
+      return;
+    }
     resetModalState();
     setSelectedLang(lang);
   }
@@ -411,6 +469,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   async function handleSubmit() {
     if (
       !source ||
+      source.segments.length === 0 ||
       submitting ||
       publishActingRef.current ||
       sourceLoading ||
@@ -433,11 +492,23 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       return;
     }
 
+    if (missingCount > 0) {
+      setSubmitError(
+        t('meetings.detail.minutesVersion.modal.missingNotice', {
+          count: String(missingCount),
+        }),
+      );
+      return;
+    }
+
     const matchedFresh =
       freshTranslations.find(
         (tr) => tr.stage === 'published' && !tr.stale && tr.to === source.to,
       ) ?? null;
-    const runId = matchedFresh ? (runIdsByLanguage[source.to] ?? null) : null;
+    const runId =
+      matchedFresh && Object.hasOwn(runIdsByLanguage, source.to)
+        ? (runIdsByLanguage[source.to] ?? null)
+        : null;
     const precheck = buildMinutesVersionPublishPayload({
       meetingId,
       language: source.to,
@@ -481,7 +552,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !mountedRef.current ||
+              scopeRef.current !== activeScope ||
+              publishSeqRef.current !== seq ||
+              !isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              return;
+            }
+            void session.reportKernelError(err);
+          },
         },
         {
           meetingId,
@@ -594,13 +675,13 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
               : t('meetings.detail.minutesVersion.modal.manualHint')}
           </Body>
 
-          {targetLanguages.length > 1 ? (
+          {uniqueTargetLanguages.length > 1 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                 {t('meetings.detail.minutesVersion.modal.languageLabel')}
               </Text>
               <View style={styles.actionsRow}>
-                {targetLanguages.map((lang) => (
+                {uniqueTargetLanguages.map((lang) => (
                   <ChoiceChip
                     key={lang}
                     label={t(translationLanguageNameKey(lang))}
@@ -618,7 +699,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
           )}
 
           {sourceLoading ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 16 }}>
+            <View
+              accessibilityLiveRegion="polite"
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 16 }}
+            >
               <ActivityIndicator
                 accessibilityLabel={t('meetings.detail.minutesVersion.modal.loadingSource')}
               />
@@ -626,15 +710,19 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
             </View>
           ) : sourceError ? (
             <View style={{ gap: 8 }}>
-              <Banner tone="danger">
-                <Body tone="danger">{sourceError}</Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                <Banner tone="danger">
+                  <Body tone="danger">{sourceError}</Body>
+                </Banner>
+              </View>
               <View style={{ alignSelf: 'flex-start' }}>
                 <SecondaryButton
                   label={t('meetings.detail.minutesVersion.modal.reloadSource')}
-                  disabled={isReadOnly || sourceLoading}
+                  disabled={submitting || isReadOnly || sourceLoading}
                   onPress={() => {
-                    if (isReadOnly || sourceLoading) return;
+                    if (submitting || publishActingRef.current || isReadOnly || sourceLoading) {
+                      return;
+                    }
                     setReloadTick((n) => n + 1);
                   }}
                 />
@@ -661,13 +749,24 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                     ]}
                   >
                     <View style={styles.row}>
-                      <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                      <Text
+                        accessibilityRole="header"
+                        style={[styles.meta, { color: palette.text, fontWeight: '700' }]}
+                      >
                         {heading}
                       </Text>
                       <SecondaryButton
                         label={t('meetings.detail.minutesVersion.modal.copyOriginal')}
                         disabled={submitting || isReadOnly || sourceLoading}
                         onPress={() => {
+                          if (
+                            submitting ||
+                            publishActingRef.current ||
+                            isReadOnly ||
+                            sourceLoading
+                          ) {
+                            return;
+                          }
                           setDraft((prev) => ({ ...prev, [seg.key]: seg.text }));
                           if (submitError && !isStaleError) setSubmitError(null);
                         }}
@@ -694,8 +793,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
 
                     <TextInput
                       accessibilityLabel={heading}
-                      value={draft[seg.key] ?? ''}
+                      accessibilityState={{ disabled: submitting || isReadOnly || sourceLoading }}
+                      value={Object.hasOwn(draft, seg.key) ? (draft[seg.key] ?? '') : ''}
                       onChangeText={(next) => {
+                        if (
+                          submitting ||
+                          publishActingRef.current ||
+                          isReadOnly ||
+                          sourceLoading
+                        ) {
+                          return;
+                        }
                         setDraft((prev) => ({ ...prev, [seg.key]: next }));
                         if (submitError && !isStaleError) setSubmitError(null);
                       }}
@@ -719,33 +827,44 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
               })}
 
               {missingCount > 0 ? (
-                <Banner tone="info">
-                  <Body tone="muted">
-                    {t('meetings.detail.minutesVersion.modal.missingNotice', {
-                      count: String(missingCount),
-                    })}
-                  </Body>
-                </Banner>
+                <View accessibilityLiveRegion="polite">
+                  <Banner tone="info">
+                    <Body tone="muted">
+                      {t('meetings.detail.minutesVersion.modal.missingNotice', {
+                        count: String(missingCount),
+                      })}
+                    </Body>
+                  </Banner>
+                </View>
               ) : null}
 
               {submitError ? (
-                <Banner tone="danger">
-                  <View style={{ gap: 8 }}>
-                    <Body tone="danger">{submitError}</Body>
-                    {isStaleError ? (
-                      <View style={{ alignSelf: 'flex-start' }}>
-                        <SecondaryButton
-                          label={t('meetings.detail.minutesVersion.modal.reloadSource')}
-                          disabled={submitting || sourceLoading || isReadOnly}
-                          onPress={() => {
-                            if (submitting || sourceLoading || isReadOnly) return;
-                            setReloadTick((n) => n + 1);
-                          }}
-                        />
-                      </View>
-                    ) : null}
-                  </View>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                  <Banner tone="danger">
+                    <View style={{ gap: 8 }}>
+                      <Body tone="danger">{submitError}</Body>
+                      {isStaleError ? (
+                        <View style={{ alignSelf: 'flex-start' }}>
+                          <SecondaryButton
+                            label={t('meetings.detail.minutesVersion.modal.reloadSource')}
+                            disabled={submitting || sourceLoading || isReadOnly}
+                            onPress={() => {
+                              if (
+                                submitting ||
+                                publishActingRef.current ||
+                                sourceLoading ||
+                                isReadOnly
+                              ) {
+                                return;
+                              }
+                              setReloadTick((n) => n + 1);
+                            }}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  </Banner>
+                </View>
               ) : null}
 
               <View style={styles.actionsRow}>
