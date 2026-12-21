@@ -89,8 +89,10 @@ describe('days off with bad input', () => {
     expect(dayOffRange('UTC', '2028-02-29', '2028-02-29').startsAt).toBe('2028-02-29T00:00:00.000Z');
     expect(dayOffRange('UTC', '9999-12-31', '9999-12-31')).toEqual({ startsAt: '', endsAt: '' });
   });
-  it('falls back from an unknown zone instead of throwing', () => {
-    expect(dayOffRange('Not/AZone', '2026-11-02', '2026-11-02')).toEqual(dayOffRange('Asia/Ho_Chi_Minh', '2026-11-02', '2026-11-02'));
+  it('refuses an unknown zone for a day off and reads listed dates from it without throwing', () => {
+    expect(dayOffRange('Not/AZone', '2026-11-02', '2026-11-02')).toEqual({ startsAt: '', endsAt: '' });
+    expect(dayOffRange('', '2026-11-02', '2026-11-02')).toEqual({ startsAt: '', endsAt: '' });
+    expect(overlappingDayOff([{ timeZone: 'UTC', startsAt: '2026-11-01T00:00:00.000Z', endsAt: '2026-11-09T00:00:00.000Z' }], 'Not/AZone', '2026-11-02', '2026-11-02')).toBeNull();
     expect(datesOf('', '2026-11-01T17:00:00.000Z', '2026-11-02T17:00:00.000Z')).toEqual({ from: '2026-11-02', to: '2026-11-02' });
   });
   it('reads non-times as empty dates and an inverted range as one day', () => {

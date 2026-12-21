@@ -93,7 +93,7 @@ function isoDay(day: string): string | null {
 
 /**
  * A day off from `from` to `to` (dates, both included) on the member's wall clock, as the event to add. A `to` that is not a real date reads as `from` (one
- * day); when neither is a real date both instants are empty, which the server refuses, instead of throwing.
+ * day); when neither is a real date, or the browser cannot read the zone, both instants are empty, which the server refuses, instead of throwing.
  */
 export function dayOffRange(timeZone: string, from: string, to: string): { startsAt: string; endsAt: string } {
   const first = isoDay(from) ?? isoDay(to);
@@ -103,8 +103,9 @@ export function dayOffRange(timeZone: string, from: string, to: string): { start
   // The day after 9999-12-31 has no four-digit year to write.
   if (last >= '9999-12-31') return { startsAt: '', endsAt: '' };
   const next = new Date(Date.parse(`${last}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-  const zone = knownZone(timeZone);
-  return { startsAt: new Date(zonedInstant(zone, first, 0)).toISOString(), endsAt: new Date(zonedInstant(zone, next, 0)).toISOString() };
+  // A zone this browser cannot read is not swapped for another: the day off would be saved under its zone at another zone's midnights.
+  if (knownZone(timeZone) !== timeZone) return { startsAt: '', endsAt: '' };
+  return { startsAt: new Date(zonedInstant(timeZone, first, 0)).toISOString(), endsAt: new Date(zonedInstant(timeZone, next, 0)).toISOString() };
 }
 
 /** The first and last dates (included) an event covers on the member's wall clock; empty dates when its instants are not times, one day when it ends before it starts. */
