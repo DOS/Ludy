@@ -1494,5 +1494,72 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     });
     const todayItems = await queryFull<Array<{ key: string }>>(env.orgId, env.projLead.userId, 'projects.today', {});
     expect(todayItems.some((item) => item.key.includes('expense_missing_voucher'))).toBe(false);
+
+    // 9. Security regression: entity-scoped project owner who cannot read a linked Finance advance
+    //    due to legal-entity le_scope RLS MUST be refused 409 PROJECT_CASH_ADVANCE_FINANCE_UNVERIFIED
+    //    (fail closed, never unlinking a live disbursed Finance advance).
+    const branchEntity = await execMfa<{ id: string }>(
+      env.orgId,
+      env.owner.userId,
+      'kernel.legal_entity.create',
+      { name: 'Chi nhanh B Wave36C', kind: 'company', taxCode: '0309988141', parentId: null },
+    );
+    const scopedOwner = await person('le-scoped-owner');
+    await inviteAndJoin(env.orgId, env.owner.userId, scopedOwner, 'member');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.member.role.assign', {
+      userId: scopedOwner.userId,
+      roleKey: 'external_accountant',
+      legalEntityId: branchEntity.id,
+    });
+    const { projectId: scopedProjId } = await execFull<{ projectId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'projects.project.create',
+      { name: 'Du an entity-scoped', ownerUserId: scopedOwner.userId, budgetCurrency: 'VND' },
+    );
+    const draftFinAdv = await execMfa<EmployeeAdvanceView>(
+      env.orgId,
+      env.owner.userId,
+      'finance.advance_request.create',
+      {
+        partyId: env.staffPartyId,
+        advanceDate: today,
+        amount: '1500000',
+        payoutAccount: '1111',
+        purpose: 'Default-entity advance hidden from branch B owner',
+      },
+    );
+    const scopedAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: scopedProjId,
+        purpose: 'Scoped project advance',
+        recipientName: 'Nguyen Van Hung',
+        amount: '1500000',
+        advanceDate: today,
+      },
+    );
+    await execFull(env.orgId, env.owner.userId, 'projects.cash_advance.link_finance_advance', {
+      projectId: scopedProjId,
+      advanceId: scopedAdv.advance.id,
+      financeAdvanceId: draftFinAdv.id,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, scopedOwner.userId, 'projects.cash_advance.reset_finance_link', {
+        projectId: scopedProjId,
+        advanceId: scopedAdv.advance.id,
+        target: 'advance',
+      }),
+      'PROJECT_CASH_ADVANCE_FINANCE_UNVERIFIED',
+    );
+    const stillLinked = await queryFull<ProjectCashAdvanceGetResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.cash_advance.get',
+      { projectId: scopedProjId, advanceId: scopedAdv.advance.id },
+    );
+    expect(stillLinked.advance.financeAdvanceId).toBe(draftFinAdv.id);
   }, 60_000);
 });

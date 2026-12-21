@@ -311,6 +311,7 @@ export function ProjectCashAdvancesCard({
   const [proposeSettlementError, setProposeSettlementError] = useState<string | null>(null);
 
   const [cancellingAdvance, setCancellingAdvance] = useState<ProjectCashAdvance | null>(null);
+  const [rowActionError, setRowActionError] = useState<{ advanceId: string; error: unknown } | null>(null);
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
 
@@ -337,6 +338,7 @@ export function ProjectCashAdvancesCard({
     setProposeSettlementTarget(null);
     setProposeSettlementError(null);
     setCancellingAdvance(null);
+    setRowActionError(null);
     setExpandedHistoryIds(new Set());
   }, [projectId]);
 
@@ -1084,6 +1086,14 @@ export function ProjectCashAdvancesCard({
               effectiveCanManage && effectiveFinanceEnabled && rejectedOrFailedClaims.length > 0;
             const firstClaimDecisionNote =
               rejectedOrFailedClaims.find((c) => c.financeClaimDecisionNote !== null)?.financeClaimDecisionNote ?? null;
+            const hasUnreconciledCashReturnInFinance =
+              effectiveFinanceEnabled &&
+              advance.financeAdvanceId !== null &&
+              advance.unbridgedReceiptCount === 0 &&
+              money(advance.returnedCashAmount).greaterThan(ZERO) &&
+              liveItem !== null &&
+              (liveItem.financeAdvanceStatus === 'disbursed' ||
+                liveItem.financeAdvanceStatus === 'partially_settled');
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
             const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
 
@@ -1211,6 +1221,19 @@ export function ProjectCashAdvancesCard({
                           : t('settlementClaimRejectedNotice')}
                       </p>
                     )}
+
+                    {hasUnreconciledCashReturnInFinance && (
+                      <p
+                        className="text-xs text-warning"
+                        data-testid={`cash-advance-unreconciled-return-alert-${advance.id}`}
+                      >
+                        {t('unreconciledCashReturnNotice')}
+                      </p>
+                    )}
+
+                    {rowActionError?.advanceId === advance.id && (
+                      <ErrorText>{errorMessage(rowActionError.error)}</ErrorText>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1316,6 +1339,7 @@ export function ProjectCashAdvancesCard({
                         className="min-h-11 px-2.5 text-xs md:min-h-8"
                         loading={resetFinanceLink.isPending}
                         onClick={() => {
+                          setRowActionError(null);
                           const originEpoch = getCacheEpoch(queryClient);
                           const originLiveOrg = captureCurrentOrg();
                           resetFinanceLink.mutate(
@@ -1330,6 +1354,9 @@ export function ProjectCashAdvancesCard({
                                 if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
                                 if (mountedRef.current) resetPagination();
                                 invalidateCashAdvanceQueries(true);
+                              },
+                              onError: (err) => {
+                                if (mountedRef.current) setRowActionError({ advanceId: advance.id, error: err });
                               },
                             },
                           );
@@ -1348,6 +1375,7 @@ export function ProjectCashAdvancesCard({
                         className="min-h-11 px-2.5 text-xs md:min-h-8"
                         loading={resetFinanceLink.isPending}
                         onClick={() => {
+                          setRowActionError(null);
                           const originEpoch = getCacheEpoch(queryClient);
                           const originLiveOrg = captureCurrentOrg();
                           resetFinanceLink.mutate(
@@ -1362,6 +1390,9 @@ export function ProjectCashAdvancesCard({
                                 if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
                                 if (mountedRef.current) resetPagination();
                                 invalidateCashAdvanceQueries(true);
+                              },
+                              onError: (err) => {
+                                if (mountedRef.current) setRowActionError({ advanceId: advance.id, error: err });
                               },
                             },
                           );
@@ -1891,12 +1922,14 @@ export function ProjectCashAdvancesCard({
           disabled={cancelAdvance.isPending}
           onConfirm={() => {
             if (!effectiveCanManage || !cancellingAdvance) return;
+            const targetId = cancellingAdvance.id;
+            setRowActionError(null);
             const originEpoch = getCacheEpoch(queryClient);
             const originLiveOrg = captureCurrentOrg();
             cancelAdvance.mutate(
               {
                 projectId,
-                advanceId: cancellingAdvance.id,
+                advanceId: targetId,
                 idempotencyKey: crypto.randomUUID(),
               },
               {
@@ -1907,6 +1940,12 @@ export function ProjectCashAdvancesCard({
                     resetPagination();
                   }
                   invalidateCashAdvanceQueries();
+                },
+                onError: (err) => {
+                  if (mountedRef.current) {
+                    setCancellingAdvance(null);
+                    setRowActionError({ advanceId: targetId, error: err });
+                  }
                 },
               },
             );

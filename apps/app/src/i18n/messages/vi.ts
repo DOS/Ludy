@@ -35320,6 +35320,7 @@ export const vi = {
       settlementClaimRejectedNotice: 'Đề xuất quyết toán TK 141 trước đó đã bị từ chối hoặc hủy. Hãy gỡ liên kết để gửi lại.',
       settlementClaimRejectedWithNote: 'Đề xuất quyết toán TK 141 bị từ chối: {note}',
       keepOpenReturnHint: 'Lưu ý: Nếu chọn giữ số dư TK 141 mở, khoản hoàn tiền mặt không kèm chứng từ chi phí phát sinh sau đó sẽ cần xử lý hoàn ứng trực tiếp tại Tài chính.',
+      unreconciledCashReturnNotice: 'Khoản hoàn tiền mặt trên dự án chưa được đối chiếu hết trên TK 141 bên Tài chính. Vui lòng hoàn tất thu hoàn ứng tại Tài chính.',
       showHistoryBtn: 'Lịch sử',
       hideHistoryBtn: 'Ẩn lịch sử',
       historyEmpty: 'Chưa có chứng từ quyết toán hoặc khoản hoàn quỹ nào.',

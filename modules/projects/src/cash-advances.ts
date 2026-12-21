@@ -2198,16 +2198,20 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     }
 
     const allSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
-    // Sort oldest-first when auto-batching so earlier receipts are always bridged ahead of any later overspend receipt.
+    // Sort non-overspend receipts before overspend receipts, then oldest-first (created_at, settled_on, id),
+    // so auto-batching never places a backdated overspend receipt into the first 50 ahead of earlier receipts.
     const allUnbridgedReceipts = allSettlements
       .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id === null)
       .sort((a, b) => {
-        const da = toDateString(a.settled_on);
-        const db = toDateString(b.settled_on);
-        if (da !== db) return da < db ? -1 : 1;
+        const aOver = money(a.overspend_amount).greaterThan(ZERO) ? 1 : 0;
+        const bOver = money(b.overspend_amount).greaterThan(ZERO) ? 1 : 0;
+        if (aOver !== bOver) return aOver - bOver;
         const ca = toIso(a.created_at);
         const cb = toIso(b.created_at);
         if (ca !== cb) return ca < cb ? -1 : 1;
+        const da = toDateString(a.settled_on);
+        const db = toDateString(b.settled_on);
+        if (da !== db) return da < db ? -1 : 1;
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
       });
     const unbridgedCashReturns = allSettlements.filter(
@@ -2697,8 +2701,17 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
           advanceId: existing.finance_advance_id,
         });
         finAdv = finRes.status === 'ok' ? finRes.value : null;
+        // Fail closed when a linked Finance advance cannot be read (e.g. hidden by legal-entity le_scope RLS):
+        // Finance advance records are never hard-deleted, so null must never be treated as cancelled.
+        if (!finAdv) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_FINANCE_UNVERIFIED',
+            409,
+            'Không thể xác minh trạng thái phiếu tạm ứng TK 141 bên Tài chính trong phạm vi pháp nhân hiện tại nên không thể gỡ liên kết',
+          );
+        }
       }
-      const finAdvCancelled = finAdv === null || finAdv.status === 'cancelled';
+      const finAdvCancelled = finAdv !== null && finAdv.status === 'cancelled';
 
       let proposalStatus: ProjectCashAdvanceProposalStatus | null = null;
       if (existing.finance_advance_proposal_id !== null) {
@@ -2786,8 +2799,16 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
           claimId,
         });
         const finClaim = claimRes.status === 'ok' ? claimRes.value : null;
+        // Fail closed if the linked Finance claim is invisible under caller's legal-entity le_scope RLS.
+        if (!finClaim) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_FINANCE_UNVERIFIED',
+            409,
+            'Không thể xác minh trạng thái phiếu quyết toán bên Tài chính trong phạm vi pháp nhân hiện tại nên không thể đặt lại',
+          );
+        }
         const finClaimCancelledOrRejected =
-          !finClaim || finClaim.status === 'cancelled' || finClaim.status === 'rejected';
+          finClaim.status === 'cancelled' || finClaim.status === 'rejected';
 
         const allProposalsTerminal = proposalIdsForClaim.every((pid) => {
           const latest = proposalsByRoot.get(canonicalUuid(pid));

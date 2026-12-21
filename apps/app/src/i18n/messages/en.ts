@@ -35296,6 +35296,7 @@ export const en = {
       settlementClaimRejectedNotice: 'A previous TK 141 settlement proposal was rejected or cancelled. Reset it to re-propose.',
       settlementClaimRejectedWithNote: 'TK 141 settlement proposal rejected: {note}',
       keepOpenReturnHint: 'Note: Keeping the TK 141 balance open means any later cash-only refund without an expense receipt must be recorded directly in Finance.',
+      unreconciledCashReturnNotice: 'A recorded project cash return has not been reconciled on TK 141 in Finance yet. Complete the refund directly in Finance.',
       showHistoryBtn: 'History',
       hideHistoryBtn: 'Hide history',
       historyEmpty: 'No expense receipts or cash returns recorded yet.',
