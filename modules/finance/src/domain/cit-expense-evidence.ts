@@ -893,7 +893,7 @@ export function evaluateCitExpenseEvidence(
         };
       }
 
-      // Step 3: Wave 6A files received and awaiting accountant review
+      // Step 3: Wave 6A or unapproved intake files awaiting accountant review
       const pendingFiles = pendingFilesByKind.get(kind) ?? [];
       if (pendingFiles.length > 0) {
         return {
@@ -901,7 +901,7 @@ export function evaluateCitExpenseEvidence(
           requiredByCategories: reqCats,
           state: 'received_pending_review',
           autoDetected: false,
-          source: 'document_request_item',
+          source: pendingFiles[0]!.source,
           matchedFiles: pendingFiles,
           legalRefId: acc.legalRefId,
         };

@@ -147,10 +147,12 @@ describe('finance-cit-evidence-ai (#11093)', () => {
       new DraftBudget(),
     );
 
+    const entityA = '00000000-0000-4000-8000-0000000000a1';
+    const entityB = '00000000-0000-4000-8000-0000000000b2';
     const first = await explainCitEvidenceSummary(
       ai,
       'org-1',
-      'entity-a',
+      entityA,
       'user-1',
       '2026-07',
       SAMPLE_CHECKLIST,
@@ -160,7 +162,7 @@ describe('finance-cit-evidence-ai (#11093)', () => {
     const second = await explainCitEvidenceSummary(
       ai,
       'org-1',
-      'ENTITY-A',
+      entityA.toUpperCase(),
       'user-1',
       '2026-07',
       SAMPLE_CHECKLIST,
@@ -177,7 +179,7 @@ describe('finance-cit-evidence-ai (#11093)', () => {
     const otherEntity = await explainCitEvidenceSummary(
       ai,
       'org-1',
-      'entity-b',
+      entityB,
       'user-1',
       '2026-07',
       SAMPLE_CHECKLIST,
@@ -191,7 +193,7 @@ describe('finance-cit-evidence-ai (#11093)', () => {
     const otherOrg = await explainCitEvidenceSummary(
       ai,
       'org-2',
-      'entity-a',
+      entityA,
       'user-1',
       '2026-07',
       SAMPLE_CHECKLIST,

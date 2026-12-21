@@ -114,26 +114,32 @@ function normalizeToken(raw: string): string {
     .trim();
 }
 
-function invoiceNumberNeedle(invoiceNumber: string): string | null {
-  const cleaned = invoiceNumber.trim().replace(/^0+/, '');
-  if (cleaned.length >= 4) return cleaned.toLowerCase();
-  const raw = invoiceNumber.trim().toLowerCase();
-  return raw.length >= 4 ? raw : null;
+function invoiceNumberNeedles(invoiceNumber: string): string[] {
+  const raw = normalizeToken(invoiceNumber);
+  const needles: string[] = [];
+  if (raw.length >= 4) needles.push(raw);
+  const stripped = raw.replace(/^0+/, '');
+  if (stripped.length >= 4 && stripped !== raw) needles.push(stripped);
+  return needles;
+}
+
+function hasExactToken(normalizedHaystack: string, needle: string): boolean {
+  if (normalizedHaystack.length === 0 || needle.length === 0) return false;
+  return ` ${normalizedHaystack} `.includes(` ${needle} `);
+}
+
+function hasAnyInvoiceToken(normalizedHaystack: string, needles: readonly string[]): boolean {
+  return needles.some((n) => hasExactToken(normalizedHaystack, n));
 }
 
 function matchesReceiptForDoc(
-  receipt: { file_name: string; return_kind: string; receipt_number: string | null },
-  docInvoiceNeedle: string | null,
+  receiptNorm: string,
+  receiptDigits: string,
+  docInvoiceNeedles: readonly string[],
+  sellerTaxDigits: string,
 ): boolean {
-  const norm = normalizeToken(`${receipt.file_name} ${receipt.receipt_number ?? ''}`);
-  if (docInvoiceNeedle && norm.includes(docInvoiceNeedle)) return true;
-  if (
-    /\b(thue cho thue|thue nha|landlord|thue nhap khau|thue nk|thue gtgt hang nk|import tax|customs duty|hai quan)\b/.test(
-      norm,
-    )
-  ) {
-    return true;
-  }
+  if (hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles)) return true;
+  if (sellerTaxDigits.length >= 10 && receiptDigits.includes(sellerTaxDigits)) return true;
   return false;
 }
 
@@ -166,7 +172,7 @@ function pickCandidateBankLine(
   });
   if (exactAmountLines.length === 0) return null;
 
-  const invNeedle = invoiceNumberNeedle(doc.invoiceNumber);
+  const invNeedles = invoiceNumberNeedles(doc.invoiceNumber);
   const taxNeedle = doc.sellerTaxCode?.replace(/\D/g, '') ?? '';
   const sellerTokens = normalizeToken(doc.sellerName)
     .split(' ')
@@ -177,7 +183,7 @@ function pickCandidateBankLine(
   for (const line of exactAmountLines) {
     const descNorm = normalizeToken(`${line.description} ${line.bank_ref ?? ''}`);
     let score = 0;
-    if (invNeedle && descNorm.includes(invNeedle)) score += 100;
+    if (hasAnyInvoiceToken(descNorm, invNeedles)) score += 100;
     if (taxNeedle.length >= 10 && `${line.description} ${line.bank_ref ?? ''}`.replace(/\D/g, '').includes(taxNeedle)) {
       score += 80;
     }
@@ -574,7 +580,7 @@ export async function evaluateCitExpenseEvidencePeriod(
           AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') IS DISTINCT FROM 'object'
           AND bv.proposal_payload #>> '{matchedBy,invoice,number}' IS NOT NULL
         UNION ALL
-        -- 5. Active bank cash_voucher linked directly (bank_line_id / bank_line_voucher_link) to a matched Wave 6A document_request_item
+        -- 5a. Active bank cash_voucher linked directly via cash_voucher.bank_line_id (hits cash_voucher_bank_line_idx)
         SELECT
           td.id AS document_id,
           cv.org_id,
@@ -586,20 +592,36 @@ export async function evaluateCitExpenseEvidencePeriod(
           ON td.id = dri.matched_document_id
         JOIN ludy_finance.cash_voucher cv
           ON cv.org_id = ${ctx.orgId}::uuid
+         AND cv.bank_line_id = dri.bank_line_id
          AND cv.legal_entity_id = ${entity}::uuid
          AND cv.voucher_type = 'bank_debit'
          AND cv.supplier_payment_id IS NULL
-         AND (
-           cv.bank_line_id = dri.bank_line_id
-           OR EXISTS (
-             SELECT 1 FROM ludy_finance.bank_line_voucher_link blvl
-             WHERE blvl.org_id = cv.org_id
-               AND blvl.legal_entity_id = cv.legal_entity_id
-               AND blvl.voucher_id = cv.id
-               AND blvl.bank_line_id = dri.bank_line_id
-               AND blvl.unlinked_at IS NULL
-           )
-         )
+        WHERE dri.org_id = ${ctx.orgId}::uuid
+          AND dri.legal_entity_id = ${entity}::uuid
+          AND dri.matched_document_id IS NOT NULL
+          AND dri.status = 'matched'
+        UNION ALL
+        -- 5b. Active bank cash_voucher linked via active bank_line_voucher_link (hits bank_line_voucher_link index)
+        SELECT
+          td.id AS document_id,
+          cv.org_id,
+          cv.id AS voucher_id,
+          dri.bank_line_id AS resolved_bank_line_id,
+          cv.amount::numeric AS applied
+        FROM ludy_finance.document_request_item dri
+        JOIN target_docs td
+          ON td.id = dri.matched_document_id
+        JOIN ludy_finance.bank_line_voucher_link blvl
+          ON blvl.org_id = dri.org_id
+         AND blvl.legal_entity_id = dri.legal_entity_id
+         AND blvl.bank_line_id = dri.bank_line_id
+         AND blvl.unlinked_at IS NULL
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = blvl.org_id
+         AND cv.id = blvl.voucher_id
+         AND cv.legal_entity_id = ${entity}::uuid
+         AND cv.voucher_type = 'bank_debit'
+         AND cv.supplier_payment_id IS NULL
         WHERE dri.org_id = ${ctx.orgId}::uuid
           AND dri.legal_entity_id = ${entity}::uuid
           AND dri.matched_document_id IS NOT NULL
@@ -701,6 +723,10 @@ export async function evaluateCitExpenseEvidencePeriod(
       WHERE r.org_id = ${ctx.orgId}::uuid
         AND r.legal_entity_id = ${entity}::uuid
         AND r.period = ANY(${receiptPeriods}::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.tax_filing_receipt s
+          WHERE s.org_id = r.org_id AND s.supersedes_receipt_id = r.id
+        )
       ORDER BY r.submitted_on DESC, r.created_at DESC
       LIMIT ${RECEIPT_ROWS_CAP}`.execute(ctx.trx),
     sql<{
@@ -938,12 +964,12 @@ export async function evaluateCitExpenseEvidencePeriod(
 
   const fileNameById = new Map<string, string>();
   if (allDocReqFileIds.size > 0) {
-    const fileRows = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', [...allDocReqFileIds])
-      .execute();
+    const fileIdList = [...allDocReqFileIds];
+    const { rows: fileRows } = await sql<{ id: string; filename: string }>`
+      SELECT f.id::text AS id, f.filename
+      FROM ludy_kernel.file f
+      WHERE f.org_id = ${ctx.orgId}::uuid
+        AND f.id = ANY(${fileIdList}::uuid[])`.execute(ctx.trx);
     for (const f of fileRows) {
       fileNameById.set(f.id.toLowerCase(), f.filename);
     }
@@ -959,6 +985,56 @@ export async function evaluateCitExpenseEvidencePeriod(
       docReqByMatchedDoc.set(row.matched_document_id, row);
     }
   }
+
+  // Pre-compute normalized search metadata once (avoids O(docs * files) JSON.stringify & foldVietnamese).
+  const preppedExplanations = explanationsRes.rows.map((exp) => ({
+    fileId: exp.file_id,
+    filename: exp.filename,
+    keyLower: exp.finding_key.toLowerCase(),
+    keyNorm: normalizeToken(exp.finding_key),
+    snapshotLower: exp.evidence_snapshot ? JSON.stringify(exp.evidence_snapshot).toLowerCase() : '',
+    fnameNorm: normalizeToken(exp.filename),
+  }));
+
+  const intakeByRoutedDoc = new Map<
+    string,
+    Array<{ fileId: string; filename: string; verified: boolean }>
+  >();
+  const supportingIntakeItems: Array<{
+    fileId: string;
+    filename: string;
+    verified: boolean;
+    fnameNorm: string;
+    previewNorm: string;
+  }> = [];
+  for (const item of intakeItemsRes.rows) {
+    const verified = item.status === 'approved' || item.status === 'routed';
+    if (item.routed_entity_id) {
+      const list = intakeByRoutedDoc.get(item.routed_entity_id);
+      const entry = { fileId: item.file_id, filename: item.filename, verified };
+      if (list) list.push(entry);
+      else intakeByRoutedDoc.set(item.routed_entity_id, [entry]);
+    }
+    if (item.target_kind === 'supporting_doc') {
+      supportingIntakeItems.push({
+        fileId: item.file_id,
+        filename: item.filename,
+        verified,
+        fnameNorm: normalizeToken(item.filename),
+        previewNorm: item.extracted_preview ? normalizeToken(JSON.stringify(item.extracted_preview)) : '',
+      });
+    }
+  }
+
+  const preppedReceipts = taxReceiptsRes.rows.map((r) => {
+    const combined = `${r.file_name} ${r.receipt_number ?? ''}`;
+    return {
+      fileId: r.file_id,
+      filename: r.file_name,
+      norm: normalizeToken(combined),
+      digits: combined.replace(/\D/g, ''),
+    };
+  });
 
   const nowMs = Date.now();
 
@@ -1011,23 +1087,22 @@ export async function evaluateCitExpenseEvidencePeriod(
       }
     }
 
-    const invNeedle = invoiceNumberNeedle(d.invoice_number);
-    const sellerKey = normalizeSellerKey(d.tax_code, d.canonical_party_id)?.key ?? null;
+    const invNeedles = invoiceNumberNeedles(d.invoice_number);
+    const sellerTaxDigits = d.tax_code?.replace(/\D/g, '') ?? '';
+    const sellerKey = normalizeSellerKey(d.tax_code, d.canonical_party_id)?.key.toLowerCase() ?? null;
     const docIdLower = d.id.toLowerCase();
 
-    // 2. tax_risk_explanation attachment_file_id
-    for (const exp of explanationsRes.rows) {
-      const keyLower = exp.finding_key.toLowerCase();
-      const snapshotJson = exp.evidence_snapshot ? JSON.stringify(exp.evidence_snapshot).toLowerCase() : '';
-      const fnameNorm = normalizeToken(exp.filename);
+    // 2. tax_risk_explanation attachment_file_id (exact docId / sellerKey / token-bounded invoice number)
+    for (const exp of preppedExplanations) {
       const matchesDoc =
-        keyLower.includes(docIdLower) ||
-        snapshotJson.includes(docIdLower) ||
-        (sellerKey !== null && keyLower.includes(sellerKey.toLowerCase())) ||
-        (invNeedle !== null && (keyLower.includes(invNeedle) || fnameNorm.includes(invNeedle)));
+        exp.keyLower.includes(docIdLower) ||
+        exp.snapshotLower.includes(docIdLower) ||
+        (sellerKey !== null && exp.keyLower.includes(sellerKey)) ||
+        hasAnyInvoiceToken(exp.keyNorm, invNeedles) ||
+        hasAnyInvoiceToken(exp.fnameNorm, invNeedles);
       if (matchesDoc) {
         pushFile({
-          fileId: exp.file_id,
+          fileId: exp.fileId,
           filename: exp.filename,
           source: 'tax_risk_explanation',
           verified: true,
@@ -1035,34 +1110,40 @@ export async function evaluateCitExpenseEvidencePeriod(
       }
     }
 
-    // 3. intake_item linked directly via routed_entity_id or filename/preview invoice number match
-    for (const item of intakeItemsRes.rows) {
-      const directRoute = item.routed_entity_id === d.id;
-      const fnameNorm = normalizeToken(item.filename);
-      const previewStr = item.extracted_preview ? JSON.stringify(item.extracted_preview).toLowerCase() : '';
-      const matchesByInvoice =
-        item.target_kind === 'supporting_doc' &&
-        invNeedle !== null &&
-        (fnameNorm.includes(invNeedle) || previewStr.includes(invNeedle));
-      if (directRoute || matchesByInvoice) {
-        pushFile({
-          fileId: item.file_id,
-          filename: item.filename,
-          source: 'intake_item',
-          verified: true,
-        });
+    // 3. intake_item linked directly via routed_entity_id (O(1)) or token-bounded invoice number match;
+    //    only approved/routed items are verified, pending/classified items stay received_pending_review.
+    for (const direct of intakeByRoutedDoc.get(d.id) ?? []) {
+      pushFile({
+        fileId: direct.fileId,
+        filename: direct.filename,
+        source: 'intake_item',
+        verified: direct.verified,
+      });
+    }
+    if (invNeedles.length > 0) {
+      for (const item of supportingIntakeItems) {
+        if (hasAnyInvoiceToken(item.fnameNorm, invNeedles) || hasAnyInvoiceToken(item.previewNorm, invNeedles)) {
+          pushFile({
+            fileId: item.fileId,
+            filename: item.filename,
+            source: 'intake_item',
+            verified: item.verified,
+          });
+        }
       }
     }
 
-    // 4. tax_filing_receipt (GNT / import tax / landlord tax receipts)
-    for (const receipt of taxReceiptsRes.rows) {
-      if (matchesReceiptForDoc(receipt, invNeedle)) {
-        pushFile({
-          fileId: receipt.file_id,
-          filename: receipt.file_name,
-          source: 'tax_filing_receipt',
-          verified: true,
-        });
+    // 4. tax_filing_receipt (matched strictly via invoice number token or seller MST, never period-wide)
+    if (invNeedles.length > 0 || sellerTaxDigits.length >= 10) {
+      for (const receipt of preppedReceipts) {
+        if (matchesReceiptForDoc(receipt.norm, receipt.digits, invNeedles, sellerTaxDigits)) {
+          pushFile({
+            fileId: receipt.fileId,
+            filename: receipt.filename,
+            source: 'tax_filing_receipt',
+            verified: true,
+          });
+        }
       }
     }
 
