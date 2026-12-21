@@ -120,6 +120,10 @@ describe('meeting-minutes-workbench hardening (#11342)', () => {
     // Published decisions or a titled published item count.
     expect(canCopyFormalMinutes({ isRecorder: false, published: result('published', '', ['Chốt']), draft: null, items: [] })).toBe(true);
     expect(canCopyFormalMinutes({ isRecorder: false, published: null, draft: null, items: [item()] })).toBe(true);
+    // A dismissed published item stays in the minutes (#9022), so it still counts.
+    expect(
+      canCopyFormalMinutes({ isRecorder: false, published: null, draft: null, items: [item({ status: 'dismissed' })] }),
+    ).toBe(true);
     // A published item with no visible title is not minutes.
     expect(canCopyFormalMinutes({ isRecorder: false, published: null, draft: null, items: [item({ title: '​' })] })).toBe(false);
     // A recorder's blank draft is not copyable; a draft with a visible item is.
