@@ -30,7 +30,7 @@ export type MeetingsBriefWriteResult =
 export interface MeetingsBriefWriter {
   writeDailyBrief(
     member: { readonly orgId: string; readonly memberUserId: string },
-    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string }[],
+    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string; title?: string }[],
   ): Promise<MeetingsBriefWriteResult>;
 }
 
@@ -265,7 +265,7 @@ export async function runMeetingsBriefDailyForMember(
 
       const writerFacts = numbered.flatMap((line) =>
         line.kind === 'decision' || line.kind === 'item' || line.kind === 'deal'
-          ? [{ kind: line.kind, text: line.text }]
+          ? [{ kind: line.kind, text: line.text, ...(line.title !== undefined ? { title: line.title } : {}) }]
           : [],
       );
       const written = await withAiScope(scope, () =>

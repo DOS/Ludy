@@ -14,7 +14,39 @@ import { defineQuery } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
 import { seriesCardItemsOf } from './series.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
+
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay stays within 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+function parseDueDay(value: string | null): string | null {
+  if (value === null) return null;
+  const parsed = new Date(value);
+  const ms = parsed.getTime();
+  if (!Number.isFinite(ms) || ms < MIN_VALID_DATE_MS || ms > MAX_VALID_DATE_MS) return null;
+  return vnDay(parsed);
+}
+
+function validCalendarDay(value: string | null): string | null {
+  if (value === null) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1) return null;
+  const parsedMs = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(parsedMs)) return null;
+  const probe = new Date(parsedMs);
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) return null;
+  return value;
+}
+
+/** Resolves an overdue reminder's Vietnam due day from a task due timestamp, falling back to `whenDate` (or null) when malformed or out of range. */
+export function resolveReminderDueDay(due: string | null, whenDate: string | null): string | null {
+  return parseDueDay(due) ?? validCalendarDay(whenDate);
+}
 
 export const reminderOverdueItems = defineQuery({
   name: 'meetings.reminder.overdue_items',
@@ -24,12 +56,13 @@ export const reminderOverdueItems = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<ReminderOverdueItems> => {
     userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const today = vnDay(new Date());
+    const now = clockNow(ctx);
+    await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    const today = vnDay(now);
     const read = await seriesCardItemsOf(ctx.trx, ctx.orgId, input.meetingId);
     const items = read.items.flatMap((item) => {
       if (item.taskHidden === true) return [];
-      const dueOn = item.due !== null ? vnDay(new Date(item.due)) : item.whenDate;
+      const dueOn = resolveReminderDueDay(item.due, item.whenDate);
       return dueOn !== null && dueOn < today ? [{ itemId: item.id, title: item.title, dueOn }] : [];
     });
     return zReminderOverdueItems.parse({ meetingId: input.meetingId, items: items.slice(0, REMINDER_ITEMS_MAX) });
