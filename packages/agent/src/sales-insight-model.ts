@@ -15,7 +15,8 @@ export class SalesInsightModelError extends Error {
 }
 
 export const SALES_INSIGHT_TIMEOUT_MS = 60_000;
-export const SALES_INSIGHT_MAX_OUTPUT_TOKENS = 1800;
+// The hard ceiling of the reply: four lists of up to 5 items, each with a text and up to 5 line ids, so a full reply is longer than the three lists were (#9278: 1800 to 2400). A reply cut at the ceiling cannot be read.
+export const SALES_INSIGHT_MAX_OUTPUT_TOKENS = 2400;
 
 /** One foreground call to extract sales call insights for the recorder, admitted on projected cost and never retrying inside the request. */
 export async function generateMeetingSalesInsightText(

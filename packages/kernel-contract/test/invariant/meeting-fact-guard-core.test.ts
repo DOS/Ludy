@@ -121,17 +121,82 @@ describe('factsHeldBack: paragraphs and fail-closed neighbours', () => {
 });
 
 describe('factsHeldBack: size', () => {
+  // Each test here takes 1.5 to 4.5 s on a CI runner and more on a busy shard, while the unit project's default test timeout is 5 s (vitest.config.ts): a test that is slow because the shard is busy must
+  // not fail by timeout, so each has its own limit of 60 s (#9165 left the 10 s bounds below shadowed by the 5 s default). The ratio tests, not the timeout, decide whether the guard is linear.
   it('is linear: 300k characters of facts are read in well under a second', () => {
     const facts = Array.from({ length: 1500 }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
+    // The absolute bounds only catch gross slowness (#9165): the same work took 1.7 s to 4.4 s on the CI runners of one day, so a tight bound fails at random on a slow runner. Growth that is not linear is caught
+    // by the ratio test below, which does not depend on the speed of the runner.
     const started = Date.now();
     const held = factsHeldBack(facts, { holdsLink: bare });
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(held).toHaveLength(1500);
     const long = ['a'.repeat(300_000)];
     const startedLong = Date.now();
     factsHeldBack(long);
-    expect(Date.now() - startedLong).toBeLessThan(5000);
-  });
+    expect(Date.now() - startedLong).toBeLessThan(10_000);
+  }, 60_000);
+
+  // Shared by the three ratio tests (#9165, #9170): `small` and `large` are timed one after the other, five times, so a slow stretch of the runner touches both, and the FASTEST run of each is compared. Load on a shared
+  // runner only adds time, so the fastest run tracks the true cost best (a median of three left 2 to 11 percent of room under a burst of load). Linear growth gives a ratio equal to the size ratio; quadratic growth
+  // gives the square of it, whatever the speed of the runner.
+  const fastest = (small: () => void, large: () => void): { small: number; large: number } => {
+    const time = (run: () => void): number => {
+      const started = performance.now();
+      run();
+      return performance.now() - started;
+    };
+    let smallest = Infinity;
+    let largest = Infinity;
+    for (let round = 0; round < 5; round += 1) {
+      smallest = Math.min(smallest, time(small));
+      largest = Math.min(largest, time(large));
+    }
+    return { small: smallest, large: largest };
+  };
+  const ratioOf = (times: { small: number; large: number }): number => times.large / Math.max(times.small, 1);
+
+  it('grows linearly with the number of facts: eight times the facts take less than eleven times as long (#9165, #9170)', () => {
+    // The same shape of fact at n and at 8n: linear growth gives a ratio near 8, quadratic growth near 64. The threshold of 11 leaves room for the noise of a shared runner (7.4 to 8.6 locally with the median of three; the fastest of five is steadier).
+    const facts = (count: number): string[] => Array.from({ length: count }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
+    const small = facts(60);
+    const large = facts(480);
+    const times = fastest(
+      () => factsHeldBack(small, { holdsLink: bare }),
+      () => factsHeldBack(large, { holdsLink: bare }),
+    );
+    expect(ratioOf(times), `${times.small.toFixed(0)} ms for 60 facts, ${times.large.toFixed(0)} ms for 480`).toBeLessThan(11);
+    // A guard that gives up on a list that is too costly to read holds every fact and stays linear: the list must come back with nothing held.
+    expect(factsHeldBack(large, { holdsLink: bare }).some(Boolean)).toBe(false);
+  }, 60_000);
+
+  it('grows linearly on natural sentences that end in a full stop, which can join their neighbours (#9170)', () => {
+    // The facts above end in a run of 180 letters, which cannot be the half of a contact detail, so a phase that reads the facts that can join (the sequence phase of #9150) skips them. A sentence that ends in a full stop can
+    // join the next one, so a list of these is read as one stretch; a quadratic read there would pass the test above.
+    const sentences = (count: number): string[] =>
+      Array.from({ length: count }, (_, i) => `Khách ${i} chê giá cao hơn đối thủ và muốn giao hàng nhanh hơn trước tết, nhóm bán hàng sẽ gửi lại báo giá mới cho khách trong tuần này và chốt lịch giao.`);
+    const small = sentences(40);
+    const large = sentences(320);
+    const times = fastest(
+      () => factsHeldBack(small, { holdsLink: bare }),
+      () => factsHeldBack(large, { holdsLink: bare }),
+    );
+    expect(ratioOf(times), `${times.small.toFixed(0)} ms for 40 sentences, ${times.large.toFixed(0)} ms for 320`).toBeLessThan(11);
+    // As above: a phase that runs out of its work budget holds every fact, and its time stays linear, so the ratio alone would pass it.
+    expect(factsHeldBack(large, { holdsLink: bare }).some(Boolean)).toBe(false);
+  }, 60_000);
+
+  it('grows linearly within one long fact of mixed text: four times the characters take less than six times as long (#9170)', () => {
+    // One text of letters, spaces, digits, at signs, dots, slashes and amounts, so the slow paths of the digit, space and at-sign rules run at length (a text of one repeated letter runs none of them).
+    const mixed = (length: number): string[] => ['Gọi 0901 234 abc@ x.y 12/3 - giá 1.200.000 đ, '.repeat(Math.ceil(length / 45)).slice(0, length)];
+    const small = mixed(75_000);
+    const large = mixed(300_000);
+    const times = fastest(
+      () => factsHeldBack(small, { holdsLink: bare }),
+      () => factsHeldBack(large, { holdsLink: bare }),
+    );
+    expect(ratioOf(times), `${times.small.toFixed(0)} ms for 75k characters, ${times.large.toFixed(0)} ms for 300k`).toBeLessThan(6);
+  }, 60_000);
 });
 
 describe('factsHeldBack: the form that is sent is the form that is read', () => {

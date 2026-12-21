@@ -34,7 +34,7 @@ test('an owner boosts a published post: no action while running ads is off, then
   test.setTimeout(480_000);
   await signInNewUser(page, newEmail('ads-boost'));
   const slug = await createOrg(page, 'Công ty Quảng bá');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const card = page.getByTestId('boost-card');
   let postUrl = '';
   let postId = '';

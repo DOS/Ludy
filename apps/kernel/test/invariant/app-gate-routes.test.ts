@@ -51,8 +51,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/quote/view': { app: 'crm', gate: 'sql', why: 'quote_link_view' },
   '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
+  '/api/quote/accept': { app: 'crm', gate: 'sql', why: 'quote_link_accept (#9750): publicPageAllowed + ludy_crm.quote_link_accept enforces org_app_on and entitlement with opaque 404' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
-  '/cal/:file': { app: 'social+crm+notes', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), and todo_feed_events (notes)' },
+  '/cal/:file': { app: 'social+crm+notes+projects', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), todo_feed_events (notes), and project_calendar_feed_events (projects, #9409)' },
   '/l/:code': { app: 'social', gate: 'sql', why: 'short_link_hit: no hit is counted for an off org' },
   '/b/:slug': { app: 'social', gate: 'sql', why: 'bio_page_view' },
   '/b/:slug/go/:target': { app: 'social', gate: 'sql', why: 'bio_page_go: no click is counted for an off org' },
@@ -148,8 +149,51 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/deliverable/download': { app: 'projects', gate: 'sql', why: '#8342 (Wave 17F Slice 2 Client Portal curated deliverable download gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_deliverable_download -> opaque 404)' },
   // #9027 (Refs #8034): OpenAI Apps / Connectors Directory domain verification challenge route (kernel-level, 404 when unset).
   '/.well-known/openai-apps-challenge': { app: 'kernel', gate: 'kernel', why: '#9027 (OpenAI Apps / Connectors Directory domain verification challenge; returns 200 text/plain when OPENAI_APPS_CHALLENGE_TOKEN is set and 404 when unset, no tenant data)' },
-  // #9082 (Email V1 D-2): Step 0 pre-registration for opt-in open pixel; Step 1 moves this route from 'pending' to app: 'email', gate: 'sql'.
-  '/-/o/:token': { app: 'email', gate: 'pending', why: '#9082 Email V1 D-2 (Step 0 pre-registration for opt-in open pixel; moves to app email / gate sql via publicPageAllowed + ludy_email.public_page_org + campaign_open_record when #9082 lands)' },
+  // #9082 (Email V1 D-2): opt-in campaign open-count pixel endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF with no state mutation.
+  '/-/o/:token': { app: 'email', gate: 'sql', why: '#9082 Email V1 D-2 (opt-in campaign open count pixel gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF without state mutation when off/unentitled)' },
+  // #9725 (Wave 4B Step 2-1): public Finance document-request upload link view and upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_* definers -> opaque 404.
+  '/api/finance/document-request/view': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_view -> opaque 404)' },
+  '/api/finance/document-request/upload': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link file upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_preflight -> opaque 404)' },
+  // #9888 (Wave 5B-1): public Finance online balance confirmation link view and respond gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_* definers -> opaque 404.
+  '/api/finance/balance-confirm/view': { app: 'finance', gate: 'sql', why: '#9888 (Wave 5B-1: public balance confirmation view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_view -> opaque 404)' },
+  '/api/finance/balance-confirm/respond': { app: 'finance', gate: 'sql', why: '#9888 (Wave 5B-1: public balance confirmation respond gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_respond -> opaque 404)' },
+  // #9930 (Wave 34B Slice 100): external eSign REST opt-in envelope send gated in SQL via api_key_authenticate + api_key_send_envelope + entitlement -> opaque 404.
+  '/api/v1/sign/envelopes/:id/send': { app: 'sign', gate: 'sql', why: '#9930 (Wave 34B Slice 100: ludy_sign.api_key_authenticate + ludy_sign.api_key_send_envelope gate sign:send scope, api_direct_send_enabled = true, org_app_on + entitlement -> opaque 404)' },
+  // #9894 (BYO social listening & review webhook, Slice 1 graduated from Step 0 #10002).
+  '/api/social/listening/webhook/:hookKey': { app: 'social', gate: 'sql', why: '#9894 (Slice 1: ludy_social.listening_webhook_lookup + listening_webhook_ingest + runtime.appOn + entitledTo gate org_app_on + entitlement -> opaque 404)' },
+  // #10095 (HR Stage 38B S38B-2, graduated from Step 0 #10094): paired kiosk HTTP edge gated in SQL + isHrAllowedForOrg -> opaque 404.
+  '/api/hr/kiosk/status': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_touch_device + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/qr': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/punch': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_pin_lookup/record_failure/punch + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/offline-sync': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_offline_enqueue + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): public Client Portal document-request upload gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/document-request/upload': { app: 'projects', gate: 'sql', why: '#10250 (Wave 32B Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_document_request_preflight / portal_document_request_record_upload gate org_app_on + entitlement -> opaque 404)' },
+  // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): both routes gate org_app_on('email') + entitledTo('email') -> opaque 404.
+  '/api/v1/email/send': { app: 'email', gate: 'sql', why: '#10368 (External Email API v1 transactional send: ludy_kernel.api_key_authenticate + ludy_email.api_v1_* + entitledTo -> opaque 404)' },
+  '/api/v1/email/messages/:id': { app: 'email', gate: 'sql', why: '#10368 (External Email API v1 message status: ludy_kernel.api_key_authenticate + ludy_email.api_v1_message_get + entitledTo -> opaque 404)' },
+  // #10401 (Projects Wave 33B Slice 1, graduated from Step 0 #10407): public Client Portal scope change order decision gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/change-order/decide': { app: 'projects', gate: 'sql', why: '#10401 (Wave 33B Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_change_order_decide gate org_app_on + entitlement -> opaque 404)' },
+  // #10369 (External Email API v1 Slice 2, graduated from Step 0 #10459): all 4 email:contacts routes gate org_app_on('email') + entitledTo('email') -> opaque 404.
+  '/api/v1/email/contacts/upsert': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_contact_upsert + entitledTo -> opaque 404)' },
+  '/api/v1/email/subscriptions': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_subscription_record + entitledTo -> opaque 404)' },
+  '/api/v1/email/audiences/:id/members': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_audience_members_mutate + entitledTo -> opaque 404)' },
+  '/api/v1/email/sequences/:id/enroll': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_sequence_enroll + entitledTo -> opaque 404)' },
+  // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): public read-only multi-page Wiki share links and optional email OTP gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_* definers -> opaque 404.
+  '/api/notes/wiki/view': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link view gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_link_view / notebook_share_link_open -> opaque 404)' },
+  '/api/notes/wiki/otp/request': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP request gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_request -> opaque 404)' },
+  '/api/notes/wiki/otp/verify': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP verify gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_verify -> opaque 404)' },
+  // #10764 (External Email API v1.2, graduated from Step 0 #10766): all 3 email:read discovery routes gate org_app_on('email') + entitledTo('email') -> opaque 404.
+  '/api/v1/email/templates': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_templates_list + entitledTo -> opaque 404)' },
+  '/api/v1/email/templates/:id': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_template_get + entitledTo -> opaque 404)' },
+  '/api/v1/email/domains': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_domains_list + entitledTo -> opaque 404)' },
+  // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): public Client Portal handover/milestone CSAT submission gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/csat': { app: 'projects', gate: 'sql', why: '#10803 (Wave 35A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_csat_submit gate org_app_on + entitlement -> opaque 404)' },
+  // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): public subcontractor work order routes gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/work-order/view': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_view gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/work-order/submit': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_submit gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/work-order/attachment': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_preflight_attachment / work_order_public_record_attachment gate org_app_on + entitlement -> opaque 404)' },
+  // #11199 (Step 0 -> #11080): pending PR moves public subcontractor work order pending attachment delete route from 'pending' to 'sql'.
+  '/api/projects/work-order/attachments/:id': { app: 'projects', gate: 'pending', why: '#11080 pending attachment delete route (publicPageAllowed + work_order_public_delete_attachment gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
@@ -188,7 +232,7 @@ describe('public routes against the per-org app gate (ADR-0053, slice c C2)', ()
   it('gates every route of Social, CRM, Finance, Sign, Projects, HR and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
     const { pending } = publicLists();
     for (const [path, c] of Object.entries(CLASSES)) {
-      if (!pending.includes(path) && (['social', 'crm', 'notes', 'social+crm', 'social+crm+notes', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
+      if (!pending.includes(path) && (['social', 'crm', 'notes', 'social+crm', 'social+crm+notes', 'social+crm+notes+projects', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
         expect(['sql', 'dropped'], path).toContain(c.gate);
       }
       // The kernel class belongs to the kernel app and the kernel app to the kernel class: an app's route cannot be filed as kernel.

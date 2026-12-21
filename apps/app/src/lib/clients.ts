@@ -15,9 +15,9 @@ export interface ClientRow {
   overview: { vatDeadline: ClientDeadline | null } | null;
 }
 
-// A user with an active synced org lands on that org's overview (ADR-0068 Step 3, #8039); otherwise several orgs
-// land on the clients screen, one on its overview, and none on onboarding.
-export type Landing = { to: 'clients' } | { to: 'overview'; slug: string } | { to: 'onboarding' };
+// A user with one or more orgs lands directly on their active synced org (ADR-0068 Step 3, #8039) or first org's Vy
+// workspace; a user with no orgs lands on onboarding (#11001).
+export type Landing = { to: 'overview'; slug: string } | { to: 'onboarding' };
 
 export function landingFor(
   orgs: ReadonlyArray<{ orgId?: string | undefined; slug: string }>,
@@ -29,13 +29,13 @@ export function landingFor(
     const active = orgs.find((o) => o.orgId === activeOrgId);
     if (active) return { to: 'overview', slug: active.slug };
   }
-  return orgs.length > 1 ? { to: 'clients' } : { to: 'overview', slug: first.slug };
+  return { to: 'overview', slug: first.slug };
 }
 
 // The nearest deadline first, orgs with no filing period chosen last, then by name.
 export function sortClients<T extends ClientRow>(rows: readonly T[], locale: string): T[] {
   const byName = new Intl.Collator(locale, { sensitivity: 'base', numeric: true });
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const da = a.overview?.vatDeadline ?? null;
     const db = b.overview?.vatDeadline ?? null;
     if (da && db && da.dueDate !== db.dueDate) return da.dueDate < db.dueDate ? -1 : 1;

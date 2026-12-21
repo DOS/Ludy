@@ -33,7 +33,16 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { DEFAULT_SUMMARY_TEMPLATE, noticeToCopy, type BuiltInSummaryTemplate, type RecordingNoticeLanguage } from './capture/consent.ts';
+import {
+  DEFAULT_SUMMARY_TEMPLATE,
+  isMeetingLanguage,
+  isMeetingVisibility,
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
+  noticeToCopy,
+  type BuiltInSummaryTemplate,
+  type RecordingNoticeLanguage,
+} from './capture/consent.ts';
 import { createCaptureController, pillWindowBounds, type CaptureDraft, type CaptureSessionInfo, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
@@ -45,7 +54,8 @@ import {
   resolveMacHelperPath,
 } from './capture/macos.ts';
 import { createMeetingReminderPoller } from './capture/meeting-reminder.ts';
-import { createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
+import { createRecentMeetingsRefresher, createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
+import { createRecordingHotkeysManager, formatRecordingHotkeysError } from './capture/recording-hotkeys.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
@@ -72,20 +82,25 @@ import {
   createDesktopPrefsController,
   createPrefsStore,
   DEFAULT_QUICK_ADD_ACCELERATOR,
+  DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+  DEFAULT_RECORDING_NOTE_ACCELERATOR,
+  DEFAULT_RECORDING_PAUSE_ACCELERATOR,
   formatAcceleratorLabel,
+  resolveRecordingHotkeysPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
-import { fetchAgendaPrep, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
+import { fetchDesktopMeetingStatus, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
 import { handleSquirrelStartup } from './squirrel.ts';
-import { createSessionStore, type FileIO, type SecretBox } from './token-store.ts';
+import { createSessionStore, type FileIO, type SecretBox, type SessionStore, type StoredSession } from './token-store.ts';
 import { describeTray, type TrayIcon, type TrayItem } from './tray-model.ts';
 import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsSignedManifest, verifyWindowsSignedPackage } from './authenticode.ts';
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
 import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
+import { ensureWorkspaceWindow, setupWorkspaceHandlers, getWorkspaceWindow } from './workspace-window.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 
@@ -113,12 +128,31 @@ async function main(): Promise<void> {
   if (hookOnly) return app.quit();
   if (!app.requestSingleInstanceLock()) return app.quit();
 
+  const userData = app.getPath('userData');
+  const configFile = await readFile(join(userData, 'config.json'), 'utf8').catch(() => null);
+  const config = loadUpdateConfig({ env: process.env, configFile });
+
+  function isAllowedDesktopNavigationOrigin(contents: Electron.WebContents, url: string): boolean {
+    const workspaceWin = getWorkspaceWindow();
+    const isWorkspace = workspaceWin && contents === workspaceWin.webContents;
+    const allowedOrigin = config.ludyUrl;
+    if (isWorkspace && allowedOrigin) return isExpectedUiOrigin(url, allowedOrigin);
+    if (isWorkspace) return false;
+    const ok = isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin);
+    if (ok) return isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin);
+    return false;
+  }
+
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-navigate', (event, url) => {
-      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();
+      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();
     });
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   });
+  
   app.on('window-all-closed', () => undefined);
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   await app.whenReady();
@@ -161,11 +195,11 @@ async function main(): Promise<void> {
       return true;
     },
   });
-
-  const userData = app.getPath('userData');
-  const configFile = await readFile(join(userData, 'config.json'), 'utf8').catch(() => null);
-  const config = loadUpdateConfig({ env: process.env, configFile });
+  
+  setupWorkspaceHandlers(config);
+  
   for (const problem of config.problems) log(problem);
+
 
   const box: SecretBox = {
     isAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
@@ -304,9 +338,39 @@ async function main(): Promise<void> {
     await shell.openExternal(target.toString());
   };
 
+  const rawSessionStore = createSessionStore({ file: sessionFile, box, io });
+  const tokenIdsByToken = new Map<string, string>();
+  const rememberSessionTokenId = (stored: StoredSession): void => {
+    if (stored.token.length > 0 && stored.tokenId.length > 0) {
+      tokenIdsByToken.set(stored.token, stored.tokenId);
+      while (tokenIdsByToken.size > 5) {
+        const oldest = tokenIdsByToken.keys().next().value;
+        if (oldest === undefined) break;
+        tokenIdsByToken.delete(oldest);
+      }
+    }
+  };
+  const tokenIdForToken = (token: string | undefined): string | null =>
+    typeof token === 'string' && token.length > 0 ? (tokenIdsByToken.get(token) ?? null) : null;
+  const sessionStore: SessionStore = {
+    async load(ludyUrl, ludyApiUrl) {
+      const loaded = await rawSessionStore.load(ludyUrl, ludyApiUrl);
+      if (loaded) rememberSessionTokenId(loaded);
+      return loaded;
+    },
+    save(session) {
+      rememberSessionTokenId(session);
+      return rawSessionStore.save(session);
+    },
+    clear() {
+      tokenIdsByToken.clear();
+      return rawSessionStore.clear();
+    },
+  };
+
   const desktop = createShell({
     config,
-    store: createSessionStore({ file: sessionFile, box, io }),
+    store: sessionStore,
     updater,
     fetch: globalThis.fetch,
     openExternal: openExternalChecked,
@@ -529,10 +593,11 @@ async function main(): Promise<void> {
     title: string;
     recordedAtMs: number;
     lengthSeconds: number;
-    session: { ludyUrl: string; apiUrl?: string | undefined; orgId?: string | null; userId?: string | null };
+    session: { ludyUrl: string; apiUrl?: string | undefined; token?: string | undefined; orgId?: string | null; userId?: string | null };
   }) => void) | null = null;
   let getConsentSummaryTemplate: ((session: CaptureSessionInfo | null) => Promise<BuiltInSummaryTemplate>) | null = null;
   let saveConsentSummaryTemplate: ((template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => Promise<void>) | null = null;
+  let syncRecordingHotkeysHook: ((retryFailed?: boolean) => void) | null = null;
   const controller = createCaptureController({
     capture: captureModule,
     recordingStore,
@@ -545,6 +610,9 @@ async function main(): Promise<void> {
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
       desktop.setCaptureState(patch);
+      if (patch.phase !== undefined) {
+        syncRecordingHotkeysHook?.();
+      }
     },
     onUploadComplete: (info) => {
       onMeetingUploadComplete?.(info);
@@ -617,10 +685,23 @@ async function main(): Promise<void> {
   });
   ipcMain.handle('desktop-capture:start', (ev, draft: CaptureDraft) => {
     if (!isConsentSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
+    if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+      return controller.reportConsentError('Dữ liệu bắt đầu ghi âm không hợp lệ.');
+    }
     if (draft.targetPid !== undefined && (!Number.isInteger(draft.targetPid) || draft.targetPid < 1 || draft.targetPid > 0x7fffffff)) {
       return controller.reportConsentError('Mã tiến trình ứng dụng không hợp lệ.');
     }
-    return controller.startCapture(draft);
+    if (draft.language !== undefined && !isMeetingLanguage(draft.language)) {
+      return controller.reportConsentError('Ngôn ngữ cuộc họp không hợp lệ.');
+    }
+    if (draft.visibility !== undefined && !isMeetingVisibility(draft.visibility)) {
+      return controller.reportConsentError('Quyền xem cuộc họp không hợp lệ.');
+    }
+    return controller.startCapture({
+      ...draft,
+      language: normalizeMeetingLanguage(draft.language),
+      visibility: normalizeMeetingVisibility(draft.visibility),
+    });
   });
   ipcMain.handle('desktop-capture:cancel', (ev) => {
     if (!isConsentSender(ev)) return;
@@ -653,13 +734,59 @@ async function main(): Promise<void> {
   const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
   let registeredAccelerator: string | null = null;
   let shortcutError: string | null = null;
+  let recordingHotkeyError: string | null = null;
+  let retryingRecordingHotkeys = false;
   let quickAddWindow: BrowserWindow | null = null;
   let settingsWindow: BrowserWindow | null = null;
-  let homeWindow: BrowserWindow | null = null;
   let openingQuickAdd: Promise<void> | null = null;
   let openingSettings: Promise<void> | null = null;
-  let openingHome: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
+  let lastQuickAddStateJson = '';
+  let lastSettingsStateJson = '';
+
+  const focusPillQuickNote = (): void => {
+    if (!pillWindow || pillWindow.isDestroyed()) return;
+    if (pillWindow.isMinimized()) pillWindow.restore();
+    pillWindow.show();
+    pillWindow.focus();
+    if (pillWindow.webContents.isLoading()) {
+      pillWindow.webContents.once('did-finish-load', () => {
+        if (pillWindow && !pillWindow.isDestroyed() && (controller.phase() === 'recording' || controller.phase() === 'paused')) {
+          pillWindow.webContents.send('desktop-capture:pill-focus-note');
+        }
+      });
+      return;
+    }
+    pillWindow.webContents.send('desktop-capture:pill-focus-note');
+  };
+
+  const recordingHotkeys = createRecordingHotkeysManager({
+    shortcut: globalShortcut,
+    platform: process.platform,
+    log,
+    handlers: {
+      async onBookmark() {
+        const activePhase = controller.phase();
+        if (activePhase !== 'recording' && activePhase !== 'paused') return;
+        await controller.appendBookmark();
+      },
+      onQuickNoteFocus() {
+        const activePhase = controller.phase();
+        if (activePhase !== 'recording' && activePhase !== 'paused') return;
+        const expanded = controller.setPillNotesExpanded(true);
+        if (!expanded.ok) return;
+        focusPillQuickNote();
+      },
+      async onTogglePause() {
+        const activePhase = controller.phase();
+        if (activePhase === 'recording') {
+          await controller.pauseCapture();
+        } else if (activePhase === 'paused') {
+          await controller.resumeCapture();
+        }
+      },
+    },
+  });
 
   const prefsController = createDesktopPrefsController<SettingsViewState>({
     store: prefsStore,
@@ -668,6 +795,7 @@ async function main(): Promise<void> {
     onSignedOut: () => {
       controller.cancelConsent();
       if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+      recordingHotkeys.unregisterAll();
     },
   });
   getConsentSummaryTemplate = (sess) => prefsController.getSummaryTemplate(sess);
@@ -696,6 +824,8 @@ async function main(): Promise<void> {
   const buildSettingsViewState = (): SettingsViewState => {
     const sess = desktop.currentSession();
     const prefs = prefsController.current();
+    const resolvedHotkeys = resolveRecordingHotkeysPrefs(prefs);
+    const activePhase = controller.phase();
     const serverHost = (() => {
       const rawUrl = sess?.ludyUrl ?? config.ludyUrl;
       if (!rawUrl) return null;
@@ -715,18 +845,41 @@ async function main(): Promise<void> {
       quickAddEnabled: prefs.quickAddEnabled,
       quickAddAccelerator: prefs.quickAddAccelerator,
       defaultAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+      recordingHotkeysEnabled: resolvedHotkeys.enabled,
+      recordingBookmarkAccelerator: resolvedHotkeys.accelerators.bookmark,
+      recordingNoteAccelerator: resolvedHotkeys.accelerators.note,
+      recordingPauseAccelerator: resolvedHotkeys.accelerators.pause,
+      defaultRecordingBookmarkAccelerator: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+      defaultRecordingNoteAccelerator: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      defaultRecordingPauseAccelerator: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      recordingHotkeyError,
+      recordingCaptureActive: activePhase === 'recording' || activePhase === 'paused',
       platform: process.platform,
       shortcutError,
     };
   };
 
+  const pushQuickAddWindowState = (force = false): void => {
+    if (!quickAddWindow || quickAddWindow.isDestroyed()) return;
+    const view = buildQuickAddViewState();
+    const json = JSON.stringify(view);
+    if (!force && json === lastQuickAddStateJson) return;
+    lastQuickAddStateJson = json;
+    quickAddWindow.webContents.send('desktop:quick-add-state', view);
+  };
+
+  const pushSettingsWindowState = (force = false): void => {
+    if (!settingsWindow || settingsWindow.isDestroyed()) return;
+    const view = buildSettingsViewState();
+    const json = JSON.stringify(view);
+    if (!force && json === lastSettingsStateJson) return;
+    lastSettingsStateJson = json;
+    settingsWindow.webContents.send('desktop:settings-state', view);
+  };
+
   const pushD3WindowStates = (): void => {
-    if (quickAddWindow && !quickAddWindow.isDestroyed()) {
-      quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
-    }
-    if (settingsWindow && !settingsWindow.isDestroyed()) {
-      settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
-    }
+    pushQuickAddWindowState();
+    pushSettingsWindowState();
   };
 
   const ensureQuickAddWindow = (): Promise<void> => {
@@ -735,7 +888,7 @@ async function main(): Promise<void> {
       if (quickAddWindow && !quickAddWindow.isDestroyed()) {
         quickAddWindow.show();
         quickAddWindow.focus();
-        quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+        pushQuickAddWindowState(true);
         return;
       }
       const win = new BrowserWindow({
@@ -750,8 +903,12 @@ async function main(): Promise<void> {
         webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       quickAddWindow = win;
+      lastQuickAddStateJson = '';
       win.on('closed', () => {
-        if (quickAddWindow === win) quickAddWindow = null;
+        if (quickAddWindow === win) {
+          quickAddWindow = null;
+          lastQuickAddStateJson = '';
+        }
       });
       await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
     })();
@@ -768,7 +925,7 @@ async function main(): Promise<void> {
       if (settingsWindow && !settingsWindow.isDestroyed()) {
         settingsWindow.show();
         settingsWindow.focus();
-        settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+        pushSettingsWindowState(true);
         return;
       }
       const win = new BrowserWindow({
@@ -783,8 +940,12 @@ async function main(): Promise<void> {
         webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       settingsWindow = win;
+      lastSettingsStateJson = '';
       win.on('closed', () => {
-        if (settingsWindow === win) settingsWindow = null;
+        if (settingsWindow === win) {
+          settingsWindow = null;
+          lastSettingsStateJson = '';
+        }
       });
       await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
     })();
@@ -825,15 +986,48 @@ async function main(): Promise<void> {
     log,
   });
 
+  const syncRecordingHotkeys = (retryFailed = false): void => {
+    const sess = desktop.currentSession();
+    const prefs = prefsController.current();
+    const resolvedHotkeys = resolveRecordingHotkeysPrefs(prefs);
+    const status = recordingHotkeys.sync({
+      signedIn: sess !== null,
+      phase: controller.phase(),
+      config: {
+        enabled: resolvedHotkeys.enabled,
+        bookmark: resolvedHotkeys.accelerators.bookmark,
+        note: resolvedHotkeys.accelerators.note,
+        pause: resolvedHotkeys.accelerators.pause,
+      },
+      quickAddAccelerator: prefs.quickAddAccelerator,
+      retryFailed,
+    });
+    const nextError = formatRecordingHotkeysError(status.failures, process.platform);
+    if (nextError !== recordingHotkeyError) {
+      recordingHotkeyError = nextError;
+      pushSettingsWindowState();
+    }
+  };
+  syncRecordingHotkeysHook = syncRecordingHotkeys;
+
   const syncDesktopCapabilities = (): { shortcutError: string | null } => {
     const sess = desktop.currentSession();
     const prefs = prefsController.current();
     const wantShortcut = Boolean(sess && sess.notesEnabled && prefs.quickAddEnabled);
+
+    // Release disabled or changed Quick Add shortcut before syncing recording hotkeys so swaps never self-collide.
     if (!wantShortcut) {
       unregisterQuickAddShortcut();
       shortcutError = null;
     } else if (registeredAccelerator !== prefs.quickAddAccelerator) {
       unregisterQuickAddShortcut();
+    }
+
+    const shouldRetryHotkeys = retryingRecordingHotkeys;
+    retryingRecordingHotkeys = false;
+    syncRecordingHotkeys(shouldRetryHotkeys);
+
+    if (wantShortcut && registeredAccelerator !== prefs.quickAddAccelerator) {
       let ok = false;
       try {
         ok = globalShortcut.register(prefs.quickAddAccelerator, () => {
@@ -886,6 +1080,7 @@ async function main(): Promise<void> {
   let homeRecentMeetings: RecentMeetingItem[] = [];
   let homeRecentSessionKey: string | null = null;
   let homeRecentLoadSeq = 0;
+  let homeRecentRefreshing = false;
   let cachedMacPermissions: HomeMacPermissions | null = null;
 
   const homeSessionKeyOf = (): string | null => {
@@ -923,22 +1118,58 @@ async function main(): Promise<void> {
   const buildCurrentHomeViewState = (spec = lastSpec) => {
     const agendaEnabled = homeSessionKeyOf() !== null;
     const macPermissions = isDarwin ? (cachedMacPermissions ?? refreshHomeMacPermissions()) : null;
-    const recentMeetings = recentSessionKeyOf() !== null ? homeRecentMeetings : [];
+    const hasRecentSession = recentSessionKeyOf() !== null;
+    const recentMeetings = hasRecentSession ? homeRecentMeetings : [];
+    const recentRefreshing = hasRecentSession ? homeRecentRefreshing : false;
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
       agendaPrep: agendaEnabled ? homeAgendaPrep : [],
       recentMeetings,
+      recentRefreshing,
       macPermissions,
       ...(agendaEnabled && homeUpcomingEvents.length > 0 ? { nowMs: Date.now() } : {}),
     });
   };
 
   const pushHomeState = (): void => {
-    if (homeWindow && !homeWindow.isDestroyed()) {
-      homeWindow.webContents.send('desktop:home-state', buildCurrentHomeViewState());
-    }
+    
   };
+
+  const isHomeWindowVisible = (): boolean => {
+    const win = getWorkspaceWindow();
+    return win ? win.isVisible() && !win.isMinimized() : false;
+  };
+
+  const recentMeetingsRefresher = createRecentMeetingsRefresher({
+    store: recentMeetingsStore,
+    getSession: () => {
+      const sess = desktop.currentSession();
+      const key = sess ? recentMeetingsKeyFor(sess) : null;
+      if (!sess || !key) return null;
+      return {
+        key,
+        apiUrl: sess.apiUrl ?? sess.ludyUrl,
+        token: sess.token,
+        tokenId: tokenIdForToken(sess.token),
+        meetingsEnabled: sess.meetingsEnabled,
+      };
+    },
+    isHomeVisible: isHomeWindowVisible,
+    fetchStatus: (apiUrl, token, meetingId, signal) =>
+      fetchDesktopMeetingStatus(globalThis.fetch, apiUrl, token, meetingId, { signal }),
+    onUpdate: (key, items, refreshing) => {
+      if (recentSessionKeyOf() !== key) return;
+      homeRecentSessionKey = key;
+      homeRecentMeetings = items;
+      homeRecentRefreshing = refreshing;
+      pushHomeState();
+    },
+    onUnauthorized: () => {
+      void desktop.checkSessionNow();
+    },
+    log,
+  });
 
   const syncHomeRecentMeetings = (): void => {
     const key = recentSessionKeyOf();
@@ -946,18 +1177,33 @@ async function main(): Promise<void> {
       if (homeRecentSessionKey !== null || homeRecentMeetings.length > 0) homeRecentLoadSeq += 1;
       homeRecentMeetings = [];
       homeRecentSessionKey = null;
+      homeRecentRefreshing = false;
+      recentMeetingsRefresher.syncSession();
       return;
     }
-    if (key === homeRecentSessionKey) return;
+    if (key === homeRecentSessionKey) {
+      const { becameActive, tokenChanged } = recentMeetingsRefresher.syncSession();
+      homeRecentRefreshing = recentMeetingsRefresher.isRefreshing();
+      // Fires when meetingsEnabled activates or tokenId rotates on the already-selected account.
+      if ((becameActive || tokenChanged) && homeRecentMeetings.length > 0 && isHomeWindowVisible()) {
+        void recentMeetingsRefresher.onHomeOpened();
+      }
+      return;
+    }
     const seq = ++homeRecentLoadSeq;
     homeRecentMeetings = [];
     homeRecentSessionKey = key;
+    homeRecentRefreshing = false;
+    recentMeetingsRefresher.syncSession();
     void recentMeetingsStore
       .list(key)
       .then((items) => {
         if (seq !== homeRecentLoadSeq || recentSessionKeyOf() !== key) return;
         homeRecentMeetings = items;
         pushHomeState();
+        if (items.length > 0 && isHomeWindowVisible()) {
+          void recentMeetingsRefresher.onHomeOpened();
+        }
       })
       .catch(() => undefined);
   };
@@ -965,18 +1211,22 @@ async function main(): Promise<void> {
   onMeetingUploadComplete = (info) => {
     const key = recentMeetingsKeyFor(info.session);
     if (!key) return;
+    const tokenId = tokenIdForToken(info.session.token);
     void recentMeetingsStore
       .record(key, {
         meetingId: info.meetingId,
         title: info.title,
         recordedAtMs: info.recordedAtMs,
         lengthSeconds: info.lengthSeconds,
+        status: 'uploaded',
+        ...(tokenId ? { tokenId } : {}),
       })
       .then((items) => {
         if (recentSessionKeyOf() !== key) return;
         homeRecentSessionKey = key;
         homeRecentMeetings = items;
         pushHomeState();
+        recentMeetingsRefresher.onMeetingRecorded(key, info.meetingId);
       })
       .catch((error: unknown) => log(`recent meetings record failed: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -1004,18 +1254,6 @@ async function main(): Promise<void> {
       homeAgendaPrep = homeAgendaPrep.filter((item) => homeUpcomingEvents.some((ev) => ev.id.toLowerCase() === item.agendaId));
       homeAgendaSessionKey = key;
       pushHomeState();
-      if (homeUpcomingEvents.length > 0 && homeWindow && !homeWindow.isDestroyed()) {
-        const sess = desktop.currentSession();
-        if (sess && sess.agendaEnabled) {
-          const prep = await fetchAgendaPrep(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token);
-          if (seq === homeAgendaRefreshSeq && homeSessionKeyOf() === key) {
-            homeAgendaPrep = prep && prep.enabled ? prep.items : [];
-            pushHomeState();
-          }
-        }
-      } else if (homeUpcomingEvents.length === 0) {
-        homeAgendaPrep = [];
-      }
       return homeUpcomingEvents;
     })();
     const tracked = run.finally(() => {
@@ -1050,57 +1288,9 @@ async function main(): Promise<void> {
     log,
   });
 
-  const ensureHomeWindow = (): Promise<void> => {
-    if (openingHome) return openingHome;
-    const run = (async () => {
-      if (homeWindow && !homeWindow.isDestroyed()) {
-        if (homeWindow.isMinimized()) homeWindow.restore();
-        homeWindow.show();
-        homeWindow.focus();
-        if (isDarwin) refreshHomeMacPermissions();
-        pushHomeState();
-        if (homeSessionKeyOf() !== null) void refreshHomeAgenda();
-        return;
-      }
-      const win = new BrowserWindow({
-        width: 420,
-        height: 600,
-        minWidth: 360,
-        minHeight: 460,
-        resizable: true,
-        maximizable: false,
-        autoHideMenuBar: true,
-        title: 'Ludy Desktop',
-        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
-      });
-      homeWindow = win;
-      win.on('focus', () => {
-        if (isDarwin) {
-          refreshHomeMacPermissions();
-          pushHomeState();
-        }
-      });
-      win.on('closed', () => {
-        if (homeWindow === win) homeWindow = null;
-      });
-      try {
-        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
-      } catch (error: unknown) {
-        log(`home window load failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (homeWindow === win && !win.isDestroyed() && homeSessionKeyOf() !== null) {
-        void refreshHomeAgenda();
-      }
-    })();
-    const tracked = run.finally(() => {
-      if (openingHome === tracked) openingHome = null;
-    });
-    openingHome = tracked;
-    return tracked;
-  };
 
   const showPrimaryWindow = (): Promise<void> => {
-    for (const active of [consentWindow, settingsWindow, quickAddWindow]) {
+    for (const active of [getWorkspaceWindow(), consentWindow, settingsWindow, quickAddWindow]) {
       if (active && !active.isDestroyed()) {
         if (active.isMinimized()) active.restore();
         active.show();
@@ -1108,12 +1298,16 @@ async function main(): Promise<void> {
         return Promise.resolve();
       }
     }
-    return ensureHomeWindow();
+    return ensureWorkspaceWindow(config);
   };
 
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
-  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, homeWindow, CAPTURE_UI_SPECS.origin);
+  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => {
+    if (!config.ludyUrl) return false;
+    const allowedOrigin = new URL(config.ludyUrl).origin;
+    return isWindowMainFrameSender(ev, getWorkspaceWindow(), allowedOrigin);
+  };
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
@@ -1136,7 +1330,12 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev) ? buildSettingsViewState() : null));
   ipcMain.handle('desktop:settings-save', async (ev, patch: unknown) => {
     if (!isSettingsSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
-    return prefsController.saveSettings(patch, desktop.currentSession());
+    retryingRecordingHotkeys = true;
+    try {
+      return await prefsController.saveSettings(patch, desktop.currentSession());
+    } finally {
+      retryingRecordingHotkeys = false;
+    }
   });
   ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
     if (!isSettingsSender(ev)) return;
@@ -1157,10 +1356,16 @@ async function main(): Promise<void> {
   powerMonitor.on('suspend', () => {
     notificationPoller.suspend();
     meetingReminderPoller.suspend();
+    recentMeetingsRefresher.suspend();
+    if (homeRecentRefreshing) {
+      homeRecentRefreshing = false;
+      pushHomeState();
+    }
   });
   powerMonitor.on('resume', () => {
     notificationPoller.resume();
     meetingReminderPoller.resume();
+    recentMeetingsRefresher.resume();
   });
 
   const icons = new Map<TrayIcon, Electron.NativeImage>();
@@ -1232,7 +1437,7 @@ async function main(): Promise<void> {
     }
   };
   const actions: Record<Extract<TrayItem, { kind: 'action' }>['id'], () => void> = {
-    open: () => void desktop.openLudy(),
+    open: () => void ensureWorkspaceWindow(config),
     'sign-in': () => void desktop.signIn(),
     'cancel-sign-in': () => desktop.cancelSignIn(),
     'sign-out': () => void desktop.signOut(),
@@ -1271,9 +1476,7 @@ async function main(): Promise<void> {
       homeUpcomingEvents = [];
       homeAgendaPrep = [];
       homeAgendaSessionKey = currentAgendaKey;
-      if (homeWindow && !homeWindow.isDestroyed()) {
-        void refreshHomeAgenda();
-      }
+      
     }
     syncHomeRecentMeetings();
     meetingReminderPoller.refreshConfig();
@@ -1283,6 +1486,9 @@ async function main(): Promise<void> {
     if (!isHomeSender(ev)) return null;
     if (isDarwin) refreshHomeMacPermissions();
     syncHomeRecentMeetings();
+    if (recentSessionKeyOf() !== null && homeRecentMeetings.length > 0) {
+      void recentMeetingsRefresher.onHomeOpened();
+    }
     return buildCurrentHomeViewState();
   });
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
@@ -1296,6 +1502,10 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:home-refresh-agenda', async (ev) => {
     if (!isHomeSender(ev)) return [];
     return await refreshHomeAgenda();
+  });
+  ipcMain.handle('desktop:home-refresh-recent', async (ev) => {
+    if (!isHomeSender(ev)) return [];
+    return await recentMeetingsRefresher.refreshNow(true);
   });
   ipcMain.handle('desktop:home-record-event', (ev, eventId: unknown) => {
     if (!isHomeSender(ev) || typeof eventId !== 'string' || eventId.length === 0) return false;
@@ -1444,6 +1654,7 @@ async function main(): Promise<void> {
   let quittingCleanly = false;
   let quitCleanupPromise: Promise<void> | null = null;
   app.on('before-quit', (event) => {
+    recordingHotkeys.unregisterAll();
     const activePhase = controller.phase();
     if (
       !quittingCleanly &&
@@ -1470,11 +1681,14 @@ async function main(): Promise<void> {
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
-    if (homeWindow && !homeWindow.isDestroyed()) homeWindow.close();
+    if (getWorkspaceWindow() && !getWorkspaceWindow()!.isDestroyed()) getWorkspaceWindow()!.close();
+    
     clearInterval(windowPoll);
     notificationPoller.stop();
     meetingReminderPoller.stop();
+    recentMeetingsRefresher.stop();
     unregisterQuickAddShortcut();
+    recordingHotkeys.unregisterAll();
     globalShortcut.unregisterAll();
     smoke?.stop();
     desktop.stop();
@@ -1487,9 +1701,9 @@ async function main(): Promise<void> {
   } else {
     void sweeper.run();
   }
-  // Show the Home control window on normal interactive startup (skip during headless CI smoke / idle-memory runs).
+  // Show the Workspace control window on normal interactive startup
   if (interactiveLaunch) {
-    void ensureHomeWindow();
+    void ensureWorkspaceWindow(config);
   }
 }
 

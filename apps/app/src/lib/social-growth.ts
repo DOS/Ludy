@@ -12,7 +12,7 @@ export function growthOf(points: readonly GrowthPoint[]): { latest: number | nul
   const counted = points.filter((p) => p.followers !== null);
   const first = counted[0]?.followers ?? null;
   const latest = counted.at(-1)?.followers ?? null;
-  const reach = [...points].reverse().find((p) => p.reach !== null)?.reach ?? null;
+  const reach = points.findLast((p) => p.reach !== null)?.reach ?? null;
   return { latest, change: first === null || latest === null || counted.length < 2 ? null : latest - first, reach, days: counted.length };
 }
 

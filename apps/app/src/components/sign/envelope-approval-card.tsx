@@ -259,8 +259,8 @@ export function EnvelopeApprovalCard({
           ? currentRoundSteps
           : [];
     setDraftApprovers(
-      [...baseList]
-        .sort((a, b) => a.stepOrder - b.stepOrder)
+      baseList
+        .toSorted((a, b) => a.stepOrder - b.stepOrder)
         .map((s) => ({ userId: s.approverUserId, label: s.approverName })),
     );
   }, [approvalMode, configuredApprovers, currentRoundSteps, configDirty]);
@@ -1020,8 +1020,8 @@ export function EnvelopeApprovalCard({
           <div className="space-y-2 border-t border-border pt-3" data-testid="sign-approval-timeline">
             <p className="font-semibold text-foreground">{t('timeline.heading')}</p>
             <div className="space-y-2.5">
-              {[...rounds]
-                .sort((a, b) => b.round - a.round)
+              {rounds
+                .toSorted((a, b) => b.round - a.round)
                 .map((roundBlock) => (
                   <div
                     key={roundBlock.round}

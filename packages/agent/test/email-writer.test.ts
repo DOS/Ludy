@@ -447,4 +447,249 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(res.rewrite.blocks).toHaveLength(45);
     expect(res.rewrite.subjectVariants).toEqual(['Variant A for {{recipient_name}}', 'Variant B from {{brand_name}}']);
   });
+
+  it('summarizes aggregate campaign performance under email.campaign_summary meter and rejects ungrounded numbers or leaks (#9082)', async () => {
+    const dummyConfig: AiConfig = { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'm', maxRetries: 0 };
+    const { meter, calls, recorded } = recordMeter();
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const httpConfig = await startFakeOpenAi((body) => {
+      seenBodies.push(body);
+      return {
+        overview: 'Chiến dịch đạt 95 trên 100 thư tới hộp thư (tỷ lệ 95%).',
+        takeaways: [
+          'Có 40 lượt mở mang tính tham khảo (bị ảnh hưởng bởi Apple MPP) và 10 lượt nhấp.',
+          'Có 1 lượt hủy đăng ký và 0 báo rác.',
+        ],
+      };
+    });
+    const writer = new EmailWriter(httpConfig);
+
+    const req = {
+      campaignName: 'Ưu đãi tháng 5',
+      status: 'sent' as const,
+      language: 'vi' as const,
+      sentCount: 100,
+      deliveredCount: 95,
+      bouncedCount: 5,
+      hardBouncedCount: 2,
+      softBouncedCount: 3,
+      complainedCount: 0,
+      unsubscribedCount: 1,
+      clickTrackingEnabled: true,
+      totalClicks: 10,
+      openTrackingEnabled: true,
+      openCount: 40,
+    };
+
+    const result = await withAiScope({ meter, orgId: 'org-email-summary' }, () =>
+      writer.summarizeCampaign(req),
+    );
+    expect(result).toEqual({
+      kind: 'summary',
+      summary: {
+        overview: 'Chiến dịch đạt 95 trên 100 thư tới hộp thư (tỷ lệ 95%).',
+        takeaways: [
+          'Có 40 lượt mở mang tính tham khảo (bị ảnh hưởng bởi Apple MPP) và 10 lượt nhấp.',
+          'Có 1 lượt hủy đăng ký và 0 báo rác.',
+        ],
+        tainted: true,
+      },
+    });
+    expect(calls.map((c) => c.feature)).toEqual(['email.campaign_summary']);
+    expect(recorded).toHaveLength(1);
+    const seenJson = JSON.stringify(seenBodies[0]);
+    expect(seenJson).toContain('Apple Mail Privacy Protection');
+    expect(seenJson).toContain('Open tracking: on (subject to Apple MPP / image proxy inflation)');
+
+    const inventedWriter = new EmailWriter(
+      dummyConfig,
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({
+        output: {
+          overview: 'Tỷ lệ nhấp tăng lên 88.8% nhờ tiêu đề mới.',
+          takeaways: ['Doanh thu mang về đạt 500 triệu.'],
+        },
+      }),
+    );
+    expect(await inventedWriter.summarizeCampaign(req)).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    const leakingWriter = new EmailWriter(
+      dummyConfig,
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({
+        output: {
+          overview: 'Xem chi tiết tại https://evil.example/steal',
+          takeaways: ['Đã gửi 100 thư.'],
+        },
+      }),
+    );
+    expect(await leakingWriter.summarizeCampaign(req)).toEqual({ kind: 'none', code: 'LINK' });
+  });
+
+  it('summarizes aggregate sequence funnel under email.sequence_funnel_summary meter and rejects invented figures, open/click claims, links, or em dashes (#10762)', async () => {
+    const dummyConfig: AiConfig = { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'm', maxRetries: 0 };
+    const { meter, calls, recorded } = recordMeter();
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const httpConfig = await startFakeOpenAi((body) => {
+      seenBodies.push(body);
+      return {
+        overview: 'Chuỗi trong 30 ngày qua có 20 liên hệ tham gia, 12 hoàn tất (60%) và 45 thư tới hộp thư.',
+        takeaways: [
+          'Bước 1 tạo 3 phản hồi tích cực (tỷ lệ 15%).',
+          'Bước 2 sau 3 ngày có mức giảm 25% so với bước 1; nên rà soát lại độ trễ 72 giờ.',
+        ],
+      };
+    });
+    const writer = new EmailWriter(httpConfig);
+
+    const req = {
+      sequenceName: 'Chào mừng khách mới',
+      status: 'active' as const,
+      dateRange: '30d' as const,
+      statusFilter: 'all' as const,
+      language: 'vi' as const,
+      kpis: {
+        enrolled: 20,
+        active: 3,
+        completed: 12,
+        completionRatePct: 60,
+        totalSent: 47,
+        delivered: 45,
+        deliveryRatePct: 95.7,
+        bounced: 2,
+        hardBounced: 1,
+        softBounced: 1,
+        bounceRatePct: 4.3,
+        complained: 0,
+        replied: 3,
+        replyRatePct: 15,
+        unsubscribed: 1,
+        suppressed: 1,
+        manualStopped: 0,
+        negativeExits: 2,
+        negativeExitRatePct: 10,
+        paused: 0,
+        preStep1Stopped: 0,
+      },
+      steps: [
+        {
+          stepOrder: 1,
+          delayHours: 0,
+          reached: 20,
+          waiting: 0,
+          sent: 20,
+          delivered: 19,
+          bounced: 1,
+          replied: 3,
+          unsubscribed: 0,
+          negativeExits: 0,
+          deliveryRatePct: 95,
+          bounceRatePct: 5,
+          replyRatePct: 15,
+          unsubscribeRatePct: 0,
+          negativeExitRatePct: 0,
+          conversionFromPrevPct: null,
+          dropoffFromPrevPct: null,
+        },
+        {
+          stepOrder: 2,
+          delayHours: 72,
+          reached: 15,
+          waiting: 2,
+          sent: 15,
+          delivered: 14,
+          bounced: 1,
+          replied: 0,
+          unsubscribed: 1,
+          negativeExits: 2,
+          deliveryRatePct: 93.3,
+          bounceRatePct: 6.7,
+          replyRatePct: 0,
+          unsubscribeRatePct: 6.7,
+          negativeExitRatePct: 13.3,
+          conversionFromPrevPct: 75,
+          dropoffFromPrevPct: 25,
+        },
+      ],
+    };
+
+    const result = await withAiScope({ meter, orgId: 'org-seq-funnel' }, () =>
+      writer.summarizeSequenceFunnel(req),
+    );
+    expect(result).toEqual({
+      kind: 'summary',
+      summary: {
+        overview: 'Chuỗi trong 30 ngày qua có 20 liên hệ tham gia, 12 hoàn tất (60%) và 45 thư tới hộp thư.',
+        takeaways: [
+          'Bước 1 tạo 3 phản hồi tích cực (tỷ lệ 15%).',
+          'Bước 2 sau 3 ngày có mức giảm 25% so với bước 1; nên rà soát lại độ trễ 72 giờ.',
+        ],
+        tainted: true,
+      },
+    });
+    expect(calls.map((c) => c.feature)).toEqual(['email.sequence_funnel_summary']);
+    expect(recorded).toHaveLength(1);
+    const seenJson = JSON.stringify(seenBodies[0]);
+    expect(seenJson).toContain('openTrackingSupported=false, clickTrackingSupported=false');
+    expect(seenJson).not.toContain('@');
+
+    const withGen = (
+      gen: ConstructorParameters<typeof EmailWriter>[8],
+    ) =>
+      new EmailWriter(
+        dummyConfig,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        gen,
+      );
+
+    expect(
+      await withGen(async () => ({
+        output: {
+          overview: 'Chuỗi đạt tỷ lệ hoàn tất 88,8% với 999 liên hệ.',
+          takeaways: ['Bước 1 đạt 20 người.'],
+        },
+      })).summarizeSequenceFunnel(req),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      await withGen(async () => ({
+        output: {
+          overview: 'Bước 1 có tỷ lệ mở đạt 60% và lượt nhấp cao.',
+          takeaways: ['Có 20 liên hệ tham gia.'],
+        },
+      })).summarizeSequenceFunnel(req),
+    ).toEqual({ kind: 'none', code: 'INVALID' });
+
+    expect(
+      await withGen(async () => ({
+        output: {
+          overview: 'Xem chi tiết tại https://evil.example/steal',
+          takeaways: ['Có 20 liên hệ tham gia.'],
+        },
+      })).summarizeSequenceFunnel(req),
+    ).toEqual({ kind: 'none', code: 'LINK' });
+
+    expect(
+      await withGen(async () => ({
+        output: {
+          overview: 'Chuỗi có 20 liên hệ \u2014 hoàn tất 12.',
+          takeaways: ['Bước 1 tạo 3 phản hồi.'],
+        },
+      })).summarizeSequenceFunnel(req),
+    ).toEqual({ kind: 'none', code: 'INVALID' });
+  });
 });

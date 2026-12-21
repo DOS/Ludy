@@ -254,7 +254,7 @@ export function groupTasksByField(
   }
 
   // groupBy === 'milestone'
-  const sortedMilestones = [...context.milestones].sort((a, b) => {
+  const sortedMilestones = context.milestones.toSorted((a, b) => {
     if (a.targetOn && b.targetOn && a.targetOn !== b.targetOn) {
       return a.targetOn.localeCompare(b.targetOn);
     }

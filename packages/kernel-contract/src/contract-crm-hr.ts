@@ -1,11 +1,107 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zCrmActivityCreate,
+  zCrmActivityDelete,
+  zCrmActivityDeleted,
+  zCrmActivityItem,
+  zCrmActivityUpdate,
+  zCrmDealTimeline,
+  zCrmDealTimelineQuery,
+  zCrmPartyActivityListQuery,
+  zCrmPartyActivityPage,
+} from './crm-activity-log.ts';
+import {
   zMeetingFactsInput,
   zMeetingFactsOutput,
   zMeetingResearchInput,
   zMeetingResearchOutput,
 } from './crm-meeting-facts.ts';
+import {
+  zPreMeetingBriefDecideInput,
+  zPreMeetingBriefDecideOutput,
+  zPreMeetingBriefListInput,
+  zPreMeetingBriefListOutput,
+  zQuietCustomerSetting,
+  zQuietCustomerSettingSet,
+} from './crm-pre-meeting-brief.ts';
+import {
+  zHrAttendanceBonusPolicyActionResult,
+  zHrAttendanceBonusPolicyCreate,
+  zHrAttendanceBonusPolicyList,
+  zHrAttendanceBonusPolicyRef,
+  zHrAttendanceBonusPolicyUpdate,
+  zHrAttendanceBonusPolicyView,
+  zHrAttendancePayPreviewAsk,
+  zHrAttendancePayPreviewResult,
+  zHrBranchPayrollCostAsk,
+  zHrBranchPayrollCostExportAsk,
+  zHrBranchPayrollCostExportResult,
+  zHrBranchPayrollCostResult,
+  zHrRunSyncAttendancePay,
+  zHrRunSyncAttendancePayResult,
+  zHrSelfAttendancePayAsk,
+  zHrSelfAttendancePayResult,
+} from './hr-stage39a.ts';
+import {
+  zHrSelfStaffExpenseDuplicateCheck,
+  zHrSelfStaffExpenseDuplicateCheckResult,
+  zHrSelfStaffExpenseList,
+  zHrSelfStaffExpenseListResult,
+  zHrSelfStaffExpenseSubmit,
+  zHrSelfStaffExpenseUpdateDraft,
+  zHrStaffExpenseActionResult,
+  zHrStaffExpenseApprove,
+  zHrStaffExpenseBriefAsk,
+  zHrStaffExpenseBriefResult,
+  zHrStaffExpenseExportXlsxAsk,
+  zHrStaffExpenseExportXlsxResult,
+  zHrStaffExpenseList,
+  zHrStaffExpenseListResult,
+  zHrStaffExpenseOcrAutofillInput,
+  zHrStaffExpenseOcrAutofillResult,
+  zHrStaffExpensePolicyActionResult,
+  zHrStaffExpensePolicyList,
+  zHrStaffExpensePolicyListResult,
+  zHrStaffExpensePolicyRef,
+  zHrStaffExpensePolicyUpsert,
+  zHrStaffExpenseRef,
+  zHrStaffExpenseReject,
+  zHrStaffExpenseSettlePayroll,
+  zHrStaffExpenseSettlePayrollResult,
+  zHrStaffExpenseSettleVoucher,
+  zHrStaffExpenseSettleVoucherResult,
+} from './hr-stage39b.ts';
+import {
+  zHrCommissionBriefAsk,
+  zHrCommissionBriefResult,
+  zHrCommissionClawbackCreate,
+  zHrCommissionClawbackCreateResult,
+  zHrCommissionClawbackScan,
+  zHrCommissionClawbackScanResult,
+  zHrCommissionExportXlsxAsk,
+  zHrCommissionExportXlsxResult,
+  zHrCommissionPlanActionResult,
+  zHrCommissionPlanList,
+  zHrCommissionPlanListResult,
+  zHrCommissionPlanRef,
+  zHrCommissionPlanUpsert,
+  zHrCommissionStatementActionResult,
+  zHrCommissionStatementApprove,
+  zHrCommissionStatementCreateManual,
+  zHrCommissionStatementGenerate,
+  zHrCommissionStatementGenerateResult,
+  zHrCommissionStatementList,
+  zHrCommissionStatementListResult,
+  zHrCommissionStatementPreview,
+  zHrCommissionStatementPreviewResult,
+  zHrCommissionStatementRef,
+  zHrCommissionStatementReject,
+  zHrCommissionSyncPayroll,
+  zHrCommissionSyncPayrollResult,
+  zHrSelfCommissionStatementList,
+  zHrSelfCommissionStatementListResult,
+} from './hr-stage39c.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -23,10 +119,23 @@ import {
 import {
   zCrmEnrichmentApplyOutput,
   zCrmEnrichmentApplyRpcInput,
+  zCrmEnrichmentConnectorListOutput,
+  zCrmEnrichmentConnectorLookupInput,
+  zCrmEnrichmentConnectorLookupOutput,
+  zCrmEnrichmentConnectorRef,
+  zCrmEnrichmentConnectorRemoveOutput,
+  zCrmEnrichmentConnectorTestOutput,
+  zCrmEnrichmentConnectorUpsertInput,
   zCrmEnrichmentCoverageOutput,
   zCrmEnrichmentDyHintOutput,
+  zCrmEnrichmentExternalProposalDecideInput,
+  zCrmEnrichmentExternalProposalDecideOutput,
+  zCrmEnrichmentExternalProposalListInput,
+  zCrmEnrichmentExternalProposalListOutput,
   zCrmEnrichmentPreviewInput,
   zCrmEnrichmentPreviewOutput,
+  zCrmEnrichmentSignatureInput,
+  zCrmEnrichmentSignatureOutput,
   zCrmEnrichmentWebsiteProbeInput,
   zCrmEnrichmentWebsiteProbeOutput,
   zCrmHygieneBatchInput,
@@ -35,7 +144,36 @@ import {
   zCrmHygieneSummaryOutput,
   zCrmPartyHygieneInput,
   zCrmPartyHygieneOutput,
+  zEnrichmentConnectorSummary,
+  zEnrichmentBatchRunGetInput,
+  zEnrichmentBatchRunGetOutput,
+  zEnrichmentBatchRunSummary,
+  zEnrichmentBatchRunsListInput,
+  zEnrichmentBatchRunsListOutput,
+  zEnrichmentBatchScheduleOutput,
+  zEnrichmentBatchScheduleSetRpcInput,
+  zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
+import {
+  zCoworkerTelemetrySummary,
+  zCoworkerTelemetrySummaryInput,
+} from './crm-coworker-telemetry.ts';
+import {
+  zRepStyleGetInput,
+  zRepStyleProfile,
+  zRepStyleSetInput,
+} from './crm-rep-style.ts';
+import {
+  zCrmCompanyDossier,
+  zCrmDossierAnalyzeInput,
+  zCrmDossierApplyToCompanyInput,
+  zCrmDossierApplyToCompanyOutput,
+  zCrmDossierGetInput,
+  zCrmDossierListInput,
+  zCrmDossierListOutput,
+  zCrmDossierRequestResearchInput,
+  zCrmDossierRequestResearchOutput,
+} from './crm-dossier.ts';
 import {
   zHrCandidateEmailDeliveryView,
   zHrCandidateEmailDraftAsk,
@@ -169,11 +307,24 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zPartyProfile,
+  zPartyProfileGetInput,
+  zPartyProfileSetInput,
+  zSalesTarget,
+  zSalesTargetDeleteInput,
+  zSalesTargetDeleted,
+  zSalesTargetProgress,
+  zSalesTargetProgressQuery,
+  zSalesTargetUpsertInput,
+} from './crm-targets.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
   zSalesOrder,
   zSalesOrderCancel,
+  zSalesOrderCommissionFactsQuery,
+  zSalesOrderCommissionFactsResult,
   zSalesOrderDeliver,
   zSalesOrderDeliveryChanged,
   zSalesOrderHandoff,
@@ -203,6 +354,11 @@ import {
   zQuoteDefaults,
   zQuoteDefaultsQuery,
   zQuoteDeleted,
+  zQuotePreset,
+  zQuotePresetArchive,
+  zQuotePresetCreate,
+  zQuotePresetListQuery,
+  zQuotePresetUpdate,
   zQuoteReport,
   zQuoteReportQuery,
   zQuoteLinkCreated,
@@ -226,9 +382,17 @@ import {
   zBoard,
   zBoardQuery,
   zDeal,
+  zDealAnalytics,
+  zDealAnalyticsQuery,
+  zDealBulkUpdate,
+  zDealBulkUpdateResult,
   zDealCreate,
   zDealDelete,
   zDealDeleted,
+  zDealForecast,
+  zDealForecastQuery,
+  zDealImportCsvInput,
+  zDealImportCsvResult,
   zDealListQuery,
   zDealMove,
   zDealPage,
@@ -236,6 +400,7 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
+  zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
   zNextStepListQuery,
@@ -248,6 +413,7 @@ import {
   zStageAdd,
   zStageRemove,
   zStageRename,
+  zStageSetProbability,
   zStageReorder,
 } from './crm-deals.ts';
 import {
@@ -276,7 +442,13 @@ import {
   zOrderZnsTemplateDisable,
   zOrderZnsTemplateSet,
   zOrderZnsTemplatesConfigView,
+  zPartyWhatsAppConsentAction,
   zPartyZnsConsentAction,
+  zWhatsAppTemplateConfigSet,
+  zWhatsAppTemplateConfigView,
+  zWhatsAppTemplateDisable,
+  zWhatsAppTemplateSend,
+  zWhatsAppTemplateSet,
   zZnsSharedCapSet,
   zBookingZnsConfigView,
   zBookingZnsRemind,
@@ -287,6 +459,34 @@ import {
   zDealBookings,
   zDealBookingsQuery,
 } from './crm.ts';
+import {
+  zDyBundleApproveInput,
+  zDyBundleApproveOutput,
+  zDyBundleDismissInput,
+  zDyBundleDismissOutput,
+  zDyBundleListInput,
+  zDyBundleListOutput,
+} from './crm-dy-bundles.ts';
+import {
+  zHrBranchSummaryGet,
+  zHrBranchSummaryResult,
+  zHrShiftCoverageBranchGapsAsk,
+  zHrShiftCoverageBranchGapsResult,
+} from './hr-branch-ops.ts';
+import {
+  zHrShiftStaffingTargetArchive,
+  zHrShiftStaffingTargetList,
+  zHrShiftStaffingTargetListResult,
+  zHrShiftStaffingTargetUpsert,
+  zHrShiftStaffingTargetView,
+  zHrWorkLocationArchive,
+  zHrWorkLocationCreate,
+  zHrWorkLocationList,
+  zHrWorkLocationListResult,
+  zHrWorkLocationSetManager,
+  zHrWorkLocationUpdate,
+  zHrWorkLocationView,
+} from './hr-work-locations.ts';
 import {
   zHrDepartmentAdd,
   zHrDepartmentEdit,
@@ -557,6 +757,33 @@ import {
   zHrWorkplaceGeofenceUpdate,
   zHrWorkplaceGeofenceView,
 } from './hr-attendance.ts';
+import {
+  zHrKioskDeviceList,
+  zHrKioskDeviceListResult,
+  zHrKioskDevicePair,
+  zHrKioskDevicePairResult,
+  zHrKioskDeviceRevoke,
+  zHrKioskDeviceRotateToken,
+  zHrKioskDeviceView,
+  zHrKioskOfflinePunchDecide,
+  zHrKioskOfflinePunchDecideResult,
+  zHrKioskOfflinePunchList,
+  zHrKioskOfflinePunchListResult,
+  zHrKioskPinClear,
+  zHrKioskPinClearResult,
+  zHrKioskPinList,
+  zHrKioskPinListResult,
+  zHrKioskPinSet,
+  zHrKioskPinSetResult,
+  zHrKioskPinUnlock,
+  zHrKioskPinUnlockResult,
+  zHrRotatingQrGet,
+  zHrRotatingQrRotate,
+  zHrRotatingQrTokenView,
+  zHrSelfKioskPinSet,
+  zHrSelfKioskPinStatus,
+  zHrSelfKioskPinStatusResult,
+} from './hr-kiosk.ts';
 import {
   zHrOnboardingApproveResult,
   zHrOnboardingCancelResult,
@@ -1133,6 +1360,9 @@ export const crmContract = {
     // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
     hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
     hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
+    // Target Accounts & Contact Lifecycle Stage profile stored in ludy_crm.party_profile (#9551 Slice 2).
+    getProfile: oc.input(zPartyProfileGetInput).output(zPartyProfile.nullable()),
+    setProfile: oc.input(zPartyProfileSetInput).output(zPartyProfile),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {
@@ -1142,6 +1372,24 @@ export const crmContract = {
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
+    signatureRefine: oc.input(zCrmEnrichmentSignatureInput).output(zCrmEnrichmentSignatureOutput),
+    // BYO external enrichment connectors & staged external proposal queue (#9548).
+    connectors: {
+      list: oc.input(z.strictObject({})).output(zCrmEnrichmentConnectorListOutput),
+      upsert: oc.input(zCrmEnrichmentConnectorUpsertInput).output(zEnrichmentConnectorSummary),
+      remove: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorRemoveOutput),
+      test: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorTestOutput),
+      lookup: oc.input(zCrmEnrichmentConnectorLookupInput).output(zCrmEnrichmentConnectorLookupOutput),
+    },
+    externalProposals: {
+      list: oc.input(zCrmEnrichmentExternalProposalListInput).output(zCrmEnrichmentExternalProposalListOutput),
+      decide: oc.input(zCrmEnrichmentExternalProposalDecideInput).output(zCrmEnrichmentExternalProposalDecideOutput),
+    },
+    batchScheduleGet: oc.input(z.strictObject({})).output(zEnrichmentBatchScheduleOutput),
+    batchScheduleSet: oc.input(zEnrichmentBatchScheduleSetRpcInput).output(zEnrichmentBatchScheduleOutput),
+    batchRuns: oc.input(zEnrichmentBatchRunsListInput).output(zEnrichmentBatchRunsListOutput),
+    batchRunGet: oc.input(zEnrichmentBatchRunGetInput).output(zEnrichmentBatchRunGetOutput),
+    batchStart: oc.input(zEnrichmentBatchStartRpcInput).output(zEnrichmentBatchRunSummary),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every
@@ -1164,6 +1412,8 @@ export const crmContract = {
     renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
     reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),
     removeStage: oc.input(zStageRemove).output(z.array(zPipelineStage)),
+    // An open stage's win probability for the weighted forecast (#9551).
+    setStageProbability: oc.input(zStageSetProbability).output(z.array(zPipelineStage)),
   },
   parties: { search: oc.input(zPartySearchQuery).output(z.array(zPartyChoice)) },
   deals: {
@@ -1171,14 +1421,60 @@ export const crmContract = {
     list: oc.input(zDealListQuery).output(zDealPage),
     get: oc.input(zDealRef).output(zDeal),
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
+    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084) and weighted forecast (#11029).
+    analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
+    forecast: oc.input(zDealForecastQuery).output(zDealForecast),
+    insights: oc.input(zDealAnalyticsQuery).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
     // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.
     conversations: oc.input(zDealRef).output(z.array(zConversationOther)),
+    // Unified chronological deal timeline merging manual logs, linked AI meetings, bookings, conversations, quotes, orders, and deal status events (#9550).
+    timeline: oc.input(zCrmDealTimelineQuery).output(zCrmDealTimeline),
     create: oc.input(zDealCreate).output(zDeal),
     update: oc.input(zDealUpdate).output(zDeal),
     move: oc.input(zDealMove).output(zDeal),
     delete: oc.input(zDealDelete).output(zDealDeleted),
+    // Batch Deals CSV import (#10560): up to 200 rows in one transaction with optional missing-party creation and duplicate skip.
+    importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
+    // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
+    bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
+  },
+  // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
+  activities: {
+    byParty: oc.input(zCrmPartyActivityListQuery).output(zCrmPartyActivityPage),
+    create: oc.input(zCrmActivityCreate).output(zCrmActivityItem),
+    update: oc.input(zCrmActivityUpdate).output(zCrmActivityItem),
+    delete: oc.input(zCrmActivityDelete).output(zCrmActivityDeleted),
+  },
+  // Event-driven Dy pre-staged action bundles (#9313): list, approve (all or selective items with edits), or dismiss.
+  dyBundles: {
+    list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
+    approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
+    dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
+  },
+  // Wake-driven Dy pre-meeting brief drafts (#9751): list upcoming briefs and 1-click acknowledge or dismiss.
+  preMeetingBriefs: {
+    list: oc.input(zPreMeetingBriefListInput).output(zPreMeetingBriefListOutput),
+    acknowledge: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+    dismiss: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+  },
+  // Zero-LLM, zero-PII AI coworker proposal telemetry (#9315): accept-as-is, accept-with-edit, dismiss rate, median time-to-action, and manual actions saved.
+  coworkerTelemetry: {
+    summary: oc.input(zCoworkerTelemetrySummaryInput).output(zCoworkerTelemetrySummary),
+  },
+  // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+  repStyle: {
+    get: oc.input(zRepStyleGetInput).output(zRepStyleProfile),
+    set: oc.input(zRepStyleSetInput).output(zRepStyleProfile),
+  },
+  // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+  dossier: {
+    analyze: oc.input(zCrmDossierAnalyzeInput).output(zCrmCompanyDossier),
+    list: oc.input(zCrmDossierListInput).output(zCrmDossierListOutput),
+    get: oc.input(zCrmDossierGetInput).output(zCrmCompanyDossier),
+    requestResearch: oc.input(zCrmDossierRequestResearchInput).output(zCrmDossierRequestResearchOutput),
+    applyToCompany: oc.input(zCrmDossierApplyToCompanyInput).output(zCrmDossierApplyToCompanyOutput),
   },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.
@@ -1202,10 +1498,21 @@ export const crmContract = {
   salesWeek: {
     summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
   },
+  // Monthly and quarterly org/member Sales Revenue Targets and attainment tracking (#9551 Slice 2).
+  targets: {
+    progress: oc.input(zSalesTargetProgressQuery).output(zSalesTargetProgress),
+    upsert: oc.input(zSalesTargetUpsertInput).output(zSalesTarget),
+    delete: oc.input(zSalesTargetDeleteInput).output(zSalesTargetDeleted),
+  },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
     get: oc.input(z.strictObject({})).output(zDealSetting),
     set: oc.input(zDealSettingSet).output(zDealSetting),
+  },
+  // Org-admin configurable quiet-customer reminder threshold (7..90 days, default 60, #9751).
+  quietCustomerSetting: {
+    get: oc.input(z.strictObject({})).output(zQuietCustomerSetting),
+    set: oc.input(zQuietCustomerSettingSet).output(zQuietCustomerSetting),
   },
   // Quotes of a deal (#2693, docs/plan/crm-quotes.md): everyone reads; owners, admins and members write a draft, delete it, or revise a quote that has left
   // `draft`; owners and admins set the org's defaults. Nothing here sends a quote (a later step).
@@ -1218,6 +1525,12 @@ export const crmContract = {
     suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
     // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
     report: oc.input(zQuoteReportQuery).output(zQuoteReport),
+    presets: {
+      list: oc.input(zQuotePresetListQuery).output(z.array(zQuotePreset)),
+      create: oc.input(zQuotePresetCreate).output(zQuotePreset),
+      update: oc.input(zQuotePresetUpdate).output(zQuotePreset),
+      archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
+    },
     save: oc.input(zQuoteSave).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
@@ -1240,6 +1553,9 @@ export const crmContract = {
     get: oc.input(zSalesOrderRef).output(zSalesOrder),
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
+    commissionFacts: oc
+      .input(zSalesOrderCommissionFactsQuery)
+      .output(zSalesOrderCommissionFactsResult),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
     // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
@@ -1261,6 +1577,16 @@ export const crmContract = {
     confirmPartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
     revokePartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
   },
+  // WhatsApp Business outbound templates under a strict monthly VND cap with proven PDPL consent (#9795).
+  whatsappTemplates: {
+    config: oc.input(z.strictObject({})).output(zWhatsAppTemplateConfigView),
+    setConfig: oc.input(zWhatsAppTemplateConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean(), monthlyCapVnd: z.string() })),
+    setTemplate: oc.input(zWhatsAppTemplateSet).output(z.strictObject({ id: z.string(), noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.boolean() })),
+    disableTemplate: oc.input(zWhatsAppTemplateDisable).output(z.strictObject({ noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.literal(false) })),
+    confirmConsent: oc.input(zPartyWhatsAppConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
+    revokeConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
+    send: oc.input(zWhatsAppTemplateSend).output(z.strictObject({ sendId: z.string(), status: z.enum(['queued', 'sent', 'simulated', 'unknown']), costVnd: z.string(), monthKey: z.string(), transportMode: z.enum(['live', 'stub']), deduplicated: z.boolean() })),
+  },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.
   bookingFeed: {
@@ -1279,6 +1605,14 @@ export const hrContract = {
     edit: oc.input(zHrDepartmentEdit).output(zHrDepartmentWritten),
     setManager: oc.input(zHrDepartmentSetManager).output(zHrDepartmentWritten),
     archive: oc.input(zHrDepartmentRef).output(zHrDepartmentWritten),
+  },
+  workLocations: {
+    list: oc.input(zHrWorkLocationList).output(zHrWorkLocationListResult),
+    create: oc.input(zHrWorkLocationCreate).output(zHrWorkLocationView),
+    update: oc.input(zHrWorkLocationUpdate).output(zHrWorkLocationView),
+    archive: oc.input(zHrWorkLocationArchive).output(zHrWorkLocationView),
+    setManager: oc.input(zHrWorkLocationSetManager).output(zHrWorkLocationView),
+    summary: oc.input(zHrBranchSummaryGet).output(zHrBranchSummaryResult),
   },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
@@ -1331,6 +1665,15 @@ export const hrContract = {
         cancel: oc.input(zHrAttendanceCorrectionRef).output(zHrAttendanceCorrectionActionResult),
       },
     },
+    attendancePay: {
+      get: oc.input(zHrSelfAttendancePayAsk).output(zHrSelfAttendancePayResult),
+    },
+    kiosk: {
+      pin: {
+        status: oc.input(zHrSelfKioskPinStatus).output(zHrSelfKioskPinStatusResult),
+        set: oc.input(zHrSelfKioskPinSet).output(zHrKioskPinSetResult),
+      },
+    },
     compOff: {
       balance: oc.input(zHrSelfCompOffBalanceAsk).output(zHrSelfCompOffBalanceResult),
     },
@@ -1375,6 +1718,24 @@ export const hrContract = {
       submitDraft: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
       cancel: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
       ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
+    },
+    staffExpense: {
+      list: oc.input(zHrSelfStaffExpenseList).output(zHrSelfStaffExpenseListResult),
+      checkDuplicate: oc
+        .input(zHrSelfStaffExpenseDuplicateCheck)
+        .output(zHrSelfStaffExpenseDuplicateCheckResult),
+      submit: oc.input(zHrSelfStaffExpenseSubmit).output(zHrStaffExpenseActionResult),
+      updateDraft: oc.input(zHrSelfStaffExpenseUpdateDraft).output(zHrStaffExpenseActionResult),
+      submitDraft: oc.input(zHrStaffExpenseRef).output(zHrStaffExpenseActionResult),
+      cancel: oc.input(zHrStaffExpenseRef).output(zHrStaffExpenseActionResult),
+      ocrAutofill: oc.input(zHrStaffExpenseOcrAutofillInput).output(zHrStaffExpenseOcrAutofillResult),
+    },
+    commission: {
+      statement: {
+        list: oc
+          .input(zHrSelfCommissionStatementList)
+          .output(zHrSelfCommissionStatementListResult),
+      },
     },
     requestDraft: oc.input(zHrSelfRequestDraftAsk).output(zHrSelfRequestDraftResult),
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
@@ -1480,6 +1841,7 @@ export const hrContract = {
     },
     coverage: {
       suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
+      branchGaps: oc.input(zHrShiftCoverageBranchGapsAsk).output(zHrShiftCoverageBranchGapsResult),
     },
     openSlots: {
       list: oc.input(zHrShiftOpenSlotList).output(zHrShiftOpenSlotListResult),
@@ -1490,6 +1852,11 @@ export const hrContract = {
       list: oc.input(zHrShiftOpenClaimList).output(zHrShiftOpenClaimListResult),
       approve: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
       reject: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
+    },
+    staffingTargets: {
+      list: oc.input(zHrShiftStaffingTargetList).output(zHrShiftStaffingTargetListResult),
+      upsert: oc.input(zHrShiftStaffingTargetUpsert).output(zHrShiftStaffingTargetView),
+      archive: oc.input(zHrShiftStaffingTargetArchive).output(zHrShiftStaffingTargetView),
     },
     aiScheduleCheck: oc.input(zHrShiftScheduleAiAsk).output(zHrShiftScheduleAiResult),
   },
@@ -1526,6 +1893,10 @@ export const hrContract = {
     },
     qr: {
       rotate: oc.input(zHrAttendanceQrRotate).output(zHrAttendanceQrRotateResult),
+      rotating: {
+        get: oc.input(zHrRotatingQrGet).output(zHrRotatingQrTokenView),
+        rotate: oc.input(zHrRotatingQrRotate).output(zHrRotatingQrTokenView),
+      },
     },
     geofence: {
       list: oc.input(zHrWorkplaceGeofenceList).output(zHrWorkplaceGeofenceListResult),
@@ -1545,6 +1916,24 @@ export const hrContract = {
       commit: oc.input(zHrAttendanceImportCommitInput).output(zHrAttendanceImportCommitResult),
       batches: oc.input(zHrAttendanceImportBatchesAsk).output(zHrAttendanceImportBatchesResult),
       anomaliesBrief: oc.input(zHrAttendanceImportAnomaliesBriefAsk).output(zHrAttendanceImportAnomaliesBriefResult),
+    },
+  },
+  kiosk: {
+    device: {
+      list: oc.input(zHrKioskDeviceList).output(zHrKioskDeviceListResult),
+      pair: oc.input(zHrKioskDevicePair).output(zHrKioskDevicePairResult),
+      rotateToken: oc.input(zHrKioskDeviceRotateToken).output(zHrKioskDevicePairResult),
+      revoke: oc.input(zHrKioskDeviceRevoke).output(zHrKioskDeviceView),
+    },
+    pin: {
+      list: oc.input(zHrKioskPinList).output(zHrKioskPinListResult),
+      set: oc.input(zHrKioskPinSet).output(zHrKioskPinSetResult),
+      clear: oc.input(zHrKioskPinClear).output(zHrKioskPinClearResult),
+      unlock: oc.input(zHrKioskPinUnlock).output(zHrKioskPinUnlockResult),
+    },
+    offlinePunch: {
+      list: oc.input(zHrKioskOfflinePunchList).output(zHrKioskOfflinePunchListResult),
+      decide: oc.input(zHrKioskOfflinePunchDecide).output(zHrKioskOfflinePunchDecideResult),
     },
   },
   onboarding: {
@@ -1594,6 +1983,49 @@ export const hrContract = {
       reject: oc.input(zHrTripExpenseReject).output(zHrTripExpenseActionResult),
       ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
     },
+  },
+  staffExpense: {
+    policy: {
+      list: oc.input(zHrStaffExpensePolicyList).output(zHrStaffExpensePolicyListResult),
+      upsert: oc.input(zHrStaffExpensePolicyUpsert).output(zHrStaffExpensePolicyActionResult),
+      archive: oc.input(zHrStaffExpensePolicyRef).output(zHrStaffExpensePolicyActionResult),
+    },
+    list: oc.input(zHrStaffExpenseList).output(zHrStaffExpenseListResult),
+    approve: oc.input(zHrStaffExpenseApprove).output(zHrStaffExpenseActionResult),
+    reject: oc.input(zHrStaffExpenseReject).output(zHrStaffExpenseActionResult),
+    settlePayroll: oc.input(zHrStaffExpenseSettlePayroll).output(zHrStaffExpenseSettlePayrollResult),
+    settleVoucher: oc.input(zHrStaffExpenseSettleVoucher).output(zHrStaffExpenseSettleVoucherResult),
+    exportXlsx: oc.input(zHrStaffExpenseExportXlsxAsk).output(zHrStaffExpenseExportXlsxResult),
+    brief: oc.input(zHrStaffExpenseBriefAsk).output(zHrStaffExpenseBriefResult),
+  },
+  commission: {
+    plan: {
+      list: oc.input(zHrCommissionPlanList).output(zHrCommissionPlanListResult),
+      upsert: oc.input(zHrCommissionPlanUpsert).output(zHrCommissionPlanActionResult),
+      archive: oc.input(zHrCommissionPlanRef).output(zHrCommissionPlanActionResult),
+    },
+    statement: {
+      list: oc.input(zHrCommissionStatementList).output(zHrCommissionStatementListResult),
+      preview: oc.input(zHrCommissionStatementPreview).output(zHrCommissionStatementPreviewResult),
+      generate: oc
+        .input(zHrCommissionStatementGenerate)
+        .output(zHrCommissionStatementGenerateResult),
+      createManual: oc
+        .input(zHrCommissionStatementCreateManual)
+        .output(zHrCommissionStatementActionResult),
+      approve: oc
+        .input(zHrCommissionStatementApprove)
+        .output(zHrCommissionStatementActionResult),
+      reject: oc.input(zHrCommissionStatementReject).output(zHrCommissionStatementActionResult),
+      cancel: oc.input(zHrCommissionStatementRef).output(zHrCommissionStatementActionResult),
+    },
+    clawback: {
+      scan: oc.input(zHrCommissionClawbackScan).output(zHrCommissionClawbackScanResult),
+      create: oc.input(zHrCommissionClawbackCreate).output(zHrCommissionClawbackCreateResult),
+    },
+    syncPayroll: oc.input(zHrCommissionSyncPayroll).output(zHrCommissionSyncPayrollResult),
+    exportXlsx: oc.input(zHrCommissionExportXlsxAsk).output(zHrCommissionExportXlsxResult),
+    brief: oc.input(zHrCommissionBriefAsk).output(zHrCommissionBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
@@ -1739,6 +2171,7 @@ export const hrContract = {
       syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
       syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
+      syncAttendancePay: oc.input(zHrRunSyncAttendancePay).output(zHrRunSyncAttendancePayResult),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
       variance: oc.input(zHrPayrollVarianceQuery).output(zHrPayrollVarianceView),
       varianceDigest: oc.input(zHrPayrollVarianceDigestAsk).output(zHrPayrollVarianceDigestResult),
@@ -1748,6 +2181,19 @@ export const hrContract = {
       create: oc.input(zHrRecurringAllowanceCreate).output(zHrRecurringAllowanceActionResult),
       update: oc.input(zHrRecurringAllowanceUpdate).output(zHrRecurringAllowanceActionResult),
       deactivate: oc.input(zHrRecurringAllowanceRef).output(zHrRecurringAllowanceActionResult),
+    },
+    attendanceBonusPolicies: {
+      list: oc.input(zHrAttendanceBonusPolicyList).output(z.array(zHrAttendanceBonusPolicyView)),
+      create: oc.input(zHrAttendanceBonusPolicyCreate).output(zHrAttendanceBonusPolicyActionResult),
+      update: oc.input(zHrAttendanceBonusPolicyUpdate).output(zHrAttendanceBonusPolicyActionResult),
+      archive: oc.input(zHrAttendanceBonusPolicyRef).output(zHrAttendanceBonusPolicyActionResult),
+    },
+    attendancePay: {
+      preview: oc.input(zHrAttendancePayPreviewAsk).output(zHrAttendancePayPreviewResult),
+    },
+    branchCost: {
+      get: oc.input(zHrBranchPayrollCostAsk).output(zHrBranchPayrollCostResult),
+      exportXlsx: oc.input(zHrBranchPayrollCostExportAsk).output(zHrBranchPayrollCostExportResult),
     },
     kpiCommissions: {
       list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),

@@ -52,8 +52,8 @@ function MemberRow({ member, channels, current }: { member: Member; channels: re
   // under its name while the channels page still knows it, until it is unticked.
   const live = channels.filter((c) => c.status !== 'revoked');
   const gone = current.filter((id) => !live.some((c) => c.id === id));
-  const wanted = mode === 'all' ? [] : [...picked].sort();
-  const changed = wanted.join(',') !== [...current].sort().join(',');
+  const wanted = mode === 'all' ? [] : picked.toSorted();
+  const changed = wanted.join(',') !== current.toSorted().join(',');
   const name = member.displayName ?? member.email;
   const selectId = `channel-access-${member.userId}`;
   return (

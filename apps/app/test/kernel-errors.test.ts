@@ -112,6 +112,8 @@ const NOT_SHOWN: Record<string, string> = {
   // The operator's org-purge command (#1024) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
+  // CRM batch enrichment sweep (#9546): only system scheduled starts check whether the org schedule is due.
+  ENRICHMENT_SCHEDULE_NOT_DUE: 'crm batch enrichment sweep',
   // Auto-opening a first-stage deal from a Meta Lead Ads submission (#8175): background system command, never called by SPA screens.
   ORG_CREATOR_MISSING: 'meta lead ads deal creation',
   // The worker's bring-in of posts published outside Crove (#1054): its system commands alone raise it.
@@ -170,6 +172,9 @@ const NOT_SHOWN: Record<string, string> = {
   SIGN_CA_CONNECTION_OWNER_LEFT: 'sign worker',
   SIGN_CA_INVALID_PADES_FILE: 'sign worker',
   SIGN_CA_REQUEST_NOT_FOUND: 'sign worker',
+  SIGN_ANCHOR_UNSAFE_URL: 'sign worker',
+  SIGN_ANCHOR_INVALID_TIMESTAMP: 'sign worker',
+  SIGN_ANCHOR_INVALID_PROOF: 'sign worker',
   // External /api/v1/sign/envelopes/from-template REST API validation (#4441, #4510).
   SIGN_TEXT_DEFAULT_TOO_LONG: 'sign api',
   // A restore re-recording an export that is not the org's newest one (#1726): only the worker's restore receives it.
@@ -198,6 +203,33 @@ const NOT_SHOWN: Record<string, string> = {
   PREFS_VERSION_CHANGED: 'public email unsubscribe',
   // Unauthenticated public bio image concurrency saturation (#8199): answered directly on /b/:slug/img/:file with 503 + Retry-After, never shown in the SPA.
   BUSY: 'public bio image',
+  // System/MCP-only staging refusals for event-driven Dy action bundles (#9313): never raised by SPA screens.
+  BUNDLE_STAGE_CONFLICT: 'crm dy bundle stage',
+  CONVERSATION_REQUIRED: 'crm dy bundle stage',
+  PARTY_MISMATCH: 'crm dy bundle stage',
+  // System/worker-only staging refusals for campaign reply suppression proposals (#9834): never raised by SPA screens.
+  ALREADY_SUPPRESSED: 'email campaign reply suppression stage',
+  PROPOSAL_ALREADY_EXISTS: 'email campaign reply suppression stage',
+  // Public BYO social listening webhook edge validation (#9894): answered on POST /api/social/listening/webhook/:hookKey, never shown in the SPA.
+  WEBHOOK_MALFORMED: 'public social listening webhook',
+  // Paired HR kiosk HTTP edge refusals (#10095): answered on POST /api/hr/kiosk/*, never shown in the authenticated SPA.
+  HR_KIOSK_BATCH_TOO_LARGE: 'paired hr kiosk http edge',
+  HR_KIOSK_PAYLOAD_TOO_LARGE: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_DISABLED: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_INVALID: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_LOCKED: 'paired hr kiosk http edge',
+  HR_KIOSK_QR_DISABLED: 'paired hr kiosk http edge',
+  HR_KIOSK_QUERY_TOKEN_FORBIDDEN: 'paired hr kiosk http edge',
+  // External Email API v1 edge refusals (#10368, #10369): answered on /api/v1/email/* to API key callers, never shown in the authenticated SPA.
+  CONSENT_ATTESTATION_REQUIRED: 'external email api v1',
+  EMAIL_QUERY_TOKEN_FORBIDDEN: 'external email api v1',
+  EMAIL_TEMPLATE_INVALID: 'external email api v1',
+  EMAIL_TEMPLATE_NOT_PUBLISHED: 'external email api v1',
+  IDEMPOTENCY_KEY_INVALID: 'external email api v1',
+  IDEMPOTENCY_KEY_REQUIRED: 'external email api v1',
+  RAW_HTML_FORBIDDEN: 'external email api v1',
+  SENDER_DOMAIN_REQUIRED: 'external email api v1',
+  UNSAFE_URL: 'external email api v1',
 };
 
 function sources(dir: string): string[] {
@@ -435,6 +467,7 @@ describe('kernel error codes', () => {
       'PROCEDURE_RESULT_INVALID',
       'PROCEDURE_STALE',
       'PROCEDURE_STEP_REFUSED',
+      'PROCEDURE_TOO_LONG',
       'PROJECT_LINK_UNAVAILABLE',
       'SERIES_CONFLICT',
       'SERIES_ORDER',

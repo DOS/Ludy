@@ -696,6 +696,8 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
   });
 
   // HIGH-1 and LOW-2 of the fourth-round re-review of #8987.
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and the tests below run several large inputs one after another: on a busy shard the total can pass 5 s although the time bounds in the
+  // tests still hold. Each has its own limit of 60 s, as in #9173; the time bounds in the tests decide whether the scrub is linear.
   it('stays linear on a long chain of spaced thousands groups (HIGH-1)', () => {
     // Each call of a text of 300,000 characters takes well under a second; a quadratic walk takes tens of seconds, so a generous bound per call is no flake.
     for (const text of ['1' + ', 000'.repeat(60_000), '1' + ' , 000'.repeat(60_000), '1' + ' \u00b7 000'.repeat(60_000), '0912' + ', 345'.repeat(60_000)]) {
@@ -706,7 +708,7 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
       scrubContactDetails(text, 200);
       expect(Date.now() - scrubStarted).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('a list of three-digit groups with a spaced comma is no phone number (LOW-1)', () => {
     for (const title of ['Tổ 3, 091, 234, 567', 'Zalo 1, 012, 345, 678', 'Mã 2,012,203,400']) expect(holdsContactDetail(title), title).toBe(false);
@@ -736,13 +738,13 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
       holdsContactDetail(text);
       expect(Date.now() - started).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(2000);
-  });
+  }, 60_000);
 });
 
 describe('normaliseContactText', () => {
@@ -775,7 +777,7 @@ describe('scrubContactDetails on long runs without a digit (#8962)', () => {
     expect(scrubContactDetails(`${run} Họp`, 1_000_000)).toBe(`${run} Họp`);
     expect(scrubContactDetails(`${'+ '.repeat(100_000)}Họp`, 1_000_000)).toBe(`${'+ '.repeat(100_000)}Họp`.trim());
     expect(Date.now() - started).toBeLessThan(2000);
-  });
+  }, 60_000);
 
   it('still strips a phone run that follows or precedes such a run', () => {
     expect(scrubContactDetails('((((( x 0901 234 567 Họp', 100)).toBe('((((( x Họp');
@@ -870,7 +872,7 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
     const started = Date.now();
     for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000), `DH-${'1-'.repeat(150000)}1`, `DH-${'0912-'.repeat(60000)}1`]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 });
 
 describe('holdsContactDetail: no loosening in a text that holds a phone sign or a personal label (PO review of #9068)', () => {
@@ -914,7 +916,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     const started = Date.now();
     for (const text of ['Zalo '.repeat(60000), 'MST 03 '.repeat(50000), '84 '.repeat(100000), `${'tài '.repeat(50000)}khoản`, '0123 '.repeat(60000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 
   it('reads the unaccented labels of a personal number, and more phone spellings, as the PO decided (third round of #9068)', () => {
     for (const text of [
@@ -932,7 +934,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     const started = Date.now();
     for (const text of ['a '.repeat(150000), 'a.'.repeat(150000), 'bảo hiểm xã '.repeat(30000), 'tai '.repeat(70000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 
   it('reads a mobile number padded with extra digits as a phone number, not a code (PO re-review of #9068)', () => {
     for (const text of ['SN0912345678123', 'A0912345678012', 'A091234567801', 'A8491234567890', 'A00912345678', 'DH-09123456780987', 'GHN84912345678901', 'DH-1-091234567801', 'DH-0912-34567801', 'DH-091-234567801']) expect(holdsContactDetail(text), text).toBe(true);
@@ -970,7 +972,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     const started = Date.now();
     for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text + tail);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 
   it('keeps what dev flags flagged: a code next to a digit of another script, and a stray letter in front of a spelled-apart word (review of #9075)', () => {
     for (const text of ['٥/84 MST 0312345678', '84/٥ MST 0312345678', '١-028 MST 0312345678', 'Giá 987.654.321 đ ٥/84', 'x/Z A L O MST 0312345678', 'x-S.Đ.T MST 0312345678', 'a_Z.A.L.O 987.654.321 đ', 'Z A L O/x MST 0312345678', 'HD s t k_Z A L O 987.654.321đ']) expect(holdsContactDetail(text), text).toBe(true);
@@ -989,7 +991,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     const started = Date.now();
     for (const text of ['a '.repeat(80000), 'a,'.repeat(80000), 'a/b '.repeat(40000), `${'a '.repeat(60000)}bb`, 'a b '.repeat(30000) + 'Zalo']) holdsContactDetail(text + tail);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 
   it('finds and scrubs a phone number written in digits of other scripts (#9099)', () => {
     for (const text of ['Gọi ٠٩١٢٣٤٥٦٧٨', 'Zalo ०९१२३४५६७८', 'Zalo ๐๙๑๒๓๔๕٦٧٨', 'Gọi ۰۹۱۲۳۴۵۶۷۸', 'Gọi 𝟎𝟗𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖', 'Gọi 〇９１２３４５６７８']) {
@@ -1020,7 +1022,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 
   it('finds a chain with one or two digits glued in front of its first group, in ASCII and in other scripts (PO review of #9107)', () => {
     for (const text of [
@@ -1078,7 +1080,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 });
 
 describe('holdsContactDetail: a sign word glued to look-alikes or with a tone keeps the loosenings off (#9108)', () => {
@@ -1108,7 +1110,7 @@ describe('holdsContactDetail: numerals read as digits never hide what the digits
     holdsContactDetail('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245');
     scrubContactDetails('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245', 300000);
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 });
 
 describe('holdsContactDetail: a lone parenthesised numeral is a list marker (#9108, review)', () => {
@@ -1219,7 +1221,7 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 });
 
 describe('holdsContactDetail: any sign between the groups of a number, and near variants of the chain cases (#9140 parts 2 and 3)', () => {
@@ -1236,6 +1238,15 @@ describe('holdsContactDetail: any sign between the groups of a number, and near 
     for (const text of ['H\u1ecdp 09:30 ng\u00e0y 12/05', 'T\u1eeb 08:30 \u0111\u1ebfn 09:30', 'T\u1ec9 l\u1ec7 9:5:1', '\u0110i\u1ec3m 8:9:10', '12%+15%+20%', '2+2=4', 'Ph\u00f2ng 0912?', 'H\u1ea1n 15:00 h\u00f4m 12/05, m\u00e3 0123:45', 'S\u1ed1 0900:12:34 ghi ch\u00fa']) {
       expect(holdsContactDetail(text), text).toBe(false);
     }
+  });
+
+  it('leaves a clock time with a fraction of a second alone, in a sentence, a transcript cue or a video note (Codex review of #9148)', () => {
+    for (const text of ['Ho\u00e0n t\u1ea5t l\u00fac 09:30:00.123', 'Xem l\u1ea1i \u0111o\u1ea1n 00:12:34.567 trong video', 'L\u00fac 08:15:30.500 h\u1ec7 th\u1ed1ng l\u1ed7i', '00:00:01.000 --> 00:00:04.000', '00:01:23,456 --> 00:01:25,789', 'L\u00fac 23:59:59.9']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+      expect(scrubContactDetails(text, 100), text).toBe(text);
+    }
+    expect(holdsContactDetail('0912:345:678')).toBe(true);
+    expect(holdsContactDetail('G\u1ecdi 09:30:00.123 0912345678')).toBe(true);
   });
 
   it('never holds less than the list of separators did, whatever sign is added next to it', () => {
@@ -1279,7 +1290,7 @@ describe('holdsContactDetail: any sign between the groups of a number, and near 
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
-  });
+  }, 60_000);
 });
 
 describe('scrubContactDetails: numerals read as digits keep every fail-closed check of the other-script digit text (#9108, PO security review of #9115)', () => {
@@ -1287,5 +1298,30 @@ describe('scrubContactDetails: numerals read as digits keep every fail-closed ch
     for (const text of ['Tel: 0\u066924\u00b281\u2478', 'Tel: \u24ff\u30073-1\u3251  \u247d4\u2476 \u066000 nh\u00e9', 'tel:viber \u247b436\u2473\u2468\u00bd4 0312345678', 'Tel: \u247812345678', 'tel:viber \u247812/345/678', 'https://zalo.me \u247812/345/678']) {
       expect(scrubContactDetails(text, 100), text).toBe('');
     }
+  });
+});
+
+describe('holdsContactDetail: more numerals read as digits (#9140, the LOW numerals of the review of #9115)', () => {
+  it('reads double circled digits, circled ideographs, circled sans-serif zeros and CJK numerals mixed with ASCII digits', () => {
+    for (const text of ['Gọi ⓵⓶⓷⓸⓹⓺⓻⓼⓽', 'Gọi ㊀㊁㊂㊃㊄㊅㊆㊇㊈', 'Gọi 〇九一2345678', 'Gọi 09一2345678', 'Zalo 0九一二3456789', 'Gọi 〇九一 2345678', 'Gọi 0912三四五六七八', 'Gọi ⓪⑨⓵⓶⓷⓸⓹⓺⓻']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('keeps what the reading without the new numerals held (PO review of #9149)', () => {
+    for (const text of ['MST 2\u2469\u2792' + '15924\u3280 \u0111', 'xZaIo 60\ud83c\udd0b0\u247c/899 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+    // the circled sans-serif zeros are 0, both of them
+    expect(normaliseContactText('\ud83c\udd0b1')).toBe('01');
+    expect(normaliseContactText('\ud83c\udd0c1')).toBe('01');
+  });
+
+  it('leaves ordinary Chinese text, short numerals and chapter numbers alone', () => {
+    for (const text of ['Chúng tôi 一个人 和 一二三', '第3章', '2026年一月', '100一二', '我有一二三', 'Gọi 一二三', 'Chương 一, 2026', '1000万円']) expect(holdsContactDetail(text), text).toBe(false);
   });
 });

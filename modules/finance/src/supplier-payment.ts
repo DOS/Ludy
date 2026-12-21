@@ -16,6 +16,7 @@ import {
   SIGNAL_PARTIAL_VIEW_CODE,
   SUPPLIER_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
+  VOUCHER_COMMAND,
   vietnamDate,
   zSupplierPaymentCancel,
   zSupplierPaymentConfirm,
@@ -31,6 +32,8 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import { settledFxAmountsByDocument, lockFxDocument, lockFxPartyBalance } from './fx-settlement.ts';
 import { lockSupplierBank } from './supplier-bank-account.ts';
 import { assertInvoiceOpenOnPayableLedger } from './supplier-payment-payable.ts';
@@ -44,12 +47,14 @@ type Trx = CommandContext['trx'];
 
 const iso = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
 const changed = () => new DomainError('SUPPLIER_PAYMENT_CHANGED', 409, 'Tài khoản hoặc hóa đơn đã thay đổi từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
-const assertVndInvoice = (currency: string): void => {
-  if (currency.trim().toUpperCase() !== 'VND') {
+const assertBookCurrencyInvoice = (currency: string, bookCurrency: string): void => {
+  if (currency.trim().toUpperCase() !== bookCurrency) {
     throw new DomainError(
       'SUPPLIER_PAYMENT_CURRENCY',
       422,
-      'Hóa đơn ngoại tệ không thanh toán qua luồng chi VND; hãy thanh toán qua chứng từ ngoại tệ để hạch toán chênh lệch tỷ giá (515/635)',
+      bookCurrency === 'VND'
+        ? 'Hóa đơn ngoại tệ không thanh toán qua luồng chi VND; hãy thanh toán qua chứng từ ngoại tệ để hạch toán chênh lệch tỷ giá (515/635)'
+        : `Hóa đơn ngoại tệ không thanh toán qua luồng chi ${bookCurrency}; hãy thanh toán qua chứng từ ngoại tệ để hạch toán chênh lệch tỷ giá (515/635)`,
     );
   }
 };
@@ -103,6 +108,32 @@ async function refuseDuplicate(ctx: CommandContext, invoiceId: string): Promise<
     .where(sql<string>`pg_catalog.lower(payload->>'purchaseDocumentId')`, '=', invoiceId)
     .executeTakeFirst();
   if (open) throw new DomainError('SUPPLIER_PAYMENT_PENDING', 409, 'Hóa đơn này đã có đề xuất chi đang chờ duyệt', { proposalId: open.id });
+  const claimed = await ctx.trx
+    .selectFrom('ludy_finance.expense_claim_line as ecl')
+    .innerJoin('ludy_finance.expense_claim as ec', (join) => join.onRef('ec.org_id', '=', 'ecl.org_id').onRef('ec.id', '=', 'ecl.claim_id'))
+    .select('ec.id')
+    .where('ecl.org_id', '=', ctx.orgId)
+    .where('ecl.purchase_document_id', '=', invoiceId)
+    .where('ec.status', 'not in', ['cancelled', 'rejected'])
+    .executeTakeFirst();
+  if (claimed) throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được gắn với đề nghị quyết toán / hoàn chi nhân viên');
+}
+
+async function refusePendingFeeSettlement(ctx: CommandContext, invoiceId: string): Promise<void> {
+  const pending = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', VOUCHER_COMMAND)
+    .where('status', '=', 'pending')
+    .where(sql<boolean>`pg_catalog.jsonb_typeof(payload -> 'feeSettlement') = 'object'`)
+    .where(sql<string>`pg_catalog.lower(payload #>> '{feeSettlement,documentId}')`, '=', invoiceId)
+    .executeTakeFirst();
+  if (pending) {
+    throw new DomainError('INVOICE_FEE_SETTLEMENT_PENDING', 409, 'Hóa đơn này đã có đề xuất tất toán đang chờ duyệt', {
+      proposalId: pending.id,
+    });
+  }
 }
 
 export const supplierPaymentPrepare = defineCommand({
@@ -112,14 +143,16 @@ export const supplierPaymentPrepare = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   handler: async (ctx, input) => {
+    const bookCurrency = await orgBookCurrency(ctx);
     const invoiceId = input.purchaseDocumentId.toLowerCase();
     const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
-    assertVndInvoice(initialDoc.currency);
+    assertBookCurrencyInvoice(initialDoc.currency, bookCurrency);
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
+    await refusePendingFeeSettlement(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
-    assertVndInvoice(doc.currency);
+    assertBookCurrencyInvoice(doc.currency, bookCurrency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
@@ -127,8 +160,8 @@ export const supplierPaymentPrepare = defineCommand({
     // Serialize with supplier bank erasure before reading the active account so an erase cannot commit without seeing this proposal.
     await lockSupplierBank(ctx.trx, ctx.orgId, doc.party_id);
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
-    const amount = money(doc.total).toFixed();
-    const currency = 'VND';
+    const amount = canonical(money(doc.total));
+    const currency = bookCurrency;
     return {
       kind: SUPPLIER_PAYMENT_KIND,
       command: SUPPLIER_PAYMENT_COMMAND,
@@ -163,14 +196,16 @@ export const supplierPaymentRecord = defineCommand({
     if (!ctx.proposalId || ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
     const mfaAt = ctx.actor.mfaAt;
     if (typeof mfaAt !== 'number' || !Number.isFinite(mfaAt)) throw new DomainError('STEP_UP_REQUIRED', 401, 'Cần xác thực hai lớp gần đây để thực hiện việc này');
+    const bookCurrency = await orgBookCurrency(ctx);
     const invoiceId = payload.purchaseDocumentId.toLowerCase();
     const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
-    assertVndInvoice(initialDoc.currency);
+    assertBookCurrencyInvoice(initialDoc.currency, bookCurrency);
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
+    await refusePendingFeeSettlement(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
-    assertVndInvoice(doc.currency);
+    assertBookCurrencyInvoice(doc.currency, bookCurrency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
@@ -183,8 +218,8 @@ export const supplierPaymentRecord = defineCommand({
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
     // "Approve what you saw": the request showed this account (by its row, its last four digits and the day it was added), this supplier and this amount.
     const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', ctx.proposalId).executeTakeFirst();
-    const amount = money(doc.total).toFixed();
-    const currency = 'VND';
+    const amount = canonical(money(doc.total));
+    const currency = bookCurrency;
     if (
       doc.party_id !== payload.partyId.toLowerCase() ||
       account.id !== payload.accountId.toLowerCase() ||
@@ -367,6 +402,7 @@ export const financeSupplierPaymentsWaitingSignals = defineQuery({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
     if (scope[0]?.whole !== true) throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'Bạn chỉ xem được một phần sổ sách nên chưa kiểm tra được khoản chi nhà cung cấp đang chờ');
+    const bookCurrency = await orgBookCurrency(ctx);
     const asked = input.partyIds.map((id) => sql`${id}::uuid`);
     const { rows } = await sql<{ party_id: string; count: number; amount: string }>`
       WITH asked AS (
@@ -387,7 +423,7 @@ export const financeSupplierPaymentsWaitingSignals = defineQuery({
           JOIN ludy_kernel.party pa ON pa.org_id = q.org_id AND pa.id::text = pg_catalog.lower(q.payload ->> 'partyId')
          WHERE q.org_id = ${ctx.orgId}::uuid AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending'
       )
-      SELECT asked.id AS party_id, count(*)::int AS count, coalesce(sum(w.amount) FILTER (WHERE w.currency = 'VND'), 0)::text AS amount
+      SELECT asked.id AS party_id, count(*)::int AS count, coalesce(sum(w.amount) FILTER (WHERE w.currency = ${bookCurrency}), 0)::text AS amount
         FROM asked
         JOIN waiting w ON w.kept = asked.kept
        GROUP BY asked.id

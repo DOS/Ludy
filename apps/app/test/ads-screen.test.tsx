@@ -1259,34 +1259,39 @@ describe('the header of an ad account', () => {
   it('says an account only reads when its connection can do nothing more, and says when it can do more than read ad reports', () => {
     const quiet = header(account({ provider: 'meta_ads' }));
     expect(quiet).not.toContain('can do more than read');
-    expect(quiet).toContain(filled(en.ads.readOnly));
-    expect(quiet).not.toContain(en.ads.canRunAds);
+    expect(quiet).toContain(filled(en.ads.readOnly).split(':')[0]!);
+    expect(quiet).toContain('data-slot="info-popover-trigger"');
+    expect(quiet).not.toContain(en.ads.canRunAds.split(':')[0]!);
     const html = header(account({ provider: 'meta_ads', extraScopes: ['pages_manage_posts', 'pages_show_list'] }));
     expect(html).toContain('beyond reading ad reports');
     // The raw permission names are not shown to the owner (#3641); how many there are is.
     expect(html).toContain('2 permissions');
     expect(html).not.toContain('pages_manage_posts');
     // The note about extra permissions takes the place of the read-only line, not its company.
-    expect(html).not.toContain(filled(en.ads.readOnly));
+    expect(html).not.toContain(filled(en.ads.readOnly).split(':')[0]!);
   });
 
   it('says an account can run ads when it has a live connection that can change campaigns, in place of the read-only line', () => {
     const html = header(account({ provider: 'meta_ads', writeConnectionStatus: 'active', canRunAds: true }));
-    expect(html).toContain(en.ads.canRunAds);
-    expect(html).toContain('Every launch still needs a person to approve it, within the caps.');
-    expect(html).not.toContain(filled(en.ads.readOnly));
+    expect(html).toContain(en.ads.canRunAds.split(':')[0]!);
+    expect(html).toContain('data-slot="info-popover-trigger"');
+    expect(html).not.toContain(filled(en.ads.readOnly).split(':')[0]!);
     expect(html).not.toContain('can do more than read');
     // The same line wins over the note about extra permissions: the account's own connection is what can change campaigns.
     expect(header(account({ provider: 'meta_ads', canRunAds: true, extraScopes: ['pages_show_list'] }))).not.toContain('can do more than read');
     // A connection that stopped can run nothing: the account reads only.
     const stopped = header(account({ provider: 'meta_ads', writeConnectionStatus: 'expired', canRunAds: false }));
-    expect(stopped).toContain(filled(en.ads.readOnly));
-    expect(stopped).not.toContain(en.ads.canRunAds);
+    expect(stopped).toContain(filled(en.ads.readOnly).split(':')[0]!);
+    expect(stopped).not.toContain(en.ads.canRunAds.split(':')[0]!);
   });
 
   it('says the same two lines in Vietnamese', () => {
-    expect(render(<AccountHeader account={account({ provider: 'meta_ads' })} canRefresh onRequested={() => undefined} />, 'vi')).toContain(filled(viMessages.ads.readOnly));
-    expect(render(<AccountHeader account={account({ provider: 'meta_ads', canRunAds: true })} canRefresh onRequested={() => undefined} />, 'vi')).toContain(viMessages.ads.canRunAds);
+    expect(render(<AccountHeader account={account({ provider: 'meta_ads' })} canRefresh onRequested={() => undefined} />, 'vi')).toContain(
+      filled(viMessages.ads.readOnly).split(':')[0]!,
+    );
+    expect(render(<AccountHeader account={account({ provider: 'meta_ads', canRunAds: true })} canRefresh onRequested={() => undefined} />, 'vi')).toContain(
+      viMessages.ads.canRunAds.split(':')[0]!,
+    );
   });
 
   it('says the sandbox figures are made up, how far they run, and offers a refresh to those who may ask', () => {
@@ -1311,7 +1316,9 @@ describe('the header of an ad account', () => {
   });
 
   it('offers no refresh to a viewer', () => {
-    expect(header(account(), false)).not.toContain('<button');
+    const html = header(account(), false);
+    expect(buttonBefore(html, en.ads.refresh)).toBeUndefined();
+    expect(html).toContain('data-slot="info-popover-trigger"');
   });
 
   it('holds Refresh back while the platform limits the account, with the time beside it, and gives it back when that has passed', () => {
@@ -1359,7 +1366,7 @@ describe('the header of an ad account', () => {
   it('says in words why an update failed, for an account that is live', () => {
     const html = header(account({ lastErrorKind: 'token_expired' }));
     expect(html).toContain(en.ads.errors.token_expired);
-    expect(html).toContain(en.ads.errors.keptFigures);
+    expect(html).toContain('data-slot="info-popover-trigger"');
   });
 });
 
@@ -1864,7 +1871,7 @@ describe('Google Ads connection, short refresh-token warning, and 7-day comparis
 
     const active = render(<AccountHeader account={account({ provider: 'tiktok_ads' })} canRefresh onRequested={() => undefined} />);
     expect(active).toContain('TikTok Ads');
-    expect(active).toContain(filled(en.ads.readOnly));
+    expect(active).toContain(filled(en.ads.readOnly).split(':')[0]!);
 
     expect(Object.keys(viMessages.ads.connectTikTok).sort()).toEqual(Object.keys(en.ads.connectTikTok).sort());
     expect(Object.keys(viMessages.ads.connectDialog.platforms).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms).sort());
@@ -1893,7 +1900,8 @@ describe('Google Ads connection, short refresh-token warning, and 7-day comparis
   it('states Google’s read-only usage on the account header and warns when a Testing consent screen refresh token has an expiry date', () => {
     const active = render(<AccountHeader account={account({ provider: 'google_ads', connectionExpiresAt: '2026-11-09T00:00:00.000Z' })} canRefresh onRequested={() => undefined} />);
     expect(active).toContain('Google Ads');
-    expect(active).toContain(filled(en.ads.googleReadOnly));
+    expect(active).toContain(filled(en.ads.googleReadOnly).split(':')[0]!);
+    expect(active).toContain('data-slot="info-popover-trigger"');
     expect(active).toContain('This connection expires on');
     expect(active).not.toMatch(/Testing|Production|Console|customers:/);
     expect(active).toContain('09/11/2026');
@@ -2005,7 +2013,7 @@ describe('LinkedIn Ads connection UI and locale parity (#7926)', () => {
 
     const header = render(<AccountHeader account={account({ provider: 'linkedin_ads', name: 'Acme B2B LinkedIn' })} canRefresh onRequested={() => undefined} />);
     expect(header).toContain('LinkedIn Ads');
-    expect(header).toContain(filled(en.ads.readOnly));
+    expect(header).toContain(filled(en.ads.readOnly).split(':')[0]!);
 
     expect(Object.keys(viMessages.ads.connectLinkedIn).sort()).toEqual(Object.keys(en.ads.connectLinkedIn).sort());
     expect(Object.keys(viMessages.ads.connectDialog.platforms.linkedin).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms.linkedin).sort());

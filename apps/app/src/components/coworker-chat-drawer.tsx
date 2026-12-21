@@ -2,22 +2,15 @@
 // Accessible in-app coworker chat drawer & panel (#5683, Refs #5673, #5682).
 // Consumes the kernel's authenticated SSE relay, treats all AI output as untrusted plain text (ADR-0018),
 // links directly to Ludy's human-approval Inbox, and degrades calmly when AI is off, unconfigured, or capped.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useId, useRef, useState, forwardRef, useImperativeHandle, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -43,6 +36,7 @@ import {
 import { ApiError } from '../lib/errors.ts';
 import { isKernelErrorCode } from '../lib/kernel-errors.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -68,8 +62,28 @@ const PROMOTABLE_STATUS_CODES = new Set([
 ]);
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
+const BACKGROUND_PROMPT_MAX_CHARS = 40;
+
+function formatBackgroundPromptLabel(text: string): string | null {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+  if (normalized.length <= BACKGROUND_PROMPT_MAX_CHARS) return normalized;
+  return `${normalized.slice(0, BACKGROUND_PROMPT_MAX_CHARS - 1).trimEnd()}\u2026`;
+}
+
+export interface CoworkerChatPanelHandle {
+  submitMessage: (text: string) => void;
+  interrupt: () => void;
+}
+
+export interface CoworkerChatStarterPrompt {
+  readonly id: string;
+  readonly label: string;
+  readonly prompt: string;
+}
 
 export interface CoworkerChatPanelProps {
+  hideComposer?: boolean;
   orgId: string;
   slug: string;
   open: boolean;
@@ -80,9 +94,15 @@ export interface CoworkerChatPanelProps {
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
   embedded?: boolean | undefined;
+  layout?: 'drawer' | 'workspace' | undefined;
+  starterPrompts?: readonly CoworkerChatStarterPrompt[] | undefined;
+  onReadyChange?: ((isReady: boolean) => void) | undefined;
+  onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
+  keepStreamAliveWhenClosed?: boolean | undefined;
+  onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }
 
-export function CoworkerChatPanel({
+export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
   orgId,
   slug,
   open,
@@ -93,7 +113,14 @@ export function CoworkerChatPanel({
   onClose,
   composerRef,
   embedded = false,
-}: CoworkerChatPanelProps) {
+  layout = 'drawer',
+  starterPrompts,
+  hideComposer = false,
+  onReadyChange,
+  onStreamingChange,
+  keepStreamAliveWhenClosed = false,
+  onBackgroundStatusChange,
+}, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
   const coworkerNames = useCoworkerNames();
@@ -107,6 +134,7 @@ export function CoworkerChatPanel({
   const [draftText, setDraftText] = useState('');
   const [chatState, setChatState] = useState<CoworkerChatState>(createInitialChatState);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [activePromptSnippet, setActivePromptSnippet] = useState<string | null>(null);
   const [turnErrorCode, setTurnErrorCode] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
@@ -114,6 +142,8 @@ export function CoworkerChatPanel({
   const hydratedThreadRef = useRef<string | null>(null);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
+  const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
+  onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
@@ -133,16 +163,24 @@ export function CoworkerChatPanel({
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      onBackgroundStatusChangeRef.current?.({ running: false, label: null });
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
+      if (keepStreamAliveWhenClosed && streamAbortRef.current !== null) {
+        setTurnErrorCode(null);
+        setActionError(null);
+        setInterruptedNotice(false);
+        return;
+      }
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       hydratedThreadRef.current = null;
       setIsStreaming(false);
+      setActivePromptSnippet(null);
       setTurnErrorCode(null);
       setActionError(null);
       setInterruptedNotice(false);
@@ -152,7 +190,7 @@ export function CoworkerChatPanel({
           : prev,
       );
     }
-  }, [open]);
+  }, [open, keepStreamAliveWhenClosed]);
 
   useEffect(() => {
     scopeVersionRef.current += 1;
@@ -160,15 +198,18 @@ export function CoworkerChatPanel({
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setActiveThreadId(null);
-    setDraftNewThread(false);
     setDraftText('');
+    setDraftNewThread(false);
     setChatState(createInitialChatState());
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
+    onBackgroundStatusChangeRef.current?.({ running: false, label: null });
   }, [orgId]);
 
+  // Always query listCoworkers regardless of legacy aiMeter.aiOn so DOS Claw relayEnabled is discovered (#11002).
   const canQueryCoworkers = open && Boolean(orgId) && (!permissionsLoaded || canUseVy);
 
   const coworkersQuery = useQuery({
@@ -189,6 +230,8 @@ export function CoworkerChatPanel({
     permissionsLoaded,
     aiMeter,
     relayEnabled: coworkersQuery.data?.enabled,
+    relayLoading: coworkersQuery.isLoading,
+    relayError: coworkersQuery.isError,
     selectedEntitlement,
     errorCode: turnErrorCode ?? coworkersErrorCode,
   });
@@ -323,6 +366,7 @@ export function CoworkerChatPanel({
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setDraftNewThread(false);
     setActiveThreadId(threadId);
     setChatState(createInitialChatState());
@@ -337,6 +381,7 @@ export function CoworkerChatPanel({
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setDraftNewThread(true);
     setActiveThreadId(null);
     setChatState(createInitialChatState());
@@ -353,6 +398,7 @@ export function CoworkerChatPanel({
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setInterruptedNotice(true);
     setChatState((prev) =>
       applyStreamEventToChatState(prev, {
@@ -369,13 +415,14 @@ export function CoworkerChatPanel({
     }
   };
 
-  const submitMessage = async () => {
-    const trimmed = draftText.trim();
+  const submitMessage = async (overrideText?: string) => {
+    const trimmed = (overrideText ?? draftText).trim();
     if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
-    setDraftText('');
+    if (!overrideText) setDraftText('');
     setActionError(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
+    setActivePromptSnippet(formatBackgroundPromptLabel(trimmed));
     setIsStreaming(true);
 
     const controller = new AbortController();
@@ -445,6 +492,7 @@ export function CoworkerChatPanel({
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
         setIsStreaming(false);
+        setActivePromptSnippet(null);
       }
     }
   };
@@ -454,8 +502,30 @@ export function CoworkerChatPanel({
     void submitMessage();
   };
 
+  const isReady = status === 'ready' && coworkersQuery.data?.enabled === true;
+
+  useEffect(() => {
+    onReadyChange?.(isReady);
+  }, [isReady, onReadyChange]);
+
+  useEffect(() => {
+    onStreamingChange?.(isStreaming);
+  }, [isStreaming, onStreamingChange]);
+
+  useEffect(() => {
+    onBackgroundStatusChangeRef.current?.({
+      running: isStreaming,
+      label: isStreaming ? activePromptSnippet : null,
+    });
+  }, [isStreaming, activePromptSnippet]);
+
+  useImperativeHandle(ref, () => ({
+    submitMessage,
+    interrupt: () => void handleInterrupt(),
+  }), [submitMessage, handleInterrupt]);
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.shiftKey && !isImeComposing(event)) {
       event.preventDefault();
       void submitMessage();
     }
@@ -484,6 +554,7 @@ export function CoworkerChatPanel({
   };
 
   const blockedMessage = renderStatusMessage();
+  const isWorkspace = layout === 'workspace';
   const threadListLoading = threadsQuery.isLoading && canLoadThreads;
   const eventsLoading =
     eventsQuery.isLoading &&
@@ -498,7 +569,8 @@ export function CoworkerChatPanel({
       data-testid="coworker-chat-panel"
       data-coworker={VY_COWORKER_KEY}
       data-chat-status={status}
-      className="space-y-3"
+      data-layout={layout}
+      className={cn(isWorkspace ? 'flex h-full min-h-0 flex-1 flex-col gap-3' : 'space-y-3')}
     >
       {/* Vy attribution when rendered standalone (embedded VyDrawer renders attribution in its header) */}
       {!embedded && (
@@ -547,8 +619,8 @@ export function CoworkerChatPanel({
 
       {/* Thread controls and interactive chat area when ready */}
       {status === 'ready' && coworkersQuery.data?.enabled === true && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={cn(isWorkspace ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3')}>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-subtle-foreground">{t('threadsLabel')}</span>
             <Button
               type="button"
@@ -564,9 +636,14 @@ export function CoworkerChatPanel({
           </div>
 
           {threadListLoading ? (
-            <Skeleton className="h-9 w-full" data-testid="coworker-chat-threads-loading" />
+            <Skeleton className="h-9 w-full shrink-0" data-testid="coworker-chat-threads-loading" />
           ) : threads.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('threadsLabel')} data-testid="coworker-chat-threads">
+            <div
+              className={cn('flex shrink-0 flex-wrap gap-1.5', isWorkspace && 'max-h-24 overflow-y-auto')}
+              role="group"
+              aria-label={t('threadsLabel')}
+              data-testid="coworker-chat-threads"
+            >
               {threads.map((thread, index) => {
                 const selected = !draftNewThread && activeThreadId === thread.id;
                 const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
@@ -589,7 +666,7 @@ export function CoworkerChatPanel({
           ) : null}
 
           {threadsQuery.isError ? (
-            <div data-testid="coworker-chat-threads-error">
+            <div className="shrink-0" data-testid="coworker-chat-threads-error">
               <ErrorText>{errorMessage(threadsQuery.error)}</ErrorText>
             </div>
           ) : null}
@@ -600,7 +677,12 @@ export function CoworkerChatPanel({
             aria-live="polite"
             aria-label={t('title', { name: selectedName })}
             data-testid="coworker-chat-messages"
-            className="max-h-80 space-y-2.5 overflow-y-auto rounded-xl border border-border bg-muted/20 p-3"
+            className={cn(
+              'space-y-2.5 overflow-y-auto border border-border',
+              isWorkspace
+                ? 'min-h-0 flex-1 rounded-2xl bg-muted/15 p-4 md:p-6'
+                : 'max-h-80 rounded-xl bg-muted/20 p-3',
+            )}
           >
             {eventsLoading ? (
               <div className="space-y-2" data-testid="coworker-chat-history-loading">
@@ -608,9 +690,45 @@ export function CoworkerChatPanel({
                 <Skeleton className="h-4 w-1/2" />
               </div>
             ) : chatState.messages.length === 0 && chatState.streamingText === '' && !isStreaming ? (
-              <p className="text-xs text-muted-foreground" data-testid="coworker-chat-empty">
-                {t('emptyHistory', { name: selectedName })}
-              </p>
+              isWorkspace ? (
+                <div
+                  className="flex h-full min-h-56 flex-col items-center justify-center gap-4 px-2 py-8 text-center"
+                  data-testid="coworker-chat-empty"
+                >
+                  <div className="flex size-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                    <NavIcon name="appAi" className="size-5" />
+                  </div>
+                  <p className="max-w-md text-sm text-muted-foreground">
+                    {t('emptyHistory', { name: selectedName })}
+                  </p>
+                  {!hideComposer && starterPrompts && starterPrompts.length > 0 ? (
+                    <div
+                      className="flex max-w-2xl flex-wrap items-center justify-center gap-2"
+                      data-testid="vy-workspace-starter-prompts"
+                    >
+                      {starterPrompts.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => void submitMessage(item.prompt)}
+                          disabled={isStreaming || createThreadMutation.isPending}
+                          data-testid={`vy-starter-prompt-${item.id}`}
+                          className={cn(
+                            'inline-flex items-center rounded-full border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground shadow-2xs hover:border-primary/40 hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-safe:transition-colors disabled:pointer-events-none disabled:opacity-50',
+                            PHONE_TARGET,
+                          )}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground" data-testid="coworker-chat-empty">
+                  {t('emptyHistory', { name: selectedName })}
+                </p>
+              )
             ) : (
               <>
                 {chatState.messages.map((message) =>
@@ -680,8 +798,16 @@ export function CoworkerChatPanel({
             </div>
           )}
 
-          {/* Composer */}
-          <form onSubmit={handleSubmit} className="space-y-2" data-testid="coworker-chat-form">
+          {!hideComposer && (
+          <>
+          <form
+            onSubmit={handleSubmit}
+            className={cn(
+              'space-y-2',
+              isWorkspace && 'shrink-0 rounded-2xl border border-border bg-card p-3 shadow-xs',
+            )}
+            data-testid="coworker-chat-form"
+          >
             <label htmlFor={inputId} className="sr-only">
               {t('inputLabel', { name: selectedName })}
             </label>
@@ -693,9 +819,9 @@ export function CoworkerChatPanel({
               onKeyDown={handleComposerKeyDown}
               placeholder={t('inputPlaceholder', { name: selectedName })}
               disabled={isStreaming}
-              rows={2}
+              rows={isWorkspace ? 3 : 2}
               data-testid="coworker-chat-input"
-              className="min-h-16 resize-none"
+              className={cn('resize-none', isWorkspace ? 'min-h-20' : 'min-h-16')}
             />
             <div className="flex flex-wrap items-center justify-end gap-2">
               {isStreaming ? (
@@ -725,10 +851,13 @@ export function CoworkerChatPanel({
             </div>
           </form>
 
-          {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
+          </>
+        )}
+
+        {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
           <p
             data-testid="coworker-chat-disclaimer"
-            className="text-xs leading-relaxed text-muted-foreground"
+            className={cn('text-xs leading-relaxed text-muted-foreground', isWorkspace && 'shrink-0')}
           >
             <span>{t('disclaimer')}</span>{' '}
             <Link
@@ -748,91 +877,5 @@ export function CoworkerChatPanel({
       )}
     </section>
   );
-}
+});
 
-export interface CoworkerChatDrawerProps {
-  orgId: string;
-  slug: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  canUseVy: boolean;
-  permissionsLoaded: boolean;
-  aiMeter: AiMeterData | undefined;
-  initialPrompt?: string | null | undefined;
-  returnFocusRef?: RefObject<HTMLElement | null> | undefined;
-}
-
-export function CoworkerChatDrawer({
-  orgId,
-  slug,
-  open,
-  onOpenChange,
-  canUseVy,
-  permissionsLoaded,
-  aiMeter,
-  initialPrompt = null,
-  returnFocusRef,
-}: CoworkerChatDrawerProps) {
-  const t = useTranslations('coworkerChat');
-  const coworkerNames = useCoworkerNames();
-  const titleId = useId();
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const wasOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (wasOpenRef.current && !open) {
-      returnFocusRef?.current?.focus({ preventScroll: true });
-    }
-    wasOpenRef.current = open;
-  }, [open, returnFocusRef]);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    onOpenChange(nextOpen);
-    if (!nextOpen) {
-      globalThis.setTimeout(() => {
-        returnFocusRef?.current?.focus({ preventScroll: true });
-      }, 0);
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      handleOpenChange(false);
-    }
-  };
-
-  return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        closeLabel={t('close')}
-        className="sm:max-w-lg"
-        data-testid="coworker-chat-drawer"
-        onKeyDown={handleKeyDown}
-      >
-        <SheetHeader>
-          <CoworkerAttribution coworker="gm" name={coworkerNames.gm} />
-          <SheetTitle id={titleId}>{t('title', { name: coworkerNames.gm })}</SheetTitle>
-          <SheetDescription>{t('subtitle')}</SheetDescription>
-        </SheetHeader>
-        <SheetBody className="space-y-4">
-          <CoworkerChatPanel
-            key={orgId}
-            orgId={orgId}
-            slug={slug}
-            open={open}
-            canUseVy={canUseVy}
-            permissionsLoaded={permissionsLoaded}
-            aiMeter={aiMeter}
-            initialPrompt={initialPrompt}
-            onClose={() => handleOpenChange(false)}
-            composerRef={composerRef}
-          />
-        </SheetBody>
-      </SheetContent>
-    </Sheet>
-  );
-}

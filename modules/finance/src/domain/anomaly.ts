@@ -10,6 +10,7 @@
 // never seen in the books whose invoice is not signature-verified and names a receiving bank account.
 import type { SignatureStatus } from '@ludy/kernel-contract';
 import { bankAccountRuns, Decimal, money, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
+import { canonical, minorUnits } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 
 // What the books remember of a vendor.
@@ -113,10 +114,24 @@ export function bankAccountCheck(account: string | null | undefined, earlier: re
 // What an amount is the amount of: an invoice of a vendor, or a payment voucher to a party (#2419), which share the rule.
 export type AmountSubject = 'invoice' | 'payment';
 
+function formatAnomalyAmount(value: DecimalValue, bookCurrency: string): { raw: string; unit: string } {
+  const code = bookCurrency.trim().toUpperCase();
+  if (code === 'VND') {
+    return { raw: value.toFixed(0), unit: 'đ' };
+  }
+  const scale = minorUnits(code);
+  return { raw: canonical(value.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP)), unit: code };
+}
+
 // The invoice's total is at least AMOUNT_FACTOR times, or at most a third of, the median of the vendor's last invoices; judged
-// only with AMOUNT_MIN_HISTORY of them. Both are in VND as booked; a null total (a foreign-currency invoice still waiting for
-// its rate) is judged by nothing, since its amount is not in dong.
-export function amountCheck(total: string | null, earlier: readonly string[], subject: AmountSubject = 'invoice'): InvoiceCheck | null {
+// only with AMOUNT_MIN_HISTORY of them. Both are in the book currency as booked; a null total (a foreign-currency invoice still waiting for
+// its rate) is judged by nothing, since its amount is not in book currency.
+export function amountCheck(
+  total: string | null,
+  earlier: readonly string[],
+  subject: AmountSubject = 'invoice',
+  bookCurrency = 'VND',
+): InvoiceCheck | null {
   const now = positive(total);
   const history = earlier.map(positive).filter((d): d is DecimalValue => d !== null);
   if (now === null || history.length < AMOUNT_MIN_HISTORY) return null;
@@ -128,18 +143,20 @@ export function amountCheck(total: string | null, earlier: readonly string[], su
   const ratio = now.dividedBy(usual).toFixed(1);
   const percent = now.dividedBy(usual).times(100).toFixed(0);
   const payment = subject === 'payment';
+  const nowFmt = formatAnomalyAmount(now, bookCurrency);
+  const usualFmt = formatAnomalyAmount(usual, bookCurrency);
   return {
     id: 'anomaly_amount',
     status: 'warn',
     code: 'anomaly_amount.unusual',
     message: payment
       ? high
-        ? `Cảnh báo: số tiền chi ${now.toFixed(0)} đ cao gấp ${ratio} lần mức thường chi cho đối tượng này (${usual.toFixed(0)} đ, trung vị của ${history.length} lần chi gần nhất; cảnh báo từ ${AMOUNT_FACTOR} lần)`
-        : `Cảnh báo: số tiền chi ${now.toFixed(0)} đ chỉ bằng ${percent}% mức thường chi cho đối tượng này (${usual.toFixed(0)} đ, trung vị của ${history.length} lần chi gần nhất; cảnh báo khi dưới một phần ${AMOUNT_FACTOR})`
+        ? `Cảnh báo: số tiền chi ${nowFmt.raw} ${nowFmt.unit} cao gấp ${ratio} lần mức thường chi cho đối tượng này (${usualFmt.raw} ${usualFmt.unit}, trung vị của ${history.length} lần chi gần nhất; cảnh báo từ ${AMOUNT_FACTOR} lần)`
+        : `Cảnh báo: số tiền chi ${nowFmt.raw} ${nowFmt.unit} chỉ bằng ${percent}% mức thường chi cho đối tượng này (${usualFmt.raw} ${usualFmt.unit}, trung vị của ${history.length} lần chi gần nhất; cảnh báo khi dưới một phần ${AMOUNT_FACTOR})`
       : high
-        ? `Cảnh báo: số tiền ${now.toFixed(0)} đ cao gấp ${ratio} lần mức thường của nhà cung cấp này (${usual.toFixed(0)} đ, trung vị của ${history.length} hóa đơn gần nhất; cảnh báo từ ${AMOUNT_FACTOR} lần)`
-        : `Cảnh báo: số tiền ${now.toFixed(0)} đ chỉ bằng ${percent}% mức thường của nhà cung cấp này (${usual.toFixed(0)} đ, trung vị của ${history.length} hóa đơn gần nhất; cảnh báo khi dưới một phần ${AMOUNT_FACTOR})`,
-    params: { total: now.toFixed(0), usual: usual.toFixed(0), count: String(history.length), direction: high ? 'high' : 'low', ratio, percent, ...(payment ? { subject: 'payment' } : {}) },
+        ? `Cảnh báo: số tiền ${nowFmt.raw} ${nowFmt.unit} cao gấp ${ratio} lần mức thường của nhà cung cấp này (${usualFmt.raw} ${usualFmt.unit}, trung vị của ${history.length} hóa đơn gần nhất; cảnh báo từ ${AMOUNT_FACTOR} lần)`
+        : `Cảnh báo: số tiền ${nowFmt.raw} ${nowFmt.unit} chỉ bằng ${percent}% mức thường của nhà cung cấp này (${usualFmt.raw} ${usualFmt.unit}, trung vị của ${history.length} hóa đơn gần nhất; cảnh báo khi dưới một phần ${AMOUNT_FACTOR})`,
+    params: { total: nowFmt.raw, usual: usualFmt.raw, count: String(history.length), direction: high ? 'high' : 'low', ratio, percent, ...(payment ? { subject: 'payment' } : {}) },
   };
 }
 
@@ -149,6 +166,7 @@ export function amountCheck(total: string | null, earlier: readonly string[], su
 export function priceCheck(
   lines: ReadonlyArray<{ description: string; unitPrice: string | null }>,
   earlier: ReadonlyArray<{ description: string; unitPrice: string | null; documentId?: string }>,
+  bookCurrency = 'VND',
 ): InvoiceCheck | null {
   // Group earlier lines by (key, invoice) so each invoice contributes at most one price and multi-line keys on one invoice are skipped.
   const perKeyByInvoice = new Map<string, Map<string, { count: number; price: DecimalValue | null }>>();
@@ -200,12 +218,14 @@ export function priceCheck(
   }
   if (worst === null) return null;
   const percent = worst.percent.toFixed(0);
+  const usualFmt = formatAnomalyAmount(worst.usual, bookCurrency);
+  const nowFmt = formatAnomalyAmount(worst.now, bookCurrency);
   return {
     id: 'anomaly_price',
     status: 'warn',
     code: 'anomaly_price.jump',
-    message: `Cảnh báo: đơn giá "${worst.item}" tăng ${percent}% so với mức thường (${worst.usual.toFixed(0)} đ, trung vị tối đa ${PRICE_BASELINE_PRICES} hóa đơn trước) lên ${worst.now.toFixed(0)} đ; cảnh báo từ ${PRICE_RISE_PERCENT}%`,
-    params: { item: worst.item, usual: worst.usual.toFixed(0), current: worst.now.toFixed(0), percent },
+    message: `Cảnh báo: đơn giá "${worst.item}" tăng ${percent}% so với mức thường (${usualFmt.raw} ${usualFmt.unit}, trung vị tối đa ${PRICE_BASELINE_PRICES} hóa đơn trước) lên ${nowFmt.raw} ${nowFmt.unit}; cảnh báo từ ${PRICE_RISE_PERCENT}%`,
+    params: { item: worst.item, usual: usualFmt.raw, current: nowFmt.raw, percent },
   };
 }
 
@@ -242,6 +262,7 @@ export function anomalyChecks(
     signatureStatus?: SignatureStatus | null | undefined;
   },
   history: VendorHistory | null,
+  bookCurrency = 'VND',
 ): InvoiceCheck[] {
   if (history === null) {
     const flag = newSellerCheck(invoice.sellerBankAccount, invoice.signatureStatus);
@@ -249,15 +270,17 @@ export function anomalyChecks(
   }
   return [
     bankAccountCheck(invoice.sellerBankAccount, history.bankAccounts),
-    invoice.related ? null : amountCheck(invoice.total, history.totals),
-    priceCheck(invoice.lines, history.prices),
+    invoice.related ? null : amountCheck(invoice.total, history.totals, 'invoice', bookCurrency),
+    priceCheck(invoice.lines, history.prices, bookCurrency),
   ].filter((c): c is InvoiceCheck => c !== null);
 }
 
 // The net pay of a pay run paid in cash while some net pay is 5 million or more (#2532, docs/plan/payroll.md row 19: a payment of 5 million or more in one go must be non-cash for the pay to be
 // deductible; commentary until the accountant confirms it, #2535). `count` is how many people's net pay reaches the limit, a number and never a name or a figure; none raises nothing. A warning that
 // never blocks, in the same family as the flags above, so the proposal that carries it is approved one by one.
-export function payrollCashCheck(count: number): InvoiceCheck | null {
+// Applies strictly to the Vietnam statutory pack (`localizationPack === 'vn'`).
+export function payrollCashCheck(count: number, localizationPack = 'vn'): InvoiceCheck | null {
+  if (localizationPack.trim().toLowerCase() !== 'vn') return null;
   if (!Number.isInteger(count) || count <= 0) return null;
   return {
     id: 'anomaly_cash',
@@ -290,7 +313,13 @@ const formatVndInteger = (value: string): string => value.replace(/\B(?=(\d{3})+
 // the statutory non-cash threshold for the voucher date (#6644; Law on VAT 48/2024/QH15 Art. 14 / Decree 181/2025/ND-CP:
 // 5,000,000 VND from 2025-07-01, 20,000,000 VND before). Non-blocking warning in the anomaly_cash family, so the
 // proposal is approved one by one; never tries to judge which invoice is being paid.
-export function supplierCashCheck(input: SupplierCashCheckInput, rules?: readonly NonCashThreshold[]): InvoiceCheck | null {
+// Applies strictly to the Vietnam statutory pack (`localizationPack === 'vn'`).
+export function supplierCashCheck(
+  input: SupplierCashCheckInput,
+  rules?: readonly NonCashThreshold[],
+  localizationPack = 'vn',
+): InvoiceCheck | null {
+  if (localizationPack.trim().toLowerCase() !== 'vn') return null;
   if (input.type !== 'cash_payment') return null;
   if (!input.isSupplier && !input.lines.some((line) => isSupplierCashAccount(line.account))) return null;
   if (input.amount === null) return null;

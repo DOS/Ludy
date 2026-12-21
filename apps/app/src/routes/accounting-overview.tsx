@@ -7,8 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { OVERVIEW_RANGES, isGlobalPack, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -16,6 +16,7 @@ import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { BooksHealthCard } from '../components/books-health-card.tsx';
 import { AccountingWorkbench } from '../components/accounting-workbench.tsx';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
@@ -24,6 +25,7 @@ import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
+import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -33,13 +35,14 @@ import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 
-const OVERVIEW_TABS = ['overview', 'books'] as const;
+const OVERVIEW_TABS = ['overview', 'workingCapital', 'books'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -70,7 +73,7 @@ export function FigureCard({ card, figure, slug, comparison }: { card: OverviewC
         ? t(`change.${direction}`, { percent: f.decimal(percent, 1), against })
         : t(`change.${direction}New`, { amount: f.money(figure.change.replace(/^-/, '')), was });
   return (
-    <Card className="flex h-full flex-col gap-1.5 p-4" data-testid={`overview-card-${card}`}>
+    <Card className="flex h-full flex-col gap-1.5 p-4 accounting-card-hover" data-testid={`overview-card-${card}`}>
       <span className="text-sm font-medium text-muted-foreground">{t(`cards.${card}.label`)}</span>
       <span className="text-2xl font-semibold tabular-nums whitespace-nowrap text-foreground">{f.money(figure.amount)}</span>
       <span className={cn('text-xs tabular-nums', tone)}>
@@ -278,6 +281,8 @@ export function AccountingOverviewPage() {
   const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
   const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 
@@ -290,7 +295,7 @@ export function AccountingOverviewPage() {
         actions={
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('range.label')}</span>
-            <NativeSelect className="w-44" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+            <NativeSelect className="w-36 text-xs" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
               {OVERVIEW_RANGES.map((r) => (
                 <NativeSelectOption key={r} value={r}>
                   {t(`range.${r}`)}
@@ -300,6 +305,8 @@ export function AccountingOverviewPage() {
           </label>
         }
       />
+      <BooksHealthCard slug={slug} />
+      {isGlobalOrg && <GlobalFinanceInfoNote className="mb-4" />}
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
@@ -314,40 +321,66 @@ export function AccountingOverviewPage() {
           <p className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} />
-          {data.empty ? (
+          {data.empty && activeTab !== 'workingCapital' ? (
             <div className="mt-8">
               <FirstSteps slug={slug} />
+            </div>
+          ) : data.empty ? (
+            <div className="mt-6 space-y-4">
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => setActiveTab('overview')}
+                  data-testid="working-capital-back-to-overview"
+                >
+                  {t('tabs.overview')}
+                </Button>
+              </div>
+              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
             </div>
           ) : (
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
               <div className="-mb-1 overflow-x-auto pb-1">
                 <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none px-3" data-testid="overview-tab-overview">
+                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3" data-testid="overview-tab-overview">
                     {t('tabs.overview')}
                   </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none px-3" data-testid="overview-tab-books">
+                  <TabsTrigger
+                    value="workingCapital"
+                    className="flex-none min-h-11 px-3"
+                    data-testid="overview-tab-workingCapital"
+                  >
+                    {t('tabs.workingCapital')}
+                  </TabsTrigger>
+                  <TabsTrigger value="books" className="flex-none min-h-11 px-3" data-testid="overview-tab-books">
                     {t('tabs.books')}
                   </TabsTrigger>
                 </TabsList>
               </div>
-              <TabsContent value="overview" className="pt-2">
+              <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <CashForecastCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <ResultsChart months={data.months} />
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <FrequentReportsCard slug={slug} />
+                <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} />
               </TabsContent>
-              <TabsContent value="books" className="pt-2">
+              <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
+                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              </TabsContent>
+              <TabsContent value="books" className="pt-2 accounting-entry-reveal">
                 <MonthCloseCard slug={slug} />
                 <YearEndCard slug={slug} />
               {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
               {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. */}
-              {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. Hidden for Global orgs (#11156). */}
+              {!isGlobalOrg && chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The year-end bad-debt provision worksheet and its draft entry (#8159); a household has no such list. */}

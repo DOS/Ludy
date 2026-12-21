@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, type SeriesOpenItems } from '@ludy/kernel-contract';
+import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, SERIES_ITEMS_MAX, type SeriesOpenItems } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -389,5 +389,111 @@ suite('a series of meetings (#3542)', () => {
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aPrev]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aNow]);
     expect(await openIn(orgId, lonely)).toEqual({ meetingId: lonely, inSeries: true, previous: null, items: [] });
+  });
+
+  // #10145: concurrent meetings.series.set calls linking B->A, C->A, D->A must serialize via FOR UPDATE and assign one shared series_id (no split-brain).
+  it('serializes concurrent meetings.series.set calls onto one shared series_id without split-brain (#10145)', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const a = await meeting('rec', -400 - round * 10);
+      const b = await meeting('rec', -300 - round * 10);
+      const c = await meeting('rec', -200 - round * 10);
+      const d = await meeting('rec', -100 - round * 10);
+
+      const results = await Promise.all([setSeries('rec', b, a), setSeries('rec', c, a), setSeries('rec', d, a)]);
+      for (const res of results) expect(res).toMatchObject({ inSeries: true });
+
+      const shared = await seriesOf(a);
+      expect(shared).not.toBeNull();
+      expect(await seriesOf(b)).toBe(shared);
+      expect(await seriesOf(c)).toBe(shared);
+      expect(await seriesOf(d)).toBe(shared);
+    }
+  });
+
+  // #10145: deterministic ascending id locking prevents deadlocks under opposite-order and competing series writes while enforcing 409 SERIES_CONFLICT.
+  it('enforces 409 SERIES_CONFLICT deterministically without deadlocks under concurrent competing and opposite-order writes (#10145)', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const s1a = await meeting('rec', -500 - round * 10);
+      const s1b = await meeting('rec', -450 - round * 10);
+      const mid = await meeting('rec', -300 - round * 10);
+      const s2a = await meeting('rec', -200 - round * 10);
+      const s2b = await meeting('rec', -100 - round * 10);
+
+      await setSeries('rec', s1b, s1a);
+      await setSeries('rec', s2b, s2a);
+      const s1 = await seriesOf(s1a);
+      const s2 = await seriesOf(s2a);
+      expect(s1).not.toBeNull();
+      expect(s2).not.toBeNull();
+      expect(s1).not.toBe(s2);
+
+      // Competing concurrent links into the same neutral middle meeting: exactly one wins and the other gets 409 SERIES_CONFLICT.
+      const outcomes = await Promise.all([refuses(setSeries('rec', mid, s1a)), refuses(setSeries('rec', s2a, mid))]);
+      expect(outcomes.map((o) => o ?? 'OK').sort()).toEqual(['OK', 'SERIES_CONFLICT']);
+      expect(await seriesOf(s1a)).toBe(s1);
+      expect(await seriesOf(s2a)).toBe(s2);
+      const midSeries = await seriesOf(mid);
+      expect([s1, s2]).toContain(midSeries);
+
+      // Opposite-order concurrent writes on the same pair never deadlock and keep both meetings in one series.
+      const p1 = await meeting('rec', -80 - round * 10);
+      const p2 = await meeting('rec', -40 - round * 10);
+      const opposite = await Promise.all([refuses(setSeries('rec', p2, p1)), refuses(setSeries('rec', p1, p2))]);
+      expect(opposite.map((o) => o ?? 'OK').sort()).toEqual(['OK', 'SERIES_ORDER']);
+      const pairSeries = await seriesOf(p1);
+      expect(pairSeries).not.toBeNull();
+      expect(await seriesOf(p2)).toBe(pairSeries);
+    }
+  });
+
+  // #10145: SQL-level task status filtering drops done/cancelled tasks before capping while keeping all open statuses, unaccepted items, and RLS-hidden tasks.
+  it('filters done and cancelled tasks in SQL without hiding unaccepted or RLS-hidden tasks or falsely triggering cut (#10145)', async () => {
+    const earlier = await meeting('rec', -300, ['lan'], 'Họp lọc SQL');
+    const current = await meeting('rec', -10, ['lan'], 'Họp hiện tại');
+    await setSeries('rec', current, earlier);
+
+    // Insert more than SERIES_ITEMS_MAX completed/cancelled items so a pre-cap leak would falsely trigger `cut`.
+    const closedCount = SERIES_ITEMS_MAX + 10;
+    const closedTasks = await sqlAdmin<{ id: string; title: string }>(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status)
+       SELECT $1, gen_random_uuid(), 'Việc đóng ' || g, 'human', 'system', CASE WHEN g % 2 = 0 THEN 'done' ELSE 'cancelled' END
+       FROM generate_series(1, $2::int) AS g
+       RETURNING id, title`,
+      [orgId, closedCount],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+       SELECT $1, gen_random_uuid(), $2, t.title, 'Lan', $3, 'thứ sáu', 'published', 'accepted', t.id, false, 1
+       FROM unnest($4::uuid[], $5::text[]) AS t(id, title)`,
+      [orgId, earlier, users.lan, closedTasks.rows.map((r) => r.id), closedTasks.rows.map((r) => r.title)],
+    );
+
+    await item(earlier, 'Việc todo', { task: 'todo' });
+    await item(earlier, 'Việc in_progress', { task: 'in_progress' });
+    await item(earlier, 'Việc waiting', { task: 'waiting' });
+    await item(earlier, 'Việc in_review', { task: 'in_review' });
+    await item(earlier, 'Việc chưa giao');
+
+    // Add a done task in a private project hidden by RLS from `lan` so `t.status IS NULL` must remain preserved.
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án ẩn SQL', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
+    const hiddenTaskId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, 'Việc ẩn đã xong', 'human', 'system', 'done')`, [orgId, hiddenTaskId]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, hiddenTaskId, users.owner]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, 'Việc riêng bị ẩn', 'Lan', $4, 'thứ sáu', 'published', 'accepted', $5, false, 20)`,
+      [orgId, randomUUID(), earlier, users.lan, hiddenTaskId],
+    );
+
+    const out = await openItems('lan', current);
+    expect(out.cut).toBeUndefined();
+    expect(out.items.map((i) => [i.title, i.taskStatus, i.taskHidden ?? false]).sort()).toEqual([
+      ['Việc chưa giao', null, false],
+      ['Việc in_progress', 'in_progress', false],
+      ['Việc in_review', 'in_review', false],
+      ['Việc riêng bị ẩn', null, true],
+      ['Việc todo', 'todo', false],
+      ['Việc waiting', 'waiting', false],
+    ]);
   });
 });

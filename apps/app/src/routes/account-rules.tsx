@@ -148,7 +148,7 @@ function VendorPicker({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       moveActive(-1);
-    } else if (event.key === 'Enter' && open && !event.metaKey && !event.ctrlKey) {
+    } else if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && open && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       if (activeOption) pickOption(activeOption);
     } else if (event.key === 'Escape' && open) {

@@ -25,10 +25,15 @@ import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.ts
 import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
+import { HrWorkspaceScreen } from '../screens/hr/HrWorkspaceScreen.tsx';
 import { MeetingsListScreen } from '../screens/meetings/MeetingsListScreen.tsx';
+import { MessengerInboxScreen } from '../screens/messenger/MessengerInboxScreen.tsx';
+import { TeamworkWorkspaceScreen } from '../screens/teamwork/TeamworkWorkspaceScreen.tsx';
+import { VyWorkspaceScreen } from '../screens/vy/VyWorkspaceScreen.tsx';
 import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
 import type { SessionState } from '../auth/session.ts';
+import type { HrDeepLinkRoute, TeamworkDeepLinkRoute } from '../push/deep-link.ts';
 
 const ERROR_KEYS: Partial<Record<string, MessageKey>> = {
   'unsupported-server': 'signIn.error.unsupported-server',
@@ -131,13 +136,33 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings';
+type HomeTab = 'vy' | 'messenger' | 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings' | 'hr' | 'teamwork';
+
+function matchesActiveHrOrg(
+  route: HrDeepLinkRoute | null | undefined,
+  activeSlug: string | null | undefined,
+): route is HrDeepLinkRoute {
+  return Boolean(
+    route && activeSlug && route.orgSlug.trim().toLowerCase() === activeSlug.trim().toLowerCase(),
+  );
+}
+
+function matchesActiveTeamworkOrg(
+  route: TeamworkDeepLinkRoute | null | undefined,
+  activeSlug: string | null | undefined,
+): route is TeamworkDeepLinkRoute {
+  return Boolean(
+    route && activeSlug && route.orgSlug.trim().toLowerCase() === activeSlug.trim().toLowerCase(),
+  );
+}
 
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
   initialTab?: HomeTab;
   initialConversationId?: string | null;
   initialMeetingId?: string | null;
+  initialHrRoute?: HrDeepLinkRoute | null;
+  initialTeamworkRoute?: TeamworkDeepLinkRoute | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
   const isReadOnly = Boolean(props.state.readOnly);
@@ -153,6 +178,8 @@ export function HomeScreen(props: {
   const [activeTab, setActiveTab] = useState<HomeTab>(() => {
     if (props.initialMeetingId) return 'meetings';
     if (props.initialConversationId) return 'conversations';
+    if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) return 'hr';
+    if (matchesActiveTeamworkOrg(props.initialTeamworkRoute, orgSlug)) return 'teamwork';
     if (!props.initialTab) {
       const activeRec = activeRecordingStore.get();
       if (activeRec && activeRec.serverUrl === serverUrl && activeRec.orgSlug === orgSlug) {
@@ -162,6 +189,8 @@ export function HomeScreen(props: {
     return props.initialTab ?? 'approvals';
   });
   const [capturePendingCount, setCapturePendingCount] = useState(0);
+  const [teamworkPendingCount, setTeamworkPendingCount] = useState(0);
+  const [messengerUnreadCount, setMessengerUnreadCount] = useState(0);
   const [accountOpen, setAccountOpen] = useState(false);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
     props.initialConversationId ?? null,
@@ -169,7 +198,17 @@ export function HomeScreen(props: {
   const [pendingMeetingId, setPendingMeetingId] = useState<string | null>(
     props.initialMeetingId ?? null,
   );
+  const [pendingHrRoute, setPendingHrRoute] = useState<HrDeepLinkRoute | null>(() =>
+    matchesActiveHrOrg(props.initialHrRoute, orgSlug) ? props.initialHrRoute : null,
+  );
+  const [pendingTeamworkRoute, setPendingTeamworkRoute] = useState<TeamworkDeepLinkRoute | null>(() =>
+    matchesActiveTeamworkOrg(props.initialTeamworkRoute, orgSlug) ? props.initialTeamworkRoute : null,
+  );
+  const lastHandledHrRouteRef = useRef<HrDeepLinkRoute | null>(props.initialHrRoute ?? null);
+  const lastHandledTeamworkRouteRef = useRef<TeamworkDeepLinkRoute | null>(props.initialTeamworkRoute ?? null);
   const handleInitialMeetingConsumed = useCallback(() => setPendingMeetingId(null), []);
+  const handleInitialHrRouteConsumed = useCallback(() => setPendingHrRoute(null), []);
+  const handleInitialTeamworkRouteConsumed = useCallback(() => setPendingTeamworkRoute(null), []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
@@ -194,6 +233,36 @@ export function HomeScreen(props: {
     }
   }, [props.initialMeetingId]);
 
+  useEffect(() => {
+    if (props.initialHrRoute !== lastHandledHrRouteRef.current) {
+      lastHandledHrRouteRef.current = props.initialHrRoute ?? null;
+      if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) {
+        setAccountOpen(false);
+        setActiveTab('hr');
+        setPendingHrRoute(props.initialHrRoute);
+      } else {
+        setPendingHrRoute(null);
+      }
+      return;
+    }
+    setPendingHrRoute((cur) => (matchesActiveHrOrg(cur, orgSlug) ? cur : null));
+  }, [props.initialHrRoute, orgSlug]);
+
+  useEffect(() => {
+    if (props.initialTeamworkRoute !== lastHandledTeamworkRouteRef.current) {
+      lastHandledTeamworkRouteRef.current = props.initialTeamworkRoute ?? null;
+      if (matchesActiveTeamworkOrg(props.initialTeamworkRoute, orgSlug)) {
+        setAccountOpen(false);
+        setActiveTab('teamwork');
+        setPendingTeamworkRoute(props.initialTeamworkRoute);
+      } else {
+        setPendingTeamworkRoute(null);
+      }
+      return;
+    }
+    setPendingTeamworkRoute((cur) => (matchesActiveTeamworkOrg(cur, orgSlug) ? cur : null));
+  }, [props.initialTeamworkRoute, orgSlug]);
+
   const me = useQuery({
     queryKey: ['me', serverUrl],
     queryFn: () => client.me.get(),
@@ -204,6 +273,10 @@ export function HomeScreen(props: {
   const org = orgs.find((o) => o.slug === orgSlug) ?? null;
   const currentOrgSlug = org?.slug ?? '';
   const currentUserId = me.data?.userId ?? '';
+
+  useEffect(() => {
+    setMessengerUnreadCount(0);
+  }, [serverUrl, orgSlug, currentUserId]);
 
   useEffect(() => {
     if (currentUserId && !isReadOnly) {
@@ -368,6 +441,14 @@ export function HomeScreen(props: {
       capturePendingCount > 0
         ? t('tabs.capturePendingA11y', { count: String(capturePendingCount) })
         : t('capture.title');
+    const teamworkA11y =
+      teamworkPendingCount > 0
+        ? t('tabs.teamworkPendingA11y', { count: String(teamworkPendingCount) })
+        : t('tabs.teamwork');
+    const messengerA11y =
+      messengerUnreadCount > 0
+        ? t('tabs.messengerUnreadA11y', { count: String(messengerUnreadCount) })
+        : t('tabs.messenger');
 
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
@@ -440,6 +521,93 @@ export function HomeScreen(props: {
             paddingBottom: 4,
           }}
         >
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.vy')}
+            accessibilityState={{ selected: activeTab === 'vy' }}
+            onPress={() => setActiveTab('vy')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'vy' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'vy' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'vy' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.vy')}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={messengerA11y}
+            accessibilityState={{ selected: activeTab === 'messenger' }}
+            onPress={() => setActiveTab('messenger')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'messenger' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'messenger' ? palette.primary : palette.surface,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'messenger' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.messenger')}
+            </Text>
+            {messengerUnreadCount > 0 ? (
+              <View
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  borderRadius: 11,
+                  paddingHorizontal: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor:
+                    activeTab === 'messenger' ? palette.primaryText : palette.primary,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color:
+                      activeTab === 'messenger' ? palette.primary : palette.primaryText,
+                  }}
+                >
+                  {messengerUnreadCount > 99 ? '99+' : String(messengerUnreadCount)}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
+
           <Pressable
             accessibilityRole="tab"
             accessibilityLabel={t('tabs.approvals')}
@@ -643,6 +811,93 @@ export function HomeScreen(props: {
               {t('tabs.meetings')}
             </Text>
           </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.hr')}
+            accessibilityState={{ selected: activeTab === 'hr' }}
+            onPress={() => setActiveTab('hr')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'hr' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'hr' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'hr' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.hr')}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={teamworkA11y}
+            accessibilityState={{ selected: activeTab === 'teamwork' }}
+            onPress={() => setActiveTab('teamwork')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'teamwork' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'teamwork' ? palette.primary : palette.surface,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'teamwork' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.teamwork')}
+            </Text>
+            {teamworkPendingCount > 0 ? (
+              <View
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  borderRadius: 11,
+                  paddingHorizontal: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor:
+                    activeTab === 'teamwork' ? palette.primaryText : palette.warning,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color:
+                      activeTab === 'teamwork' ? palette.primary : palette.primaryText,
+                  }}
+                >
+                  {teamworkPendingCount > 99 ? '99+' : String(teamworkPendingCount)}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
         </ScrollView>
 
         {accountOpen ? (
@@ -663,6 +918,41 @@ export function HomeScreen(props: {
             />
           </View>
         ) : null}
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'vy' ? 'flex' : 'none' }}>
+          <VyWorkspaceScreen
+            key={`vy:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'vy'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onOpenApprovals={() => setActiveTab('approvals')}
+            onOpenMessenger={() => setActiveTab('messenger')}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgId={activeWorkspace.orgId}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userDisplayName={me.data?.displayName ?? null}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'messenger' ? 'flex' : 'none' }}>
+          <MessengerInboxScreen
+            key={`messenger:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'messenger'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            onUnreadCountChange={setMessengerUnreadCount}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
         <View style={{ flex: 1, display: !accountOpen && activeTab === 'approvals' ? 'flex' : 'none' }}>
           <ApprovalsQueueScreen
             key={`approvals:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
@@ -740,6 +1030,47 @@ export function HomeScreen(props: {
             isReadOnly={isReadOnly}
             locale={locale}
             onInitialMeetingConsumed={handleInitialMeetingConsumed}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgId={activeWorkspace.orgId}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'hr' ? 'flex' : 'none' }}>
+          <HrWorkspaceScreen
+            key={`hr:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            initialHrRoute={matchesActiveHrOrg(pendingHrRoute, activeWorkspace.orgSlug) ? pendingHrRoute : null}
+            isActiveTab={!accountOpen && activeTab === 'hr'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onInitialHrRouteConsumed={handleInitialHrRouteConsumed}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'teamwork' ? 'flex' : 'none' }}>
+          <TeamworkWorkspaceScreen
+            key={`teamwork:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            initialTeamworkRoute={
+              matchesActiveTeamworkOrg(pendingTeamworkRoute, activeWorkspace.orgSlug)
+                ? pendingTeamworkRoute
+                : null
+            }
+            isActiveTab={!accountOpen && activeTab === 'teamwork'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onInitialTeamworkRouteConsumed={handleInitialTeamworkRouteConsumed}
+            onOpenApprovals={() => setActiveTab('approvals')}
+            onPendingCountChange={setTeamworkPendingCount}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgId={activeWorkspace.orgId}
             orgName={activeWorkspace.orgName}

@@ -198,7 +198,9 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
                 {...control}
                 type="email"
                 required
-                autoComplete="email"
+                spellCheck={false}
+                autoComplete={mode === 'login' ? 'username' : 'email'}
+                enterKeyHint={mode === 'reset' ? 'done' : 'next'}
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
@@ -216,6 +218,7 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
                   required
                   minLength={8}
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  enterKeyHint="done"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);

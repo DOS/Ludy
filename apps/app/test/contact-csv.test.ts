@@ -2,7 +2,7 @@
 // Reading a contacts CSV in the browser (#2229): delimiters, quotes, header guesses without Vietnamese marks, the rows as the
 // server takes them, and the file of rejected rows.
 import { describe, expect, it } from 'vitest';
-import { foldHeader, guessMapping, mappedRows, parseContactCsv, rejectsCsv } from '../src/lib/contact-csv.ts';
+import { COMPANY_SAMPLE_FILENAME, buildCompanySampleCsv, foldHeader, guessMapping, mappedRows, parseContactCsv, rejectsCsv } from '../src/lib/contact-csv.ts';
 
 describe('parseContactCsv', () => {
   it('reads commas, semicolons and tabs, keeping empty cells and dropping blank lines', () => {
@@ -53,6 +53,26 @@ describe('guessMapping', () => {
     expect(guessMapping(['Tên công ty', 'MST', 'Email'])).toEqual(['name', 'taxCode', 'email']);
     expect(guessMapping(['Công ty', 'Email'])).toEqual(['name', 'email']);
   });
+
+  it('never maps the employer company field in companies mode and prefers company headers for name (#10659)', () => {
+    expect(guessMapping(['Tên công ty', 'Mã số thuế', 'Email', 'Số điện thoại', 'Địa chỉ'], { mode: 'companies' })).toEqual([
+      'name',
+      'taxCode',
+      'email',
+      'phone',
+      'address',
+    ]);
+    // Even if a spreadsheet contains both a person header and a company header, companies mode maps the company column to name and skips the person column.
+    expect(guessMapping(['Họ tên', 'Tên công ty', 'MST', 'Email'], { mode: 'companies' })).toEqual([
+      null,
+      'name',
+      'taxCode',
+      'email',
+    ]);
+    expect(guessMapping(['Name', 'Company', 'Tax code'], { mode: 'companies' })).toEqual([null, 'name', 'taxCode']);
+    // When there is no explicit company header, generic Name / Tên still maps to name.
+    expect(guessMapping(['Tên', 'MST', 'Email'], { mode: 'companies' })).toEqual(['name', 'taxCode', 'email']);
+  });
 });
 
 describe('mappedRows', () => {
@@ -75,6 +95,56 @@ describe('mappedRows', () => {
       { kind: null, name: 'An', taxCode: null, email: null, phone: null, address: null, company: 'Công ty ABC' },
       { kind: null, name: 'Bình', taxCode: null, email: null, phone: null, address: null, company: null },
     ]);
+  });
+
+  it('applies defaultKind when kind column is absent or blank, while preserving explicit kind values (#10659)', () => {
+    // Company rows without a Loại column and with blank MST must stage with kind: 'organization'.
+    expect(
+      mappedRows(
+        [
+          ['Công ty TNHH An Phát', '', 'lienhe@anphat.example'],
+          ['Công ty Cổ phần Bình Minh', '0312345678', ''],
+        ],
+        ['name', 'taxCode', 'email'],
+        undefined,
+        { defaultKind: 'organization' },
+      ),
+    ).toEqual([
+      { kind: 'organization', name: 'Công ty TNHH An Phát', taxCode: null, email: 'lienhe@anphat.example', phone: null, address: null, company: null },
+      { kind: 'organization', name: 'Công ty Cổ phần Bình Minh', taxCode: '0312345678', email: null, phone: null, address: null, company: null },
+    ]);
+
+    // When an explicit Loại cell is provided, it takes precedence over defaultKind; blank cells still fall back to defaultKind.
+    expect(
+      mappedRows(
+        [
+          ['Công ty Mẫu', 'Công ty'],
+          ['Công ty Không Ghi Loại', ''],
+        ],
+        ['name', 'kind'],
+        undefined,
+        { defaultKind: 'organization' },
+      ),
+    ).toEqual([
+      { kind: 'Công ty', name: 'Công ty Mẫu', taxCode: null, email: null, phone: null, address: null, company: null },
+      { kind: 'organization', name: 'Công ty Không Ghi Loại', taxCode: null, email: null, phone: null, address: null, company: null },
+    ]);
+  });
+});
+
+describe('buildCompanySampleCsv (#10659)', () => {
+  it('writes UTF-8 BOM formula-safe CSV with 2 fictional Vietnam SME companies that round-trip cleanly', () => {
+    expect(COMPANY_SAMPLE_FILENAME).toBe('ludy-companies-template.csv');
+    const csv = buildCompanySampleCsv();
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('\r\n');
+    const parsed = parseContactCsv(csv);
+    expect(parsed.unterminated).toBeUndefined();
+    expect(parsed.header).toEqual(['Tên công ty', 'Mã số thuế', 'Email', 'Số điện thoại', 'Địa chỉ']);
+    expect(parsed.rows).toHaveLength(2);
+    expect(guessMapping(parsed.header, { mode: 'companies' })).toEqual(['name', 'taxCode', 'email', 'phone', 'address']);
+    const mapped = mappedRows(parsed.rows, guessMapping(parsed.header, { mode: 'companies' }), undefined, { defaultKind: 'organization' });
+    expect(mapped.every((r) => r.kind === 'organization' && r.name.length > 0 && r.email?.endsWith('.example'))).toBe(true);
   });
 });
 

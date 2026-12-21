@@ -108,6 +108,15 @@ export interface WipeLocalDataDeps {
   clearMeetingsCache: () => Promise<void>;
   clearMeetingRecordingQueue?: () => Promise<void>;
   clearCaptureQueue: () => Promise<void>;
+  clearTeamworkCache?: () => Promise<void>;
+  clearTeamworkBriefCache?: () => Promise<void>;
+  clearTeamworkEodCache?: () => Promise<void>;
+  clearTeamworkProjectsCache?: () => Promise<void>;
+  clearTeamworkManagerApprovalsCache?: () => Promise<void>;
+  clearTeamworkSopCache?: () => Promise<void>;
+  clearTeamworkCaptureQueue?: () => Promise<void>;
+  clearTeamworkPhotoQueue?: () => Promise<void>;
+  clearTeamworkTimeQueue?: () => Promise<void>;
   clearDeploymentAi: () => void;
 }
 
@@ -125,6 +134,15 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     deps.clearMeetingsCache(),
     ...(deps.clearMeetingRecordingQueue ? [deps.clearMeetingRecordingQueue()] : []),
     deps.clearCaptureQueue(),
+    ...(deps.clearTeamworkCache ? [deps.clearTeamworkCache()] : []),
+    ...(deps.clearTeamworkBriefCache ? [deps.clearTeamworkBriefCache()] : []),
+    ...(deps.clearTeamworkEodCache ? [deps.clearTeamworkEodCache()] : []),
+    ...(deps.clearTeamworkProjectsCache ? [deps.clearTeamworkProjectsCache()] : []),
+    ...(deps.clearTeamworkManagerApprovalsCache ? [deps.clearTeamworkManagerApprovalsCache()] : []),
+    ...(deps.clearTeamworkSopCache ? [deps.clearTeamworkSopCache()] : []),
+    ...(deps.clearTeamworkCaptureQueue ? [deps.clearTeamworkCaptureQueue()] : []),
+    ...(deps.clearTeamworkPhotoQueue ? [deps.clearTeamworkPhotoQueue()] : []),
+    ...(deps.clearTeamworkTimeQueue ? [deps.clearTeamworkTimeQueue()] : []),
   ]);
 }
 

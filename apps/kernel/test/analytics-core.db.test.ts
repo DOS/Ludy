@@ -11,12 +11,15 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  ANALYTICS_CSV_MAX_ROWS,
   ANALYTICS_DEFAULT_MAX_BYTES_PER_DAY,
   ANALYTICS_DEFAULT_MAX_BYTES_PER_QUERY,
   COWORKER_BY_MODULE,
   COWORKER_ROSTER,
   MODULE_CATALOG,
   ORG_KIND_APPS_OFF,
+  type AnalyticsMetricImportCsvResult,
+  type AnalyticsOverviewSeriesView,
   type AnalyticsOverviewView,
   type AnalyticsSourceListView,
   type AnalyticsSourceView,
@@ -187,5 +190,322 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     expect(overview.crm.pipelineAmount).toMatch(/^-?\d+(\.\d+)?$/);
     expect(overview.crm.wonAmount).toMatch(/^-?\d+(\.\d+)?$/);
     expect(overview.marketing.adSpend).toMatch(/^-?\d+(\.\d+)?$/);
+  });
+
+  it('imports CSV metrics idempotently with decimal precision, row cap, RBAC/tenant isolation, and ID/count-only audit (#9127)', async () => {
+    const db = createDb(pool);
+    const ownerA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-owner-a-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+    const memberA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-member-a-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+    const ownerB = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-owner-b-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+
+    const orgA = await createOrg(rt, asUser(ownerA), `CSV Org A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB), `CSV Org B ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA.orgId, memberA]),
+    );
+
+    const sourceA = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'csv', layer: 'fallback', name: 'Shopee Daily CSV' },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const initialCsv = [
+      'date,metric,value,currency,sample_count,channel',
+      '2026-12-01,revenue,15000000.123456,VND,42,shopee',
+      '2026-12-01,revenue,5000000.500000,VND,15,tiktok',
+      '2026-12-02,orders,30,VND,30,shopee',
+    ].join('\n');
+
+    // Member is blocked (owner/admin only).
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: initialCsv },
+        { actor: asUser(memberA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Org B cannot import into Org A's source.
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: initialCsv },
+        { actor: asUser(ownerB), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Rejects > 500 rows per call.
+    const tooManyRows = ['date,metric,value'];
+    for (let i = 0; i < ANALYTICS_CSV_MAX_ROWS + 1; i += 1) {
+      tooManyRows.push(`2026-12-01,m_${i},10`);
+    }
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: tooManyRows.join('\n') },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // Rejects invalid decimal format (comma-grouped or non-numeric).
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: 'date,metric,value\n2026-12-01,revenue,"1,000"' },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // Owner A imports initial CSV.
+    const firstImport = await rt.execute<AnalyticsMetricImportCsvResult>(
+      'analytics.metric.import_csv',
+      { sourceId: sourceA.id, csv: initialCsv },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstImport).toEqual({
+      sourceId: sourceA.id,
+      rowsProcessed: 3,
+      rowsUpserted: 3,
+      metricKeys: ['orders', 'revenue'],
+      dateRange: { from: '2026-12-01', to: '2026-12-02' },
+    });
+
+    // Re-importing the same key updates value idempotently without duplicating rows.
+    const updateCsv = [
+      'date,metric,value,currency,sample_count,channel',
+      '2026-12-01,revenue,16000000.123456,VND,45,shopee',
+    ].join('\n');
+    const secondImport = await rt.execute<AnalyticsMetricImportCsvResult>(
+      'analytics.metric.import_csv',
+      { sourceId: sourceA.id, csv: updateCsv },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(secondImport.rowsUpserted).toBe(1);
+
+    // Audit detail keeps IDs and counts only (never raw CSV dimension values like "shopee").
+    const auditRow = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'analytics.metric.import_csv'
+         ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA.orgId],
+      );
+      return rows[0];
+    });
+    expect(auditRow?.detail).toMatchObject({
+      sourceId: sourceA.id,
+      rowsProcessed: 1,
+      rowsUpserted: 1,
+      metricKeyCount: 1,
+    });
+    expect(JSON.stringify(auditRow?.detail ?? {})).not.toContain('shopee');
+
+    // analytics.overview.series returns aggregated daily series with exact decimal precision.
+    const seriesA = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02' },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(seriesA.from).toBe('2026-12-01');
+    expect(seriesA.to).toBe('2026-12-02');
+    expect(seriesA.metricKeys).toEqual(['orders', 'revenue']);
+    expect(seriesA.series).toEqual([
+      {
+        date: '2026-12-01',
+        metricKey: 'revenue',
+        currencyCode: 'VND',
+        value: '21000000.623456',
+        sampleCount: 60,
+        rowCount: 2,
+      },
+      {
+        date: '2026-12-02',
+        metricKey: 'orders',
+        currencyCode: 'VND',
+        value: '30',
+        sampleCount: 30,
+        rowCount: 1,
+      },
+    ]);
+
+    // Filter by metricKey.
+    const filteredA = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02', metricKey: 'orders' },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(filteredA.series.map((p) => p.metricKey)).toEqual(['orders']);
+
+    // Tenant isolation: Org B sees empty series.
+    const seriesB = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02' },
+      { actor: asUser(ownerB), orgId: orgB.orgId },
+    );
+    expect(seriesB.series).toEqual([]);
+
+    // Series rejects > 366 days window.
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2025-01-01', to: '2026-01-02' },
+        { actor: asUser(ownerA), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // MODULE_OFF gate blocks both import_csv and overview.series when analytics is switched off.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'analytics', enabled: false },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: updateCsv },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-02' },
+        { actor: asUser(ownerA), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+  });
+
+  it('aggregates live CRM stageKind deals and Ads account array spend in overview.get and overview.series (#9229)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-live-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview Live Org ${randomUUID().slice(0, 6)}`);
+
+    // Seed a party and CRM deals across open, won, and lost stages.
+    const party = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Khach hang mau', kind: 'organization' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const openStageId = randomUUID();
+    const wonStageId = randomUUID();
+    const lostStageId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Moi', 'open', 1), ($1, $3, 'Thang', 'won', 2), ($1, $4, 'Thua', 'lost', 3)`,
+        [org.orgId, openStageId, wonStageId, lostStageId],
+      ),
+    );
+
+    // Two open deals: 15,000,000 + 25,000,000 = 40,000,000 VND pipeline.
+    await rt.execute(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Open Deal 1', amount: '15000000', expectedClose: null, stageId: openStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Open Deal 2', amount: '25000000', expectedClose: null, stageId: openStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // One won deal: 60,000,000 VND.
+    const toWin = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Won Deal 1', amount: '60000000', expectedClose: null, stageId: openStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: toWin.id, version: toWin.version, stageId: wonStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // One lost deal (must not be counted in open or won totals).
+    const toLose = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Lost Deal 1', amount: '9000000', expectedClose: null, stageId: openStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: toLose.id, version: toLose.version, stageId: lostStageId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Seed two VND Ads accounts plus one USD Ads account (USD spend must not be mixed raw into VND totals).
+    const conn1 = randomUUID();
+    const conn2 = randomUUID();
+    const conn3 = randomUUID();
+    const adAccount1 = randomUUID();
+    const adAccount2 = randomUUID();
+    const adAccountUsd = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'ext-1', 'Meta Ads', $5),
+                ($1, $3, 'sandbox_ads', 'ext-2', 'Google Ads', $5),
+                ($1, $4, 'sandbox_ads', 'ext-3', 'TikTok USD', $5)`,
+        [org.orgId, conn1, conn2, conn3, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $5, 'sandbox_ads', 'act-1', 'Meta Account', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh'),
+                ($1, $3, $6, 'sandbox_ads', 'act-2', 'Google Account', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh'),
+                ($1, $4, $7, 'sandbox_ads', 'act-3', 'TikTok USD Account', '2026-01-01', 'USD', 'Asia/Ho_Chi_Minh')`,
+        [org.orgId, adAccount1, adAccount2, adAccountUsd, conn1, conn2, conn3],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'act-1', 'Meta Account', '2026-12-05', 'VND', '1200000', 5000, 120, '{}'::jsonb),
+                ($1, $3, 'account', 'act-2', 'Google Account', '2026-12-10', 'VND', '800000', 3000, 80, '{}'::jsonb),
+                ($1, $4, 'account', 'act-3', 'TikTok USD Account', '2026-12-12', 'USD', '500', 1000, 40, '{}'::jsonb)`,
+        [org.orgId, adAccount1, adAccount2, adAccountUsd],
+      );
+    });
+
+    const overview = await rt.execute<AnalyticsOverviewView>(
+      'analytics.overview.get',
+      { month: '2026-12' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(overview.crm).toEqual({
+      available: true,
+      openDealsCount: 2,
+      wonDealsCount: 1,
+      pipelineAmount: '40000000',
+      wonAmount: '60000000',
+    });
+    expect(overview.marketing).toEqual({
+      available: true,
+      adAccountsCount: 3,
+      adSpend: '2000000',
+    });
+
+    const series = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-31' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(series.crm).toEqual({
+      available: true,
+      openDealsCount: 2,
+      wonDealsCount: 1,
+      pipelineAmount: '40000000',
+      wonAmount: '60000000',
+    });
+    expect(series.marketing).toEqual({
+      available: true,
+      adAccountsCount: 3,
+      adSpend: '2000000',
+      blendedRoas: '0',
+    });
   });
 });

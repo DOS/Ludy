@@ -207,7 +207,7 @@ describe('Wave 16A Slice 1 (#7872): expanded slash palette, formatting shortcuts
       description: viMessages.notes.slashMenu.commands[spec.id].description,
     }));
 
-    expect(NOTE_SLASH_COMMANDS).toHaveLength(17);
+    expect(NOTE_SLASH_COMMANDS).toHaveLength(19);
     expect(NOTE_SLASH_CATEGORIES).toEqual(['blocks', 'format', 'templates']);
 
     expect(filterSlashCommands('gạch đầu dòng', items).map((c) => c.id)).toContain('bullet');

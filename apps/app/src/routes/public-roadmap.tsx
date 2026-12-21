@@ -427,7 +427,7 @@ export function PublicRoadmapPage({
         (item.category ?? '').toLowerCase().includes(q)
       );
     });
-    return [...list].sort((a, b) => {
+    return list.toSorted((a, b) => {
       if (sortBy === 'newest') {
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       }

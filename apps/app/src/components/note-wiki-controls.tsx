@@ -8,6 +8,8 @@ import { useTranslations } from 'use-intl';
 import { NOTE_MAX_DEPTH, type NoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { buildNoteTree, countNoteTreeDescendants, type NoteTreeNode, type NotesSearch } from '../lib/notes.ts';
@@ -158,93 +160,114 @@ function NoteSubpageTreeBranch({
     onCreateSubpage && depth < NOTE_MAX_DEPTH && (canCreateSubpage ? canCreateSubpage(note) : true),
   );
 
-  return (
-    <li data-note-depth={depth}>
-      <div className="flex min-w-0 items-stretch">
-        {hasChildren && (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={expanded ? subpagesId : undefined}
-            aria-label={
-              expanded
-                ? t('wiki.collapseSubpages', { title: note.title })
-                : t('wiki.expandSubpages', { title: note.title })
-            }
-            onClick={() => onToggleParent(note.id)}
-            data-testid={`note-subpages-toggle-${note.id}`}
-            className="inline-flex min-w-8 shrink-0 items-center justify-center border-r border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
-          >
-            <ProjectIcon name={expanded ? 'arrowDown' : 'cornerDownRight'} className="size-3.5" />
-          </button>
-        )}
-        <Link
-          to="/$slug/notes"
-          params={{ slug }}
-          search={{ ...back, note: note.id }}
-          className="block min-w-0 flex-1 px-2.5 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted sm:px-3"
-          aria-current={note.id === activeNoteId ? 'page' : undefined}
-          data-testid="note-row"
-          data-note-depth={depth}
+  const rowBody = (
+    <div className="flex min-w-0 items-stretch">
+      {hasChildren && (
+        <CollapsibleTrigger
+          aria-expanded={expanded}
+          aria-controls={expanded ? subpagesId : undefined}
+          aria-label={
+            expanded
+              ? t('wiki.collapseSubpages', { title: note.title })
+              : t('wiki.expandSubpages', { title: note.title })
+          }
+          data-testid={`note-subpages-toggle-${note.id}`}
+          className="inline-flex min-w-8 shrink-0 items-center justify-center border-r border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
         >
-          <span className="flex min-w-0 items-center gap-1.5">
-            {depth > 1 && <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />}
-            <span className="truncate font-medium text-foreground">{note.title}</span>
-            {hasChildren && (
-              <Badge
-                variant="outline"
-                className="shrink-0 tabular-nums"
-                data-testid={`note-subpages-count-${note.id}`}
-              >
-                {t('wiki.subpagesCount', { count: String(descendantCount) })}
-              </Badge>
+          <NavIcon
+            name="chevronRight"
+            className={cn(
+              'size-3.5 motion-safe:transition-transform motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)',
+              expanded && 'rotate-90',
             )}
-          </span>
-          <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
-            {renderMeta(note)}
-          </span>
-        </Link>
-        {showAddSubpage && (
-          <button
-            type="button"
-            aria-label={t('wiki.addSubpageTo', { title: note.title })}
-            disabled={Boolean(creatingParentId)}
-            onClick={() => onCreateSubpage?.(note)}
-            data-testid={`note-tree-add-subpage-${note.id}`}
-            className="inline-flex min-w-8 shrink-0 items-center justify-center border-l border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
-          >
-            <ProjectIcon name="plus" className="size-3.5" />
-          </button>
-        )}
-      </div>
-      {hasChildren && expanded && (
-        <ul
-          id={subpagesId}
-          data-testid={`note-subpages-list-${note.id}`}
-          data-depth={depth + 1}
-          className={cn(
-            'divide-y border-t border-border/60 border-l border-border/50 pl-2.5 sm:pl-3.5',
-            depth % 2 === 1 ? 'bg-muted/20' : 'bg-background',
-          )}
-        >
-          {children.map((childNode) => (
-            <NoteSubpageTreeBranch
-              key={childNode.note.id}
-              node={childNode}
-              slug={slug}
-              back={back}
-              activeNoteId={activeNoteId}
-              collapsedParents={collapsedParents}
-              onToggleParent={onToggleParent}
-              renderMeta={renderMeta}
-              canCreateSubpage={canCreateSubpage}
-              creatingParentId={creatingParentId}
-              onCreateSubpage={onCreateSubpage}
-            />
-          ))}
-        </ul>
+          />
+        </CollapsibleTrigger>
       )}
-    </li>
+      <Link
+        to="/$slug/notes"
+        params={{ slug }}
+        search={{ ...back, note: note.id }}
+        className="block min-w-0 flex-1 px-2.5 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted sm:px-3"
+        aria-current={note.id === activeNoteId ? 'page' : undefined}
+        data-testid="note-row"
+        data-note-depth={depth}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          {depth > 1 && <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />}
+          <span className="truncate font-medium text-foreground">{note.title}</span>
+          {hasChildren && (
+            <Badge
+              variant="outline"
+              className="shrink-0 tabular-nums"
+              data-testid={`note-subpages-count-${note.id}`}
+            >
+              {t('wiki.subpagesCount', { count: String(descendantCount) })}
+            </Badge>
+          )}
+        </span>
+        <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
+          {renderMeta(note)}
+        </span>
+      </Link>
+      {showAddSubpage && (
+        <button
+          type="button"
+          aria-label={t('wiki.addSubpageTo', { title: note.title })}
+          disabled={Boolean(creatingParentId)}
+          onClick={() => onCreateSubpage?.(note)}
+          data-testid={`note-tree-add-subpage-${note.id}`}
+          className="inline-flex min-w-8 shrink-0 items-center justify-center border-l border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
+        >
+          <ProjectIcon name="plus" className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
+  if (!hasChildren) {
+    return <li data-note-depth={depth}>{rowBody}</li>;
+  }
+
+  return (
+    <Collapsible
+      open={expanded}
+      onOpenChange={() => onToggleParent(note.id)}
+      render={<li data-note-depth={depth} />}
+    >
+      {rowBody}
+      <CollapsibleContent
+        id={subpagesId}
+        keepMounted={false}
+        render={(renderProps, state) => (
+          <ul
+            {...renderProps}
+            inert={!state.open ? true : undefined}
+            data-testid={`note-subpages-list-${note.id}`}
+            data-depth={depth + 1}
+          />
+        )}
+        className={cn(
+          'divide-y border-t border-border/60 border-l border-border/50 pl-2.5 sm:pl-3.5',
+          depth % 2 === 1 ? 'bg-muted/20' : 'bg-background',
+        )}
+      >
+        {children.map((childNode) => (
+          <NoteSubpageTreeBranch
+            key={childNode.note.id}
+            node={childNode}
+            slug={slug}
+            back={back}
+            activeNoteId={activeNoteId}
+            collapsedParents={collapsedParents}
+            onToggleParent={onToggleParent}
+            renderMeta={renderMeta}
+            canCreateSubpage={canCreateSubpage}
+            creatingParentId={creatingParentId}
+            onCreateSubpage={onCreateSubpage}
+          />
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

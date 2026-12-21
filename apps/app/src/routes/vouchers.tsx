@@ -47,6 +47,8 @@ import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
 import { voucherAdvancePartyIds } from '../lib/staff-advances.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
+import { UnbookedAdInvoicesStrip } from '../components/unbooked-ad-invoices-strip.tsx';
 import {
   addExactAmounts,
   canEnterVoucher,
@@ -1068,6 +1070,11 @@ export function VouchersPage() {
           </div>
         }
       />
+      
+      <div className="mb-6 px-3 lg:px-6 xl:px-8">
+        <UnbookedAdInvoicesStrip slug={slug} />
+      </div>
+
       {exportMisa.error && (
         <div className="mb-4">
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
@@ -1121,7 +1128,8 @@ export function VouchersPage() {
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <DataTable
+          <div className="ludy-cv-section">
+            <DataTable
             stacked
             numeric={[5]}
             head={[t('columns.number'), t('columns.date'), t('columns.party'), t('columns.description'), t('columns.account'), t('columns.amount'), t('columns.status')]}
@@ -1174,14 +1182,15 @@ export function VouchersPage() {
                   )}
                   {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
                   {isPrintableVoucherType(v.type) && v.journalEntryId && (
-                    <Link to="/$slug/vouchers/$id/print" params={{ slug, id: v.id }} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
-                      {t('print.open')}
-                    </Link>
+                    <div className="mt-1">
+                      <VoucherPrintSheet id={v.id} label={t('print.open')} />
+                    </div>
                   )}
                 </TableCell>
               </TableRow>
             ))}
-          </DataTable>
+            </DataTable>
+          </div>
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
             <div className="mt-3">

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { AiBudgetExhaustedError, InboxReader, type ProjectWeeklyStatusFacts } from '@ludy/agent';
+import { AiBudgetExhaustedError, InboxReader, PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS, type ProjectWeeklyStatusFacts } from '@ludy/agent';
 import type { ProjectWeeklyStatusSource } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from '../src/project-weekly-status-ai.ts';
@@ -247,5 +247,100 @@ describe('projectWeeklyStatusAi (#2597)', () => {
     expect(refused.counts.overdue).toBe(1);
     expect(seenPrompt).toContain('[coworker-written untrusted title]');
     expect(seenPrompt).not.toMatch(/[\u200B\u202E\u{E0000}-\u{E007F}]/u);
+  });
+
+  it('returns deterministicSummary on AI-off and strictly strips internal cost/margin fields in client audience (#9542)', async () => {
+    const budgetWithCosts = {
+      hasBudget: true,
+      billingMode: 'fixed_fee' as const,
+      currency: 'VND' as const,
+      budgetAmount: '10000000.00',
+      spentAmount: '4000000.00',
+      remainingAmount: '6000000.00',
+      burnPct: '40.0',
+      budgetHours: '40.00',
+      hoursUsed: '16.00',
+      remainingHours: '24.00',
+      hoursBurnPct: '40.0',
+      status: 'healthy' as const,
+      laborCostAmount: '2000000.0000',
+      expenseTotalAmount: '6500000.0000',
+      totalActualCostAmount: '8500000.0000',
+      grossMarginAmount: '1500000.0000',
+      grossMarginPct: '15.0',
+      costBurnPct: '85.0',
+      costAlertTier: 'warning_80' as const,
+      marginStatus: 'thin' as const,
+      weeklyBurnRateAmount: '2125000.0000',
+      estimatedRunwayWeeks: '0.7',
+      expenseCount: 1,
+      hasCostData: true,
+    };
+
+    const execSource = sourceFixture({
+      audience: 'executive',
+      budgetHealth: budgetWithCosts,
+      goals: [{ id: '33333333-3333-4333-8333-333333333331', title: 'Tăng doanh thu Q4', quarter: '2026-Q4', status: 'active', computedProgressPct: '65.0' }],
+    });
+    const execOff = await prepareProjectWeeklyStatus(projectWeeklyStatusAi(null, new DraftBudget()), orgId, userId, execSource, 'vi');
+    expect(execOff.ai).toBe('off');
+    expect(execOff.audience).toBe('executive');
+    expect(execOff.sentences).toEqual([]);
+    expect(execOff.budgetHealth?.totalActualCostAmount).toBe('8500000.0000');
+    expect(execOff.deterministicSummary).toContain('8.500.000 VND');
+    expect(execOff.deterministicSummary).toContain('1.500.000 VND');
+    expect(execOff.deterministicSummary).toContain('Tăng doanh thu Q4');
+
+    // Unpriced budgeted project (hasCostData: false) strips fabricated 0 cost / 100% margin.
+    const unpricedSource = sourceFixture({
+      audience: 'executive',
+      budgetHealth: {
+        ...budgetWithCosts,
+        laborCostAmount: '0.0000',
+        expenseTotalAmount: '0.0000',
+        totalActualCostAmount: '0.0000',
+        grossMarginAmount: '10000000.0000',
+        grossMarginPct: '100.0',
+        marginStatus: 'none' as const,
+        hasCostData: false,
+      },
+    });
+    const unpricedOut = await prepareProjectWeeklyStatus(projectWeeklyStatusAi(null, new DraftBudget()), orgId, userId, unpricedSource, 'vi');
+    expect(unpricedOut.budgetHealth?.burnPct).toBe('40.0');
+    expect(Object.prototype.hasOwnProperty.call(unpricedOut.budgetHealth, 'totalActualCostAmount')).toBe(false);
+    expect(unpricedOut.deterministicSummary).not.toContain('10.000.000');
+
+    // Defense-in-depth: even if internal cost keys exist on a client source, prepareProjectWeeklyStatus strips them
+    // from returned payload, AI prompt facts, and deterministicSummary.
+    const captured: { facts: ProjectWeeklyStatusFacts | null } = { facts: null };
+    const clientReader = projectWeeklyStatusAi(
+      {
+        projectWeeklyStatus: async (facts) => {
+          captured.facts = facts;
+          return { kind: 'none', code: 'EMPTY' };
+        },
+      },
+      new DraftBudget(),
+    );
+    const clientSource = sourceFixture({
+      audience: 'client',
+      budgetHealth: budgetWithCosts,
+    });
+    const clientOut = await prepareProjectWeeklyStatus(clientReader, orgId, userId, clientSource, 'vi');
+    expect(clientOut.audience).toBe('client');
+    expect(clientOut.budgetHealth?.burnPct).toBe('40.0');
+    expect(captured.facts).not.toBeNull();
+    for (const key of PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS) {
+      expect(Object.prototype.hasOwnProperty.call(clientOut.budgetHealth, key)).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(captured.facts?.budgetHealth, key)).toBe(false);
+    }
+    const serialized = JSON.stringify(clientOut);
+    expect(serialized).not.toContain('8500000');
+    expect(serialized).not.toContain('6500000');
+    expect(serialized).not.toContain('2000000');
+    expect(serialized).not.toContain('1500000');
+    expect(clientOut.deterministicSummary).toContain('40%');
+    expect(clientOut.deterministicSummary).not.toContain('8.500.000');
+    expect(clientOut.deterministicSummary).not.toContain('lợi nhuận');
   });
 });

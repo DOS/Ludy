@@ -116,7 +116,7 @@ vi.mock('../src/components/social-chat-alert.tsx', () => ({ ChatAlertCard: stub(
 vi.mock('../src/components/social-plan-review.tsx', () => ({ PlanReviewCard: stub('plan-review') }));
 vi.mock('../src/components/social-calendar-feed.tsx', () => ({ CalendarFeedCard: stub('calendar-feed') }));
 vi.mock('../src/components/social-share.tsx', () => ({ ShareCard: stub('share') }));
-vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets') }));
+vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets'), QueueFollow: stub('queue-follow') }));
 
 const { SocialChannelsPage } = await import('../src/routes/social-channels.tsx');
 const { SocialInboxPage } = await import('../src/routes/social-inbox.tsx');
@@ -131,6 +131,7 @@ function seed(role: 'owner' | 'admin' | 'member' | 'viewer' = 'owner') {
   state.qc.setQueryData(['conversations', 'availability'], { me: { status: 'available' } });
   state.qc.setQueryData(['conversations', 'savedReplies'], { replies: [] });
   state.qc.setQueryData(['conversations', 'autoDraft'], { autoDraft: true });
+  state.qc.setQueryData(['conversations', 'autoAttachmentAi'], { autoAttachmentAi: true });
 }
 
 const render = (node: ReactNode, locale: 'vi' | 'en' = 'vi') =>
@@ -183,6 +184,8 @@ describe('Channels to Inbox settings move (#3673)', () => {
     expect(openVi).toContain('data-testid="saved-reply-add"');
     expect(openVi).toContain('data-testid="auto-draft"');
     expect(openVi).toContain('data-testid="auto-draft-toggle"');
+    expect(openVi).toContain('data-testid="auto-attachment-ai"');
+    expect(openVi).toContain('data-testid="auto-attachment-ai-toggle"');
     expect(openVi).toContain('data-testid="email-address-card"');
     expect(openVi).toContain('data-testid="email-address"');
     expect(openVi).toContain('hop-thu-acme@mail.example.com');
@@ -199,12 +202,14 @@ describe('Channels to Inbox settings move (#3673)', () => {
     expect(memberHtml).toContain('data-testid="saved-reply-add"');
     // Checkbox is disabled for members on AutoDraftSetting.
     expect(memberHtml).toMatch(/data-testid="auto-draft-toggle"[^>]*disabled=""|disabled=""[^>]*data-testid="auto-draft-toggle"/);
+    expect(memberHtml).toMatch(/data-testid="auto-attachment-ai-toggle"[^>]*disabled=""|disabled=""[^>]*data-testid="auto-attachment-ai-toggle"/);
 
     seed('viewer');
     const viewerHtml = render(<SocialInboxPage />, 'vi');
     expect(viewerHtml).toContain('data-testid="saved-replies"');
     expect(viewerHtml).not.toContain('data-testid="saved-reply-add"');
     expect(viewerHtml).toMatch(/data-testid="auto-draft-toggle"[^>]*disabled=""|disabled=""[^>]*data-testid="auto-draft-toggle"/);
+    expect(viewerHtml).toMatch(/data-testid="auto-attachment-ai-toggle"[^>]*disabled=""|disabled=""[^>]*data-testid="auto-attachment-ai-toggle"/);
   });
 
   it('hides auto-draft and uses saved-replies-only copy on Channels and Inbox when AI is disabled', () => {
@@ -222,6 +227,7 @@ describe('Channels to Inbox settings move (#3673)', () => {
     const inboxVi = render(<SocialInboxPage />, 'vi');
     expect(inboxVi).toContain('data-testid="saved-replies"');
     expect(inboxVi).not.toContain('data-testid="auto-draft"');
+    expect(inboxVi).not.toContain('data-testid="auto-attachment-ai"');
     expect(inboxVi).toContain('Câu trả lời mẫu cho hội thoại khách hàng.');
     expect(inboxVi).not.toContain('tự soạn nháp');
 

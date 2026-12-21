@@ -131,7 +131,7 @@ export function SignSettingsReadinessBar({
             className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
           >
             <div
-              className="h-full rounded-full bg-primary transition-all"
+              className="h-full rounded-full bg-primary motion-safe:transition-[width]"
               style={{ width: `${readiness.percent}%` }}
             />
           </div>

@@ -37,6 +37,22 @@ export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>>
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
 export const ADS_SPEND_SCOPES = ['ads_management', 'business_management'] as const;
 
+// Safe Meta Ads Manager billing link helper (#9890): accepts only strictly 1..32 ASCII digits
+// (with an optional `act_` prefix) so malformed account IDs or URL/script payloads can never become a link.
+export const META_ADS_BILLING_URL_BASE = 'https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/';
+const META_AD_ACCOUNT_DIGITS = /^(?:act_)?(\d{1,32})$/;
+
+export function metaAdAccountNumericId(externalAccountId: string): string | null {
+  const match = META_AD_ACCOUNT_DIGITS.exec(externalAccountId.trim());
+  return match?.[1] ?? null;
+}
+
+export function metaAdAccountBillingUrl(externalAccountId: string): string | null {
+  const digits = metaAdAccountNumericId(externalAccountId);
+  if (!digits) return null;
+  return `${META_ADS_BILLING_URL_BASE}?act=${digits}`;
+}
+
 // Months of history a first sync reads and the app keeps (plan section 2, owner answer Q4 of #2214).
 export const ADS_BACKFILL_MONTHS = 13;
 // The most rows one sync command takes, and so the most a job hands it per call (a month or so of a large account).
@@ -734,6 +750,34 @@ export const zAdInvoiceView = z.strictObject({
   fetchedAt: z.string(),
 });
 export type AdInvoiceView = z.infer<typeof zAdInvoiceView>;
+
+// What Accounting needs to propose the expense voucher of one stored platform invoice (cross-app deep linking Wave 1A-1, #9129;
+// docs/plan/cross-app-deep-linking.md section 4.2). Read in the caller's transaction, so org RLS and le_scope apply: an invoice
+// outside the caller's entities is ADS_INVOICE_NOT_FOUND, the same answer as a missing one. The amount is a positive decimal string;
+// invoiceType says which side it posts on (a credit memo is stored with a negative total and read here as its absolute value);
+// a zero-total invoice is ADS_INVOICE_AMOUNT_ZERO (422).
+export const zAdsInvoicePostingSourceInput = z.strictObject({ adInvoiceId: zId });
+export type AdsInvoicePostingSourceInput = z.infer<typeof zAdsInvoicePostingSourceInput>;
+
+export const zAdInvoicePostingSource = z.strictObject({
+  adInvoiceId: zId,
+  adAccountId: zId,
+  provider: z.string(),
+  accountName: z.string(),
+  legalEntityId: zId,
+  externalInvoiceId: z.string(),
+  month: zInvoiceMonth,
+  issueDate: zLocalDate.nullable(),
+  amount: z
+    .string()
+    .regex(/^\d{1,16}(\.\d{1,6})?$/, 'positive decimal string')
+    .refine((v) => /[1-9]/.test(v), 'positive decimal string'),
+  currency: zCurrency,
+  invoiceType: z.enum(ADS_INVOICE_TYPES),
+  expenseAccountCode: z.string().nullable(),
+  fileId: zId.nullable(),
+});
+export type AdInvoicePostingSource = z.infer<typeof zAdInvoicePostingSource>;
 
 
 

@@ -128,6 +128,8 @@ describe('the send panel inside the quote editor (#2825)', () => {
     expect(bouncedHtml.split('<form').length - 1).toBe(1);
     expect(bouncedHtml).not.toContain('type="submit"');
     expect(bouncedHtml).toContain('data-testid="hygiene-risk-banner"');
+    expect(bouncedHtml).toContain('data-slot="alert"');
+    expect(bouncedHtml).toContain('role="alert"');
     expect(bouncedHtml).toContain('billing@bounced.test');
     expect(bouncedHtml).toContain('Lỗi trả về vĩnh viễn');
     expect(bouncedHtml).toContain('0301234567');
@@ -147,6 +149,8 @@ describe('the send panel inside the quote editor (#2825)', () => {
       'en',
     );
     expect(mxOnlyHtml.split('<form').length - 1).toBe(1);
+    expect(mxOnlyHtml).toContain('data-slot="alert"');
+    expect(mxOnlyHtml).toContain('role="status"');
     expect(mxOnlyHtml).toContain('no-mx@broken-domain.example');
     expect(mxOnlyHtml).toContain('Domain cannot receive mail');
   });

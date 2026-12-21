@@ -2,9 +2,9 @@
 // The deal's side sheet (#3648, the owner's rule of 2026-11-17, DESIGN.md 4.5): adding a deal, and everything about one (its details to edit, its quotes with the orders, its bookings
 // and meetings) in one panel at the right edge, in place of forms and panels that opened above the whole board or under a table row. Focus moves into the sheet, Tab stays inside,
 // Escape or the close button closes it and focus returns to the card or the row that opened it. A stray click on the dimmed page does not close it: a form or a quote may be half typed.
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { Deal, PartyChoice } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -12,23 +12,38 @@ import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DealBookings } from './booking-deal.tsx';
+import { DealActivityTimeline } from './deal-activity-timeline.tsx';
+import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { PreMeetingBriefSection } from './pre-meeting-brief-card.tsx';
 import { HygieneRiskBanner, isCrmAiEnabled, readPartyHygieneResult } from './crm-hygiene-badge.tsx';
 import { DealForm, type Member } from './deal-form.tsx';
 import { DealQuotes } from './deal-quotes.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
-import { RecordNotesPanel, notesInstalled } from './notes-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { newerDeal } from '../lib/deal-form-values.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { CompanyDossierPanel } from './company-dossier-panel.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
+import { DealSettlementSummary } from './order-settlement-chip.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { MoneyText } from './ui.tsx';
 
-// What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or not), or a deal that exists.
-export type DealSheetTarget = { kind: 'new'; presetParty?: PartyChoice | null } | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
+const LazyQuoteProjectKickoffDialog = lazy(() =>
+  import('./projects/quote-project-kickoff-dialog.tsx').then((m) => ({
+    default: m.QuoteProjectKickoffDialog,
+  })),
+);
+
+// What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or pre-selected to a board stage), or a deal that exists.
+export type DealSheetTarget =
+  | { kind: 'new'; presetParty?: PartyChoice | null; initialStageId?: string | null }
+  | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
+
+export type DealSheetTab = 'details' | 'quotes' | 'activity';
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (
@@ -43,7 +58,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function DealSheet({ target, members, canEdit, onClose }: { target: DealSheetTarget; members: readonly Member[]; canEdit: boolean; onClose: () => void }) {
   const t = useTranslations('deals');
-  const tn = useTranslations('notes');
+  const tQuoteKickoff = useTranslations('quotes.projectKickoff');
   const tRoadmap = useTranslations('projects.roadmap.admin');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
@@ -58,15 +73,30 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const stage = deal ? stages.data?.find((s) => s.id === deal.stageId) : undefined;
   const stageName = stage?.name;
   const isWonDeal = deal !== null && (deal.stageKind === 'won' || stage?.kind === 'won');
+  const projectsEnabled = useProjectsAppEnabled(isWonDeal);
+  const dealLinkedProjects = useQuery({
+    ...orpc.projects.byCrmSource.queryOptions({
+      input: { dealIds: [deal?.id ?? '00000000-0000-0000-0000-000000000000'] },
+    }),
+    enabled: projectsEnabled && deal !== null,
+    retry: false,
+  });
+  const dealQuotesForKickoff = useQuery({
+    ...orpc.crm.quotes.byDeal.queryOptions({
+      input: { dealId: deal?.id ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: projectsEnabled && deal !== null,
+    retry: false,
+  });
+  const linkedDealProject = dealLinkedProjects.data?.projects[0] ?? null;
+  const acceptedDealQuote = (dealQuotesForKickoff.data ?? []).find((q) => q.status === 'accepted') ?? null;
   const focusQuotes = target.kind === 'deal' && target.focusQuotes === true;
-  const [tab, setTab] = useState<'details' | 'quotes' | 'activity'>(() => (focusQuotes ? 'quotes' : 'details'));
+  const [tab, setTab] = useState<DealSheetTab>(() => (focusQuotes ? 'quotes' : 'details'));
   useEffect(() => {
     setTab(focusQuotes ? 'quotes' : 'details');
     setKickoffOpen(false);
   }, [deal?.id, focusQuotes]);
   const hasMeetings = meetingsInstalled();
-  const hasNotes = notesInstalled();
-  const hasActivityContent = canEdit || hasMeetings || hasNotes;
   const hygiene = useQuery({
     ...orpc.crm.contacts.hygiene.queryOptions({
       input: {
@@ -89,13 +119,23 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
           <SheetDescription>
             {deal ? [deal.partyName, stageName, formatMoney(deal.amount, locale, deal.currency)].filter(Boolean).join(' · ') : t('sheet.newHint')}
           </SheetDescription>
+          {deal && <DealSettlementSummary dealId={deal.id} />}
         </SheetHeader>
         <SheetBody className="space-y-4">
           {deal === null ? (
-            <DealForm plain deal={null} members={members} presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null} onDone={onClose} />
+            <DealForm
+              key={target.kind === 'new' ? `new-${target.initialStageId ?? 'default'}-${target.presetParty?.id ?? ''}` : 'new'}
+              plain
+              deal={null}
+              members={members}
+              presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null}
+              initialStageId={target.kind === 'new' ? (target.initialStageId ?? null) : null}
+              stages={stages.data}
+              onDone={onClose}
+            />
           ) : (
-            <Tabs value={tab} onValueChange={(v) => setTab(v as 'details' | 'quotes' | 'activity')}>
-              <TabsList aria-label={t('sheet.tabsLabel')} className="w-full justify-start overflow-x-auto">
+            <Tabs value={tab} onValueChange={(v) => setTab(v as DealSheetTab)}>
+              <TabsList aria-label={t('sheet.tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">
                 <TabsTrigger value="details" data-testid="deal-tab-details">
                   {t('sheet.tabDetails')}
                 </TabsTrigger>
@@ -107,7 +147,9 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="details" className="space-y-6 pt-3">
+              <TabsContent value="details" keepMounted className="space-y-6 pt-3">
+                <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
+                <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
                 {hygieneData && (
                   <HygieneRiskBanner
                     emailRisk={hygieneData.emailRisk}
@@ -153,25 +195,56 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                     </dl>
                   )}
                 </Section>
-                {canEdit && installedModules().includes('projects') && isWonDeal && (
+                <CompanyDossierPanel
+                  key={`deal-dossier-${deal.id}`}
+                  dealId={deal.id}
+                  canEdit={canEdit}
+                  headingId={`deal-dossier-heading-${deal.id}`}
+                />
+                {projectsEnabled && isWonDeal && (linkedDealProject !== null || canEdit) && (
                   <Section id="deal-sheet-project-kickoff" title={t('kickoff.sectionTitle')}>
                     <p className="text-xs text-muted-foreground">{t('kickoff.sectionHint')}</p>
-                    <Button
-                      type="button"
-                      className="min-h-11"
-                      onClick={() => setKickoffOpen(true)}
-                      data-testid="deal-sheet-kickoff-project"
-                    >
-                      {t('kickoff.openBtn')}
-                    </Button>
-                    {kickoffOpen && (
-                      <DealProjectKickoffModal
-                        open={kickoffOpen}
-                        onOpenChange={setKickoffOpen}
-                        deal={deal}
-                        slug={slug ?? ''}
-                        onCreated={onClose}
-                      />
+                    {linkedDealProject ? (
+                      <Link
+                        to="/$slug/projects/$id"
+                        params={{ slug: slug ?? '', id: linkedDealProject.id }}
+                        className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        data-testid="deal-sheet-open-project"
+                      >
+                        {tQuoteKickoff('openProject')}
+                      </Link>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          className="min-h-11"
+                          disabled={dealLinkedProjects.isPending || dealQuotesForKickoff.isPending}
+                          onClick={() => setKickoffOpen(true)}
+                          data-testid="deal-sheet-kickoff-project"
+                        >
+                          {acceptedDealQuote ? tQuoteKickoff('createProject') : t('kickoff.openBtn')}
+                        </Button>
+                        {kickoffOpen &&
+                          (acceptedDealQuote ? (
+                            <Suspense fallback={null}>
+                              <LazyQuoteProjectKickoffDialog
+                                open={kickoffOpen}
+                                onOpenChange={setKickoffOpen}
+                                quote={acceptedDealQuote}
+                                slug={slug ?? ''}
+                                onCreated={onClose}
+                              />
+                            </Suspense>
+                          ) : (
+                            <DealProjectKickoffModal
+                              open={kickoffOpen}
+                              onOpenChange={setKickoffOpen}
+                              deal={deal}
+                              slug={slug ?? ''}
+                              onCreated={onClose}
+                            />
+                          ))}
+                      </>
                     )}
                   </Section>
                 )}
@@ -202,7 +275,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 )}
               </TabsContent>
 
-              <TabsContent value="quotes" className="space-y-4 pt-3">
+              <TabsContent value="quotes" keepMounted className="space-y-4 pt-3">
                 {hygieneData && (
                   <HygieneRiskBanner
                     emailRisk={hygieneData.emailRisk}
@@ -221,7 +294,15 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 </div>
               </TabsContent>
 
-              <TabsContent value="activity" className="space-y-6 pt-3">
+              <TabsContent value="activity" keepMounted className="space-y-6 pt-3">
+                <DealActivityTimeline
+                  key={`deal-timeline-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  partyId={deal.partyId}
+                  partyName={deal.partyName}
+                  canEdit={canEdit}
+                />
                 {canEdit && (
                   <Section id="deal-sheet-bookings" title={t('bookings')}>
                     <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
@@ -229,18 +310,9 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 )}
                 {hasMeetings && (
                   <Section id="deal-sheet-meetings" title={t('meetings')}>
-                    <LinkedMeetings kind="deal" targetId={deal.id} />
+                    <LinkedMeetings kind="deal" targetId={deal.id} partyId={deal.partyId} />
                   </Section>
                 )}
-                {hasNotes && (
-                  <RecordNotesPanel
-                    slug={slug ?? ''}
-                    target={{ targetType: 'kernel.party', targetId: deal.partyId }}
-                    headingId={`deal-notes-${deal.id}`}
-                    label={tn('panel.toggleOf', { name: deal.partyName })}
-                  />
-                )}
-                {!hasActivityContent && <p className="text-sm text-muted-foreground">{t('sheet.activityEmpty')}</p>}
               </TabsContent>
             </Tabs>
           )}

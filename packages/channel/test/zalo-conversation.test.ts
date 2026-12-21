@@ -131,10 +131,23 @@ describe('the events of a Zalo notice', () => {
       expect(none.events[0]?.text).toBe('[Khách gửi ảnh]');
       expect(none.events[0]).not.toHaveProperty('attachments');
     }
-    // A text message with attachments, a gif and a file are never images here.
-    for (const event_name of ['user_send_text', 'user_send_gif', 'user_send_file']) {
+    // A text message with attachments and a gif carry no fetched attachments.
+    for (const event_name of ['user_send_text', 'user_send_gif']) {
       expect(parseZaloNotice(bytes({ ...TEXT, event_name, message: { msg_id: 'm-t', text: 'x', attachments } })).events[0]).not.toHaveProperty('attachments');
     }
+    // A file message captures only matching file attachments, never images.
+    expect(parseZaloNotice(bytes({ ...TEXT, event_name: 'user_send_file', message: { msg_id: 'm-f', attachments } })).events[0]?.attachments).toEqual([
+      { kind: 'file', url: 'https://cdn.zdn.vn/doc.pdf' },
+    ]);
+  });
+
+  it('parses Zalo audio, file and video attachments with metadata (#9833)', () => {
+    const audio = parseZaloNotice(bytes({ ...TEXT, event_name: 'user_send_audio', message: { msg_id: 'm-a', attachments: [{ type: 'audio', payload: { url: 'https://cdn.zdn.vn/voice.ogg', duration: 150000 } }] } }));
+    expect(audio.events[0]?.attachments).toEqual([{ kind: 'audio', url: 'https://cdn.zdn.vn/voice.ogg', durationSeconds: 150 }]);
+    const file = parseZaloNotice(bytes({ ...TEXT, event_name: 'user_send_file', message: { msg_id: 'm-file', attachments: [{ type: 'file', payload: { url: 'https://cdn.zdn.vn/bao-gia.pdf', name: 'bao-gia.pdf' } }] } }));
+    expect(file.events[0]?.attachments).toEqual([{ kind: 'file', url: 'https://cdn.zdn.vn/bao-gia.pdf', fileName: 'bao-gia.pdf' }]);
+    const video = parseZaloNotice(bytes({ ...TEXT, event_name: 'user_send_video', message: { msg_id: 'm-vid', attachments: [{ type: 'video', payload: { url: 'https://cdn.zdn.vn/clip.mp4', duration: 22 } }] } }));
+    expect(video.events[0]?.attachments).toEqual([{ kind: 'video', url: 'https://cdn.zdn.vn/clip.mp4', durationSeconds: 22 }]);
   });
 
   it('allows a media host by its domain or a subdomain of it, on a label boundary, in any case', () => {

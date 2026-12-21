@@ -55,7 +55,7 @@ export function weekRange(now: number, weeks: number, timeZone: string): { from:
 /** The slots by day in `timeZone`, days in order, each day's slots in order. */
 export function slotsByDay(slots: readonly Slot[], timeZone: string): { date: string; slots: Slot[] }[] {
   const days = new Map<string, Slot[]>();
-  for (const s of [...slots].sort((a, b) => a.start.localeCompare(b.start))) {
+  for (const s of slots.toSorted((a, b) => a.start.localeCompare(b.start))) {
     const date = zonedDate(timeZone, Date.parse(s.start));
     const list = days.get(date) ?? [];
     list.push(s);

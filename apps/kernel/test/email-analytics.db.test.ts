@@ -474,7 +474,11 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
       unsubscribedCount: 1, // distinct contact point despite 2 topics opted out
       clickTrackingEnabled: false,
       totalClicks: 0,
+      openTrackingEnabled: false,
+      openCount: 0,
       links: [],
+      replyCount: 0,
+      replies: [],
     });
   });
 

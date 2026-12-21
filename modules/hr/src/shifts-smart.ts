@@ -11,17 +11,26 @@ import {
   zHrShiftRosterCopyWeekResult,
   zHrShiftRosterPublish,
   zHrShiftRosterPublishResult,
+  type HrOtCapWarning,
   type HrShiftCopySkippedReasons,
   type HrShiftRosterCopyWeek,
   type HrShiftRosterCopyWeekResult,
   type HrShiftRosterPublish,
   type HrShiftRosterPublishResult,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { userOf } from './employees.ts';
+import { resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
+import {
+  deduplicateOtCapWarnings,
+  evaluateLaborCodeArt107Caps,
+  loadActiveOvertimeTotalsByEmployees,
+  loadOrgAnnualOvertimeCap,
+  shiftTemplateNetHours,
+} from './overtime-caps.ts';
 import {
   DAY_MS,
   addDaysLocalDate,
@@ -55,6 +64,7 @@ export const shiftRosterCopyWeek = defineCommand({
       'legal_entity_id',
       'employee_id',
       'department_id',
+      'work_location_id',
       'shift_template_id',
       'work_date',
       'note',
@@ -67,11 +77,19 @@ export const shiftRosterCopyWeek = defineCommand({
   ],
   handler: async (ctx, input: HrShiftRosterCopyWeek): Promise<HrShiftRosterCopyWeekResult> => {
     const parsed = zHrShiftRosterCopyWeek.parse(input);
-    const { callerUserId, isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { callerUserId, isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
+
+    if (parsed.workLocationId) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId);
+    }
+
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     const sourceWeekEnd = addDaysLocalDate(parsed.sourceWeekStart, 6);
     const createdWeeks = Array.from({ length: parsed.repeatWeeks }, (_, idx) =>
@@ -97,7 +115,7 @@ export const shiftRosterCopyWeek = defineCommand({
 
     let sourceQ = ctx.trx
       .selectFrom('ludy_hr.shift_assignment')
-      .select(['id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'note'])
+      .select(['id', 'employee_id', 'department_id', 'work_location_id', 'shift_template_id', 'work_date', 'note'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('work_date', '>=', parsed.sourceWeekStart)
@@ -106,8 +124,20 @@ export const shiftRosterCopyWeek = defineCommand({
       .orderBy('employee_id', 'asc');
     if (parsed.departmentId) {
       sourceQ = sourceQ.where('department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      sourceQ = sourceQ.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      sourceQ = sourceQ.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        sourceQ = sourceQ.where((eb) =>
+          eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        sourceQ = sourceQ.where('department_id', 'in', deptList);
+      } else {
+        sourceQ = sourceQ.where('work_location_id', 'in', locList);
+      }
     }
     const sourceRows = await sourceQ.execute();
 
@@ -128,6 +158,7 @@ export const shiftRosterCopyWeek = defineCommand({
         createdCount: 0,
         skippedCount: 0,
         skippedReasons,
+        otCapWarnings: [],
       });
     }
 
@@ -145,16 +176,30 @@ export const shiftRosterCopyWeek = defineCommand({
       `.execute(ctx.trx);
       const emp = rows[0];
       if (!emp || emp.is_erased || emp.status !== 'active') continue;
-      if (!isAdmin && (!emp.department_id || !managedDeptIds.has(emp.department_id))) continue;
+      if (!isAdmin && managedLocationIds.size === 0 && (!emp.department_id || !managedDeptIds.has(emp.department_id))) continue;
       if (parsed.departmentId && emp.department_id !== parsed.departmentId) continue;
       activeEmpDeptMap.set(emp.id, emp.department_id);
     }
+
+    const sourceLocIds = [...new Set(sourceRows.map((r) => r.work_location_id).filter((id): id is string => id !== null))];
+    const activeLocRows =
+      sourceLocIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.work_location')
+            .select(['id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('id', 'in', sourceLocIds)
+            .where('archived_at', 'is', null)
+            .execute()
+        : [];
+    const activeLocIds = new Set(activeLocRows.map((l) => l.id));
 
     const sourceTplIds = [...new Set(sourceRows.map((r) => r.shift_template_id))];
     const [tplRows, existingTargetRows, unavailRows, holidayOverrides] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.shift_template')
-        .select(['id', 'archived_at'])
+        .select(['id', 'archived_at', 'start_minute', 'end_minute', 'break_minutes', 'crosses_midnight'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('id', 'in', sourceTplIds)
@@ -172,6 +217,7 @@ export const shiftRosterCopyWeek = defineCommand({
     ]);
 
     const activeTplIds = new Set(tplRows.filter((t) => t.archived_at === null).map((t) => t.id));
+    const tplById = new Map(tplRows.map((t) => [t.id, t]));
     const occupiedCells = new Set(existingTargetRows.map((r) => `${r.employee_id}:${isoDateOnly(r.work_date)}`));
 
     const unavailByEmp = new Map<string, Array<{ source: 'leave' | 'trip'; startOn: string; endOn: string }>>();
@@ -190,6 +236,7 @@ export const shiftRosterCopyWeek = defineCommand({
       legal_entity_id: string;
       employee_id: string;
       department_id: string | null;
+      work_location_id: string | null;
       shift_template_id: string;
       work_date: string;
       note: string | null;
@@ -212,6 +259,16 @@ export const shiftRosterCopyWeek = defineCommand({
         if (!activeEmpDeptMap.has(src.employee_id)) {
           skippedReasons.inactiveEmployee += 1;
           continue;
+        }
+        const empDeptId = activeEmpDeptMap.get(src.employee_id) ?? null;
+        const rawTargetLocId = parsed.workLocationId ?? src.work_location_id;
+        const targetLocId = rawTargetLocId !== null && activeLocIds.has(rawTargetLocId) ? rawTargetLocId : null;
+        if (!isAdmin) {
+          const okDept = empDeptId !== null && managedDeptIds.has(empDeptId);
+          const okLoc = targetLocId !== null && managedLocationIds.has(targetLocId);
+          if (!okDept && !okLoc) {
+            continue;
+          }
         }
         const cellKey = `${src.employee_id}:${targetDate}`;
         if (occupiedCells.has(cellKey)) {
@@ -236,7 +293,8 @@ export const shiftRosterCopyWeek = defineCommand({
           org_id: ctx.orgId,
           legal_entity_id: legalEntityId,
           employee_id: src.employee_id,
-          department_id: activeEmpDeptMap.get(src.employee_id) ?? null,
+          department_id: empDeptId,
+          work_location_id: targetLocId,
           shift_template_id: src.shift_template_id,
           work_date: targetDate,
           note: src.note,
@@ -250,6 +308,7 @@ export const shiftRosterCopyWeek = defineCommand({
     }
 
     let createdCount = 0;
+    const insertedAssignments: Array<{ employee_id: string; work_date: Date | string; shift_template_id: string }> = [];
     const CHUNK_SIZE = 500;
     for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
       const chunk = toInsert.slice(i, i + CHUNK_SIZE);
@@ -257,13 +316,40 @@ export const shiftRosterCopyWeek = defineCommand({
         .insertInto('ludy_hr.shift_assignment')
         .values(chunk)
         .onConflict((oc) => oc.constraint('shift_assignment_entity_emp_date_uq').doNothing())
-        .returning(['id'])
+        .returning(['id', 'employee_id', 'work_date', 'shift_template_id'])
         .execute();
       createdCount += inserted.length;
+      insertedAssignments.push(...inserted);
       if (inserted.length < chunk.length) {
         skippedReasons.existingAssignment += chunk.length - inserted.length;
       }
     }
+
+    const rawOtWarnings: HrOtCapWarning[] = [];
+    if (insertedAssignments.length > 0) {
+      const empIds = [...new Set(insertedAssignments.map((r) => r.employee_id))];
+      const years = [...new Set(insertedAssignments.map((r) => isoDateOnly(r.work_date).slice(0, 4)))];
+      const [annualCapHours, otAcc] = await Promise.all([
+        loadOrgAnnualOvertimeCap(ctx.trx, ctx.orgId),
+        loadActiveOvertimeTotalsByEmployees(ctx.trx, ctx.orgId, empIds, years),
+      ]);
+      for (const row of insertedAssignments) {
+        const tpl = tplById.get(row.shift_template_id);
+        if (!tpl) continue;
+        const wd = isoDateOnly(row.work_date);
+        const capEval = evaluateLaborCodeArt107Caps({
+          normalShiftHoursToday: shiftTemplateNetHours(tpl),
+          existingDailyOtHours: otAcc.dayHours.get(`${row.employee_id}:${wd}`) ?? money(0),
+          existingMonthlyOtHours: otAcc.monthHours.get(`${row.employee_id}:${wd.slice(0, 7)}`) ?? money(0),
+          existingAnnualOtHours: otAcc.yearHours.get(`${row.employee_id}:${wd.slice(0, 4)}`) ?? money(0),
+          annualCapHours,
+        });
+        if (capEval.warnings.length > 0) {
+          rawOtWarnings.push(...capEval.warnings);
+        }
+      }
+    }
+    const otCapWarnings = deduplicateOtCapWarnings(rawOtWarnings);
 
     const skippedCount =
       skippedReasons.existingAssignment +
@@ -290,6 +376,7 @@ export const shiftRosterCopyWeek = defineCommand({
       createdCount,
       skippedCount,
       skippedReasons,
+      otCapWarnings,
     });
   },
 });
@@ -322,10 +409,11 @@ export const shiftRosterPublish = defineCommand({
   handler: async (ctx, input: HrShiftRosterPublish): Promise<HrShiftRosterPublishResult> => {
     userOf(ctx.actor);
     const parsed = zHrShiftRosterPublish.parse(input);
-    const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
 
     if (parsed.notifyChat && !isAdmin) {
@@ -337,6 +425,8 @@ export const shiftRosterPublish = defineCommand({
     }
 
     const weekEnd = addDaysLocalDate(parsed.weekStart, 6);
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
@@ -353,8 +443,20 @@ export const shiftRosterPublish = defineCommand({
       .where('work_date', '<=', weekEnd);
     if (parsed.departmentId) {
       weekQ = weekQ.where('department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      weekQ = weekQ.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      weekQ = weekQ.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        weekQ = weekQ.where((eb) =>
+          eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        weekQ = weekQ.where('department_id', 'in', deptList);
+      } else {
+        weekQ = weekQ.where('work_location_id', 'in', locList);
+      }
     }
 
     const [weekRows, visibleEmps] = await Promise.all([
@@ -387,6 +489,13 @@ export const shiftRosterPublish = defineCommand({
     }
 
     const publishedCount = updatedRows.length;
+    if (publishedCount > 0 || (parsed.notifyChat && alreadyPublishedCount > 0)) {
+      await ctx.emit('hr.shift.published', {
+        legalEntityId,
+        weekStart: parsed.weekStart,
+        departmentId: parsed.departmentId ?? null,
+      });
+    }
     let queuedChatCount = 0;
     let deduplicatedChatCount = 0;
     let skippedNoOptInCount = 0;
@@ -450,7 +559,10 @@ export const shiftRosterPublish = defineCommand({
         const personalChannelIds = standingChannels
           .filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa')
           .map((c) => c.id);
-        const slackChannel = standingChannels.find((c) => c.kind === 'slack') ?? null;
+        const slackChannel =
+          standingChannels.find((c) => c.kind === 'slack') ??
+          standingChannels.find((c) => c.kind === 'ludy_messenger') ??
+          null;
 
         const candidateUserIds = [
           ...new Set(empUserRows.map((e) => e.user_id).filter((id): id is string => id !== null)),

@@ -9,7 +9,7 @@
 // - after the call, before record: the same, and that is the case the ledger exists for;
 // - record failing: the job throws, pg-boss retries it, and the retry's begin finds the variant in flight.
 import { withCallSignal, type MediaUrlOptions, type Publisher, type PublishResult, type ReconcileResult } from '@ludy/channel';
-import { BlobIntegrityError, BlobNotFoundError, BlobStoreAccessError, BlobTooLargeError, BlobWrongOrgError, DOWNLOAD_TTL_SECONDS, DomainError, EgressError, isPublicPlatformUrl, readVerified, versionOf, type BlobStore, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobNotFoundError, BlobStoreAccessError, BlobTooLargeError, BlobWrongOrgError, DOWNLOAD_TTL_SECONDS, DomainError, EgressError, isPublicPlatformUrl, openVerified, readVerified, versionOf, type BlobStore, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { COVER_RULES, DOCUMENT_PROVIDERS, THREAD_PARTS_MAX, VIDEO_READY, YOUTUBE_PLAYLISTS_MAX, coverKind, coverOf, isProvider, linkCardThumbOf, mediaKindOf, scopeNeeded, type Provider } from './domain/channels.ts';
 import { PUBLISH_STALE_SECONDS, type BeginResult, type PublishRecord, type PublishWork } from './publishing.ts';
 import type { CommentWork } from './comments.ts';
@@ -227,6 +227,37 @@ async function provide(deps: PublishDeps, orgId: string, publisher: Publisher, w
       throw error;
     });
   };
+  // Verified streaming read for large videos (#414): checks sha256 while streaming before yielding chunks so
+  // publishers can send > 100 MB videos in bounded chunks without holding the full file in RAM.
+  const openMedia = async (fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array>; close: () => Promise<void> }> => {
+    if (!deps.store) throw new Error('media storage not available');
+    const file = await mediaFile(fileId);
+    const opened = await openVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }).catch((error: unknown) => {
+      if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+      throw error;
+    });
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        const inner = opened.chunks[Symbol.asyncIterator]();
+        return {
+          async next() {
+            try {
+              return await inner.next();
+            } catch (error) {
+              if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+              throw error;
+            }
+          },
+          async return() {
+            await inner.return?.().catch(() => undefined);
+            await opened.close().catch(() => undefined);
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { size: opened.size, chunks, close: opened.close };
+  };
   // The name a file was uploaded under (a LinkedIn document's default title, #1119).
   const mediaName = async (fileId: string): Promise<string | null> => (await mediaFile(fileId)).filename || null;
   // The content as it goes out: with its short link (#706) when it has one.
@@ -258,7 +289,7 @@ async function provide(deps: PublishDeps, orgId: string, publisher: Publisher, w
         const scope = isProvider(publisher.provider) ? scopeNeeded(publisher.provider, work.settings) : null;
         if (scope && !work.scopes.includes(scope)) return { kind: 'blocked', code: 'CHANNEL_SCOPE_MISSING' };
         const result = await withTimeout(timeout, () =>
-          publisher.publish({ ...credential, content, readMedia, mediaUrl, mediaName, settings, callKey: work.callKey, contentHash: work.contentHash }),
+          publisher.publish({ ...credential, content, readMedia, openMedia, mediaUrl, mediaName, settings, callKey: work.callKey, contentHash: work.contentHash }),
         );
         // The adapter refused for want of a media URL before anything was sent. If the store was only having a bad moment
         // that is a new attempt later, like a rate limit (at most 5 automatic ones), not a failure for good.

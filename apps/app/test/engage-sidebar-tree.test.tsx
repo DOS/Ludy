@@ -202,7 +202,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     // Vertical guide lines matching Ludy Cong tac.
     expect(crmHtml).toContain('border-l border-sidebar-border pl-2');
     // Mobile 44px touch targets.
-    expect(crmHtml).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs');
+    expect(crmHtml).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1');
 
     // Inbox sub-items, hrefs, and live counts.
     expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-new"');
@@ -269,6 +269,9 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(mktHtml).toContain('data-testid="sidebar-engage-email-messages"');
     expect(mktHtml).toContain('href="/acme/email?tab=messages"');
     expect(mktHtml).toContain('>Nhật ký gửi</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-api"');
+    expect(mktHtml).toContain('href="/acme/email?tab=api"');
+    expect(mktHtml).toContain('>Email API</span>');
 
     // Deals stays a clean single top-level row with no toggle button.
     expect(crmHtml).toContain('href="/acme/deals"');
@@ -307,6 +310,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
 
     expect(activeEngageEmailItem('/acme/email', '')).toBe('campaigns');
     expect(activeEngageEmailItem('/acme/email', '?tab=campaigns')).toBe('campaigns');
+    expect(activeEngageEmailItem('/acme/email', '?tab=sequences')).toBe('campaigns');
     expect(activeEngageEmailItem('/acme/email', '?tab=audiences')).toBe('audiences');
     expect(activeEngageEmailItem('/acme/email', '?tab=contacts')).toBe('audiences');
     expect(activeEngageEmailItem('/acme/email', '?tab=import')).toBe('audiences');
@@ -314,6 +318,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(activeEngageEmailItem('/acme/email', '?tab=topics')).toBe('topics');
     expect(activeEngageEmailItem('/acme/email', '?tab=domains')).toBe('domains');
     expect(activeEngageEmailItem('/acme/email', '?tab=messages')).toBe('messages');
+    expect(activeEngageEmailItem('/acme/email', '?tab=api')).toBe('api');
     expect(activeEngageEmailItem('/acme/social', '')).toBeNull();
 
     // Rendered active checks: top-level keeps aria-current="page", active nested child gets data-active="true" & aria-current="location".
@@ -336,6 +341,21 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(emailTopicsHtml).toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
     expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
+
+    const emailApiHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=api', app: 'marketing' });
+    expect(emailApiHtml).toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
+    expect(emailApiHtml).toMatch(/data-testid="sidebar-engage-email-api"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(emailApiHtml).not.toMatch(/data-testid="sidebar-engage-email-messages"[^>]*data-active="true"/);
+
+    const emailSequencesHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=sequences', app: 'marketing' });
+    expect(emailSequencesHtml).toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(emailSequencesHtml).not.toMatch(/data-testid="sidebar-engage-email-audiences"[^>]*data-active="true"/);
+
+    for (const tab of ['contacts', 'import'] as const) {
+      const html = renderEngageNav({ pathname: '/acme/email', searchStr: `?tab=${tab}`, app: 'marketing' });
+      expect(html).toMatch(/data-testid="sidebar-engage-email-audiences"[^>]*data-active="true"[^>]*aria-current="location"/);
+      expect(html).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
+    }
   });
 
   it('persists expand/collapse state in localStorage and hides collapsed sub-trees', () => {
@@ -399,6 +419,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(enMktHtml).toContain('>Forms &amp; Topics</span>');
     expect(enMktHtml).toContain('>Sender Domains</span>');
     expect(enMktHtml).toContain('>Message Log</span>');
+    expect(enMktHtml).toContain('>Email API</span>');
 
     const teamworkHtml = renderEngageNav({ pathname: '/acme/tasks', app: 'teamwork' });
     expect(teamworkHtml).not.toContain('sidebar-engage-inbox-toggle');

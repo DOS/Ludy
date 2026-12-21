@@ -74,6 +74,7 @@ export const MODEL_FEATURES = [
   'meetings.quote_check',
   'projects.tasks_from_note',
   'projects.tasks_from_source',
+  'projects.kickoff_from_note',
   'notes.summary',
   'notes.todo_suggest',
   'notes.todo_plan',

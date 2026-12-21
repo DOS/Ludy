@@ -1,0 +1,288 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* AI Meeting Notes Web UI/UX Overhaul M1/M4/#9854: containment, active playback sync, balanced headings, overflow-aware tab fades, lightweight @starting-style motion, gentle skeleton shimmer, and pointer-fine tactile feedback. */
+
+@property --meetings-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --meetings-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes meetings-shimmer {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.meetings-shimmer [data-slot="skeleton"] {
+  animation: meetings-shimmer 2s infinite ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .meetings-shimmer [data-slot="skeleton"] {
+    animation: none;
+  }
+}
+
+.meetings-page-root :is(h1, h2, h3, [role="heading"]),
+.meetings-transcript-root :is(h2, h3, [role="heading"]) {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-page-root [id^="meetings-tool-panel-"]:not([hidden]) {
+    transition:
+      opacity 170ms ease-out,
+      transform 170ms ease-out;
+  }
+
+  .meetings-page-root .meetings-filter-chip {
+    transition:
+      opacity 160ms ease-out,
+      transform 160ms ease-out,
+      background-color 150ms ease-out,
+      border-color 150ms ease-out;
+  }
+
+  .meetings-page-root [data-slot="tabs-content"]:not([hidden]) {
+    transition:
+      opacity 180ms ease-out,
+      transform 180ms ease-out;
+  }
+
+  @starting-style {
+    .meetings-page-root [id^="meetings-tool-panel-"]:not([hidden]),
+    .meetings-page-root .meetings-filter-chip,
+    .meetings-page-root [data-slot="tabs-content"]:not([hidden]) {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  .meetings-list-row,
+  .meetings-page-root [data-testid="meeting-row"] {
+    transition:
+      background-color 150ms ease-out,
+      border-color 150ms ease-out,
+      box-shadow 150ms ease-out;
+  }
+
+  .meetings-tool-trigger {
+    transition:
+      transform 150ms ease-out,
+      background-color 150ms ease-out,
+      border-color 150ms ease-out,
+      box-shadow 150ms ease-out;
+  }
+
+  .meetings-transcript-list > .meetings-transcript-line {
+    transition:
+      background-color 180ms ease-out,
+      border-color 180ms ease-out,
+      box-shadow 180ms ease-out;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meetings-list-row:hover,
+  .meetings-page-root [data-testid="meeting-row"]:hover {
+    background-color: color-mix(in oklab, var(--muted) 65%, transparent);
+    box-shadow: inset 2px 0 0 var(--primary);
+  }
+
+  .meetings-list-row:dir(rtl):hover,
+  .meetings-page-root [data-testid="meeting-row"]:dir(rtl):hover {
+    box-shadow: inset -2px 0 0 var(--primary);
+  }
+
+  .meetings-tool-trigger:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
+    box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
+  }
+
+  .meetings-page-root .meetings-filter-chip:hover {
+    border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  }
+
+  .meetings-transcript-list > .meetings-transcript-line:hover:not([data-active-segment="true"]):not([data-focused="true"]):not([data-search-match-active="true"]) {
+    background-color: color-mix(in oklab, var(--muted) 55%, transparent);
+    border-inline-start-color: color-mix(in oklab, var(--primary) 35%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .meetings-tool-trigger:hover:not(:disabled) {
+      transform: translateY(-1px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-tool-trigger:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .meetings-page-root .meetings-filter-chip:active {
+    transform: scale(0.97);
+  }
+}
+
+.meetings-transcript-list > .meetings-transcript-line:nth-child(n + 13) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 4.5rem;
+}
+
+.meetings-transcript-list > .meetings-transcript-line:is([data-active-segment="true"], [data-focused="true"], [data-search-match-active="true"], :focus-within) {
+  content-visibility: visible;
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-active-segment="true"] {
+  border-inline-start-color: var(--primary);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-active-segment="true"]:dir(rtl) {
+  box-shadow: inset -2px 0 0 var(--primary);
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-active-segment="true"]:not([data-focused="true"]) {
+  border-radius: var(--radius-md);
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-focused="true"] {
+  box-shadow: inset 2px 0 0 var(--warning);
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-focused="true"]:dir(rtl) {
+  box-shadow: inset -2px 0 0 var(--warning);
+}
+
+.meetings-transcript-list > .meetings-transcript-line:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+
+.meetings-transcript-list > .meetings-transcript-line:has(:focus-visible) {
+  outline: 2px solid color-mix(in oklab, var(--ring) 70%, transparent);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+
+@supports not (content-visibility: auto) {
+  .meetings-transcript-list > .meetings-transcript-line:nth-child(n + 13) {
+    contain: layout style paint;
+  }
+}
+
+.meetings-list-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.5rem;
+}
+
+@media (width < 40rem) {
+  .meetings-list-row {
+    contain-intrinsic-block-size: auto 10rem;
+  }
+}
+
+.meetings-list-row:focus-within {
+  content-visibility: visible;
+}
+
+.meetings-list-row:focus-within,
+.meetings-page-root [data-testid="meeting-row"]:focus-within {
+  background-color: color-mix(in oklab, var(--primary) 6%, transparent);
+  box-shadow: inset 2px 0 0 var(--ring);
+}
+
+.meetings-list-row:dir(rtl):focus-within,
+.meetings-page-root [data-testid="meeting-row"]:dir(rtl):focus-within {
+  box-shadow: inset -2px 0 0 var(--ring);
+}
+
+@supports not (content-visibility: auto) {
+  .meetings-list-row {
+    contain: layout style paint;
+  }
+}
+
+/* Keep the Meetings page header actions on a single row at laptop/desktop widths (>= 1024px). */
+@media (width >= 64rem) {
+  .meetings-page-header > div > div.flex {
+    flex-wrap: nowrap;
+  }
+
+  .meetings-page-header > div > div.flex > div:first-child {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+
+  .meetings-page-header > div > div.flex > div:not(:first-child) {
+    flex-shrink: 0;
+  }
+}
+
+/* On narrow mobile (< 640px), let search take full row width with Filter and Sort aligned underneath. */
+@media (width < 40rem) {
+  .meetings-filter-bar > div:first-child > div:first-child {
+    display: contents;
+  }
+}
+
+.meetings-tablist-scroll {
+  --meetings-fade-size: 2rem;
+  --meetings-fade-dir: right;
+  --meetings-fade-start-pos: 0;
+  --meetings-fade-end-pos: 100%;
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  scrollbar-width: none;
+  scroll-padding-inline: 2rem;
+}
+
+.meetings-tablist-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.meetings-tablist-scroll:dir(rtl) {
+  --meetings-fade-dir: left;
+  --meetings-fade-start-pos: 100%;
+  --meetings-fade-end-pos: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-tablist-scroll {
+    transition:
+      --meetings-fade-start 160ms ease-out,
+      --meetings-fade-end 160ms ease-out;
+  }
+}
+
+.meetings-tablist-scroll[data-fade-start="true"] {
+  --meetings-fade-start: var(--meetings-fade-size);
+}
+
+.meetings-tablist-scroll[data-fade-end="true"] {
+  --meetings-fade-end: var(--meetings-fade-size);
+}
+
+.meetings-tablist-scroll:is([data-fade-start="true"], [data-fade-end="true"]) {
+  mask:
+    linear-gradient(var(--foreground), var(--foreground)) no-clip subtract,
+    linear-gradient(to var(--meetings-fade-dir), var(--foreground), transparent) var(--meetings-fade-start-pos) 0 / var(--meetings-fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--meetings-fade-dir), transparent, var(--foreground)) var(--meetings-fade-end-pos) 0 / var(--meetings-fade-end) 100% no-repeat no-clip;
+}

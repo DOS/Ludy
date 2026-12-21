@@ -49,8 +49,8 @@ const DATA: StaffAdvances = {
   asOf: '2026-12-06',
   legalEntityId: 'le-1',
   persons: [
-    { partyId: 'p-1', name: 'Nguyễn An', balance: '600000', oldestDate: '2026-08-28', daysOpen: 100 },
-    { partyId: 'p-2', name: 'Trần Bình', balance: '1000000', oldestDate: '2026-11-06', daysOpen: 30 },
+    { partyId: 'p-1', name: 'Nguyễn An', balance: '600000', oldestDate: '2026-08-28', isOverdue: true, daysOpen: 100 },
+    { partyId: 'p-2', name: 'Trần Bình', balance: '1000000', oldestDate: '2026-11-06', isOverdue: false, daysOpen: 30 },
   ],
   total: '1600000',
   unnamed: '0',
@@ -103,7 +103,7 @@ describe('the staff advances card', () => {
   });
 
   it('says the date is not known, not today, for a person with no oldest unsettled advance', () => {
-    const html = render('en', { ...DATA, persons: [{ partyId: 'p-3', name: 'Lê Cúc', balance: '9000', oldestDate: null, daysOpen: null }], total: '9000' });
+    const html = render('en', { ...DATA, persons: [{ partyId: 'p-3', name: 'Lê Cúc', balance: '9000', oldestDate: null, isOverdue: false, daysOpen: null }], total: '9000' });
     expect(html).toContain('Not known');
     expect(html).not.toContain('0 days');
   });
@@ -162,6 +162,7 @@ describe('AdvanceSettlePanelView (#6927)', () => {
     partyName: 'Nguyễn An',
     openBalance: '600000',
     oldestDate: '2026-11-01',
+    isOverdue: true,
     candidates: [
       {
         documentId: '00000000-0000-0000-0000-000000000101',

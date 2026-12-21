@@ -192,6 +192,20 @@ export function conversationOf(sourceRef: unknown): string | null {
   return type === 'kernel.conversation' && typeof id === 'string' && UUID.test(id) ? id : null;
 }
 
+export interface MessengerMessageSourceRef {
+  readonly id: string;
+  readonly channelId: string | null;
+}
+
+/** The Ludy Messenger message a task was created from (Wave 33C, `source_ref` is `{ type: 'messenger.message', id, channelId? }`), or null. */
+export function messengerMessageOf(sourceRef: unknown): MessengerMessageSourceRef | null {
+  if (typeof sourceRef !== 'object' || sourceRef === null) return null;
+  const { type, id, channelId } = sourceRef as { type?: unknown; id?: unknown; channelId?: unknown };
+  if (type !== 'messenger.message' || typeof id !== 'string' || !UUID.test(id)) return null;
+  const validChannelId = typeof channelId === 'string' && UUID.test(channelId) ? channelId.toLowerCase() : null;
+  return { id: id.toLowerCase(), channelId: validChannelId };
+}
+
 /** The YYYY-MM-DD day of a task's ISO due timestamp in `timeZone`, or '' when there is none (#2588). */
 export function taskDueDay(due: string | null | undefined, timeZone: string): string {
   if (!due) return '';

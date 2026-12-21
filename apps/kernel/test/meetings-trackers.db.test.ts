@@ -49,12 +49,20 @@ suite('Keyword trackers (#4818)', () => {
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   // A meeting recorded by `rec` and read by `lan` and `nam` (held on Wednesday 25 November 2026, Vietnam time, unless a start is given).
-  async function meeting(title: string, readers: string[] = ['lan', 'nam'], startedSql = "'2026-11-25T03:00:00Z'", endedSql = "'2026-11-25T04:00:00Z'"): Promise<string> {
-    const id = randomUUID();
+  async function meeting(
+    title: string,
+    readers: string[] = ['lan', 'nam'],
+    startedSql = "'2026-11-25T03:00:00Z'",
+    endedSql = "'2026-11-25T04:00:00Z'",
+    opts: { id?: string; createdSql?: string; recorder?: string } = {},
+  ): Promise<string> {
+    const id = opts.id ?? randomUUID();
+    const createdSql = opts.createdSql ?? 'now()';
+    const recorderId = users[opts.recorder ?? 'rec'];
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, $4, 'vi', ${startedSql}, ${endedSql}, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
-      [orgId, id, users.rec, title],
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, $4, 'vi', ${startedSql}, ${endedSql}, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365, ${createdSql})`,
+      [orgId, id, recorderId, title],
     );
     for (const reader of readers) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), id, users[reader]]);
     return id;
@@ -221,6 +229,182 @@ suite('Keyword trackers (#4818)', () => {
     expect(after).toMatchObject({ meetings: 1 });
     expect(after.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([['giá', 1, [['Họp còn hạn', 1]]]]);
   });
+
+  it('a week includes meetings with null started_at using created_at inside the window and keeps caller RLS', async () => {
+    await clearTerms();
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await add('owner', 'giá');
+    const thisWeekStart = (await week('lan', 0)).weekStart;
+    const prevWeekStart = (await week('lan', 1)).weekStart;
+    const nullAtWeekStart = await meeting('Họp không có giờ bắt đầu', ['lan'], 'NULL', 'NULL', { createdSql: `'${thisWeekStart}T00:00:00+07:00'::timestamptz` });
+    const nullJustBeforeWeek = await meeting('Họp cuối tuần trước không giờ bắt đầu', ['lan'], 'NULL', 'NULL', {
+      createdSql: `'${thisWeekStart}T00:00:00+07:00'::timestamptz - interval '1 second'`,
+    });
+    const startedOldCreatedNow = await meeting('Họp nhập từ tuần trước', ['lan'], `'${prevWeekStart}T04:00:00+07:00'::timestamptz`, `'${prevWeekStart}T05:00:00+07:00'::timestamptz`, {
+      createdSql: `'${thisWeekStart}T04:00:00+07:00'::timestamptz`,
+    });
+    const nullHidden = await meeting('Họp riêng không giờ bắt đầu', ['nam'], 'NULL', 'NULL', { createdSql: `'${thisWeekStart}T03:30:00+07:00'::timestamptz` });
+    await say(nullAtWeekStart, 10, 'Giá chưa bấm giờ', 'published');
+    await say(nullJustBeforeWeek, 10, 'Giá sát nửa đêm tuần trước', 'published');
+    await say(startedOldCreatedNow, 10, 'Giá nhập muộn', 'published');
+    await say(nullHidden, 10, 'Giá riêng tư', 'published');
+
+    const current = await week('lan', 0);
+    expect(current).toMatchObject({ meetings: 1, cut: false });
+    expect(current.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([
+      ['giá', 1, [['Họp không có giờ bắt đầu', 1]]],
+    ]);
+    const previous = await week('lan', 1);
+    expect(previous).toMatchObject({ meetings: 2, cut: false });
+    expect(previous.terms.map((t) => [t.term, t.count])).toEqual([['giá', 2]]);
+    // Caller RLS still hides unread null-started meetings from other members and owners.
+    expect(await week('other', 0)).toMatchObject({ meetings: 0, terms: [] });
+    expect(await week('owner', 0)).toMatchObject({ meetings: 0, terms: [] });
+  });
+
+  it('a week counts only the active stage per meeting across mixed recorder and reader roles without double-counting', async () => {
+    await clearTerms();
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await add('owner', 'giá');
+    await add('owner', 'hợp đồng');
+    await add('owner', 'đối thủ');
+    const thisWeekStart = (await week('lan', 0)).weekStart;
+    const recDual = await meeting('Họp rec ghi hai bản', ['lan'], `'${thisWeekStart}T02:00:00+07:00'::timestamptz`, `'${thisWeekStart}T03:00:00+07:00'::timestamptz`);
+    const lanDual = await meeting('Họp lan ghi hai bản', ['rec'], `'${thisWeekStart}T03:00:00+07:00'::timestamptz`, `'${thisWeekStart}T04:00:00+07:00'::timestamptz`, { recorder: 'lan' });
+    const pubOnly = await meeting('Họp chỉ có bản đã đăng', ['lan'], `'${thisWeekStart}T04:00:00+07:00'::timestamptz`, `'${thisWeekStart}T05:00:00+07:00'::timestamptz`);
+    await say(recDual, 10, 'Giá cũ một, giá cũ hai', 'published');
+    await say(recDual, 20, 'Hợp đồng trong bản nháp', 'draft');
+    await say(lanDual, 10, 'Giá lan đăng', 'published');
+    await say(lanDual, 20, 'Đối thủ trong nháp lan', 'draft');
+    await say(pubOnly, 10, 'Giá đã đăng', 'published');
+
+    // rec records recDual (counts draft) and pubOnly (no draft -> published), and reads lanDual (counts published only).
+    const recWeek = await week('rec', 0);
+    expect(recWeek).toMatchObject({ meetings: 3, cut: false });
+    expect(recWeek.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count]).sort()])).toEqual([
+      ['giá', 2, [['Họp chỉ có bản đã đăng', 1], ['Họp lan ghi hai bản', 1]].sort()],
+      ['hợp đồng', 1, [['Họp rec ghi hai bản', 1]]],
+    ]);
+    // lan records lanDual (counts draft), and reads recDual + pubOnly (counts published only).
+    const lanWeek = await week('lan', 0);
+    expect(lanWeek).toMatchObject({ meetings: 3, cut: false });
+    expect(lanWeek.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([
+      ['giá', 3, [['Họp rec ghi hai bản', 2], ['Họp chỉ có bản đã đăng', 1]]],
+      ['đối thủ', 1, [['Họp lan ghi hai bản', 1]]],
+    ]);
+  });
+
+  it('trackerHits selects the active stage before applying the 20,000-line SQL cap', async () => {
+    await clearTerms();
+    await add('owner', 'giá');
+    await add('owner', 'hợp đồng');
+    const id = await meeting('Họp dài hai bản', ['lan']);
+    try {
+      // 20,000 published lines before the draft lines: applying LIMIT before stage selection would hide every draft line and fall back to published.
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, g::numeric, g::numeric + 1, 'Người nói 1', CASE WHEN g IN (0, 19999) THEN 'Giá cũ' ELSE '.' END, 'published'
+         FROM generate_series(0, 19999) g`,
+        [orgId, id],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, (25000 + g)::numeric, (25001 + g)::numeric, 'Người nói 1', 'Hợp đồng bản nháp', 'draft'
+         FROM generate_series(0, 2) g`,
+        [orgId, id],
+      );
+      expect((await hits('rec', id)).hits.map((h) => [h.term, h.count, h.seconds, h.more])).toEqual([
+        ['hợp đồng', 3, [25000, 25001, 25002], false],
+      ]);
+      expect((await hits('lan', id)).hits.map((h) => [h.term, h.count, h.seconds, h.more])).toEqual([
+        ['giá', 2, [0, 19999], false],
+      ]);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, id]);
+    }
+  }, 120_000);
+
+  it('trackerWeek applies active-stage selection before the 60,000-line cap, orders by meeting chronology, and never falls back to stale published lines', async () => {
+    await clearTerms();
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await add('owner', 'giá');
+    await add('owner', 'hợp đồng');
+    await add('owner', 'đối thủ');
+    const thisWeekStart = (await week('lan', 0)).weekStart;
+    // Deliberately invert UUID order relative to meeting chronology so UUID ordering would read the latest meeting first.
+    const firstId = 'ffffffff-0000-4000-8000-000000000001';
+    const secondId = '88888888-0000-4000-8000-000000000002';
+    const thirdId = '00000000-0000-4000-8000-000000000003';
+    try {
+      await meeting('Họp đầu', ['lan'], `'${thisWeekStart}T02:00:00+07:00'::timestamptz`, `'${thisWeekStart}T03:00:00+07:00'::timestamptz`, { id: firstId });
+      await meeting('Họp giữa', ['lan'], 'NULL', 'NULL', { id: secondId, createdSql: `'${thisWeekStart}T03:00:00+07:00'::timestamptz` });
+      await meeting('Họp cuối', ['lan'], `'${thisWeekStart}T04:00:00+07:00'::timestamptz`, `'${thisWeekStart}T05:00:00+07:00'::timestamptz`, { id: thirdId });
+
+      // First meeting: 35,000 published rows + 35,000 draft rows (active stage for rec is 35,000 draft rows only).
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, g::numeric, g::numeric + 1, 'Người nói 1', CASE WHEN g < 3 THEN 'Giá cũ' ELSE '.' END, 'published'
+         FROM generate_series(0, 34999) g`,
+        [orgId, firstId],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, g::numeric, g::numeric + 1, 'Người nói 1', CASE WHEN g = 34999 THEN 'Hợp đồng đầu' ELSE '.' END, 'draft'
+         FROM generate_series(0, 34999) g`,
+        [orgId, firstId],
+      );
+      // Middle meeting (started_at IS NULL, ordered by created_at): 24,998 published rows (cumulative 59,998 active rows).
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, g::numeric, g::numeric + 1, 'Người nói 1', CASE WHEN g = 24997 THEN 'Hợp đồng giữa' ELSE '.' END, 'published'
+         FROM generate_series(0, 24997) g`,
+        [orgId, secondId],
+      );
+      // Last meeting (lowest UUID): 5 earlier-timestamp published rows with 'giá' + 5 draft rows with 'đối thủ' straddling the 60,000-line cap.
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, g::numeric, g::numeric + 1, 'Người nói 1', 'Giá cũ cuối', 'published'
+         FROM generate_series(0, 4) g`,
+        [orgId, thirdId],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, (100 + g)::numeric, (101 + g)::numeric, 'Người nói 1', 'Đối thủ nháp', 'draft'
+         FROM generate_series(0, 4) g`,
+        [orgId, thirdId],
+      );
+
+      const recStraddle = await week('rec', 0);
+      expect(recStraddle).toMatchObject({ meetings: 3, cut: true });
+      expect(recStraddle.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([
+        ['hợp đồng', 2, [['Họp giữa', 1], ['Họp đầu', 1]]],
+        ['đối thủ', 2, [['Họp cuối', 2]]],
+      ]);
+
+      // Reader sees published lines only in exact chronological order, trimmed on the last meeting.
+      const lanStraddle = await week('lan', 0);
+      expect(lanStraddle).toMatchObject({ meetings: 3, cut: true });
+      expect(lanStraddle.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([
+        ['giá', 5, [['Họp đầu', 3], ['Họp cuối', 2]]],
+        ['hợp đồng', 1, [['Họp giữa', 1]]],
+      ]);
+
+      // Push all of thirdId's draft rows strictly past row 60,000: rec still never falls back to thirdId's stale published rows.
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         SELECT $1::uuid, $2::uuid, (25000 + g)::numeric, (25001 + g)::numeric, 'Người nói 1', '.', 'published'
+         FROM generate_series(0, 1) g`,
+        [orgId, secondId],
+      );
+      const recPastCap = await week('rec', 0);
+      expect(recPastCap).toMatchObject({ meetings: 3, cut: true });
+      expect(recPastCap.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([
+        ['hợp đồng', 2, [['Họp giữa', 1], ['Họp đầu', 1]]],
+      ]);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    }
+  }, 120_000);
 
   it('the audit rows hold ids and counts, never a word or a line', async () => {
     await clearTerms();

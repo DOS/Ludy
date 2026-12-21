@@ -23,6 +23,7 @@ const zStaffAdvance = z.strictObject({
   // The date of the oldest advance not yet settled (the person's credits settle the oldest advances first, worked out in the database over all of the person's lines) and the whole days from it to the day read. Both null
   // only when no advance of the person is left unsettled by that rule while the balance says one is (never guessed).
   oldestDate: zLocalDate.nullable(),
+  isOverdue: z.boolean(),
   daysOpen: z.number().int().min(0).nullable(),
 });
 
@@ -77,6 +78,7 @@ export const zAdvanceSettleCandidates = z.strictObject({
   partyName: z.string().max(300),
   openBalance: zMoney,
   oldestDate: zLocalDate.nullable(),
+  isOverdue: z.boolean(),
   candidates: z.array(zAdvanceSettleCandidate).max(ADVANCE_SETTLE_CANDIDATES_MAX),
   truncated: z.boolean(),
 });
@@ -118,6 +120,7 @@ export const zAdvanceSettleProposal = z.strictObject({
   partyName: z.string().max(300),
   openBalance: zMoney,
   oldestDate: zLocalDate.nullable(),
+  isOverdue: z.boolean(),
   candidates: z.array(zAdvanceSettleCandidate).max(ADVANCE_SETTLE_CANDIDATES_MAX),
   truncated: z.boolean(),
   aiStatus: zAdvanceSettleAiStatus,
@@ -127,3 +130,16 @@ export const zAdvanceSettleProposal = z.strictObject({
   warnings: z.array(zAdvanceSettleWarning),
 });
 export type AdvanceSettleProposal = z.infer<typeof zAdvanceSettleProposal>;
+
+export const zAdvanceSettlePrepareInput = z.strictObject({
+  partyId: zId,
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  selectedIds: z.array(zId).max(ADVANCE_SETTLE_SELECTED_MAX),
+  refundAmount: zMoney.optional(),
+}).superRefine((val, ctx) => {
+  if (val.selectedIds.length === 0 && (!val.refundAmount || val.refundAmount === "0")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Phiếu quyết toán không được rỗng (cần ít nhất 1 chứng từ hoặc có hoàn tiền)" });
+  }
+});
+export type AdvanceSettlePrepareInput = z.infer<typeof zAdvanceSettlePrepareInput>;

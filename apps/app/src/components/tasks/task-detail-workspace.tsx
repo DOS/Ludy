@@ -2,18 +2,30 @@
 // Linear/Plane-style 2-column standalone task workspace (#8819): click-to-edit title and borderless description,
 // compact provenance strip, smart + action strip hiding empty sections until needed, comments above the fold,
 // and a sticky properties rail with one canonical status control.
+import { isImeComposing } from '../../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { runViewTransition } from '../../lib/view-transition.ts';
 import { Link } from '@tanstack/react-router';
-import { countTaskChecklistSteps } from '@ludy/kernel-contract';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  countTaskChecklistSteps,
+  type ProjectBoard,
+  type ProjectGoalAlignmentBadge,
+  type ProjectGoalView,
+  type ProjectTaskGoalAlignmentResult,
+  type TaskChecklistStep,
+} from '@ludy/kernel-contract';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   TASK_STATUSES,
@@ -21,6 +33,7 @@ import {
   fromTodo,
   meetingItemOf,
   meetingSourceOf,
+  messengerMessageOf,
   socialPostOf,
   taskDueDay,
   taskDueFromDay,
@@ -28,7 +41,16 @@ import {
   type TaskStatus,
 } from '../../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { useMessengerAppEnabled } from '../../lib/cross-app-modules.ts';
+import { messengerMessageThreadPath, messengerObjectThreadPath } from '../../lib/messenger.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
+import {
+  findQueryCacheEntry,
+  isSameOrgContext,
+  isSameQueryCacheEntry,
+  wasObservedCacheCleared,
+} from '../../lib/notes-cache-guard.ts';
 import { projectsInstalled } from '../../lib/projects.ts';
 import { useRootAssigneeLabel } from '../../lib/root-assignee.ts';
 import { taskTitleHidden, taskTitleText } from '../../lib/task-title.ts';
@@ -46,7 +68,6 @@ import { TaskTimeTrackingPanel } from '../project-time-panel.tsx';
 import { ProjectTaskLinkedThreadsSection } from '../projects/project-comms-workspace.tsx';
 import {
   TaskChecklistSection,
-  isTaskStaleRevision,
   taskRevisionPrecondition,
 } from '../task-checklist.tsx';
 import { TaskConversationLink } from '../task-conversation-link.tsx';
@@ -78,7 +99,119 @@ const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   cancelled: 'bg-muted-foreground/30',
 };
 
+type TaskCommentItem = TaskDetailData['comments'][number];
+type OrgMemberItem = NonNullable<OrgData>['members'][number];
+
+const EMPTY_CHECKLIST: readonly TaskChecklistStep[] = [];
+const EMPTY_MEMBERS: readonly OrgMemberItem[] = [];
+
 const refresh = () => void queryClient.invalidateQueries();
+
+const TaskCommentsList = memo(function TaskCommentsList({
+  comments,
+  members,
+}: {
+  comments: readonly TaskCommentItem[];
+  members: readonly OrgMemberItem[];
+}) {
+  const t = useTranslations('tasks');
+  const ta = useTranslations('agents');
+  const f = useFormat();
+
+  const memberDisplayNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of members) {
+      map.set(member.userId, member.displayName ?? member.email);
+    }
+    return map;
+  }, [members]);
+
+  if (comments.length === 0) {
+    return <p className="text-sm text-muted-foreground">{t('noComments')}</p>;
+  }
+
+  return (
+    <ul className="space-y-2.5">
+      {comments.map((c) => {
+        const authorLabel =
+          c.authorType === 'agent'
+            ? t('author.agent')
+            : c.authorType === 'user'
+              ? (c.authorId ? memberDisplayNameById.get(c.authorId) : undefined) ?? t('author.user')
+              : t('author.system');
+        return (
+          <li key={c.id}>
+            <Card className="gap-1.5 p-3" data-testid="comment">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
+                <span className="font-medium text-foreground">{authorLabel}</span>
+                {c.authorType === 'agent' && <Badge variant="secondary">{ta('aiBadge')}</Badge>}
+                {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
+                <span className="tabular-nums">{f.dateTime(c.createdAt)}</span>
+              </div>
+              <p className="whitespace-pre-wrap break-words text-sm text-foreground">{c.body}</p>
+            </Card>
+          </li>
+        );
+      })}
+    </ul>
+  );
+});
+
+const TaskCommentComposer = memo(function TaskCommentComposer({
+  taskId,
+}: {
+  taskId: string;
+}) {
+  const t = useTranslations('tasks');
+  const [body, setBody] = useState('');
+  const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
+
+  const comment = useMutation(
+    orpc.tasks.comment.mutationOptions({
+      onSuccess: refresh,
+    }),
+  );
+
+  return (
+    <>
+      <form
+        className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!body.trim()) return;
+          comment.mutate(
+            { id: taskId, body: body.trim(), idempotencyKey: commentKey },
+            {
+              onSuccess: () => {
+                setBody('');
+                setCommentKey(crypto.randomUUID());
+              },
+            },
+          );
+        }}
+      >
+        <Input
+          maxLength={10000}
+          placeholder={t('commentPlaceholder')}
+          aria-label={t('commentPlaceholder')}
+          data-testid="task-detail-comment-input"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          className="min-w-0 flex-1 max-md:min-h-11"
+        />
+        <Button
+          type="submit"
+          disabled={comment.isPending || !body.trim()}
+          data-testid="task-detail-comment-submit"
+          className="shrink-0 max-md:min-h-11"
+        >
+          {t('send')}
+        </Button>
+      </form>
+      {comment.error && <ErrorText>{errorMessage(comment.error)}</ErrorText>}
+    </>
+  );
+});
 
 function assignable(chart: Chart | undefined, current: string | null) {
   return (chart?.positions ?? []).filter((p) => p.status !== 'archived' || p.id === current);
@@ -122,10 +255,10 @@ export function TaskDetailWorkspace({
   projectRecurrence,
 }: TaskDetailWorkspaceProps) {
   const t = useTranslations('tasks');
-  const ta = useTranslations('agents');
   const tn = useTranslations('notes');
   const tp = useTranslations('projects');
   const rootAssignee = useRootAssigneeLabel();
+  const messengerEnabled = useMessengerAppEnabled();
   const f = useFormat();
   const tz = browserTimeZone();
 
@@ -139,6 +272,9 @@ export function TaskDetailWorkspace({
   const statusSelectId = useId();
   const assigneeSelectId = useId();
   const dueInputId = useId();
+
+  const activeOrgSlugRef = useRef(slug);
+  activeOrgSlugRef.current = slug;
 
   // Render-time state sync with server revision (tracks any server revision change while allowing
   // rapid back-to-back inline edits to advance optimistically between refetches; no useEffect resets).
@@ -154,8 +290,6 @@ export function TaskDetailWorkspace({
   const [pendingBlockedStatus, setPendingBlockedStatus] = useState<TaskStatus | null>(null);
   const [savedVisible, setSavedVisible] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [body, setBody] = useState('');
-  const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
 
   if (task.revision !== prevPropRevision) {
     setPrevPropRevision(task.revision);
@@ -231,8 +365,391 @@ export function TaskDetailWorkspace({
     (notesPanelQuery.data?.latest.length ?? 0) +
     (notesPanelQuery.data?.todos?.length ?? 0);
 
-  const boardTask = projectBoardQuery.data?.tasks.find((item) => item.id === task.id);
-  const githubEnabled = projectBoardQuery.data?.project.githubEnabled === true;
+  const boardData = projectBoardQuery.data;
+  const boardTask = boardData?.tasks.find((item) => item.id === task.id);
+  const githubEnabled = boardData?.project.githubEnabled === true;
+  const goalsEnabled = hasProjects && boardData?.goalsEnabled === true;
+  const canManageProjectGoals =
+    boardData?.project.canManage ?? (org?.role === 'owner' || org?.role === 'admin');
+  const canEditTaskGoals =
+    canEdit &&
+    Boolean(resolvedProjectId) &&
+    goalsEnabled &&
+    boardData?.project.status !== 'archived' &&
+    boardData?.project.canWrite !== false &&
+    canManageProjectGoals;
+
+  const [goalsPopoverOpen, setGoalsPopoverOpen] = useState(false);
+  const [goalSearch, setGoalSearch] = useState('');
+  const [pendingGoalOps, setPendingGoalOps] = useState<ReadonlySet<string>>(() => new Set());
+
+  const boardQueryKey = useMemo(
+    () =>
+      orpc.projects.board.queryOptions({
+        input: { projectId: resolvedProjectId ?? '', includeCancelled: true },
+      }).queryKey,
+    [resolvedProjectId],
+  );
+  const taskGoalAlignmentKey = useMemo(
+    () =>
+      orpc.projects.task.goalAlignment.queryOptions({
+        input: { projectId: resolvedProjectId ?? '', taskId: task.id },
+      }).queryKey,
+    [resolvedProjectId, task.id],
+  );
+  const needsTaskGoalFallback = goalsEnabled && Boolean(resolvedProjectId) && boardData !== undefined && !boardTask;
+  const taskGoalAlignmentQuery = useQuery({
+    ...orpc.projects.task.goalAlignment.queryOptions({
+      input: { projectId: resolvedProjectId ?? '', taskId: task.id },
+    }),
+    enabled: needsTaskGoalFallback,
+    retry: false,
+  });
+
+  const goalsListQuery = useQuery({
+    ...orpc.projects.goal.list.queryOptions({
+      input: { includeArchived: false, includeHrOptions: false },
+    }),
+    enabled: canEditTaskGoals && goalsPopoverOpen,
+    retry: false,
+  });
+
+  const directGoals: readonly ProjectGoalAlignmentBadge[] = useMemo(() => {
+    if (!goalsEnabled) return [];
+    if (boardTask) return boardTask.goals ?? [];
+    return taskGoalAlignmentQuery.data?.directGoals ?? [];
+  }, [goalsEnabled, boardTask, taskGoalAlignmentQuery.data?.directGoals]);
+
+  const inheritedGoals = useMemo(() => {
+    if (!goalsEnabled || !boardData) return [] as Array<{ badge: ProjectGoalAlignmentBadge; source: 'milestone' | 'project' }>;
+    const directIds = new Set(directGoals.map((g) => g.id));
+    const seen = new Set<string>();
+    const out: Array<{ badge: ProjectGoalAlignmentBadge; source: 'milestone' | 'project' }> = [];
+    const milestoneGoals = boardTask
+      ? (boardTask.milestoneId ? (boardData.milestones?.find((m) => m.id === boardTask.milestoneId)?.goals ?? []) : [])
+      : (taskGoalAlignmentQuery.data?.milestoneGoals ?? []);
+    const projectGoals = boardTask
+      ? (boardData.project.goals ?? [])
+      : (taskGoalAlignmentQuery.data?.projectGoals ?? boardData.project.goals ?? []);
+    for (const g of milestoneGoals) {
+      if (!directIds.has(g.id) && !seen.has(g.id)) {
+        seen.add(g.id);
+        out.push({ badge: g, source: 'milestone' });
+      }
+    }
+    for (const g of projectGoals) {
+      if (!directIds.has(g.id) && !seen.has(g.id)) {
+        seen.add(g.id);
+        out.push({ badge: g, source: 'project' });
+      }
+    }
+    return out;
+  }, [
+    goalsEnabled,
+    boardData,
+    boardTask,
+    taskGoalAlignmentQuery.data?.milestoneGoals,
+    taskGoalAlignmentQuery.data?.projectGoals,
+    directGoals,
+  ]);
+
+  interface OptimisticGoalContext {
+    originOrg: string;
+    originEpoch: number;
+    boardKey: readonly unknown[];
+    observedBoardEntry: unknown;
+    alignmentKey: readonly unknown[];
+    observedAlignmentEntry: unknown;
+    goalId: string;
+    optimisticLinkId?: string | undefined;
+    removedBadge?: ProjectGoalAlignmentBadge | undefined;
+  }
+
+  const updateDirectGoalCaches = (
+    bKey: readonly unknown[],
+    aKey: readonly unknown[],
+    transform: (goals: readonly ProjectGoalAlignmentBadge[]) => ProjectGoalAlignmentBadge[],
+    guards?: { observedBoardEntry?: unknown; observedAlignmentEntry?: unknown },
+  ) => {
+    const canTouchBoard = guards?.observedBoardEntry === undefined || isSameQueryCacheEntry(queryClient, bKey, guards.observedBoardEntry);
+    if (canTouchBoard) {
+      queryClient.setQueryData<ProjectBoard>(bKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) => (t.id === task.id ? { ...t, goals: transform(t.goals ?? []) } : t)),
+        };
+      });
+    }
+    const canTouchAlign =
+      guards?.observedAlignmentEntry === undefined
+        ? Boolean(findQueryCacheEntry(queryClient, aKey))
+        : Boolean(guards.observedAlignmentEntry) && isSameQueryCacheEntry(queryClient, aKey, guards.observedAlignmentEntry);
+    if (canTouchAlign) {
+      queryClient.setQueryData<ProjectTaskGoalAlignmentResult>(aKey, (old) =>
+        old ? { ...old, directGoals: transform(old.directGoals) } : old,
+      );
+    }
+  };
+
+  const pendingLinkBadgesRef = useRef<Map<string, ProjectGoalAlignmentBadge>>(new Map());
+  const pendingUnlinkBadgesRef = useRef<Map<string, ProjectGoalAlignmentBadge>>(new Map());
+
+  const orderedGoalPickerItems = useMemo(() => {
+    const rawGoals = goalsListQuery.data?.goals ?? [];
+    const query = goalSearch.trim().toLowerCase();
+    const matches = (g: ProjectGoalView) =>
+      !query ||
+      g.title.toLowerCase().includes(query) ||
+      (g.quarter?.toLowerCase().includes(query) ?? false);
+    const byId = new Map(rawGoals.map((g) => [g.id, g]));
+    const childrenByParent = new Map<string, ProjectGoalView[]>();
+    const roots: ProjectGoalView[] = [];
+    for (const g of rawGoals) {
+      if (g.parentGoalId && byId.has(g.parentGoalId)) {
+        const list = childrenByParent.get(g.parentGoalId) ?? [];
+        list.push(g);
+        childrenByParent.set(g.parentGoalId, list);
+      } else {
+        roots.push(g);
+      }
+    }
+    const items: Array<{ goal: ProjectGoalView; isChildKr: boolean }> = [];
+    for (const root of roots) {
+      const children = childrenByParent.get(root.id) ?? [];
+      const matchingChildren = children.filter(matches);
+      const rootMatches = matches(root);
+      if (rootMatches || matchingChildren.length > 0) {
+        items.push({ goal: root, isChildKr: false });
+        for (const child of rootMatches ? children : matchingChildren) {
+          items.push({ goal: child, isChildKr: true });
+        }
+      }
+    }
+    return items;
+  }, [goalsListQuery.data?.goals, goalSearch]);
+
+  const markGoalPending = (goalId: string, pending: boolean) => {
+    setPendingGoalOps((prev) => {
+      const next = new Set(prev);
+      if (pending) next.add(goalId);
+      else next.delete(goalId);
+      return next;
+    });
+  };
+
+  const linkGoalMutation = useMutation(
+    orpc.projects.goal.link.mutationOptions({
+      onMutate: (variables): OptimisticGoalContext | undefined => {
+        const originOrg = slug;
+        if (!isSameOrgContext(originOrg, activeOrgSlugRef)) return undefined;
+        const originEpoch = getCacheEpoch(queryClient);
+        const badge = pendingLinkBadgesRef.current.get(variables.idempotencyKey);
+        pendingLinkBadgesRef.current.delete(variables.idempotencyKey);
+        if (!badge) return undefined;
+
+        void queryClient.cancelQueries({ queryKey: boardQueryKey });
+        void queryClient.cancelQueries({ queryKey: taskGoalAlignmentKey });
+        updateDirectGoalCaches(boardQueryKey, taskGoalAlignmentKey, (existing) =>
+          existing.some((g) => g.id === badge.id) ? [...existing] : [...existing, badge],
+        );
+        const observedBoardEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        const observedAlignmentEntry = findQueryCacheEntry(queryClient, taskGoalAlignmentKey);
+        return {
+          originOrg,
+          originEpoch,
+          boardKey: boardQueryKey,
+          observedBoardEntry,
+          alignmentKey: taskGoalAlignmentKey,
+          observedAlignmentEntry,
+          goalId: variables.goalId,
+          optimisticLinkId: badge.linkId,
+        };
+      },
+      onSuccess: (result, _variables, context) => {
+        if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
+        if (
+          !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
+          getCacheEpoch(queryClient) !== context.originEpoch ||
+          wasObservedCacheCleared(queryClient, observed)
+        ) {
+          return;
+        }
+        if (result?.linkId && context.optimisticLinkId) {
+          updateDirectGoalCaches(
+            context.boardKey,
+            context.alignmentKey,
+            (existing) =>
+              existing.map((g) => (g.linkId === context.optimisticLinkId ? { ...g, linkId: result.linkId } : g)),
+            {
+              observedBoardEntry: context.observedBoardEntry ?? null,
+              observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+            },
+          );
+        }
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.task.goalAlignment.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.goal.list.key() });
+      },
+      onError: (err, _variables, context) => {
+        if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
+        if (
+          !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
+          getCacheEpoch(queryClient) !== context.originEpoch ||
+          wasObservedCacheCleared(queryClient, observed)
+        ) {
+          return;
+        }
+        updateDirectGoalCaches(
+          context.boardKey,
+          context.alignmentKey,
+          (existing) => existing.filter((g) => g.linkId !== context.optimisticLinkId),
+          {
+            observedBoardEntry: context.observedBoardEntry ?? null,
+            observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+          },
+        );
+        toast(errorMessage(err), 'error');
+      },
+      onSettled: (_data, _err, variables) => {
+        markGoalPending(variables.goalId, false);
+      },
+    }),
+  );
+
+  const unlinkGoalMutation = useMutation(
+    orpc.projects.goal.unlink.mutationOptions({
+      onMutate: (variables): OptimisticGoalContext | undefined => {
+        const originOrg = slug;
+        if (!isSameOrgContext(originOrg, activeOrgSlugRef)) return undefined;
+        const originEpoch = getCacheEpoch(queryClient);
+        const removedBadge = pendingUnlinkBadgesRef.current.get(variables.idempotencyKey);
+        pendingUnlinkBadgesRef.current.delete(variables.idempotencyKey);
+        if (!removedBadge) return undefined;
+
+        void queryClient.cancelQueries({ queryKey: boardQueryKey });
+        void queryClient.cancelQueries({ queryKey: taskGoalAlignmentKey });
+        updateDirectGoalCaches(boardQueryKey, taskGoalAlignmentKey, (existing) =>
+          existing.filter((g) => g.id !== removedBadge.id),
+        );
+        const observedBoardEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        const observedAlignmentEntry = findQueryCacheEntry(queryClient, taskGoalAlignmentKey);
+        return {
+          originOrg,
+          originEpoch,
+          boardKey: boardQueryKey,
+          observedBoardEntry,
+          alignmentKey: taskGoalAlignmentKey,
+          observedAlignmentEntry,
+          goalId: removedBadge.id,
+          removedBadge,
+        };
+      },
+      onSuccess: (_result, _variables, context) => {
+        if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
+        if (
+          !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
+          getCacheEpoch(queryClient) !== context.originEpoch ||
+          wasObservedCacheCleared(queryClient, observed)
+        ) {
+          return;
+        }
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.task.goalAlignment.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.goal.list.key() });
+      },
+      onError: (err, _variables, context) => {
+        if (!context || !context.removedBadge) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
+        if (
+          !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
+          getCacheEpoch(queryClient) !== context.originEpoch ||
+          wasObservedCacheCleared(queryClient, observed)
+        ) {
+          return;
+        }
+        const restored = context.removedBadge;
+        updateDirectGoalCaches(
+          context.boardKey,
+          context.alignmentKey,
+          (existing) => (existing.some((g) => g.id === restored.id) ? [...existing] : [...existing, restored]),
+          {
+            observedBoardEntry: context.observedBoardEntry ?? null,
+            observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+          },
+        );
+        toast(errorMessage(err), 'error');
+      },
+      onSettled: (_data, _err, _variables, context) => {
+        if (context) {
+          markGoalPending(context.goalId, false);
+        }
+      },
+    }),
+  );
+
+  const triggerUnlinkDirectGoal = (badge: ProjectGoalAlignmentBadge) => {
+    if (!canEditTaskGoals || !resolvedProjectId || pendingGoalOps.has(badge.id)) return;
+    getCacheEpoch(queryClient);
+    const idempotencyKey = crypto.randomUUID();
+    pendingUnlinkBadgesRef.current.set(idempotencyKey, badge);
+    markGoalPending(badge.id, true);
+    if (badge.linkId.startsWith('optimistic:')) {
+      unlinkGoalMutation.mutate({
+        goalId: badge.id,
+        projectId: resolvedProjectId,
+        milestoneId: null,
+        taskId: task.id,
+        idempotencyKey,
+      });
+    } else {
+      unlinkGoalMutation.mutate({ linkId: badge.linkId, idempotencyKey });
+    }
+  };
+
+  const triggerToggleGoalFromPicker = (goal: ProjectGoalView) => {
+    if (!canEditTaskGoals || !resolvedProjectId || pendingGoalOps.has(goal.id)) return;
+    const existingBadge = directGoals.find((g) => g.id === goal.id);
+    if (existingBadge) {
+      triggerUnlinkDirectGoal(existingBadge);
+      return;
+    }
+    getCacheEpoch(queryClient);
+    const idempotencyKey = crypto.randomUUID();
+    const optimisticBadge: ProjectGoalAlignmentBadge = {
+      id: goal.id,
+      linkId: `optimistic:${goal.id}:${task.id}`,
+      title: goal.title,
+      quarter: goal.quarter,
+      status: goal.status,
+      progressMode: goal.progressMode,
+      computedProgressPct: goal.computedProgressPct,
+    };
+    pendingLinkBadgesRef.current.set(idempotencyKey, optimisticBadge);
+    markGoalPending(goal.id, true);
+    linkGoalMutation.mutate({
+      goalId: goal.id,
+      projectId: resolvedProjectId,
+      milestoneId: null,
+      taskId: task.id,
+      idempotencyKey,
+    });
+  };
 
   // Smart progressive disclosure: empty sections stay hidden until non-empty or clicked via the + strip.
   const showChecklist = checklistTotal > 0 || revealed.checklist;
@@ -243,6 +760,20 @@ export function TaskDetailWorkspace({
 
   const updateTask = useMutation(
     orpc.tasks.update.mutationOptions({
+      onMutate: async (variables) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        await queryClient.cancelQueries({ queryKey: listKey });
+        await queryClient.cancelQueries({ queryKey: detailKey });
+        const previousDetail = queryClient.getQueryData(detailKey);
+        const previousList = queryClient.getQueryData(listKey);
+        const { expectedRevision: _expectedRevision, idempotencyKey: _idempotencyKey, id: _id, ...patch } = variables as any;
+        runViewTransition(() => {
+          queryClient.setQueryData(detailKey, (old: any) => old ? { ...old, ...patch } : old);
+          queryClient.setQueriesData({ queryKey: listKey }, (old: any) => old ? old.map((t: any) => t.id === variables.id ? { ...t, ...patch } : t) : old);
+        });
+        return { previousDetail, previousList };
+      },
       onSuccess: (result, variables) => {
         const nextRevision = result?.revision;
         if (variables.id === task.id && typeof nextRevision === 'number') {
@@ -251,22 +782,43 @@ export function TaskDetailWorkspace({
         markSaved();
         refresh();
       },
-      onError: (err) => {
-        if (isTaskStaleRevision(err)) refresh();
+      onError: (err, _vars, context) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        if (context?.previousDetail !== undefined) queryClient.setQueryData(detailKey, context.previousDetail);
+        if (context?.previousList !== undefined) queryClient.setQueriesData({ queryKey: listKey }, context.previousList);
+        refresh();
+        toast(errorMessage(err), 'error');
       },
     }),
   );
   const setStatus = useMutation(
     orpc.tasks.setStatus.mutationOptions({
+      onMutate: async (variables) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        await queryClient.cancelQueries({ queryKey: listKey });
+        await queryClient.cancelQueries({ queryKey: detailKey });
+        const previousDetail = queryClient.getQueryData(detailKey);
+        const previousList = queryClient.getQueryData(listKey);
+        runViewTransition(() => {
+          queryClient.setQueryData(detailKey, (old: any) => old ? { ...old, status: variables.status } : old);
+          queryClient.setQueriesData({ queryKey: listKey }, (old: any) => old ? old.map((t: any) => t.id === variables.id ? { ...t, status: variables.status } : t) : old);
+        });
+        return { previousDetail, previousList };
+      },
       onSuccess: () => {
         markSaved();
         refresh();
       },
-    }),
-  );
-  const comment = useMutation(
-    orpc.tasks.comment.mutationOptions({
-      onSuccess: refresh,
+      onError: (err, _vars, context) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        if (context?.previousDetail !== undefined) queryClient.setQueryData(detailKey, context.previousDetail);
+        if (context?.previousList !== undefined) queryClient.setQueriesData({ queryKey: listKey }, context.previousList);
+        refresh();
+        toast(errorMessage(err), 'error');
+      },
     }),
   );
 
@@ -425,19 +977,13 @@ export function TaskDetailWorkspace({
   const meetingItemId = meetingItemOf(task.sourceRef);
   const directMeetingId = meetingSourceOf(task.sourceRef);
   const conversationId = conversationOf(task.sourceRef);
+  const messengerSource = messengerMessageOf(task.sourceRef);
   const hasProvenance = Boolean(
-    proposal || fromTodo(task.sourceRef) || postId || meetingItemId || directMeetingId || conversationId,
+    proposal || fromTodo(task.sourceRef) || postId || meetingItemId || directMeetingId || conversationId || messengerSource,
   );
 
-  const members = org?.members ?? [];
-  const authorName = (c: (typeof comments)[number]) =>
-    c.authorType === 'agent'
-      ? t('author.agent')
-      : c.authorType === 'user'
-        ? (members.find((m) => m.userId === c.authorId)?.displayName ??
-          members.find((m) => m.userId === c.authorId)?.email ??
-          t('author.user'))
-        : t('author.system');
+  const members = org?.members ?? EMPTY_MEMBERS;
+  const taskChecklist = task.checklist ?? EMPTY_CHECKLIST;
 
   const assignablePositions = assignable(chart, task.assigneePositionId);
   const hasUnknownAssignee =
@@ -517,6 +1063,19 @@ export function TaskDetailWorkspace({
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {messengerEnabled && (
+            <Link
+              to={messengerObjectThreadPath(slug, 'task', task.id) as never}
+              data-testid="task-detail-discuss-messenger-link"
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'sm' }),
+                'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-11',
+              )}
+            >
+              <NavIcon name="messenger" className="size-3.5 shrink-0" />
+              <span>{t('detail.discussInMessenger')}</span>
+            </Link>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -560,7 +1119,8 @@ export function TaskDetailWorkspace({
                   }}
                   onBlur={() => commitTitle('blur')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      if (isImeComposing(e)) return;
                       e.preventDefault();
                       commitTitle('enter');
                     } else if (e.key === 'Escape') {
@@ -626,7 +1186,7 @@ export function TaskDetailWorkspace({
                     if (e.key === 'Escape') {
                       e.preventDefault();
                       cancelDescEdit();
-                    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
                       commitDesc();
                     }
@@ -703,6 +1263,22 @@ export function TaskDetailWorkspace({
               {meetingItemId && <MeetingLink itemId={meetingItemId} slug={slug} />}
               {directMeetingId && <DirectMeetingLink meetingId={directMeetingId} slug={slug} />}
               {conversationId && <TaskConversationLink conversationId={conversationId} slug={slug} />}
+              {messengerSource && (
+                <p className="text-sm" data-testid="task-provenance-messenger">
+                  {messengerEnabled ? (
+                    <Link
+                      to={messengerMessageThreadPath(slug, messengerSource.channelId, messengerSource.id) as never}
+                      className="inline-flex max-md:min-h-11 items-center gap-1 text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      data-testid="task-provenance-messenger-link"
+                    >
+                      <NavIcon name="messenger" className="size-3.5 shrink-0" />
+                      <span>{t('openMessengerThread')}</span>
+                    </Link>
+                  ) : (
+                    <span className="text-muted-foreground">{t('fromMessenger')}</span>
+                  )}
+                </p>
+              )}
             </div>
           )}
 
@@ -831,7 +1407,7 @@ export function TaskDetailWorkspace({
               <TaskChecklistSection
                 key={task.id}
                 taskId={task.id}
-                checklist={task.checklist ?? []}
+                checklist={taskChecklist}
                 revision={localRevision}
                 checkedOut={task.checkedOut}
                 readOnly={!canEdit}
@@ -935,63 +1511,9 @@ export function TaskDetailWorkspace({
               </h2>
             </div>
 
-            {comments.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t('noComments')}</p>
-            ) : (
-              <ul className="space-y-2.5">
-                {comments.map((c) => (
-                  <li key={c.id}>
-                    <Card className="gap-1.5 p-3" data-testid="comment">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
-                        <span className="font-medium text-foreground">{authorName(c)}</span>
-                        {c.authorType === 'agent' && <Badge variant="secondary">{ta('aiBadge')}</Badge>}
-                        {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
-                        <span className="tabular-nums">{f.dateTime(c.createdAt)}</span>
-                      </div>
-                      <p className="whitespace-pre-wrap break-words text-sm text-foreground">{c.body}</p>
-                    </Card>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <TaskCommentsList comments={comments} members={members} />
 
-            {perms.tasks && (
-              <form
-                className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (!body.trim()) return;
-                  comment.mutate(
-                    { id: task.id, body: body.trim(), idempotencyKey: commentKey },
-                    {
-                      onSuccess: () => {
-                        setBody('');
-                        setCommentKey(crypto.randomUUID());
-                      },
-                    },
-                  );
-                }}
-              >
-                <Input
-                  maxLength={10000}
-                  placeholder={t('commentPlaceholder')}
-                  aria-label={t('commentPlaceholder')}
-                  data-testid="task-detail-comment-input"
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  className="min-w-0 flex-1 max-md:min-h-11"
-                />
-                <Button
-                  type="submit"
-                  disabled={comment.isPending || !body.trim()}
-                  data-testid="task-detail-comment-submit"
-                  className="shrink-0 max-md:min-h-11"
-                >
-                  {t('send')}
-                </Button>
-              </form>
-            )}
-            {comment.error && <ErrorText>{errorMessage(comment.error)}</ErrorText>}
+            {perms.tasks && <TaskCommentComposer key={task.id} taskId={task.id} />}
           </section>
         </div>
 
@@ -1181,6 +1703,174 @@ export function TaskDetailWorkspace({
                       />
                     )}
                   </div>
+                )}
+
+                {/* OKR Goal Alignment & Direct Linker (hidden when OKRs disabled) */}
+                {goalsEnabled && (
+                  <section
+                    aria-label={t('detail.goalsLabel')}
+                    className="space-y-2 border-t border-border pt-3"
+                    data-testid="task-detail-goals-section"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-muted-foreground">{t('detail.goalsLabel')}</span>
+                      {canEditTaskGoals && (
+                        <Popover
+                          open={goalsPopoverOpen}
+                          onOpenChange={(nextOpen) => {
+                            setGoalsPopoverOpen(nextOpen);
+                            if (!nextOpen) setGoalSearch('');
+                          }}
+                        >
+                          <PopoverTrigger
+                            data-testid="task-detail-goals-manage-btn"
+                            render={
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-8 gap-1 px-2 text-xs max-md:min-h-11"
+                              />
+                            }
+                          >
+                            <ProjectIcon name="target" className="size-3.5 text-primary" />
+                            <span>{t('detail.goalsManage')}</span>
+                          </PopoverTrigger>
+                          <PopoverContent align="end" className="w-80 space-y-2.5 p-3" data-testid="task-detail-goals-popover">
+                            <PopoverTitle className="text-xs font-semibold">{t('detail.goalsPopoverTitle')}</PopoverTitle>
+                            <Input
+                              type="search"
+                              value={goalSearch}
+                              onChange={(e) => setGoalSearch(e.target.value)}
+                              placeholder={t('detail.goalsSearchPlaceholder')}
+                              aria-label={t('detail.goalsSearchPlaceholder')}
+                              className="h-8 text-xs max-md:min-h-11"
+                              data-testid="task-detail-goals-search"
+                            />
+                            {goalsListQuery.isLoading ? (
+                              <p className="py-2 text-xs text-muted-foreground">...</p>
+                            ) : orderedGoalPickerItems.length === 0 ? (
+                              <p className="py-1 text-xs text-muted-foreground" data-testid="task-detail-goals-popover-empty">
+                                {t('detail.goalsPopoverEmpty')}
+                              </p>
+                            ) : (
+                              <div className="max-h-60 space-y-1 overflow-y-auto" role="group" aria-label={t('detail.goalsPopoverTitle')}>
+                                {orderedGoalPickerItems.map(({ goal, isChildKr }) => {
+                                  const isLinked = directGoals.some((g) => g.id === goal.id);
+                                  const pctVal = Math.max(0, Math.min(100, Math.round(Number(goal.computedProgressPct) || 0)));
+                                  return (
+                                    <Button
+                                      key={goal.id}
+                                      type="button"
+                                      variant={isLinked ? 'secondary' : 'ghost'}
+                                      size="sm"
+                                      role="checkbox"
+                                      aria-checked={isLinked}
+                                      disabled={pendingGoalOps.has(goal.id)}
+                                      onClick={() => triggerToggleGoalFromPicker(goal)}
+                                      className={`h-auto min-h-9 w-full justify-between gap-2 py-1.5 text-left text-xs max-md:min-h-11 ${isChildKr ? 'pr-2 pl-5' : 'px-2'}`}
+                                      data-testid={`task-detail-goal-option-${goal.id}`}
+                                    >
+                                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                        <ProjectIcon
+                                          name={isLinked ? 'check' : 'target'}
+                                          className={`size-3.5 shrink-0 ${isLinked ? 'text-primary' : 'text-muted-foreground'}`}
+                                        />
+                                        <span className="truncate font-medium text-foreground">{goal.title}</span>
+                                      </span>
+                                      <span className="shrink-0 tabular-nums text-muted-foreground">
+                                        {goal.quarter ? `${goal.quarter} · ` : ''}
+                                        {pctVal}%
+                                      </span>
+                                    </Button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </PopoverContent>
+                        </Popover>
+                      )}
+                    </div>
+
+                    {directGoals.length === 0 && inheritedGoals.length === 0 ? (
+                      <p className="text-muted-foreground" data-testid="task-detail-goals-empty">
+                        {t('detail.goalsNone')}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2" data-testid="task-detail-goals-list">
+                        {[
+                          ...directGoals.map((badge) => ({ badge, origin: 'direct' as const })),
+                          ...inheritedGoals.map(({ badge, source }) => ({ badge, origin: source })),
+                        ].map(({ badge: goal, origin }) => {
+                          const isDirect = origin === 'direct';
+                          const pctVal = Math.max(0, Math.min(100, Math.round(Number(goal.computedProgressPct) || 0)));
+                          return (
+                            <li
+                              key={`${origin}-${goal.id}`}
+                              className={`space-y-1.5 rounded-md border p-2 ${isDirect ? 'border-border bg-card' : 'border-border/80 bg-card/60'}`}
+                              data-testid={`task-detail-goal-card-${goal.id}`}
+                            >
+                              <div className="flex items-start justify-between gap-1.5">
+                                <a
+                                  href={`/${encodeURIComponent(slug)}/projects?tab=goals`}
+                                  className="inline-flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-sm font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+                                  data-testid={`task-detail-goal-link-${goal.id}`}
+                                >
+                                  <ProjectIcon name="target" className="size-3.5 shrink-0 text-primary" />
+                                  <span className="truncate">{goal.title}</span>
+                                </a>
+                                {isDirect && canEditTaskGoals && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={pendingGoalOps.has(goal.id)}
+                                    onClick={() => triggerUnlinkDirectGoal(goal)}
+                                    aria-label={tp('goals.unlinkBtn', { name: goal.title })}
+                                    className="min-h-8 min-w-8 shrink-0 p-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                                    data-testid={`task-detail-goal-unlink-${goal.id}`}
+                                  >
+                                    <ProjectIcon name="remove" className="size-3.5" />
+                                  </Button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isDirect ? (
+                                  <Badge variant="brand" data-testid={`task-detail-goal-badge-direct-${goal.id}`}>
+                                    {t('detail.goalsDirectBadge')}
+                                  </Badge>
+                                ) : (
+                                  <>
+                                    <Badge variant="outline" data-testid={`task-detail-goal-badge-inherited-${goal.id}`}>
+                                      {t('detail.goalsInheritedBadge')}
+                                    </Badge>
+                                    <span className="text-muted-foreground">
+                                      {origin === 'milestone'
+                                        ? t('detail.goalsInheritedFromMilestone')
+                                        : t('detail.goalsInheritedFromProject')}
+                                    </span>
+                                  </>
+                                )}
+                                {goal.quarter && <Badge variant="secondary">{goal.quarter}</Badge>}
+                                <span className="ml-auto tabular-nums font-medium text-foreground">{pctVal}%</span>
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-valuenow={pctVal}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-label={t('detail.goalsProgressLabel', { pct: String(pctVal) })}
+                                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                                data-testid={`task-detail-goal-progress-${goal.id}`}
+                              >
+                                <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pctVal}%` }} />
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
                 )}
 
                 {/* Compact Dependencies summary row + toggle (zero 200px empty card!) */}

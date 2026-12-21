@@ -15,11 +15,11 @@ describe('ProductsMenu and MobileMenu (#8826)', () => {
   it('lists all 6 products in APP_PAGES order in both languages', () => {
     expect(Object.keys(APP_PAGES)).toEqual(EXPECTED_ORDER);
     for (const dict of [vi, en]) {
-      expect(dict.nav.products.map((item) => item.key), dict.lang).toEqual(EXPECTED_ORDER);
+      expect(dict.appCards.apps.map((item: any) => item.key), dict.lang).toEqual(['finance', 'teamwork', 'crm', 'marketing', 'hr', 'sign']);
       expect(dict.nav.viewAllProducts.length, `${dict.lang} viewAllProducts`).toBeGreaterThan(0);
-      for (const item of dict.nav.products) {
+      for (const item of dict.appCards.apps) {
         expect(item.name.length, `${dict.lang} ${item.key} name`).toBeGreaterThan(0);
-        expect(item.summary.length, `${dict.lang} ${item.key} summary`).toBeGreaterThan(0);
+        expect(item.short.length, `${dict.lang} ${item.key} summary`).toBeGreaterThan(0);
         expect(item.coworker.length, `${dict.lang} ${item.key} coworker`).toBeGreaterThan(0);
       }
     }
@@ -32,8 +32,8 @@ describe('ProductsMenu and MobileMenu (#8826)', () => {
     expect(src).toContain('aria-expanded={open}');
     expect(src).toContain('aria-controls={panelId}');
     expect(src).toContain('id={panelId}');
-    expect(src).toContain('grid-cols-2');
-    expect(src).toContain('appPagePath(item.key)');
+    expect(src).toContain('grid-cols-3');
+    expect(src).toContain('appPagePath(app.key as AppPageKey)');
     expect(src).toContain('href={allHref}');
     expect(src).toContain('onPointerEnter');
     expect(src).toContain('onPointerLeave');
@@ -45,8 +45,8 @@ describe('ProductsMenu and MobileMenu (#8826)', () => {
     expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
     expect(src).toContain("'use client'");
     expect(src).toContain('productsLabel');
-    expect(src).toContain('products.map');
-    expect(src).toContain('appPagePath(item.key)');
+    expect(src).toContain('apps.map');
+    expect(src).toContain('appPagePath(item.key as AppPageKey)');
     expect(src).toContain('href={allProductsHref}');
     const linkMatches = [...src.matchAll(/<a\b[\s\S]*?className="([^"]*)"/g)].map((m) => m[1] ?? '');
     expect(linkMatches.length).toBe(3);
@@ -59,9 +59,9 @@ describe('ProductsMenu and MobileMenu (#8826)', () => {
     const header = readFileSync(join(LANDING, 'site-header.tsx'), 'utf8');
     expect(header).toContain('<ProductsMenu');
     expect(header).toContain('<MobileMenu');
-    expect(header).toContain('allProductsHref = `${base}#san-pham`');
-    expect(header).toContain('items={nav.products}');
-    expect(header).toContain('products={nav.products}');
+    expect(header).toContain('allProductsHref = `${base}#apps`');
+    expect(header).toContain('mega={nav.mega}');
+    expect(header).toContain('apps={appCards.apps}');
   });
 
   it('enforces disclosure close on Escape (with focus return) and outside pointerdown', () => {

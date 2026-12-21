@@ -69,8 +69,8 @@ describe('no cross-module SQL (plan §5.4)', () => {
 const KERNEL_DIRS = ['packages/kernel/src', 'packages/kernel-runtime/src', 'apps/kernel/src', 'packages/db/src'];
 // The kernel source files that name a module's schema, with the modules they name and why.
 const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why: string }> = {
-  'packages/db/src/generated/database.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
-  'packages/db/src/schema.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
+  'packages/db/src/generated/database.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'messenger', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
+  'packages/db/src/schema.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'messenger', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
@@ -87,9 +87,13 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['notes'],
     why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",
   },
-  'packages/kernel/src/conversations.ts': {
+  'packages/kernel/src/conversation-erase.ts': {
     modules: ['crm'],
-    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title and earliest verified upcoming booking from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, and ludy_crm.event_type for savedReplyContext merge fields (#9086), returning nulls when CRM is absent or disabled",
+    why: "scrubRemovedInboundBundles (#9313) scrubs and dismisses derived deal_inbound rows in ludy_crm.dy_action_bundle whenever an inbound message is removed on platform, erased, or purged (ADR-0031, migrations create the table; zero CRM rows is a fast no-op when CRM is off)",
+  },
+  'packages/kernel/src/conversations.ts': {
+    modules: ['crm', 'email'],
+    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title and earliest verified upcoming booking from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, and ludy_crm.event_type for savedReplyContext merge fields (#9086), returning nulls when CRM is absent or disabled; and campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies",
   },
   'packages/kernel/src/engage-view.ts': {
     modules: ['ads', 'crm', 'email', 'social'],
@@ -99,6 +103,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'shared proven-consent resolver (#8178, #8197) used by kernel.mcp.parties, engage-view.ts, and CRM order ZNS commands reads ludy_crm.party_zns_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
   },
+  'packages/kernel/src/whatsapp-consent.ts': {
+    modules: ['crm'],
+    why: 'shared proven-consent resolver (#9795) used by engage-view.ts and CRM WhatsApp outbound template commands reads ludy_crm.party_whatsapp_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
+  },
   'packages/kernel/src/referral-counts.ts': {
     modules: ['crm'],
     why: 'shared batched referral counter (#8184) used by kernel.mcp.parties, kernel.mcp.party_timeline, and CRM contacts reads ludy_crm.deal and ludy_crm.pipeline_stage under caller RLS; migrations always create the tables and zero rows yield { customers: 0, won: 0 } when CRM is off',
@@ -106,6 +114,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
+  },
+  'packages/kernel/src/mcp-conversations.ts': {
+    modules: ['crm'],
+    why: "kernel.mcp.conversation_context checks ctx.installed('crm') and ctx.appEnabled('crm') before reading up to 5 open deals in ludy_crm.deal and ludy_crm.pipeline_stage for the thread's party (#9313), returning empty openDeals when CRM is absent or disabled",
   },
   'packages/kernel/src/mcp-wake.ts': {
     modules: ['meetings'],
@@ -121,7 +133,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   },
   'packages/kernel/src/notifications.ts': {
     modules: ['meetings', 'projects'],
-    why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886); and kernel.notification.dispatch handles projects.comms.message.posted only when ctx.installed('projects') to check private project visibility and muted read cursors via ludy_projects.project, ludy_projects.project_member, and ludy_projects.project_comms_read (#7717)",
+    why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886); and kernel.notification.dispatch handles projects.comms.message.posted (#7717) and projects.work_order.submitted (#11125) only when ctx.installed('projects') to check project visibility, pending work-order submission state, manager recipients, and muted read cursors via ludy_projects.project, ludy_projects.project_member, ludy_projects.project_comms_read, ludy_projects.project_work_order, and ludy_projects.project_work_order_submission",
   },
   'packages/kernel/src/offboarding.ts': {
     modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
@@ -132,8 +144,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "a party's kind changes only while nothing points at it (#2438): the check reads the books and the deals, bookings and rules that name the party, whatever is installed now, because an earlier install of finance or crm left rows that still read its kind (PARTY_KIND_HOLDERS; a database test lists every foreign key to party)",
   },
   'packages/kernel/src/personal-data.ts': {
-    modules: ['crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
-    why: 'the personal-data registry, find and erase: an erasure reaches data an earlier install of the module left, whatever is installed now; private notes and to-dos are counted through crove_notes.private_matches (#1678); the payroll people (#2530) are registered here and their sealed columns listed; the meeting columns (#2579) are registered, and erased by deleting the meeting; project names and descriptions (#2591) are redacted in place; unsealed crove_sign.signer rows are deleted on erasure via crove_sign.personal_erase_unsealed_signers (#3427), eSign OTP emails via crove_sign.personal_erase_otp (#3323), and matching crove_sign.kyc_check findings via crove_sign.personal_data_erase_kyc_check (#4443); email opt-in tokens are revoked via ludy_email.personal_data_erase_opt_in_tokens and active subscriptions closed via append-only ludy_email.consent_event/subscription while keeping a non-liftable erasure hash in mail_suppression (#542)',
+    modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
+    why: 'the personal-data registry, find and erase: an erasure reaches data an earlier install of the module left, whatever is installed now; private notes and to-dos are counted through crove_notes.private_matches (#1678); the payroll people (#2530) are registered here and their sealed columns listed; the meeting columns (#2579) are registered, and erased by deleting the meeting; project names and descriptions (#2591) are redacted in place; unsealed crove_sign.signer rows are deleted on erasure via crove_sign.personal_erase_unsealed_signers (#3427), eSign OTP emails via crove_sign.personal_erase_otp (#3323), and matching crove_sign.kyc_check findings via crove_sign.personal_data_erase_kyc_check (#4443); email opt-in tokens are revoked via ludy_email.personal_data_erase_opt_in_tokens and active subscriptions closed via append-only ludy_email.consent_event/subscription while keeping a non-liftable erasure hash in mail_suppression (#542); org ad-draft style optional brand_tagline (#2474) is cleared on erasure',
   },
   'packages/kernel/src/proposal-resubmit.ts': {
     modules: ['finance'],
@@ -161,8 +173,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-feed.ts': { modules: ['crm'], why: 'the booking calendar feed, served only when crm is installed (http.ts)' },
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
-  'apps/kernel/src/crm-worker.ts': { modules: ['crm'], why: 'the contact import staging sweep, worked and scheduled only when crm is installed (worker.ts)' },
-  'apps/kernel/src/credential-reseal.ts': { modules: ['email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; the chat alert targets are resealed only when social is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
+  'apps/kernel/src/crm-worker.ts': { modules: ['crm', 'meetings'], why: 'CRM worker sweeps run only when crm is installed (worker.ts); upcoming org-visible CRM-linked meeting discovery calls ludy_meetings.pre_meeting_brief_orgs strictly guarded on runtime.installed(\'meetings\') (#9751)' },
+  'apps/kernel/src/credential-reseal.ts': { modules: ['crm', 'email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; CRM BYO enrichment connector keys (#9548) are resealed only when crm is installed and counted whatever is installed; the chat alert targets and BYO social listening webhook signing secrets (#9894) are resealed only when social is installed and counted whatever is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },
   'apps/kernel/src/marketplace-push-relay.ts': { modules: ['finance'], why: "the worker's relay of a marketplace's signed push (#4327, #4315): the worker-only crove_finance definers that claim and delete the waiting pushes, count a refused one and sweep the old ones, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/bank-statement-retention.ts': { modules: ['finance'], why: "the nightly deletion of the staged rows of a decided bank statement (#2195): the worker-only ludy_finance definers, run only when finance is installed (worker.ts)" },
@@ -175,9 +187,18 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/meetings-morning.ts': { modules: ['meetings'], why: "the 5 minute sweep of the opt-in morning notice of the day's meetings (#3955): the worker-only crove_meetings definer that lists the members due, worked and scheduled only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-retention.ts': { modules: ['meetings'], why: "the nightly shred of meeting audio, video and text and the sweep of their objects, the shred references and their replay (#2579): the worker-only crove_meetings definers, worked, timed and replayed only when meetings is installed (worker.ts, kernel.ts)" },
   'apps/kernel/src/feeds.ts': { modules: ['social'], why: 'the RSS feed sweep, timed only when social is installed (worker.ts)' },
+  'apps/kernel/src/social-listening-worker.ts': { modules: ['social'], why: 'the social listening RSS and owned-mention monitor sweep (#9894 Slice 2), calling worker-only ludy_social.listening_sources_due and timed only when social is installed (worker.ts)' },
   'apps/kernel/src/hr-careers-http.ts': {
     modules: ['hr'],
     why: 'the orgless opt-in public careers portal opening list and application routes (ludy_hr.public_careers_* definers, #5383), registered only when hr is installed (http.ts)',
+  },
+  'apps/kernel/src/hr-chat-job.ts': {
+    modules: ['messenger'],
+    why: "the HR chat delivery worker matches the channel kind literal 'ludy_messenger' (#9728); it issues no direct SQL on ludy_messenger and dispatches only via runtime.execute('messenger.message.system_post') after checking runtime.installed('messenger') and runtime.appOn(orgId, 'messenger')",
+  },
+  'apps/kernel/src/hr-chat-save.ts': {
+    modules: ['messenger'],
+    why: "the HR chat setup helper matches the channel kind literal 'ludy_messenger' (#9728); it issues no direct SQL on ludy_messenger and checks channel visibility strictly via runtime.query('messenger.channel.get') after checking runtime.installed('messenger') and runtime.appOn(orgId, 'messenger')",
   },
   'apps/kernel/src/hr-chat-sweep.ts': {
     modules: ['hr'],
@@ -187,6 +208,14 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['hr'],
     why: 'the orgless 1-time candidate interview slot picker view and confirm routes (ludy_hr.public_interview_booking_* definers, #6012), mounted only when hr is installed (http.ts)',
   },
+  'apps/kernel/src/hr-kiosk-http.ts': {
+    modules: ['hr'],
+    why: 'the Stage 38B S38B-2 paired shared-device kiosk HTTP edge routes (ludy_hr.public_kiosk_* definers, #10095), mounted only when hr is installed (http.ts)',
+  },
+  'apps/kernel/src/hr-notification-sweep.ts': {
+    modules: ['hr'],
+    why: 'the Stage 37 S37-1 native HR attendance reminder sweep (#9727): paginates worker-only ludy_hr.notification_reminders_due_orgs and runs hr.notification.reminders_sweep only when hr is installed (worker.ts)',
+  },
   'apps/kernel/src/hr-preboarding-http.ts': {
     modules: ['hr'],
     why: 'the orgless 1-time candidate pre-boarding portal view, submit, and OCR routes (ludy_hr.public_preboarding_* definers with org_app_on and entitlement gate, #7795), mounted only when hr is installed (http.ts)',
@@ -194,9 +223,11 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/misa-amis-callback.ts': { modules: ['finance'], why: "MISA AMIS's callback hands the signed results to a finance machinery table through one orgless definer (crove_finance.misa_amis_callback_enqueue), mounted only when finance is installed (http.ts)" },
   'apps/kernel/src/misa-amis-callback-relay.ts': { modules: ['finance'], why: 'the worker relay takes the callback results with crove_finance.misa_amis_callback_claim (worker login only) and records them through finance.misa_amis.push_record' },
   'apps/kernel/src/missing-invoice-mail.ts': { modules: ['finance'], why: 'the missing invoice reminders, timed only when finance is installed (worker.ts)' },
+  'apps/kernel/src/email-api-v1.ts': { modules: ['email'], why: 'external transactional Email API v1 routes (/api/v1/email/send and /api/v1/email/messages/:id, #10368): authenticates org API keys via ludy_kernel.api_key_authenticate, verifies email entitlement and org_app_on, and invokes ludy_email.api_v1_* definers only when email is installed (http.ts)' },
   'apps/kernel/src/email-campaigns.ts': { modules: ['email'], why: 'marketing campaign worker sweep (#544): claims due scheduled/sending campaigns through ludy_email.campaigns_due_claim and dispatches daily-cap-resumable campaigns when email is installed (worker.ts)' },
   'apps/kernel/src/email-sequences.ts': { modules: ['email'], why: 'drip email automation sequence worker sweep (#8770): claims due active enrollments through worker-only ludy_email.sequence_enrollments_due_claim and dispatches steps when email is installed (worker.ts)' },
   'apps/kernel/src/email-click.ts': { modules: ['email'], why: 'public email campaign click-count and safe-redirect route (ludy_email.campaign_click_resolve definer, #545), registered only when email is installed (http.ts)' },
+  'apps/kernel/src/email-open.ts': { modules: ['email'], why: 'public email opt-in campaign open-count pixel route (ludy_email.campaign_open_record definer, #9082), registered only when email is installed (http.ts)' },
   'apps/kernel/src/email-domain-check.ts': { modules: ['email'], why: 'the sender domain check sweep (email plan 3.4, #540): claims the due domains through ludy_email.domain_checks_claim and records each result, worked and scheduled only when email is installed (worker.ts)' },
   'apps/kernel/src/email-signup.ts': { modules: ['email'], why: 'public email hosted signup and double opt-in confirmation routes (ludy_email.signup_form_* definers, #542), registered only when email is installed (http.ts)' },
   'apps/kernel/src/email-unsubscribe.ts': { modules: ['email'], why: 'public email one-click unsubscribe (RFC 8058) and topic preference routes (ludy_email.unsubscribe_view and unsubscribe_apply definers, #543), registered only when email is installed (http.ts)' },
@@ -213,30 +244,50 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings', 'projects'],
     why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), and the meeting action item overdue sweep calling the worker-only ludy_meetings.automation_overdue_orgs and automation_overdue_action_items with ludy_projects.automation_meeting_rules (ids only, #7090), worked and scheduled only when projects is installed, the meeting sweep only when meetings is too (worker.ts)',
   },
+  'apps/kernel/src/projects-calendar-feed.ts': {
+    modules: ['projects'],
+    why: 'public per-project member ICS calendar feed resolver (ludy_projects.project_calendar_feed_events definer, #9409), mounted on GET /cal/:file only when projects is installed (http.ts)',
+  },
   'apps/kernel/src/projects-comms-worker.ts': {
     modules: ['projects'],
     why: 'the minute sweep of scheduled project comms messages calling worker-only ludy_projects.comms_scheduled_due_orgs (#8340), worked and scheduled only when projects is installed (worker.ts)',
   },
   'apps/kernel/src/projects-intake-link.ts': { modules: ['projects'], why: 'the orgless shareable project intake form view and tainted triage submission routes (ludy_projects.project_intake_form_view, project_intake_form_submit definers, #8342), registered only when projects is installed (http.ts)' },
+  'apps/kernel/src/projects-playbook-worker.ts': { modules: ['projects'], why: 'the opt-in recurring SOP playbook sweep calling worker-only ludy_projects.sop_playbooks_due (#10200), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, tainted feedback submission, and curated deliverable download routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit, portal_deliverable_download definers, #5893, #5894, #8342, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },
+  'apps/kernel/src/projects-portal-notify-worker.ts': { modules: ['projects'], why: 'the client portal overdue reminder and stale ZNS sweeps calling worker-only ludy_projects.portal_reminder_due_orgs and portal_zns_stale_orgs (#11180, Wave 36B Slice 1), worked only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-public-roadmap.ts': { modules: ['projects'], why: 'the orgless public roadmap board view, OTP request/verify, idea submission, vote toggle, and unsubscribe routes (crove_projects.public_roadmap_* definers, #4399), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-github-webhook.ts': { modules: ['projects'], why: 'public GitHub webhook intake routes calling ludy_projects.github_webhook_* definers (#5158), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-github-worker.ts': { modules: ['projects'], why: 'projects-github-webhook intake drain/sweep, projects-github-hydrate, projects-github-sweep, and projects-github-outbound calling ludy_projects.github_* definers (#5158, #5159), worked only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-recurring-worker.ts': { modules: ['projects'], why: 'the recurring project task sweep (crove_projects.recurring_tasks_due), worked and scheduled only when projects is installed (worker.ts)' },
+  'apps/kernel/src/projects-retainer-worker.ts': { modules: ['projects'], why: 'the opt-in retainer cycle rollover sweep calling worker-only ludy_projects.retainer_cycles_due (#9792), worked and scheduled only when projects is installed (worker.ts)' },
+  'apps/kernel/src/finance-recurring-sales-worker.ts': { modules: ['finance'], why: 'the daily 07:00 VN recurring sales invoice draft sweep calling worker-only ludy_finance.recurring_sales_invoices_due (#10100), worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/projects-roadmap-worker.ts': { modules: ['projects'], why: 'the nightly public roadmap OTP retention sweep (crove_projects.cleanup_roadmap_otp_due_orgs, #4399), worked and scheduled only when projects is installed (worker.ts)' },
+  'apps/kernel/src/projects-work-order-link.ts': { modules: ['projects'], why: 'the orgless external subcontractor work-order magic-link view, attachment upload, and tainted submission routes (ludy_projects.work_order_public_* definers behind publicPageAllowed, #11031), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/sign-hook.ts': { modules: ['sign'], why: 'the minute sweep of queued eSign outbound webhooks (#4440): the worker-only ludy_sign.webhook_open definer lists queued deliveries, worked and scheduled only when sign is installed (worker.ts)' },
+  'apps/kernel/src/email-hook.ts': { modules: ['email'], why: 'the minute sweep of queued External Email API v1.1 outbound webhooks (#10370): the worker-only ludy_email.webhook_open definer lists queued deliveries, worked and scheduled only when email is installed (worker.ts)' },
+  'apps/kernel/src/sign-anchor.ts': { modules: ['sign'], why: 'the post-seal hash anchoring sweep (ADR-0069, #9230): the worker-only ludy_sign.anchor_sweep_candidates definer lists eligible sealed envelopes, worked and scheduled only when sign is installed and a non-none provider is configured (worker.ts)' },
   'apps/kernel/src/sign-bulk-worker.ts': { modules: ['sign'], why: 'eSign bulk-send fan-out worker and stale batch cleanup sweep, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
+  'apps/kernel/src/document-request-link.ts': {
+    modules: ['finance'],
+    why: 'orgless public Finance document-request upload link routes (#9725, Wave 4B Step 2-1): calls ludy_finance.document_request_public_view, document_request_public_preflight, and document_request_public_record_upload behind publicPageAllowed, registered only when finance is installed (http.ts)',
+  },
+  'apps/kernel/src/balance-confirm-link.ts': {
+    modules: ['finance'],
+    why: 'orgless public Finance online balance-confirmation link routes (#9888, Wave 5B-1): calls ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond behind publicPageAllowed, registered only when finance is installed (http.ts)',
+  },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
-    modules: ['crm', 'email', 'meetings', 'notes', 'projects', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, and click routes (mounted only when email is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+    modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],
+    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, #9082, #9409, #9725, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, click, and open-pixel routes (mounted only when email is installed), ludy_finance.public_page_org only from finance public document-request upload link routes behind POST /api/finance/document-request/* (mounted only when finance is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal/intake/calendar-feed routes (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },
   'apps/kernel/src/review-link.ts': { modules: ['social'], why: 'public review link routes, registered only when social is installed (http.ts)' },
   'apps/kernel/src/short-link.ts': { modules: ['social'], why: 'the short link route, registered only when social is installed (http.ts)' },
+  'apps/kernel/src/social-listening-webhook.ts': { modules: ['social'], why: 'public BYO social listening webhook intake route calling ludy_social.listening_webhook_lookup and ludy_social.listening_webhook_ingest definers (#9894), registered only when social is installed (http.ts)' },
   'apps/kernel/src/sign-api-v1.ts': { modules: ['sign'], why: 'the orgless scoped /api/v1/sign/* external REST resolvers (crove_sign.api_key_* definers, #4441), registered only when sign is installed (http.ts)' },
   'apps/kernel/src/sign-direct-link.ts': { modules: ['sign'], why: 'the orgless public direct eSign link ceremony resolvers (crove_sign.public_direct_* definers), registered only when sign is installed (http.ts)' },
   'apps/kernel/src/sign-link.ts': { modules: ['sign'], why: 'the orgless public eSign link and verification resolvers (crove_sign.public_* definers), registered only when sign is installed (http.ts)' },
@@ -244,7 +295,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-vault-backfill.ts': { modules: ['sign'], why: 'nightly backfill sweep queueing and indexing ludy_sign.envelope_page_text for unindexed active/sealed envelopes (#6023), worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/worker.ts': {
     modules: ['ads', 'social'],
-    why: 'the publishing sweep claims social posts only when social is installed (no publishers otherwise); the agent sweep, a schedule with no egress, also wipes the sealed copies of closed ads tokens past their age through a worker-only definer (crove_ads.token_revoke_expire), whether or not ads is installed: the hold is a trigger of the database, so a copy can exist with the module switched off and must not outlive its seven days (#2296)',
+    why: 'the publishing sweep claims social posts and the nightly retention sweep purges expired social listening items (ludy_social.listening_items_purge_expired, #9894) only when social is installed; the agent sweep, a schedule with no egress, also wipes the sealed copies of closed ads tokens past their age through a worker-only definer (crove_ads.token_revoke_expire), whether or not ads is installed: the hold is a trigger of the database, so a copy can exist with the module switched off and must not outlive its seven days (#2296)',
   },
 };
 

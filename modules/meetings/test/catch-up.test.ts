@@ -88,4 +88,12 @@ describe('yourCatchUpItems (#5130)', () => {
       expect(hasRedactedMinutes([`Thong tin ${mark}`])).toBe(true);
     }
   });
+
+  it('detects a redaction marker written in NFD, as macOS and iOS input methods can send it (#10350)', () => {
+    for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
+      const nfd = `Thông tin ${mark}`.normalize('NFD');
+      expect(nfd).not.toContain(mark);
+      expect(hasRedactedMinutes([nfd])).toBe(true);
+    }
+  });
 });

@@ -15,20 +15,55 @@
 // reversal (and, for B02, only the period's entries without a line on 911, the year-end closing account), and each row
 // is handed over as one entry: the builders only ever add lines up, so the sums are the same and no line limit is
 // needed however long the history is.
-import { sql, type SelectQueryBuilder } from 'kysely';
+import { sql, type RawBuilder, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
+import {
+  STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
+  STATEMENT_DRILLDOWN_LIMIT_MAX,
+  STATEMENT_DRILLDOWN_MAX_SPAN_DAYS,
+  zId,
+  zLedgerPeriod,
+  zStatementLineDrilldownInput,
+  type StatementLineDrilldown,
+  type StatementLineDrilldownAccount,
+  type StatementLineDrilldownVoucher,
+  type StatementsVariance,
+  type VoucherType,
+} from '@ludy/kernel-contract';
+import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts, mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { buildB03Direct, type B03DirectReport, type CashFlowEntry } from './domain/b03-cash-flow.ts';
+import {
+  B03_DIRECT_LINES,
+  buildB03Direct,
+  classifyB03EntryContributions,
+  type B03DirectCode,
+  type B03DirectReport,
+  type CashFlowEntry,
+} from './domain/b03-cash-flow.ts';
 import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { ledgerPeriod, trialBalance, type LedgerPeriod, type PeriodLine, type TrialBalance } from './domain/ledger-reports.ts';
+import { canonical, parseDecimal } from './domain/money.ts';
 import { comparisonPlan, type ComparisonPlan } from './domain/statement-comparison.ts';
+import {
+  buildStatementsVariance,
+  collectDisjointPrefixes,
+  computeLineVariance,
+  drilldownSourceKind,
+  evaluateRulesByAccount,
+  expandStatementLineRules,
+  formatDrilldownVoucherLabel,
+  sanitizeDrilldownDescription,
+  type ExpandedAccountRule,
+  type RawAccountBalanceRow,
+} from './domain/statement-variance.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
 import { b01For, b02LinesFor, type StatementsRegime } from './domain/tt99-reports.ts';
 import { statementsBooks } from './statements-regime.ts';
@@ -59,11 +94,13 @@ export interface B03Statement extends B03DirectReport {
 
 // What financialStatements() reads, and what the HTKK export builds on (statements-htkk.ts).
 export interface StatementsBody {
+  legalEntityId?: string;
   period: LedgerPeriod;
   // The chart the income statement is read under (the entity's books on the period's last day; TT133 when left out) and whether a part of it was booked under another chart (#5187). B01 keeps the TT133 layout
   // under both until the TT99 B01-DN map exists (#5204).
   regime?: StatementsRegime;
   mixedCharts?: boolean;
+  currency?: string;
   unit?: BookExportUnit;
   b01: { asOf: string; lines: StatementLine[]; unmapped: UnmappedRow[]; balanced: boolean };
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
@@ -95,9 +132,10 @@ export interface StatementsComparison {
   previous: ComparedPeriod | null;
 }
 
-// The statements the screen and the workbook show: the period's own and the comparison columns.
+// The statements the screen and the workbook show: the period's own, the comparison columns, and comparative variance metadata (#10958).
 export interface FinancialStatements extends StatementsBody {
   comparison: StatementsComparison;
+  variance?: StatementsVariance;
 }
 
 function withTotals(lines: ReportLine[], defs: readonly ReportLineDef[]): StatementLine[] {
@@ -111,17 +149,27 @@ export interface BalanceRow {
   reversal: boolean;
   debit: string | null;
   credit: string | null;
+  touches_521?: boolean;
 }
 
 // Each summed row as one entry of the legal entity dated `date` (inside the range the builder reads).
-export function asEntries(rows: BalanceRow[], date: string, legalEntityId: string): ReportEntry[] {
-  return rows.map((r) => ({
-    legalEntityId,
-    entryDate: date,
-    currency: 'VND',
-    reversal: r.reversal,
-    lines: [{ accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' }],
-  }));
+// When `touches_521` is set on a non-521 row (TT99 B02 closing entries Dr 511 / Cr 521), attach a
+// zero-amount 521 marker line so buildB02's skipEntriesTouching(['521']) rule excludes 511 debits
+// from 521-touching entries identically to finance.statement.line_drilldown.
+export function asEntries(rows: BalanceRow[], date: string, legalEntityId: string, bookCurrency = 'VND'): ReportEntry[] {
+  return rows.map((r) => {
+    const line = { accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' };
+    return {
+      legalEntityId,
+      entryDate: date,
+      currency: bookCurrency,
+      reversal: r.reversal,
+      lines:
+        r.touches_521 && !r.account_code.startsWith('521')
+          ? [line, { accountCode: '521', partyId: null, debit: '0', credit: '0' }]
+          : [line],
+    };
+  });
 }
 
 export type BalancesQueryBuilder = SelectQueryBuilder<Database & { l: BalanceRow }, 'l', BalanceRow>;
@@ -181,8 +229,9 @@ export function balances(
   to: string,
   withoutClosing: boolean,
   accountPrefixes?: readonly string[],
+  excludeEntryTouchingPrefixes?: readonly string[],
 ): BalancesQueryBuilder {
-  if (from === null && !withoutClosing) {
+  if (from === null && !withoutClosing && !(excludeEntryTouchingPrefixes && excludeEntryTouchingPrefixes.length > 0)) {
     const { monthStart, isMonthEnd } = monthBounds(to);
     const { nonParty, party } = partitionAccountPrefixes(accountPrefixes);
     const branches: BalanceBranch[] = [];
@@ -317,6 +366,20 @@ export function balances(
       ),
     );
   }
+  if (excludeEntryTouchingPrefixes && excludeEntryTouchingPrefixes.length > 0) {
+    query = query.where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.journal_line as sk')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('sk.org_id', '=', 'j.org_id')
+            .whereRef('sk.legal_entity_id', '=', 'j.legal_entity_id')
+            .whereRef('sk.entry_id', '=', 'j.id')
+            .where((eb) => eb.or(excludeEntryTouchingPrefixes.map((p) => prefixConditionSql(sql.ref('sk.account_code'), p)))),
+        ),
+      ),
+    );
+  }
   return query.groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]) as unknown as BalancesQueryBuilder;
 }
 
@@ -420,6 +483,63 @@ const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, 
   ) AS r
 )`;
 
+type SnapshotBalanceRow = BalanceRow & { touches_521: boolean };
+type SnapshotBalancesQueryBuilder = SelectQueryBuilder<Database & { l: SnapshotBalanceRow }, 'l', SnapshotBalanceRow>;
+
+function withFalseTouches521(qb: BalancesQueryBuilder): SnapshotBalancesQueryBuilder {
+  return qb.select(sql<boolean>`false`.as('touches_521')) as unknown as SnapshotBalancesQueryBuilder;
+}
+
+function b02SnapshotBalances(
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string,
+  to: string,
+  tagTouches521: boolean,
+): SnapshotBalancesQueryBuilder {
+  if (!tagTouches521) {
+    return withFalseTouches521(balances(ctx, legalEntityId, from, to, true));
+  }
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
+  const touches521 = sql<boolean>`CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '511')} THEN EXISTS (
+    SELECT 1 FROM ludy_finance.journal_line AS sk
+    WHERE sk.org_id = j.org_id
+      AND sk.legal_entity_id = j.legal_entity_id
+      AND sk.entry_id = j.id
+      AND ${prefixConditionSql(sql.ref('sk.account_code'), '521')}
+  ) ELSE false END`;
+  return ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
+    .select((eb) => [
+      sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+      eb.fn.sum<string | null>('l.debit').as('debit'),
+      eb.fn.sum<string | null>('l.credit').as('credit'),
+      touches521.as('touches_521'),
+    ])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('j.org_id', '=', ctx.orgId)
+    .where('j.legal_entity_id', '=', legalEntityId)
+    .where('j.entry_date', '>=', from)
+    .where('j.entry_date', '<=', to)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.journal_line as c')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('c.org_id', '=', 'j.org_id')
+            .whereRef('c.entry_id', '=', 'j.id')
+            .where('c.account_code', 'like', `${CLOSING_ACCOUNT}%`),
+        ),
+      ),
+    )
+    .groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`, touches521]) as unknown as SnapshotBalancesQueryBuilder;
+}
+
 // All journal reads for B01, B02, comparison columns, B03-DNN, and B09-DNN in ONE statement (#365), so every
 // statement sees the exact same entries even in the query's READ COMMITTED transaction.
 async function statementSnapshot(
@@ -427,14 +547,21 @@ async function statementSnapshot(
   period: LedgerPeriod,
   legalEntityId: string,
   plan: ComparisonPlan | null,
-  options: { includeB03: boolean; includeB09: boolean },
+  options: { includeB03: boolean; includeB09: boolean; regime: StatementsRegime },
 ): Promise<SnapshotResult> {
-  let query = balances(ctx, legalEntityId, null, period.to, false)
+  const tagTouches521 = options.regime === 'tt99';
+  let query = withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false))
     .select(sql.lit('b01').as('part'))
-    .unionAll(balances(ctx, legalEntityId, period.from, period.to, true).select(sql.lit('b02').as('part')));
-  if (plan?.startOfYear) query = query.unionAll(balances(ctx, legalEntityId, null, plan.startOfYear, false).select(sql.lit('start').as('part')));
-  if (plan?.lastYear) query = query.unionAll(balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true).select(sql.lit('last_year').as('part')));
-  if (plan?.previous) query = query.unionAll(balances(ctx, legalEntityId, plan.previous.from, plan.previous.to, true).select(sql.lit('previous').as('part')));
+    .unionAll(b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521).select(sql.lit('b02').as('part')));
+  if (plan?.startOfYear) {
+    query = query.unionAll(withFalseTouches521(balances(ctx, legalEntityId, null, plan.startOfYear, false)).select(sql.lit('start').as('part')));
+  }
+  if (plan?.lastYear) {
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, tagTouches521).select(sql.lit('last_year').as('part')));
+  }
+  if (plan?.previous) {
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.previous.from, plan.previous.to, tagTouches521).select(sql.lit('previous').as('part')));
+  }
 
   if (!options.includeB03 && !options.includeB09) {
     const rows = await query.orderBy('part').orderBy('account_code').execute();
@@ -465,7 +592,7 @@ async function statementSnapshot(
     b09_open AS (${b09OpenSql}),
     b09_act AS (${b09ActSql})
     SELECT
-      (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
+      (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text, 'touches_521', b.touches_521) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
       ${cashOpen} AS cash_opening,
       ${cashLines} AS cash_lines,
       ${lastCashOpen} AS last_cash_opening,
@@ -500,9 +627,9 @@ async function statementSnapshot(
 
 const amountsOf = (lines: ReportLine[]): ColumnAmounts => Object.fromEntries(lines.map((line) => [line.code, line.amount]));
 
-function comparedPeriod(period: LedgerPeriod | null, rows: BalanceRow[], legalEntityId: string, regime: StatementsRegime): ComparedPeriod | null {
+function comparedPeriod(period: LedgerPeriod | null, rows: BalanceRow[], legalEntityId: string, regime: StatementsRegime, bookCurrency = 'VND'): ComparedPeriod | null {
   if (!period) return null;
-  const b02 = buildB02(asEntries(rows, period.from, legalEntityId), legalEntityId, period.from, period.to, 'VND', b02LinesFor(regime));
+  const b02 = buildB02(asEntries(rows, period.from, legalEntityId, bookCurrency), legalEntityId, period.from, period.to, bookCurrency, b02LinesFor(regime));
   return { period: period.period, from: period.from, to: period.to, amounts: amountsOf(b02.lines), unmapped: b02.unmapped.length };
 }
 
@@ -539,19 +666,22 @@ async function readStatements(
   // B01's start-of-year column is a balance at one day, so its span is that day (#5204).
   const spans = [period, ...(plan?.lastYear ? [plan.lastYear] : []), ...(plan?.previous ? [plan.previous] : [])].map((p) => ({ from: p.from, to: p.to }));
   if (plan?.startOfYear) spans.push({ from: plan.startOfYear, to: plan.startOfYear });
-  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  const [books, bookCurrency] = await Promise.all([
+    statementsBooks(ctx, legalEntityId, period.to, spans),
+    orgBookCurrency(ctx),
+  ]);
   const includeB03 = books.regime === 'tt133' && (options.includeCashFlow ?? withComparison);
   const includeB09 = books.regime === 'tt133' && (options.includeNotes ?? withComparison);
-  const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09 });
+  const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09, regime: books.regime });
   const sums = snapshot.split;
   const defs = b02LinesFor(books.regime);
   const setup = b01For(books.regime);
-  const b01 = buildB01(asEntries(sums.b01, period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
-  const b02 = buildB02(asEntries(sums.b02, period.from, legalEntityId), legalEntityId, period.from, period.to, 'VND', defs);
+  const b01 = buildB01(asEntries(sums.b01, period.to, legalEntityId, bookCurrency), legalEntityId, period.to, bookCurrency, setup);
+  const b02 = buildB02(asEntries(sums.b02, period.from, legalEntityId, bookCurrency), legalEntityId, period.from, period.to, bookCurrency, defs);
   let b03: B03Statement | undefined;
   if (includeB03) {
-    const currentB03 = buildB03Direct(snapshot.cashOpening, groupCashEntries(snapshot.cashLines));
-    const lastB03 = plan?.lastYear ? buildB03Direct(snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines)) : null;
+    const currentB03 = buildB03Direct(snapshot.cashOpening, groupCashEntries(snapshot.cashLines), bookCurrency);
+    const lastB03 = plan?.lastYear ? buildB03Direct(snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines), bookCurrency) : null;
     b03 = {
       ...currentB03,
       from: period.from,
@@ -561,15 +691,17 @@ async function readStatements(
   }
   const b09 = includeB09 ? buildB09Notes({ opening: snapshot.b09Opening, movements: snapshot.b09Movements, parties: snapshot.b09Parties }) : undefined;
   const body: StatementsBody = {
+    legalEntityId,
     period,
     regime: books.regime,
     mixedCharts: books.mixedCharts,
+    currency: bookCurrency,
     b01: { asOf: period.to, lines: withTotals(b01.lines, setup.defs), unmapped: await unmappedRows(ctx, b01.unmapped), balanced: b01.balanced },
     b02: { from: period.from, to: period.to, lines: withTotals(b02.lines, defs), unmapped: await unmappedRows(ctx, b02.unmapped) },
     ...(b03 ? { b03 } : {}),
     ...(b09 ? { b09 } : {}),
   };
-  return { body, sums, plan, regime: books.regime, setup };
+  return { body, sums, plan, regime: books.regime, setup, bookCurrency };
 }
 
 export interface HtkkYearStatements {
@@ -608,7 +740,10 @@ export async function loadHtkkYearStatements(
     { from: plan.lastYear.from, to: plan.lastYear.to },
     { from: plan.startOfYear, to: plan.startOfYear },
   ];
-  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  const [books, bookCurrency] = await Promise.all([
+    statementsBooks(ctx, legalEntityId, period.to, spans),
+    orgBookCurrency(ctx),
+  ]);
   if (books.regime === 'tt99' || books.mixedCharts) {
     return { regime: books.regime, mixedCharts: books.mixedCharts };
   }
@@ -686,24 +821,25 @@ export async function loadHtkkYearStatements(
   const yearRows = row.year_turnover ?? [];
   const lastYearRows = row.last_year ?? [];
 
-  const previousB01 = buildB01(asEntries(startRows, plan.startOfYear, legalEntityId), legalEntityId, plan.startOfYear, 'VND', setup);
-  const currentB01 = buildB01(asEntries([...startRows, ...yearRows], period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
+  const previousB01 = buildB01(asEntries(startRows, plan.startOfYear, legalEntityId, bookCurrency), legalEntityId, plan.startOfYear, bookCurrency, setup);
+  const currentB01 = buildB01(asEntries([...startRows, ...yearRows], period.to, legalEntityId, bookCurrency), legalEntityId, period.to, bookCurrency, setup);
   const currentB02 = buildB02(
     asEntries(
       yearRows.filter((r) => !r.is_closing),
       period.from,
       legalEntityId,
+      bookCurrency,
     ),
     legalEntityId,
     period.from,
     period.to,
-    'VND',
+    bookCurrency,
     defs,
   );
-  const previousB02 = buildB02(asEntries(lastYearRows, plan.lastYear.from, legalEntityId), legalEntityId, plan.lastYear.from, plan.lastYear.to, 'VND', defs);
+  const previousB02 = buildB02(asEntries(lastYearRows, plan.lastYear.from, legalEntityId, bookCurrency), legalEntityId, plan.lastYear.from, plan.lastYear.to, bookCurrency, defs);
 
-  const currentB03 = includeB03 ? buildB03Direct(row.cash_opening ?? '0', groupCashEntries(row.cash_lines ?? [])) : undefined;
-  const previousB03 = includeB03 ? buildB03Direct(row.last_cash_opening ?? '0', groupCashEntries(row.last_cash_lines ?? [])) : undefined;
+  const currentB03 = includeB03 ? buildB03Direct(row.cash_opening ?? '0', groupCashEntries(row.cash_lines ?? []), bookCurrency) : undefined;
+  const previousB03 = includeB03 ? buildB03Direct(row.last_cash_opening ?? '0', groupCashEntries(row.last_cash_lines ?? []), bookCurrency) : undefined;
 
   const chart = [...mergeChart(row.tt133 ?? [], row.own ?? []).values()]
     .map((a) => ({ code: a.code, name: a.name, parentCode: a.parentCode }))
@@ -742,7 +878,7 @@ export async function loadHtkkYearStatements(
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
 export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<FinancialStatements> {
-  const [{ body, sums, plan, regime, setup }, entityRow] = await Promise.all([
+  const [{ body, sums, plan, regime, setup, bookCurrency }, entityRow] = await Promise.all([
     readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth),
     ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
@@ -752,18 +888,829 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
       .executeTakeFirst(),
   ]);
   const start = plan?.startOfYear ?? null;
-  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId), legalEntityId, start, 'VND', setup);
+  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup);
   const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
+  const comparison: StatementsComparison = {
+    startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
+    lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
+    previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime, bookCurrency),
+  };
+  const variance = buildStatementsVariance({
+    regime,
+    b01Lines: body.b01.lines,
+    b01StartOfYearAmounts: comparison.startOfYear?.amounts ?? null,
+    b02Lines: body.b02.lines,
+    b02LastYearAmounts: comparison.lastYear?.amounts ?? null,
+    b02PreviousAmounts: comparison.previous?.amounts ?? null,
+    b03Lines: body.b03?.lines,
+    b03LastYearAmounts: body.b03?.lastYear?.amounts ?? null,
+  });
   return {
     ...body,
     ...(unit ? { unit } : {}),
-    comparison: {
-      startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
-      lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime),
-      previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime),
+    comparison,
+    variance,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Line-item GL drilldown query (Wave 7C-1A, issue #10958)
+// ---------------------------------------------------------------------------
+
+interface DrilldownVoucherRow {
+  entry_id: string;
+  entry_date: string;
+  description: string | null;
+  source_type: string;
+  reversal: boolean;
+  invoice_series: string | null;
+  invoice_number: string | null;
+  voucher_type: VoucherType | null;
+  voucher_number: number | null;
+  party_name: string | null;
+  account_codes: string[] | null;
+  amount_vnd: string;
+}
+
+function prefixDisjunctionSql(col: ReturnType<typeof sql.ref>, prefixes: readonly string[]): RawBuilder<boolean> {
+  return sql<boolean>`(${sql.join(prefixes.map((p) => prefixConditionSql(col, p)), sql` OR `)})`;
+}
+
+function ruleLineImpactSql(statement: 'b01' | 'b02', rule: ExpandedAccountRule): RawBuilder<string> {
+  const matchParts: RawBuilder<boolean>[] = [prefixDisjunctionSql(sql.ref('l.account_code'), rule.prefixes)];
+  if (rule.exclude && rule.exclude.length > 0) {
+    matchParts.push(sql<boolean>`NOT ${prefixDisjunctionSql(sql.ref('l.account_code'), rule.exclude)}`);
+  }
+  if (statement === 'b01' && (rule.take === 'debit' || rule.take === 'credit')) {
+    const sideCond = rule.take === 'debit' ? sql`> 0` : sql`< 0`;
+    if (rule.byParty) {
+      matchParts.push(
+        sql<boolean>`EXISTS (
+          SELECT 1 FROM cur_party_net AS cpn
+          WHERE cpn.account_code = l.account_code
+            AND cpn.party_id IS NOT DISTINCT FROM COALESCE(lp_raw.duplicate_of, l.party_id)
+            AND cpn.net ${sideCond}
+        )`,
+      );
+    } else {
+      matchParts.push(
+        sql<boolean>`EXISTS (
+          SELECT 1 FROM cur_acct_net AS can
+          WHERE can.account_code = l.account_code
+            AND can.net ${sideCond}
+        )`,
+      );
+    }
+  }
+  if (statement === 'b02' && rule.skipEntriesTouching && rule.skipEntriesTouching.length > 0) {
+    matchParts.push(
+      sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_line AS sk
+        WHERE sk.org_id = j.org_id
+          AND sk.legal_entity_id = j.legal_entity_id
+          AND sk.entry_id = j.id
+          AND ${prefixDisjunctionSql(sql.ref('sk.account_code'), rule.skipEntriesTouching)}
+      )`,
+    );
+  }
+  const effDebit = sql`CASE WHEN j.reverses_entry_id IS NOT NULL THEN -l.credit ELSE l.debit END`;
+  const effCredit = sql`CASE WHEN j.reverses_entry_id IS NOT NULL THEN -l.debit ELSE l.credit END`;
+  let valueExpr: RawBuilder<unknown>;
+  if (rule.take === 'debit' || rule.take === 'netDebit') {
+    valueExpr = sql`(${effDebit} - ${effCredit})`;
+  } else if (rule.take === 'credit' || rule.take === 'netCredit') {
+    valueExpr = sql`(${effCredit} - ${effDebit})`;
+  } else if (rule.take === 'debitTurnover') {
+    valueExpr = effDebit;
+  } else {
+    valueExpr = effCredit;
+  }
+  const signedExpr = rule.effectiveSign === -1 ? sql`-(${valueExpr})` : valueExpr;
+  return sql<string>`(CASE WHEN ${sql.join(matchParts, sql` AND `)} THEN ${signedExpr} ELSE 0::numeric END)`;
+}
+
+function toRawAccountRows(rows: ReadonlyArray<BalanceRow>): RawAccountBalanceRow[] {
+  return rows.map((r) => ({
+    accountCode: r.account_code,
+    partyId: r.party_id,
+    reversal: r.reversal,
+    debit: r.debit ?? '0',
+    credit: r.credit ?? '0',
+  }));
+}
+
+function buildDrilldownAccounts(
+  currentMap: ReadonlyMap<string, DecimalValue>,
+  priorMap: ReadonlyMap<string, DecimalValue> | null,
+  chart: ReadonlyMap<string, { name: string }>,
+): {
+  accounts: StatementLineDrilldownAccount[];
+  lineTotal: StatementLineDrilldown['lineTotal'];
+} {
+  const codes = new Set<string>([...currentMap.keys(), ...(priorMap ? priorMap.keys() : [])]);
+  let totalCurrent = money(0);
+  let totalPrior = money(0);
+  const accounts: StatementLineDrilldownAccount[] = [];
+
+  for (const code of codes) {
+    const cur = currentMap.get(code) ?? money(0);
+    const pri = priorMap ? (priorMap.get(code) ?? money(0)) : null;
+    if (cur.isZero() && (pri === null || pri.isZero())) continue;
+    totalCurrent = totalCurrent.plus(cur);
+    if (pri !== null) totalPrior = totalPrior.plus(pri);
+
+    const curText = canonical(cur);
+    const variance = pri !== null ? computeLineVariance(curText, canonical(pri)) : null;
+    accounts.push({
+      accountCode: code,
+      accountName: chart.get(code)?.name ?? code,
+      current: curText,
+      prior: variance ? variance.prior : null,
+      deltaVnd: variance ? variance.deltaVnd : null,
+      deltaPct: variance ? variance.deltaPct : null,
+      direction: variance ? variance.direction : null,
+    });
+  }
+
+  accounts.sort((a, b) => {
+    const aKey = parseDecimal(a.deltaVnd ?? a.current).abs();
+    const bKey = parseDecimal(b.deltaVnd ?? b.current).abs();
+    const diff = bKey.comparedTo(aKey);
+    if (diff !== 0) return diff;
+    return a.accountCode.localeCompare(b.accountCode);
+  });
+
+  const totalCurrentText = canonical(totalCurrent);
+  const totalVariance = priorMap !== null ? computeLineVariance(totalCurrentText, canonical(totalPrior)) : null;
+  return {
+    accounts,
+    lineTotal: {
+      current: totalCurrentText,
+      prior: totalVariance ? totalVariance.prior : null,
+      deltaVnd: totalVariance ? totalVariance.deltaVnd : null,
+      deltaPct: totalVariance ? totalVariance.deltaPct : null,
+      direction: totalVariance ? totalVariance.direction : null,
     },
   };
 }
+
+function mapVoucherRow(r: DrilldownVoucherRow): StatementLineDrilldownVoucher {
+  const label = formatDrilldownVoucherLabel({
+    invoiceSeries: r.invoice_series,
+    invoiceNumber: r.invoice_number,
+    voucherType: r.voucher_type,
+    voucherNumber: r.voucher_number,
+    sourceType: r.source_type,
+  });
+  return {
+    entryId: r.entry_id,
+    voucherLabel: label,
+    entryDate: r.entry_date,
+    description: sanitizeDrilldownDescription(r.description, label),
+    sourceKind: drilldownSourceKind(r.source_type),
+    accountCodes: r.account_codes ?? [],
+    partyName: r.party_name ?? null,
+    amountVnd: canonical(parseDecimal(r.amount_vnd)),
+    reversal: r.reversal,
+  };
+}
+
+function expandB03TargetCodes(lineCode: string): Set<B03DirectCode> {
+  const byCode = new Map(B03_DIRECT_LINES.map((d) => [d.code, d]));
+  const result = new Set<B03DirectCode>();
+  const visiting = new Set<string>();
+  const walk = (code: string) => {
+    if (visiting.has(code)) return;
+    visiting.add(code);
+    const def = byCode.get(code);
+    if (!def) return;
+    if (def.formula) {
+      for (const [, part] of def.formula) walk(part);
+    } else {
+      result.add(code as B03DirectCode);
+    }
+    visiting.delete(code);
+  };
+  walk(lineCode);
+  return result;
+}
+
+function enrichRankedDrilldownVouchersSql(ctx: QueryContext, legalEntityId: string, rankedCteName: 'ranked_entries' | 'ranked_cash_entries') {
+  const rankedRef = sql.table(rankedCteName);
+  return sql`
+    SELECT
+      re.id::text AS entry_id,
+      re.entry_date::text AS entry_date,
+      re.description,
+      re.source_type,
+      re.reversal,
+      d.invoice_series,
+      d.invoice_number,
+      cv.voucher_type,
+      cv.number AS voucher_number,
+      COALESCE(
+        dp.name,
+        vp.name,
+        (
+          SELECT pg_catalog.min(lp.name)
+          FROM ludy_kernel.party AS lp_raw
+          INNER JOIN ludy_kernel.party AS lp
+            ON lp.org_id = lp_raw.org_id AND lp.id = COALESCE(lp_raw.duplicate_of, lp_raw.id)
+          WHERE lp_raw.org_id = ${ctx.orgId}::uuid
+            AND lp_raw.id = ANY(re.line_party_ids)
+        )
+      ) AS party_name,
+      re.account_codes,
+      re.amount_num::text AS amount_vnd
+    FROM ${rankedRef} AS re
+    LEFT JOIN ludy_finance.purchase_document AS d
+      ON d.org_id = ${ctx.orgId}::uuid
+      AND d.legal_entity_id = ${legalEntityId}::uuid
+      AND d.id = re.source_id
+      AND re.source_type = 'finance.purchase_document'
+    LEFT JOIN ludy_kernel.party AS dp_raw
+      ON dp_raw.org_id = d.org_id AND dp_raw.id = d.party_id
+    LEFT JOIN ludy_kernel.party AS dp
+      ON dp.org_id = d.org_id AND dp.id = COALESCE(dp_raw.duplicate_of, d.party_id)
+    LEFT JOIN ludy_finance.cash_voucher AS cv
+      ON cv.org_id = ${ctx.orgId}::uuid
+      AND cv.legal_entity_id = ${legalEntityId}::uuid
+      AND cv.id = re.source_id
+      AND re.source_type = ${VOUCHER_SOURCE}
+    LEFT JOIN ludy_kernel.party AS vp_raw
+      ON vp_raw.org_id = cv.org_id AND vp_raw.id = cv.party_id
+    LEFT JOIN ludy_kernel.party AS vp
+      ON vp.org_id = cv.org_id AND vp.id = COALESCE(vp_raw.duplicate_of, cv.party_id)
+  `;
+}
+
+function dateSpanDays(fromDate: string, toDate: string): number {
+  const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
+  const toMs = Date.parse(`${toDate}T00:00:00Z`);
+  return Math.floor((toMs - fromMs) / 86_400_000) + 1;
+}
+
+async function queryB01OrB02Drilldown(
+  ctx: QueryContext,
+  legalEntityId: string,
+  regime: StatementsRegime,
+  statement: 'b01' | 'b02',
+  lineCode: string,
+  fromDate: string,
+  toDate: string,
+  compareFromDate: string | null,
+  compareToDate: string | null,
+  effectiveLimit: number,
+): Promise<StatementLineDrilldown> {
+  const defs = statement === 'b01' ? b01For(regime).defs : b02LinesFor(regime);
+  const expanded = expandStatementLineRules(defs, lineCode);
+  if (!expanded) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo tài chính');
+  }
+
+  const prefixes = collectDisjointPrefixes(expanded.rules);
+  const hasComparison = compareToDate !== null;
+  if (prefixes.length === 0) {
+    return {
+      legalEntityId,
+      regime,
+      statement,
+      lineCode: expanded.def.code,
+      lineLabel: expanded.def.label,
+      fromDate,
+      toDate,
+      compareFromDate,
+      compareToDate,
+      lineTotal: {
+        current: '0',
+        prior: hasComparison ? '0' : null,
+        deltaVnd: hasComparison ? '0' : null,
+        deltaPct: null,
+        direction: hasComparison ? 'flat' : null,
+      },
+      accounts: [],
+      vouchers: [],
+      truncated: false,
+    };
+  }
+
+  // Single READ COMMITTED snapshot for balances + top contributing vouchers.
+  const currentBalQuery =
+    statement === 'b01'
+      ? balances(ctx, legalEntityId, null, toDate, false, prefixes)
+      : balances(ctx, legalEntityId, fromDate, toDate, true, prefixes);
+
+  let balUnion = currentBalQuery.select(sql.lit('current').as('part'));
+  if (hasComparison) {
+    const priorBalQuery =
+      statement === 'b01'
+        ? balances(ctx, legalEntityId, null, compareToDate, false, prefixes)
+        : balances(ctx, legalEntityId, compareFromDate!, compareToDate, true, prefixes);
+    balUnion = balUnion.unionAll(priorBalQuery.select(sql.lit('prior').as('part')));
+  }
+
+  const skipKeyLists = new Map<string, readonly string[]>();
+  if (statement === 'b02') {
+    for (const rule of expanded.rules) {
+      if (rule.skipEntriesTouching && rule.skipEntriesTouching.length > 0) {
+        const key = JSON.stringify(rule.skipEntriesTouching);
+        if (!skipKeyLists.has(key)) skipKeyLists.set(key, rule.skipEntriesTouching);
+      }
+    }
+    let idx = 0;
+    for (const [, skipPrefixes] of skipKeyLists) {
+      const partCurrent = `skip_cur_${idx}`;
+      balUnion = balUnion.unionAll(
+        balances(ctx, legalEntityId, fromDate, toDate, true, prefixes, skipPrefixes).select(sql.lit(partCurrent).as('part')),
+      );
+      if (hasComparison) {
+        const partPrior = `skip_pri_${idx}`;
+        balUnion = balUnion.unionAll(
+          balances(ctx, legalEntityId, compareFromDate!, compareToDate, true, prefixes, skipPrefixes).select(sql.lit(partPrior).as('part')),
+        );
+      }
+      idx += 1;
+    }
+  }
+
+  const lineImpactExpr = sql.join(
+    expanded.rules.map((rule) => ruleLineImpactSql(statement, rule)),
+    sql` + `,
+  );
+  const needsByPartyDup =
+    statement === 'b01' &&
+    expanded.rules.some((rule) => rule.byParty === true && (rule.take === 'debit' || rule.take === 'credit'));
+  const closingExcludeSql =
+    statement === 'b02'
+      ? sql`AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line AS cl
+          WHERE cl.org_id = j.org_id
+            AND cl.legal_entity_id = j.legal_entity_id
+            AND cl.entry_id = j.id
+            AND ${prefixConditionSql(sql.ref('cl.account_code'), CLOSING_ACCOUNT)}
+        )`
+      : sql``;
+
+  // Stage 1: compute line_impact once per journal_line and rank the top effectiveLimit + 1 entries
+  // without touching metadata tables.
+  const scoredLinesSql = sql`
+    SELECT
+      j.id,
+      j.entry_date,
+      j.description,
+      j.source_type,
+      j.source_id,
+      (j.reverses_entry_id IS NOT NULL) AS reversal,
+      l.account_code,
+      l.party_id,
+      (${lineImpactExpr}) AS line_impact
+    FROM ludy_finance.journal_entry AS j
+    INNER JOIN ludy_finance.journal_line AS l
+      ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+    ${needsByPartyDup ? sql`LEFT JOIN ludy_kernel.party AS lp_raw ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id` : sql``}
+    WHERE j.org_id = ${ctx.orgId}::uuid
+      AND j.legal_entity_id = ${legalEntityId}::uuid
+      AND l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${legalEntityId}::uuid
+      AND j.entry_date >= ${fromDate}::date
+      AND j.entry_date <= ${toDate}::date
+      AND ${prefixDisjunctionSql(sql.ref('l.account_code'), prefixes)}
+      ${closingExcludeSql}
+  `;
+
+  const rankedEntriesSql = sql`
+    SELECT
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal,
+      ARRAY_AGG(DISTINCT sl.account_code ORDER BY sl.account_code) FILTER (WHERE sl.line_impact <> 0) AS account_codes,
+      ARRAY_AGG(DISTINCT sl.party_id) FILTER (WHERE sl.party_id IS NOT NULL) AS line_party_ids,
+      SUM(sl.line_impact) AS amount_num
+    FROM scored_lines AS sl
+    GROUP BY
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal
+    HAVING SUM(sl.line_impact) <> 0
+    ORDER BY pg_catalog.abs(SUM(sl.line_impact)) DESC, sl.entry_date DESC, sl.id DESC
+    LIMIT ${effectiveLimit + 1}
+  `;
+
+  // Stage 2: run the metadata LEFT JOINs strictly on the <= effectiveLimit + 1 winning rows.
+  const topVouchersSql = enrichRankedDrilldownVouchersSql(ctx, legalEntityId, 'ranked_entries');
+
+  interface DrilldownSnapshotRow {
+    balances: Array<BalanceRow & { part: string }>;
+    vouchers: DrilldownVoucherRow[];
+  }
+
+  const [{ rows }, chart] = await Promise.all([
+    sql<DrilldownSnapshotRow>`
+      WITH bal AS (${balUnion}),
+      cur_acct_net AS (
+        SELECT b.account_code, COALESCE(SUM(b.debit - b.credit), 0::numeric) AS net
+        FROM bal AS b
+        WHERE b.part = 'current'
+        GROUP BY b.account_code
+      ),
+      cur_party_net AS (
+        SELECT b.account_code, b.party_id, COALESCE(SUM(b.debit - b.credit), 0::numeric) AS net
+        FROM bal AS b
+        WHERE b.part = 'current'
+        GROUP BY b.account_code, b.party_id
+      ),
+      scored_lines AS MATERIALIZED (${scoredLinesSql}),
+      ranked_entries AS (${rankedEntriesSql}),
+      top_vouchers AS (${topVouchersSql})
+      SELECT
+        (SELECT coalesce(json_agg(json_build_object(
+          'part', b.part,
+          'account_code', b.account_code,
+          'party_id', b.party_id,
+          'reversal', b.reversal,
+          'debit', b.debit::text,
+          'credit', b.credit::text
+        ) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
+        (SELECT coalesce(json_agg(row_to_json(v) ORDER BY pg_catalog.abs(v.amount_vnd::numeric) DESC, v.entry_date DESC, v.entry_id DESC), '[]'::json) FROM top_vouchers AS v) AS vouchers
+    `.execute(ctx.trx),
+    chartAccounts(ctx, undefined, { legalEntityId, date: toDate }),
+  ]);
+
+  const snap = rows[0];
+  if (!snap) throw new Error('the statement drilldown snapshot returned no row');
+
+  const byPart = new Map<string, BalanceRow[]>();
+  for (const { part, ...row } of snap.balances ?? []) {
+    const list = byPart.get(part) ?? [];
+    list.push(row);
+    byPart.set(part, list);
+  }
+
+  const skipCurMap = new Map<string, RawAccountBalanceRow[]>();
+  const skipPriMap = new Map<string, RawAccountBalanceRow[]>();
+  let idx = 0;
+  for (const [skipKey] of skipKeyLists) {
+    skipCurMap.set(skipKey, toRawAccountRows(byPart.get(`skip_cur_${idx}`) ?? []));
+    if (hasComparison) skipPriMap.set(skipKey, toRawAccountRows(byPart.get(`skip_pri_${idx}`) ?? []));
+    idx += 1;
+  }
+
+  const currentMap = evaluateRulesByAccount(statement, expanded.rules, toRawAccountRows(byPart.get('current') ?? []), skipCurMap);
+  const priorMap = hasComparison
+    ? evaluateRulesByAccount(statement, expanded.rules, toRawAccountRows(byPart.get('prior') ?? []), skipPriMap)
+    : null;
+
+  const { accounts, lineTotal } = buildDrilldownAccounts(currentMap, priorMap, chart);
+  const rawVouchers = snap.vouchers ?? [];
+  const truncated = rawVouchers.length > effectiveLimit;
+  const vouchers = rawVouchers.slice(0, effectiveLimit).map(mapVoucherRow);
+
+  return {
+    legalEntityId,
+    regime,
+    statement,
+    lineCode: expanded.def.code,
+    lineLabel: expanded.def.label,
+    fromDate,
+    toDate,
+    compareFromDate,
+    compareToDate,
+    lineTotal,
+    accounts,
+    vouchers,
+    truncated,
+  };
+}
+
+async function queryB03Drilldown(
+  ctx: QueryContext,
+  legalEntityId: string,
+  regime: StatementsRegime,
+  lineCode: string,
+  fromDate: string,
+  toDate: string,
+  compareFromDate: string | null,
+  compareToDate: string | null,
+  effectiveLimit: number,
+): Promise<StatementLineDrilldown> {
+  const def = B03_DIRECT_LINES.find((d) => d.code === lineCode);
+  if (!def) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo lưu chuyển tiền tệ');
+  }
+
+  const hasComparison = compareFromDate !== null && compareToDate !== null;
+  const [chart, bookCurrency] = await Promise.all([
+    chartAccounts(ctx, undefined, { legalEntityId, date: toDate }),
+    orgBookCurrency(ctx),
+  ]);
+
+  // Opening cash ('60') and Closing cash ('70') map directly to cash/bank accounts 111 and 112.
+  if (lineCode === '60' || lineCode === '70') {
+    const cashOpeningByAcct = (from: string, to: string) => sql<Array<{ account_code: string; net: string }>>`(
+      SELECT COALESCE(json_agg(json_build_object('account_code', r.account_code, 'net', r.net::text) ORDER BY r.account_code), '[]'::json)
+      FROM (
+        SELECT l.account_code, COALESCE(pg_catalog.sum(l.debit - l.credit), 0) AS net
+        FROM ludy_finance.journal_line l
+        JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+        WHERE l.org_id = ${ctx.orgId}
+          AND l.legal_entity_id = ${legalEntityId}
+          AND j.org_id = ${ctx.orgId}
+          AND j.legal_entity_id = ${legalEntityId}
+          AND (
+            j.entry_date < ${from}::date
+            OR (j.entry_date >= ${from}::date AND j.entry_date <= ${to}::date AND ${isOpeningEntrySql})
+          )
+          AND ${prefixDisjunctionSql(sql.ref('l.account_code'), ['111', '112'])}
+        GROUP BY l.account_code
+      ) AS r
+    )`;
+    const cashClosingByAcct = (asOf: string) => sql<Array<{ account_code: string; net: string }>>`(
+      SELECT COALESCE(json_agg(json_build_object('account_code', r.account_code, 'net', r.net::text) ORDER BY r.account_code), '[]'::json)
+      FROM (
+        SELECT b.account_code, COALESCE(pg_catalog.sum(b.debit - b.credit), 0) AS net
+        FROM (${balances(ctx, legalEntityId, null, asOf, false, ['111', '112'])}) AS b
+        GROUP BY b.account_code
+      ) AS r
+    )`;
+    const voucherFilter = lineCode === '60' ? sql`AND ${isOpeningEntrySql}` : sql`AND NOT ${isOpeningEntrySql}`;
+    const rankedCashEntriesSql = sql`
+      SELECT
+        j.id,
+        j.entry_date,
+        j.description,
+        j.source_type,
+        j.source_id,
+        (j.reverses_entry_id IS NOT NULL) AS reversal,
+        ARRAY_AGG(DISTINCT l.account_code ORDER BY l.account_code) AS account_codes,
+        ARRAY_AGG(DISTINCT l.party_id) FILTER (WHERE l.party_id IS NOT NULL) AS line_party_ids,
+        SUM(l.debit - l.credit) AS amount_num
+      FROM ludy_finance.journal_entry AS j
+      INNER JOIN ludy_finance.journal_line AS l
+        ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+      WHERE j.org_id = ${ctx.orgId}::uuid
+        AND j.legal_entity_id = ${legalEntityId}::uuid
+        AND l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${legalEntityId}::uuid
+        AND j.entry_date >= ${fromDate}::date
+        AND j.entry_date <= ${toDate}::date
+        AND ${prefixDisjunctionSql(sql.ref('l.account_code'), ['111', '112'])}
+        ${voucherFilter}
+      GROUP BY j.id, j.entry_date, j.description, j.source_type, j.source_id, j.reverses_entry_id
+      HAVING SUM(l.debit - l.credit) <> 0
+      ORDER BY pg_catalog.abs(SUM(l.debit - l.credit)) DESC, j.entry_date DESC, j.id DESC
+      LIMIT ${effectiveLimit + 1}
+    `;
+    const topCashVouchersSql = enrichRankedDrilldownVouchersSql(ctx, legalEntityId, 'ranked_cash_entries');
+
+    interface B03CashRow {
+      current_accts: Array<{ account_code: string; net: string }>;
+      prior_accts: Array<{ account_code: string; net: string }>;
+      vouchers: DrilldownVoucherRow[];
+    }
+    const { rows } = await sql<B03CashRow>`
+      WITH ranked_cash_entries AS (${rankedCashEntriesSql}),
+      top_vouchers AS (${topCashVouchersSql})
+      SELECT
+        ${lineCode === '60' ? cashOpeningByAcct(fromDate, toDate) : cashClosingByAcct(toDate)} AS current_accts,
+        ${hasComparison ? (lineCode === '60' ? cashOpeningByAcct(compareFromDate, compareToDate) : cashClosingByAcct(compareToDate)) : sql`'[]'::json`} AS prior_accts,
+        (SELECT coalesce(json_agg(row_to_json(v) ORDER BY pg_catalog.abs(v.amount_vnd::numeric) DESC, v.entry_date DESC, v.entry_id DESC), '[]'::json) FROM top_vouchers AS v) AS vouchers
+    `.execute(ctx.trx);
+    const snap = rows[0];
+    if (!snap) throw new Error('the B03 cash drilldown snapshot returned no row');
+    const curMap = new Map<string, DecimalValue>();
+    for (const r of snap.current_accts ?? []) curMap.set(r.account_code, parseDecimal(r.net));
+    const priMap = hasComparison ? new Map<string, DecimalValue>() : null;
+    if (priMap) {
+      for (const r of snap.prior_accts ?? []) priMap.set(r.account_code, parseDecimal(r.net));
+    }
+    const { accounts, lineTotal } = buildDrilldownAccounts(curMap, priMap, chart);
+    const rawVouchers = snap.vouchers ?? [];
+    return {
+      legalEntityId,
+      regime,
+      statement: 'b03',
+      lineCode: def.code,
+      lineLabel: def.label,
+      fromDate,
+      toDate,
+      compareFromDate,
+      compareToDate,
+      lineTotal,
+      accounts,
+      vouchers: rawVouchers.slice(0, effectiveLimit).map(mapVoucherRow),
+      truncated: rawVouchers.length > effectiveLimit,
+    };
+  }
+
+  // Activity B03 line (leaf or section subtotal 20/30/40/50): classify entries with exact buildB03Direct parity.
+  const targetCodes = expandB03TargetCodes(lineCode);
+  interface B03EntriesSnap {
+    current_lines: RawCashLine[];
+    prior_lines: RawCashLine[];
+  }
+  const { rows } = await sql<B03EntriesSnap>`
+    SELECT
+      ${cashEntriesSql(ctx, legalEntityId, fromDate, toDate)} AS current_lines,
+      ${hasComparison ? cashEntriesSql(ctx, legalEntityId, compareFromDate, compareToDate) : sql<RawCashLine[]>`'[]'::json`} AS prior_lines
+  `.execute(ctx.trx);
+  const snap = rows[0];
+  if (!snap) throw new Error('the B03 activity drilldown snapshot returned no row');
+
+  const currentMap = new Map<string, DecimalValue>();
+  const matchedEntries: Array<{ entryId: string; amount: DecimalValue; accountCodes: string[] }> = [];
+
+  for (const entry of groupCashEntries(snap.current_lines ?? [])) {
+    let entrySum = money(0);
+    const acctSet = new Set<string>();
+    for (const c of classifyB03EntryContributions(entry, bookCurrency)) {
+      if (!targetCodes.has(c.code)) continue;
+      entrySum = entrySum.plus(parseDecimal(c.amount));
+      for (const ac of c.accountContributions) {
+        acctSet.add(ac.accountCode);
+        currentMap.set(ac.accountCode, (currentMap.get(ac.accountCode) ?? money(0)).plus(parseDecimal(ac.amount)));
+      }
+    }
+    if (!entrySum.isZero()) {
+      matchedEntries.push({ entryId: entry.entryId, amount: entrySum, accountCodes: [...acctSet].sort() });
+    }
+  }
+
+  const priorMap = hasComparison ? new Map<string, DecimalValue>() : null;
+  if (priorMap) {
+    for (const entry of groupCashEntries(snap.prior_lines ?? [])) {
+      for (const c of classifyB03EntryContributions(entry, bookCurrency)) {
+        if (!targetCodes.has(c.code)) continue;
+        for (const ac of c.accountContributions) {
+          priorMap.set(ac.accountCode, (priorMap.get(ac.accountCode) ?? money(0)).plus(parseDecimal(ac.amount)));
+        }
+      }
+    }
+  }
+
+  matchedEntries.sort((a, b) => b.amount.abs().comparedTo(a.amount.abs()) || b.entryId.localeCompare(a.entryId));
+  const truncated = matchedEntries.length > effectiveLimit;
+  const topEntries = matchedEntries.slice(0, effectiveLimit);
+  const topIds = topEntries.map((e) => e.entryId);
+
+  const vouchers: StatementLineDrilldownVoucher[] = [];
+  if (topIds.length > 0) {
+    interface B03MetaRow {
+      entry_id: string;
+      entry_date: string;
+      description: string | null;
+      source_type: string;
+      reversal: boolean;
+      invoice_series: string | null;
+      invoice_number: string | null;
+      voucher_type: VoucherType | null;
+      voucher_number: number | null;
+      party_name: string | null;
+    }
+    const metaResult = await sql<B03MetaRow>`
+      SELECT
+        j.id::text AS entry_id,
+        j.entry_date::text AS entry_date,
+        j.description,
+        j.source_type,
+        (j.reverses_entry_id IS NOT NULL) AS reversal,
+        d.invoice_series,
+        d.invoice_number,
+        cv.voucher_type,
+        cv.number AS voucher_number,
+        COALESCE(dp.name, vp.name, MIN(lp.name)) AS party_name
+      FROM ludy_finance.journal_entry AS j
+      LEFT JOIN ludy_finance.journal_line AS l ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+      LEFT JOIN ludy_finance.purchase_document AS d
+        ON d.org_id = j.org_id AND d.legal_entity_id = j.legal_entity_id AND d.id = j.source_id AND j.source_type = 'finance.purchase_document'
+      LEFT JOIN ludy_kernel.party AS dp_raw ON dp_raw.org_id = d.org_id AND dp_raw.id = d.party_id
+      LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = d.org_id AND dp.id = COALESCE(dp_raw.duplicate_of, d.party_id)
+      LEFT JOIN ludy_finance.cash_voucher AS cv
+        ON cv.org_id = j.org_id AND cv.legal_entity_id = j.legal_entity_id AND cv.id = j.source_id AND j.source_type = ${VOUCHER_SOURCE}
+      LEFT JOIN ludy_kernel.party AS vp_raw ON vp_raw.org_id = cv.org_id AND vp_raw.id = cv.party_id
+      LEFT JOIN ludy_kernel.party AS vp ON vp.org_id = cv.org_id AND vp.id = COALESCE(vp_raw.duplicate_of, cv.party_id)
+      LEFT JOIN ludy_kernel.party AS lp_raw ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id
+      LEFT JOIN ludy_kernel.party AS lp ON lp.org_id = l.org_id AND lp.id = COALESCE(lp_raw.duplicate_of, l.party_id)
+      WHERE j.org_id = ${ctx.orgId}
+        AND j.legal_entity_id = ${legalEntityId}
+        AND j.id IN (${sql.join(topIds.map((id) => sql`${id}::uuid`))})
+      GROUP BY j.id, j.entry_date, j.description, j.source_type, j.reverses_entry_id, d.invoice_series, d.invoice_number, cv.voucher_type, cv.number, dp.name, vp.name
+    `.execute(ctx.trx);
+    const metaById = new Map(metaResult.rows.map((r) => [r.entry_id, r]));
+    for (const item of topEntries) {
+      const m = metaById.get(item.entryId);
+      if (!m) continue;
+      vouchers.push(
+        mapVoucherRow({
+          ...m,
+          account_codes: item.accountCodes,
+          amount_vnd: canonical(item.amount),
+        }),
+      );
+    }
+  }
+
+  const { accounts, lineTotal } = buildDrilldownAccounts(currentMap, priorMap, chart);
+  return {
+    legalEntityId,
+    regime,
+    statement: 'b03',
+    lineCode: def.code,
+    lineLabel: def.label,
+    fromDate,
+    toDate,
+    compareFromDate,
+    compareToDate,
+    lineTotal,
+    accounts,
+    vouchers,
+    truncated,
+  };
+}
+
+export const statementLineDrilldownQuery = defineQuery({
+  name: 'finance.statement.line_drilldown',
+  input: zStatementLineDrilldownInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<StatementLineDrilldown> => {
+    if (input.fromDate > input.toDate) {
+      throw new DomainError('INVALID', 422, 'Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc');
+    }
+    let compareFromDate: string | null = input.compareFromDate ?? null;
+    let compareToDate: string | null = input.compareToDate ?? null;
+    if (input.statement === 'b01') {
+      if (compareFromDate !== null && compareToDate === null) {
+        throw new DomainError('INVALID', 422, 'Cần nhập ngày kết thúc cho kỳ so sánh');
+      }
+      if (compareFromDate !== null && compareToDate !== null && compareFromDate > compareToDate) {
+        throw new DomainError('INVALID', 422, 'Ngày bắt đầu kỳ so sánh phải nhỏ hơn hoặc bằng ngày kết thúc');
+      }
+    } else {
+      if ((compareFromDate === null) !== (compareToDate === null)) {
+        throw new DomainError('INVALID', 422, 'Cần nhập đủ từ ngày và đến ngày cho kỳ so sánh');
+      }
+      if (compareFromDate !== null && compareToDate !== null && compareFromDate > compareToDate) {
+        throw new DomainError('INVALID', 422, 'Ngày bắt đầu kỳ so sánh phải nhỏ hơn hoặc bằng ngày kết thúc');
+      }
+    }
+
+    if (
+      dateSpanDays(input.fromDate, input.toDate) > STATEMENT_DRILLDOWN_MAX_SPAN_DAYS ||
+      (compareFromDate !== null &&
+        compareToDate !== null &&
+        dateSpanDays(compareFromDate, compareToDate) > STATEMENT_DRILLDOWN_MAX_SPAN_DAYS)
+    ) {
+      throw new DomainError(
+        'INVALID',
+        422,
+        `Khoảng thời gian xem chi tiết báo cáo tài chính tối đa là ${STATEMENT_DRILLDOWN_MAX_SPAN_DAYS} ngày`,
+      );
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const effectiveLimit = Math.min(input.limit ?? STATEMENT_DRILLDOWN_LIMIT_DEFAULT, STATEMENT_DRILLDOWN_LIMIT_MAX);
+    const spans = [
+      { from: input.fromDate, to: input.toDate },
+      ...(compareToDate !== null ? [{ from: compareFromDate ?? compareToDate, to: compareToDate }] : []),
+    ];
+    const books = await statementsBooks(ctx, legalEntityId, input.toDate, spans);
+
+    if (input.statement === 'b03') {
+      if (books.regime !== 'tt133') {
+        throw new DomainError('INVALID', 422, 'Báo cáo lưu chuyển tiền tệ B03 hiện chỉ hỗ trợ chế độ kế toán TT133');
+      }
+      return queryB03Drilldown(
+        ctx,
+        legalEntityId,
+        books.regime,
+        input.lineCode,
+        input.fromDate,
+        input.toDate,
+        compareFromDate,
+        compareToDate,
+        effectiveLimit,
+      );
+    }
+
+    return queryB01OrB02Drilldown(
+      ctx,
+      legalEntityId,
+      books.regime,
+      input.statement,
+      input.lineCode,
+      input.fromDate,
+      input.toDate,
+      compareFromDate,
+      compareToDate,
+      effectiveLimit,
+    );
+  },
+});
 
 export const statementsPeriodQuery = defineQuery({
   name: 'finance.statements.period',

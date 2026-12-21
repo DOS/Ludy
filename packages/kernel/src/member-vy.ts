@@ -97,6 +97,7 @@ export const MEMBER_VY_FEATURES = {
   'meetings.quote_check': { module: 'meetings', expiryMinutes: 30 },
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
+  'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
 } as const;
 export type MemberVyFeature = keyof typeof MEMBER_VY_FEATURES;
 type MemberVyFeatureDef = (typeof MEMBER_VY_FEATURES)[MemberVyFeature];
@@ -148,6 +149,7 @@ const FEATURE_ALLOWED_SUBJECT_TYPES: Partial<Record<MemberVyFeature, ReadonlySet
   'notes.todo_suggest': new Set(['note', 'notes.note']),
   'projects.tasks_from_note': new Set(['note', 'notes.note']),
   'projects.tasks_from_source': new Set(['note', 'notes.note', 'meetings.meeting', 'kernel.conversation']),
+  'projects.kickoff_from_note': new Set(['note', 'notes.note']),
 };
 
 // How long a result is kept (decision 3).

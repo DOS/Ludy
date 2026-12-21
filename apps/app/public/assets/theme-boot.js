@@ -25,4 +25,6 @@
   var root = document.documentElement;
   root.classList.toggle('dark', dark);
   root.style.colorScheme = dark ? 'dark' : 'light';
+  var meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = setting === 'system' ? 'light dark' : dark ? 'dark' : 'light';
 })();

@@ -85,7 +85,7 @@ export function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel
   const keep = useMutation({
     mutationFn: async (picked: number[]) => {
       // One at a time, in the order shown; an idea kept before a failure stays on the board and leaves the picks.
-      for (const i of [...picked].sort((a, b) => a - b)) {
+      for (const i of picked.toSorted((a, b) => a - b)) {
         const idea = ideas[i];
         if (!idea) continue;
         await client.social.ideas.create({ title: idea.title, note: idea.note, origin: 'ai', ...(label ? { labelIds: [label.id] } : {}) });

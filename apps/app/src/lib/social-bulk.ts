@@ -417,7 +417,7 @@ export function previewSummary(posts: readonly ReplacePreviewPost[]): { changes:
 }
 
 // What a preview was made for: another search, replacement, option or selection needs a new preview first.
-export const replaceKey = (edit: ReplaceEdit, postIds: readonly string[]): string => JSON.stringify([edit.find, edit.replace, edit.caseSensitive, edit.wholeWord, [...postIds].sort()]);
+export const replaceKey = (edit: ReplaceEdit, postIds: readonly string[]): string => JSON.stringify([edit.find, edit.replace, edit.caseSensitive, edit.wholeWord, postIds.toSorted()]);
 
 // Copies of the selected posts moved by days or weeks (#1192), as agencies copy last week's set and then edit each copy.
 // One social.post.duplicate per post, as the other per-post actions: each copy is a draft that goes through review

@@ -253,7 +253,7 @@ export function NoteCommentsPanel({
   const members: readonly NoteCommentMemberOption[] = useMemo(() => {
     const raw = initialMembers ?? orgQuery.data?.members ?? [];
     // Sort other members before the current user so teammates are easiest to pick while keeping self available in 1-person orgs.
-    return [...raw].sort((a, b) => {
+    return raw.toSorted((a, b) => {
       const aSelf = currentUserId && a.userId === currentUserId ? 1 : 0;
       const bSelf = currentUserId && b.userId === currentUserId ? 1 : 0;
       if (aSelf !== bSelf) return aSelf - bSelf;
@@ -662,7 +662,7 @@ export function NoteCommentsPanel({
       {commentsQuery.isPending && !skipLiveQueries && comments.length === 0 ? (
         <ListSkeleton />
       ) : filteredThreads.length === 0 ? (
-        <p className="py-1 text-xs text-subtle-foreground" data-testid="note-comments-empty">
+        <p className="py-1 text-xs text-muted-foreground" data-testid="note-comments-empty">
           {filter === 'resolved'
             ? t('emptyResolved')
             : filter === 'open' && resolvedCount > 0
@@ -695,7 +695,7 @@ export function NoteCommentsPanel({
                     <span className="max-w-full truncate font-medium text-foreground">
                       {root.authorName ?? t('unknownAuthor')}
                     </span>
-                    <span className="text-xs text-subtle-foreground tabular-nums">
+                    <span className="text-xs text-muted-foreground tabular-nums">
                       {f.dateTime(root.createdAt)}
                     </span>
                   </div>
@@ -881,7 +881,7 @@ export function NoteCommentsPanel({
                             <span className="max-w-full truncate font-medium text-foreground">
                               {reply.authorName ?? t('unknownAuthor')}
                             </span>
-                            <span className="text-xs text-subtle-foreground tabular-nums">
+                            <span className="text-xs text-muted-foreground tabular-nums">
                               {f.dateTime(reply.createdAt)}
                             </span>
                           </div>

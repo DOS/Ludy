@@ -27,7 +27,7 @@ export function journalCopyOf(entry: { description: string; lines: ReadonlyArray
   const amount = (value: string): string => (isZeroAmount(value) ? '' : value.trim().replace(/^(\d+)\.0+$/, '$1'));
   return {
     description: entry.description,
-    lines: [...entry.lines].sort((a, b) => a.lineNo - b.lineNo).map((l) => ({ account: l.accountCode, debit: amount(l.debit), credit: amount(l.credit) })),
+    lines: entry.lines.toSorted((a, b) => a.lineNo - b.lineNo).map((l) => ({ account: l.accountCode, debit: amount(l.debit), credit: amount(l.credit) })),
   };
 }
 

@@ -249,6 +249,13 @@ describe('TaskDetailPage 2-column Linear/Plane UX (#8819)', () => {
 
     // Comments immediately visible & right rail has single canonical status select + assignee + due
     expect(html).toContain('data-testid="task-detail-comments"');
+    expect(html).toContain('Bình luận');
+    expect(html).toContain('Chưa có bình luận nào');
+    expect(html).toContain('Viết bình luận...');
+    expect(html).not.toContain('Trao đổi');
+    expect(html).not.toContain('Chưa có trao đổi nào');
+    expect(html).not.toContain('Viết trao đổi');
+    expect(viMessages.projects.task.commentsCount).toBe('{count} bình luận');
     expect(html).toContain('data-testid="task-detail-properties"');
     expect(html).toContain('data-testid="task-detail-status-select"');
     expect(html).toContain('data-testid="task-detail-assignee-select"');

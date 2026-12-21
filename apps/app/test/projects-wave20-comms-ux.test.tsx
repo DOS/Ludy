@@ -315,6 +315,7 @@ const PROJECT_ID = '00000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '00000000-0000-4000-8000-000000000011';
 const RESOLVED_THREAD_ID = '00000000-0000-4000-8000-000000000021';
 const OPEN_THREAD_ID = '00000000-0000-4000-8000-000000000022';
+const SECOND_UNREAD_THREAD_ID = '00000000-0000-4000-8000-000000000023';
 const MESSAGE_ID = '00000000-0000-4000-8000-000000000031';
 const SCHEDULED_ID = '00000000-0000-4000-8000-000000000041';
 const CHECKIN_MSG_ID = '00000000-0000-4000-8000-000000000051';
@@ -374,6 +375,26 @@ const openThread: ProjectCommsThreadItem = {
   archivedAt: null,
   createdAt: '2026-12-14T08:00:00.000Z',
   updatedAt: '2026-12-15T07:30:00.000Z',
+};
+
+const secondUnreadThread: ProjectCommsThreadItem = {
+  id: SECOND_UNREAD_THREAD_ID,
+  projectId: PROJECT_ID,
+  channelId: CHANNEL_ID,
+  channelSlug: 'chung',
+  channelName: 'Thảo luận chung',
+  title: 'Chủ đề chưa đọc thứ hai',
+  status: 'open',
+  pinned: false,
+  linkedTaskId: null,
+  createdBy: USER_ID,
+  lastMessageAt: '2026-12-15T06:00:00.000Z',
+  messageCount: 1,
+  unreadCount: 2,
+  muted: false,
+  archivedAt: null,
+  createdAt: '2026-12-14T07:00:00.000Z',
+  updatedAt: '2026-12-15T06:00:00.000Z',
 };
 
 const message: ProjectCommsMessageItem = {
@@ -451,7 +472,7 @@ function seedWorkspaceQueries() {
   });
   testState.queryClient.setQueryData(
     ['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }],
-    { projectId: PROJECT_ID, threads: [resolvedThread, openThread] },
+    { projectId: PROJECT_ID, threads: [resolvedThread, openThread, secondUnreadThread] },
   );
   testState.queryClient.setQueryData(
     ['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: OPEN_THREAD_ID, limit: 200 }],
@@ -532,7 +553,8 @@ describe('Wave 20 Slice 4: Decluttered Project Comms & Inbox UX (#9021)', () => 
     expect(container.querySelector('[data-testid="comms-filter-status"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="comms-filter-unread"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="comms-filter-bookmarks"]')).not.toBeNull();
-    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${OPEN_THREAD_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${OPEN_THREAD_ID}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${SECOND_UNREAD_THREAD_ID}"]`)).not.toBeNull();
     const threadSnippet = container.querySelector(`[data-testid="comms-thread-snippet-${OPEN_THREAD_ID}"]`);
     expect(threadSnippet?.textContent).toContain('Nhờ kiểm tra bản thiết kế mới trong hôm nay.');
     const channelMenu = container.querySelector(`[data-testid="comms-channel-menu-${CHANNEL_ID}"]`);

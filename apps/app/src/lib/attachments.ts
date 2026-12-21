@@ -149,3 +149,14 @@ export async function fetchProjectCommsAttachmentBlob(
   );
   return response.blob();
 }
+
+export async function fetchProjectWorkOrderAttachmentBlob(
+  attachmentId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/projects/work-orders/attachments/${encodeURIComponent(attachmentId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
+  return response.blob();
+}

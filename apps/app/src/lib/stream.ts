@@ -5,6 +5,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { STREAM_CLOSE_REASONS, STREAM_HINT_MANY_ID, STREAM_HINT_TYPES, type StreamCloseReason, type StreamHint } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
+import { invalidateQueriesWithOptimisticGuard } from './cache-epoch.ts';
 import { markAllConversationsFullRefresh, markConversationFullRefresh } from './conversation-detail-incremental.ts';
 
 // oRPC query keys are [path, { type, input }], for example [['inbox', 'get'], { type: 'query', input: { id } }].
@@ -16,6 +17,11 @@ function pathOf(query: Query): string {
 function inputId(query: Query): unknown {
   const options = query.queryKey[1] as { input?: { id?: unknown } } | undefined;
   return options?.input?.id;
+}
+
+function isCapitalizationGuardBaseQuery(query: Query): boolean {
+  const options = query.queryKey[1] as { input?: { includeAi?: unknown } } | undefined;
+  return options?.input?.includeAi !== true;
 }
 
 interface InboxDetailData {
@@ -31,6 +37,10 @@ function detail(query: Query): InboxDetailData | undefined {
 interface ConversationDetailCacheData {
   conversation?: { contact?: { identityId?: unknown } | null } | null;
   others?: ReadonlyArray<{ id?: unknown }> | null;
+}
+
+interface DealTimelineCacheData {
+  items?: ReadonlyArray<{ source?: unknown; id?: unknown; conversationId?: unknown }> | null;
 }
 
 interface ConversationListCacheRow {
@@ -70,15 +80,31 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
   switch (hint.type) {
     case 'proposal':
       // files.batch: the intake list's files whose proposal still waits (#2009), so their chips follow its decision.
-      // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out; financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
+      // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out (its explain note follows the forecast facts fingerprint, #10782); financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
       // today.contactAttention: Home's contact attention block (#5264) is read again with Home's own list, so it never lags the list it sits beside.
-      return path === 'inbox.list' || path === 'today.list' || path === 'today.contactAttention' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || (path === 'financeCashForecast.get' || path === 'financeCashForecast.explain') || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
+      // fixedAssets.capitalizationGuard (base scan only): pending reclassification proposals update the candidate status without re-running includeAi (#11045).
+      return (
+        path === 'inbox.list' ||
+        path === 'today.list' ||
+        path === 'today.contactAttention' ||
+        path === 'files.recent' ||
+        path === 'files.batch' ||
+        (path === 'inbox.get' && inputId(query) === id) ||
+        path === 'financeCashForecast.get' ||
+        path === 'financeMonthClose.get' ||
+        path === 'financeMonthClose.explain' ||
+        path === 'financeInventoryHealth.workbench' ||
+        path === 'financeMonthEnd.citEvidenceChecklist' ||
+        path === 'financeMonthEnd.tbSupportingRollForward' ||
+        path === 'financeMonthEnd.taxAuditDossierPreview' ||
+        (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
+      );
     case 'file':
     case 'extraction':
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
       // watches (#2032).
       // marketplace.staged, marketplace.incomeStaged: an order or income report read in the sandbox waits as a card until a member decides it (#2515, #2516).
-      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || (path === 'inbox.get' && (detail(query)?.file?.id === id || detail(query)?.readFromFile?.id === id));
+      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || path === 'financeMonthEnd.citEvidenceChecklist' || path === 'financeMonthEnd.tbSupportingRollForward' || path === 'financeMonthEnd.taxAuditDossierPreview' || (path === 'inbox.get' && (detail(query)?.file?.id === id || detail(query)?.readFromFile?.id === id));
     case 'journal_entry': {
       // The ledger reports (#321) read every posted entry, so any new one changes them. A voucher (#327) is posted, and
       // shown as reversed, with an entry.
@@ -89,8 +115,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'documents.listPage' ||
         path === 'ledger.period' ||
         path === 'ledger.account' ||
-        // The statements (B01, B02 and the like) and the HTKK check read the same entries too (#8172).
+        // The statements (B01, B02 and the like), line drilldown, and the HTKK check read the same entries too (#8172, #11045).
         path === 'ledger.statements' ||
+        path === 'ledger.statementLineDrilldown' ||
         path === 'ledger.statementsHtkkCheck' ||
         path === 'vouchers.list' ||
         // The print view of one voucher (#6814) shows it as reversed once its entry is.
@@ -101,14 +128,25 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||
-        // The cash forecast reads the same entries (cash, receivables, payables) and the coworker's note on it; the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
+        // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
+        path === 'financeSalesOrders.settlement' ||
+        // Wave 7C-2B (#11011, #11045) working capital workbench, Wave 8C-2 (#11098) inventory health workbench, and Wave 7A supplier risk / cross-audit read posted entries.
+        path === 'financeWorkingCapital.workbench' ||
+        path === 'financeInventoryHealth.workbench' ||
+        path === 'financeMonthEnd.supplierRisk' ||
+        path === 'financeMonthEnd.crossAudit' ||
+        path === 'financeMonthEnd.citEvidenceChecklist' ||
+        path === 'financeMonthEnd.tbSupportingRollForward' ||
+        path === 'financeMonthEnd.taxAuditDossierPreview' ||
+        // The cash forecast reads the same entries (cash, receivables, payables), and its explain note follows the forecast facts fingerprint (#10782); the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
-        path === 'financeCashForecast.explain' ||
         path === 'financeMonthClose.get' ||
         path === 'financeMonthClose.explain' ||
         // The year-end checklist reads the same entries (balances, depreciation, the closing entry, the lock).
         path === 'financeYearEnd.get' ||
-        path === 'financeYearEnd.explain'
+        path === 'financeYearEnd.explain' ||
+        // Circular 45 capitalization guard base scan only (includeAi: true follows candidateFingerprint, #10817, #11045).
+        (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
       )
         return true;
       if (path === 'journal.get') return inputId(query) === id;
@@ -116,8 +154,26 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       return path === 'inbox.get' && (result?.journalEntryId === id || result?.reversedEntryId === id);
     }
     case 'document': {
-      // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
+      // The sales invoice number gaps (#2140), statement drilldown, working capital workbench, and supplier risk / cross-audit scans read recorded documents (#11045).
+      if (
+        path === 'documents.list' ||
+        path === 'documents.listPage' ||
+        path === 'parties.list' ||
+        path === 'parties.vendors' ||
+        path === 'parties.pick' ||
+        path === 'parties.customers' ||
+        path === 'vat.salesNumberGaps' ||
+        path === 'financeSalesOrders.settlement' ||
+        path === 'ledger.statementLineDrilldown' ||
+        path === 'financeWorkingCapital.workbench' ||
+        path === 'financeInventoryHealth.workbench' ||
+        path === 'financeMonthEnd.supplierRisk' ||
+        path === 'financeMonthEnd.crossAudit' ||
+        path === 'financeMonthEnd.citEvidenceChecklist' ||
+        path === 'financeMonthEnd.tbSupportingRollForward' ||
+        path === 'financeMonthEnd.taxAuditDossierPreview'
+      )
+        return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
@@ -147,30 +203,42 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
       // today.contactAttention: Home's contact attention block (#5264) reads the deals' quotes and next steps, and names no contact in its key.
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.forecast' || path === 'crm.deals.analytics' || path === 'crm.deals.byParty' || path === 'crm.targets.progress' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
-      return path === 'crm.deals.get' && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
+      return (path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.salesOrders.byDeal') && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
     // A party's contact details changed (#3293): the contacts list and the contact pickers, the deal cards, list and details, which show the contact's name, and that contact's own panels.
     // crm.contacts alone is the key of the people of a company and of a person's company suggestions, which sit under the contacts' own key (company-link.tsx).
     case 'crm_party': {
       // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
-      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'today.contactAttention') return true;
+      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'today.contactAttention') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
-      return (path === 'crm.deals.byParty' || path === 'crm.contacts.attention' || path === 'crm.contacts.hygiene' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
+      if (path === 'crm.enrichment.externalProposals.list') {
+        return id === STREAM_HINT_MANY_ID || !options?.input?.partyId || options?.input?.partyId === id;
+      }
+      return (path === 'crm.deals.byParty' || path === 'crm.activities.byParty' || path === 'crm.salesOrders.list' || path === 'crm.contacts.attention' || path === 'crm.contacts.hygiene' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
     }
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':
       return path === 'overview.homeLayout.get';
-    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202):
+    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202, #9602):
     // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
-    // YouTube comments panel, and any open thread that changed, lists `id` in its related `others`, or may share
+    // YouTube comments panel, any cached deal timeline that already shows this conversation (or all on bulk sentinel),
+    // and any open thread that changed, lists `id` in its related `others`, or may share
     // the same contact identity (skipping threads already known in cached lists to belong to another contact).
     case 'conversation':
     case 'conversation_message': {
       const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
       if (path === 'conversations.list') return options?.input?.olderPage === undefined;
       if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
+      if (path === 'crm.deals.timeline') {
+        if (id === STREAM_HINT_MANY_ID) return true;
+        const cached = query.state.data as DealTimelineCacheData | undefined;
+        return Boolean(
+          Array.isArray(cached?.items) &&
+            cached.items.some((item) => item?.source === 'conversation' && (item.conversationId === id || item.id === id)),
+        );
+      }
       if (path !== 'conversations.get') return false;
       if (id === STREAM_HINT_MANY_ID || options?.input?.conversationId === id) return true;
       const cached = query.state.data as ConversationDetailCacheData | undefined;
@@ -182,6 +250,10 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       }
       return false;
     }
+    case 'messenger_channel':
+      return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.memberList';
+    case 'messenger_message':
+      return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.messageList';
   }
 }
 
@@ -201,7 +273,9 @@ function prepareConversationHints(hints: readonly StreamHint[]): void {
 export function invalidateHint(queryClient: QueryClient, hint: StreamHint): Promise<void> {
   prepareConversationHints([hint]);
   const knownContacts = collectKnownConversationContacts(queryClient, [hint]);
-  return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query, knownContacts) });
+  return invalidateQueriesWithOptimisticGuard(queryClient, {
+    predicate: (query) => hintMatches(hint, query, knownContacts),
+  });
 }
 
 // Several hints at once: one pass over the cache and one re-fetch of what any of them makes stale.
@@ -209,7 +283,9 @@ export function invalidateHints(queryClient: QueryClient, hints: readonly Stream
   if (hints.length === 0) return Promise.resolve();
   prepareConversationHints(hints);
   const knownContacts = collectKnownConversationContacts(queryClient, hints);
-  return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query, knownContacts)) });
+  return invalidateQueriesWithOptimisticGuard(queryClient, {
+    predicate: (query) => hints.some((hint) => hintMatches(hint, query, knownContacts)),
+  });
 }
 
 // A burst of hints (a batch posting many entries sends one per entry) is refreshed once instead of once per hint (#8172). Hints wait in a set, so the same record twice counts once; they flush after QUIET_MS without a

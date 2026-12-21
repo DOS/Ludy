@@ -58,15 +58,19 @@ export function TodoPriorityCheckbox({
       <span
         aria-hidden="true"
         className={cn(
-          'flex size-[18px] items-center justify-center rounded-full border-2 transition-colors motion-reduce:transition-none',
+          'flex size-[18px] items-center justify-center rounded-full border-2 transition-[color,background-color,border-color,scale,transform] duration-(--dur-fast) ease-(--ease-out-expo) motion-safe:group-active/chk:scale-90 motion-reduce:transition-none',
+          checked && 'motion-safe:animate-[ludy-check-pop_var(--dur-med)_var(--ease-out-expo)_both]',
           checked ? palette.checked : palette.unchecked,
         )}
       >
         <ProjectIcon
           name="check"
           className={cn(
-            'size-3 transition-opacity motion-reduce:transition-none',
-            checked ? 'opacity-100' : 'opacity-0 group-hover/chk:opacity-60',
+            'size-3 motion-safe:transition-[opacity,scale,transform] motion-safe:duration-(--dur-fast) motion-safe:ease-(--ease-out-expo) motion-reduce:transition-none',
+            '[&_path]:[stroke-dasharray:24] motion-safe:[&_path]:transition-[stroke-dashoffset] motion-safe:[&_path]:duration-(--dur-med) motion-safe:[&_path]:ease-(--ease-out-expo) motion-reduce:[&_path]:transition-none motion-reduce:[&_path]:[stroke-dashoffset:0]',
+            checked
+              ? 'opacity-100 scale-100 [&_path]:[stroke-dashoffset:0]'
+              : 'opacity-0 scale-90 [&_path]:[stroke-dashoffset:24] group-hover/chk:opacity-60 group-hover/chk:scale-100 group-hover/chk:[&_path]:[stroke-dashoffset:0]',
           )}
         />
       </span>

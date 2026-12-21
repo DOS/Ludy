@@ -10,6 +10,8 @@ export const emailManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_email: {
+      // Per-org daily UTC send counter for External Email API v1 (#10368): definer-only machinery.
+      api_daily_usage: columns(['org_id', 'id', 'day', 'sent_count', 'updated_at']),
       // Marketing recipient lists and saved-filter segments (#544).
       audience: columns(['org_id', 'id', 'kind', 'name', 'description', 'filter', 'archived_at', 'created_by', 'created_at', 'updated_at']),
       audience_member: columns(['org_id', 'id', 'audience_id', 'contact_point_id', 'added_by', 'created_at']),
@@ -21,7 +23,7 @@ export const emailManifest = defineModule({
         'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
         'ab_enabled', 'ab_subject_b', 'ab_preheader_b', 'ab_split_percent', 'ab_wait_hours',
         'ab_winner_metric', 'ab_test_started_at', 'ab_winner', 'ab_winner_decided_at', 'ab_winner_reason',
-        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'open_count',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
@@ -39,16 +41,19 @@ export const emailManifest = defineModule({
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
+        'open_tracking_enabled', 'monthly_send_cap', 'api_daily_send_cap',
         'warmup_daily_cap', 'warmup_last_scaled_on', 'max_daily_cap',
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
-        'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',
+        'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason',
+        'api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at',
+        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'created_at', 'updated_at',
       ]),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
       opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'to_hash', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.
       sender_domain: columns([
-        'org_id', 'id', 'domain', 'status', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error',
+        'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
@@ -75,7 +80,7 @@ export const emailManifest = defineModule({
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at', 'welcome_sent_at'], { operator_note: 'pii' }),
       template: columns([
-        'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
+        'org_id', 'id', 'kind', 'slot', 'api_slug', 'locale', 'name', 'subject', 'preheader', 'blocks',
         'published_version', 'archived_at', 'ai_drafted', 'created_by', 'created_at', 'updated_at',
       ]),
       template_version: columns([
@@ -88,6 +93,49 @@ export const emailManifest = defineModule({
       unsubscribe_revocation: columns(
         ['org_id', 'id', 'contact_point_id', 'mail_id', 'reason', 'revoked_by', 'revoked_at', 'created_at'],
         { token_sha256: 'sensitive' },
+      ),
+      // External Email API v1.1 Slice 3 (#10370): definer-only MACHINERY tables for signed outbound delivery webhooks.
+      webhook_delivery: columns([
+        'org_id',
+        'id',
+        'endpoint_id',
+        'message_id',
+        'contact_point_id',
+        'event_type',
+        'status',
+        'payload_json',
+        'attempts',
+        'last_code',
+        'handed_at',
+        'sent_at',
+        'replayed_from_id',
+        'is_replay',
+        'created_at',
+      ]),
+      webhook_endpoint: columns(
+        [
+          'org_id',
+          'id',
+          'url',
+          'events',
+          'enabled',
+          'key_id',
+          'secret_hint',
+          'previous_key_id',
+          'previous_expires_at',
+          'consecutive_failures',
+          'failing_since',
+          'paused_reason',
+          'last_delivery_at',
+          'last_status',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          secret_envelope: 'sensitive',
+          previous_secret_envelope: 'sensitive',
+        },
       ),
     },
   },
@@ -108,6 +156,8 @@ export const emailManifest = defineModule({
     { type: 'email.subscription', table: 'subscription', legalEntityScoped: false, audit: 'command' },
     { type: 'email.template', table: 'template', legalEntityScoped: false, audit: 'command' },
     { type: 'email.topic', table: 'topic', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.webhook_delivery', table: 'webhook_delivery', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.webhook_endpoint', table: 'webhook_endpoint', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items, kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.email,

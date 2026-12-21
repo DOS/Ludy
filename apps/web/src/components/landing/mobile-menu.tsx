@@ -3,16 +3,14 @@
 
 import { ArrowRight, Menu, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { appPagePath } from '../../content/site';
-import type { ProductMenuItem } from './products-menu';
+import { appPagePath, type AppPageKey } from '../../content/site';
+import type { Dictionary } from '../../content/vi';
 
 type Link = { label: string; href: string };
 
-// The phone header's menu (below md): grouped product links, section links and sign-in in a disclosure panel under the
-// header. It closes on Esc (focus goes back to the button), on a link, and on a tap outside.
 export function MobileMenu({
   productsLabel,
-  products,
+  apps,
   allProductsHref,
   allProductsLabel,
   links,
@@ -20,7 +18,7 @@ export function MobileMenu({
   closeLabel,
 }: {
   productsLabel: string;
-  products: readonly ProductMenuItem[];
+  apps: Dictionary['appCards']['apps'];
   allProductsHref: string;
   allProductsLabel: string;
   links: Link[];
@@ -67,15 +65,15 @@ export function MobileMenu({
         <div className="wrap py-2">
           <div className="px-2 pt-1 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">{productsLabel}</div>
           <ul className="flex flex-col">
-            {products.map((item) => (
+            {apps.map((item) => (
               <li key={item.key}>
                 <a
-                  href={appPagePath(item.key)}
+                  href={appPagePath(item.key as AppPageKey)}
                   onClick={() => setOpen(false)}
                   className="flex min-h-11 items-center justify-between gap-2 rounded-md px-2 text-base text-fg hover:bg-surface-2"
                 >
                   <span>{item.name}</span>
-                  <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent-ink">
+                  <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] leading-none font-medium text-accent-ink">
                     {item.coworker}
                   </span>
                 </a>

@@ -152,7 +152,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
     await signInNewUser(page, ownerEmail);
     slug = await createOrg(page, 'E2E eSign S7b2');
 
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));

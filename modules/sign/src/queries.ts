@@ -1,3 +1,5 @@
+import { isSimulatedSandboxAnchorReceipt } from './anchor.ts';
+import { buildAuditCertificateAnchorLines } from './sealing.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read queries and cryptographic envelope verification for eSign Slice 1a (#3323).
 // All reads execute inside QueryContext with org_id isolation and never expose signing_token or signing_otp secrets.
@@ -47,6 +49,7 @@ import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './appro
 import { signBrandingQueries } from './branding.ts';
 import { signClauseSnippetQueries } from './clause-snippets.ts';
 import { computeRecipientInitials, signFolderQueries } from './folders.ts';
+import { signMessagingQueries } from './messaging.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
@@ -59,11 +62,13 @@ import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
 import { signInstallmentQueries } from './installments.ts';
 import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
+import { signDriveImportQueries } from './drive-import.ts';
 import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
 import type { SigningEventChainRow } from './events.ts';
 import { parseEventPayload, verifyEventChain } from './events.ts';
+import { formatSafeAnchorExplorerUrl, verifyAnchorMerkleProof } from './anchor.ts';
 import {
   applyEnvelopeVisibilityFilter,
   assertCanAccessEnvelopeRow,
@@ -73,18 +78,21 @@ import {
 import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
+  assertCanActOnMeetingMinutesEnvelope,
   currentMeetingMinutesRevision,
   isMinutesEnvelopeStale,
 } from './meeting-visibility.ts';
 import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import { SIGN_WRITERS,
+  assertEnvelopeDraftUnlocked,
   isDirectLinkEnvelopeInTrx,
   isErasedMinutesEnvelope,
   parseDetectedTags,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
+  parseFieldValidation,
   parsePageDimensions,
   parseSharedSummary,
   resolvePrimaryEnvelopeDocMap, type SignQueryList } from './shared.ts';
@@ -210,76 +218,104 @@ export const envelopeList = defineQuery({
       return base;
     };
 
-    const countRow = await buildFilteredBase()
-      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-      .executeTakeFirst();
+    const [countRow, rows] = await Promise.all([
+      buildFilteredBase()
+        .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+        .executeTakeFirst(),
+      buildFilteredBase()
+        .select([
+          'id',
+          'title',
+          'status',
+          'routing_mode',
+          'source_kind',
+          'source_id',
+          'parent_envelope_id',
+          'relationship_kind',
+          'source_file_id',
+          'inspect_status',
+          'seal_status',
+          'certificate_code',
+          'page_count',
+          'expires_at',
+          'auto_remind_before_expiry',
+          'sent_at',
+          'completed_at',
+          'declined_at',
+          'decline_acknowledged_at',
+          'voided_at',
+          'expired_at',
+          'approval_mode',
+          'approval_status',
+          'approval_round',
+          'scheduled_send_at',
+          'version',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ])
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(input.limit)
+        .offset(offset)
+        .execute(),
+    ]);
     const totalCount = Number(countRow?.cnt ?? 0);
-    if (totalCount === 0) {
-      return { items: [], totalCount: 0, hasMore: false };
-    }
-
-    const rows = await buildFilteredBase()
-      .select([
-        'id',
-        'title',
-        'status',
-        'routing_mode',
-        'source_kind',
-        'source_id',
-        'parent_envelope_id',
-        'relationship_kind',
-        'source_file_id',
-        'inspect_status',
-        'seal_status',
-        'certificate_code',
-        'page_count',
-        'expires_at',
-        'auto_remind_before_expiry',
-        'sent_at',
-        'completed_at',
-        'declined_at',
-        'decline_acknowledged_at',
-        'voided_at',
-        'expired_at',
-        'approval_mode',
-        'approval_status',
-        'approval_round',
-        'scheduled_send_at',
-        'version',
-        'created_by',
-        'created_at',
-        'updated_at',
-      ])
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(input.limit)
-      .offset(offset)
-      .execute();
-
-    if (rows.length === 0) {
+    if (totalCount === 0 || rows.length === 0) {
       return { items: [], totalCount, hasMore: false };
     }
 
     const hasMore = offset + rows.length < totalCount;
     const envelopeIds = rows.map((r) => r.id);
 
-    let actorEmail: string | null = null;
-    if (actorUserId !== null) {
-      const { rows: profileRows } = await sql<{ email: string | null }>`
-        SELECT email FROM ludy_kernel.member_profiles(${[actorUserId]}::uuid[])
-      `.execute(ctx.trx);
-      actorEmail = profileRows[0]?.email?.trim().toLowerCase() ?? null;
-    }
+    const [profileResult, signerRows, folderRows, starRows, primaryDocs, pendingStepRows] = await Promise.all([
+      actorUserId !== null
+        ? sql<{ email: string | null }>`
+            SELECT email FROM ludy_kernel.member_profiles(${[actorUserId]}::uuid[])
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ email: string | null }> }),
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'envelope_id', 'name', 'status', 'email', 'signer_role', 'routing_order', 'viewed_at', 'signed_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', envelopeIds)
+        .where('signer_role', '!=', 'cc')
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_folder as ef')
+        .innerJoin('ludy_sign.folder as f', (join) =>
+          join.onRef('f.org_id', '=', 'ef.org_id').onRef('f.id', '=', 'ef.folder_id'),
+        )
+        .select(['ef.envelope_id', 'f.id as folder_id', 'f.name as folder_name'])
+        .where('ef.org_id', '=', ctx.orgId)
+        .where('ef.envelope_id', 'in', envelopeIds)
+        .execute(),
+      actorUserId !== null
+        ? ctx.trx
+            .selectFrom('ludy_sign.envelope_star')
+            .select(['envelope_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('user_id', '=', actorUserId)
+            .where('envelope_id', 'in', envelopeIds)
+            .execute()
+        : Promise.resolve([] as Array<{ envelope_id: string }>),
+      resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, envelopeIds),
+      actorUserId !== null
+        ? ctx.trx
+            .selectFrom('ludy_sign.envelope_approval_step')
+            .select(['envelope_id', 'round'])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', 'in', envelopeIds)
+            .where('approver_user_id', '=', actorUserId)
+            .where('status', '=', 'pending')
+            .where('round', '>', 0)
+            .execute()
+        : Promise.resolve([] as Array<{ envelope_id: string; round: number }>),
+    ]);
 
-    const signerRows = await ctx.trx
-      .selectFrom('ludy_sign.signer')
-      .select(['id', 'envelope_id', 'name', 'status', 'email', 'signer_role', 'routing_order', 'viewed_at', 'signed_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', 'in', envelopeIds)
-      .where('signer_role', '!=', 'cc')
-      .orderBy('routing_order', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
+    const actorEmail = profileResult.rows[0]?.email?.trim().toLowerCase() ?? null;
 
     const summaryByEnvelope = new Map<string, { total: number; signed: number; awaitingMe: boolean }>();
     const recipientsByEnvelope = new Map<string, SignEnvelopeRecipientSummary[]>();
@@ -316,46 +352,17 @@ export const envelopeList = defineQuery({
       });
     }
 
-    const folderRows = await ctx.trx
-      .selectFrom('ludy_sign.envelope_folder as ef')
-      .innerJoin('ludy_sign.folder as f', (join) =>
-        join.onRef('f.org_id', '=', 'ef.org_id').onRef('f.id', '=', 'ef.folder_id'),
-      )
-      .select(['ef.envelope_id', 'f.id as folder_id', 'f.name as folder_name'])
-      .where('ef.org_id', '=', ctx.orgId)
-      .where('ef.envelope_id', 'in', envelopeIds)
-      .execute();
     const folderByEnvelope = new Map(
       folderRows.map((fr) => [fr.envelope_id, { folderId: fr.folder_id, folderName: fr.folder_name }]),
     );
 
     const starredSet = new Set<string>();
-    if (actorUserId !== null) {
-      const starRows = await ctx.trx
-        .selectFrom('ludy_sign.envelope_star')
-        .select(['envelope_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', actorUserId)
-        .where('envelope_id', 'in', envelopeIds)
-        .execute();
-      for (const sr of starRows) {
-        starredSet.add(sr.envelope_id);
-      }
+    for (const sr of starRows) {
+      starredSet.add(sr.envelope_id);
     }
 
-    const primaryDocs = await resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, envelopeIds);
-
     const waitingForMyApprovalSet = new Set<string>();
-    if (actorUserId !== null) {
-      const pendingStepRows = await ctx.trx
-        .selectFrom('ludy_sign.envelope_approval_step')
-        .select(['envelope_id', 'round'])
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', 'in', envelopeIds)
-        .where('approver_user_id', '=', actorUserId)
-        .where('status', '=', 'pending')
-        .where('round', '>', 0)
-        .execute();
+    if (pendingStepRows.length > 0) {
       const roundByEnv = new Map(rows.map((r) => [r.id, r.approval_round]));
       for (const st of pendingStepRows) {
         if (roundByEnv.get(st.envelope_id) === st.round) {
@@ -522,6 +529,8 @@ export const envelopeBySource = defineQuery({
         'created_at',
         'updated_at',
         'source_revision',
+        // Effective Doc 1 source PDF SHA-256: prefer packet Doc 1 so document swaps/reorders and revisions are reflected (#9292).
+        sql<string | null>`COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = ludy_sign.envelope.org_id AND ed.envelope_id = ludy_sign.envelope.id ORDER BY ed.doc_index ASC, ed.id ASC LIMIT 1), ludy_sign.envelope.source_sha256)`.as('source_sha256'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('source_kind', '=', input.sourceKind)
@@ -596,6 +605,7 @@ export const envelopeBySource = defineQuery({
           signedCount: counts?.signed ?? 0,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          ...(r.source_sha256 !== undefined ? { sourceSha256: r.source_sha256 } : {}),
           // Made for other minutes than the published ones: decided here from the revision the database stored, never from the title.
           ...(input.sourceKind === 'meeting_minutes'
             ? { stale: envelopeStale(r, currentRevisions.get(r.source_id as string) ?? null) }
@@ -622,141 +632,163 @@ export const envelopeGet = defineQuery({
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
 
-    const signers = await ctx.trx
-      .selectFrom('ludy_sign.signer')
-      .select([
-        'id',
-        'envelope_id',
-        'role_key',
-        'user_id',
-        'routing_order',
-        'signer_role',
-        'role_label',
-        'name',
-        'email',
-        'phone',
-        'delivery_mode',
-        'require_email_otp',
-        'passcode_hash',
-        'passcode_hint',
-        'status',
-        'token_last_reminded_at',
-        'pre_expiry_reminded_at',
-        'auto_reminder_count',
-        'last_auto_reminded_at',
-        'viewed_at',
-        'signed_at',
-        'declined_at',
-        'decline_reason',
-        'otp_verified_at',
-        'signature_kind',
-        'consent_accepted_at',
-        'delegated_from_name',
-        'delegated_from_email',
-        'delegation_reason',
-        'delegation_count',
-        'created_at',
-        'updated_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', env.id)
-      .orderBy('routing_order', 'asc')
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
+    const [signers, fields, docRows, depositRow, isDirectLink, approvalSteps] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select([
+          'id',
+          'envelope_id',
+          'role_key',
+          'user_id',
+          'routing_order',
+          'signer_role',
+          'role_label',
+          'name',
+          'email',
+          'phone',
+          'delivery_mode',
+          'require_email_otp',
+          'passcode_hash',
+          'passcode_hint',
+          'status',
+          'token_last_reminded_at',
+          'pre_expiry_reminded_at',
+          'auto_reminder_count',
+          'last_auto_reminded_at',
+          'viewed_at',
+          'signed_at',
+          'declined_at',
+          'decline_reason',
+          'otp_verified_at',
+          'signature_kind',
+          'consent_accepted_at',
+          'delegated_from_name',
+          'delegated_from_email',
+          'delegation_reason',
+          'delegation_count',
+          'created_at',
+          'updated_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.field as f')
+        .leftJoin('ludy_sign.envelope_document as d', (join) =>
+          join
+            .onRef('d.org_id', '=', 'f.org_id')
+            .onRef('d.envelope_id', '=', 'f.envelope_id')
+            .onRef('d.id', '=', 'f.document_id'),
+        )
+        .select([
+          'f.id',
+          'f.envelope_id',
+          'f.document_id',
+          'f.signer_id',
+          'f.field_type',
+          'f.page_number',
+          'f.x_norm',
+          'f.y_norm',
+          'f.w_norm',
+          'f.h_norm',
+          'f.label',
+          'f.required',
+          'f.proposed_by_ai',
+          'f.font_size_pt',
+          'f.options_json',
+          'f.field_key',
+          'f.condition_json',
+          'f.formula_json',
+          'f.validation_json',
+          'f.value_text',
+          'f.value_checked',
+          'f.attachment_file_id',
+          'f.attachment_filename',
+          'f.attachment_content_type',
+          'f.attachment_size_bytes',
+          'f.attachment_sha256',
+          'f.filled_at',
+          'f.created_at',
+          'f.updated_at',
+        ])
+        .where('f.org_id', '=', ctx.orgId)
+        .where('f.envelope_id', '=', env.id)
+        .orderBy(sql`COALESCE(d.doc_index, 0)`, 'asc')
+        .orderBy('f.page_number', 'asc')
+        .orderBy('f.created_at', 'asc')
+        .orderBy('f.id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_document as ed')
+        .innerJoin('ludy_kernel.file as f', (join) =>
+          join.onRef('f.org_id', '=', 'ed.org_id').onRef('f.id', '=', 'ed.file_id'),
+        )
+        .select([
+          'ed.id',
+          'ed.doc_index',
+          'ed.title',
+          'ed.file_id',
+          'ed.source_sha256',
+          'ed.inspect_status',
+          'ed.inspect_error',
+          'ed.page_count',
+          'ed.page_dimensions_json',
+          'ed.detected_tags_json',
+          'ed.created_at',
+          'ed.updated_at',
+          'f.size_bytes',
+        ])
+        .where('ed.org_id', '=', ctx.orgId)
+        .where('ed.envelope_id', '=', env.id)
+        .orderBy('ed.doc_index', 'asc')
+        .orderBy('ed.id', 'asc')
+        .execute(),
+      env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes'
+        ? Promise.resolve(undefined)
+        : ctx.trx
+            .selectFrom('ludy_sign.envelope_deposit')
+            .selectAll()
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .executeTakeFirst(),
+      isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
+      listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
+    ]);
 
     const remindedSignerIds = signers
       .filter((s) => s.pre_expiry_reminded_at !== null)
       .map((s) => s.id);
+    const [mailRows, baseFile] = await Promise.all([
+      remindedSignerIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_kernel.mail_message')
+            .select(['source_id', 'status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('source', '=', SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE)
+            .where('source_id', 'in', remindedSignerIds)
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : Promise.resolve([] as Array<{ source_id: string | null; status: string }>),
+      docRows.length === 0 && env.source_file_id
+        ? ctx.trx
+            .selectFrom('ludy_kernel.file')
+            .select(['size_bytes'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', env.source_file_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
     const preExpiryMailStatusBySigner = new Map<string, string>();
-    if (remindedSignerIds.length > 0) {
-      const mailRows = await ctx.trx
-        .selectFrom('ludy_kernel.mail_message')
-        .select(['source_id', 'status'])
-        .where('org_id', '=', ctx.orgId)
-        .where('source', '=', SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE)
-        .where('source_id', 'in', remindedSignerIds)
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .execute();
-      for (const m of mailRows) {
-        if (m.source_id && !preExpiryMailStatusBySigner.has(m.source_id)) {
-          preExpiryMailStatusBySigner.set(m.source_id, m.status);
-        }
+    for (const m of mailRows) {
+      if (m.source_id && !preExpiryMailStatusBySigner.has(m.source_id)) {
+        preExpiryMailStatusBySigner.set(m.source_id, m.status);
       }
     }
-
-    const fields = await ctx.trx
-      .selectFrom('ludy_sign.field as f')
-      .leftJoin('ludy_sign.envelope_document as d', (join) =>
-        join
-          .onRef('d.org_id', '=', 'f.org_id')
-          .onRef('d.envelope_id', '=', 'f.envelope_id')
-          .onRef('d.id', '=', 'f.document_id'),
-      )
-      .select([
-        'f.id',
-        'f.envelope_id',
-        'f.document_id',
-        'f.signer_id',
-        'f.field_type',
-        'f.page_number',
-        'f.x_norm',
-        'f.y_norm',
-        'f.w_norm',
-        'f.h_norm',
-        'f.label',
-        'f.required',
-        'f.proposed_by_ai',
-        'f.font_size_pt',
-        'f.options_json',
-        'f.field_key',
-        'f.condition_json',
-        'f.formula_json',
-        'f.value_text',
-        'f.value_checked',
-        'f.attachment_file_id',
-        'f.attachment_filename',
-        'f.attachment_content_type',
-        'f.attachment_size_bytes',
-        'f.attachment_sha256',
-        'f.filled_at',
-        'f.created_at',
-        'f.updated_at',
-      ])
-      .where('f.org_id', '=', ctx.orgId)
-      .where('f.envelope_id', '=', env.id)
-      .orderBy(sql`COALESCE(d.doc_index, 0)`, 'asc')
-      .orderBy('f.page_number', 'asc')
-      .orderBy('f.created_at', 'asc')
-      .orderBy('f.id', 'asc')
-      .execute();
-
-    const docRows = await ctx.trx
-      .selectFrom('ludy_sign.envelope_document as ed')
-      .innerJoin('ludy_kernel.file as f', (join) =>
-        join.onRef('f.org_id', '=', 'ed.org_id').onRef('f.id', '=', 'ed.file_id'),
-      )
-      .select([
-        'ed.id',
-        'ed.doc_index',
-        'ed.title',
-        'ed.file_id',
-        'ed.source_sha256',
-        'ed.inspect_status',
-        'ed.inspect_error',
-        'ed.page_count',
-        'ed.page_dimensions_json',
-        'ed.detected_tags_json',
-        'ed.created_at',
-        'ed.updated_at',
-        'f.size_bytes',
-      ])
-      .where('ed.org_id', '=', ctx.orgId)
-      .where('ed.envelope_id', '=', env.id)
-      .orderBy('ed.doc_index', 'asc')
-      .orderBy('ed.id', 'asc')
-      .execute();
 
     const documents =
       docRows.length > 0
@@ -775,43 +807,23 @@ export const envelopeGet = defineQuery({
             createdAt: new Date(d.created_at).toISOString(),
             updatedAt: new Date(d.updated_at).toISOString(),
           }))
-        : await (async () => {
-            const baseFile = env.source_file_id
-              ? await ctx.trx
-                  .selectFrom('ludy_kernel.file')
-                  .select(['size_bytes'])
-                  .where('org_id', '=', ctx.orgId)
-                  .where('id', '=', env.source_file_id)
-                  .executeTakeFirst()
-              : undefined;
-            return [
-              {
-                id: null,
-                docIndex: 1,
-                title: env.title,
-                fileId: env.source_file_id,
-                sourceSha256: env.source_sha256,
-                inspectStatus: env.inspect_status,
-                inspectError: env.inspect_error,
-                pageCount: env.page_count,
-                pageDimensions: parsePageDimensions(env.page_dimensions_json),
-                detectedTags: parseDetectedTags(env.detected_tags_json, env.page_count),
-                sizeBytes: baseFile && Number.isFinite(Number(baseFile.size_bytes)) ? Number(baseFile.size_bytes) : null,
-                createdAt: new Date(env.created_at).toISOString(),
-                updatedAt: new Date(env.updated_at).toISOString(),
-              },
-            ];
-          })();
-
-    const depositRow =
-      env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes'
-        ? undefined
-        : await ctx.trx
-            .selectFrom('ludy_sign.envelope_deposit')
-            .selectAll()
-            .where('org_id', '=', ctx.orgId)
-            .where('envelope_id', '=', env.id)
-            .executeTakeFirst();
+        : [
+            {
+              id: null,
+              docIndex: 1,
+              title: env.title,
+              fileId: env.source_file_id,
+              sourceSha256: env.source_sha256,
+              inspectStatus: env.inspect_status,
+              inspectError: env.inspect_error,
+              pageCount: env.page_count,
+              pageDimensions: parsePageDimensions(env.page_dimensions_json),
+              detectedTags: parseDetectedTags(env.detected_tags_json, env.page_count),
+              sizeBytes: baseFile && Number.isFinite(Number(baseFile.size_bytes)) ? Number(baseFile.size_bytes) : null,
+              createdAt: new Date(env.created_at).toISOString(),
+              updatedAt: new Date(env.updated_at).toISOString(),
+            },
+          ];
 
     return {
       envelope: {
@@ -824,7 +836,7 @@ export const envelopeGet = defineQuery({
         allowDelegation: env.allow_delegation,
         sourceKind: env.source_kind,
         sourceId: env.source_id,
-        isDirectLink: await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
+        isDirectLink,
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,
@@ -868,7 +880,7 @@ export const envelopeGet = defineQuery({
         approvalRequestedAt: isoOrNull(env.approval_requested_at),
         approvalRequestedBy: env.approval_requested_by,
         approvalDecidedAt: isoOrNull(env.approval_decided_at),
-        approvalSteps: await listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
+        approvalSteps,
         scheduledSendAt: env.status === 'draft' ? isoOrNull(env.scheduled_send_at) : null,
         scheduledBy: env.status === 'draft' ? env.scheduled_by : null,
       },
@@ -935,6 +947,7 @@ export const envelopeGet = defineQuery({
         options: parseFieldOptions(f.options_json),
         condition: parseFieldCondition(f.condition_json),
         formula: parseFieldFormula(f.formula_json),
+        validation: parseFieldValidation(f.validation_json),
         valueText: f.value_text,
         valueChecked: f.value_checked,
         attachmentFileId: f.attachment_file_id,
@@ -1143,6 +1156,63 @@ export const envelopeVerify = defineQuery({
     });
 
     const pointersConsistent = sourceConsistent && sealedConsistent && certConsistent && attachmentsConsistent;
+    const anchorRow =
+      env.sealed_sha256 !== null
+        ? await ctx.trx
+            .selectFrom('ludy_sign.envelope_anchor_receipt')
+            .select([
+              'provider_id',
+              'provider_kind',
+              'status',
+              'tx_id',
+              'block_ref',
+              'merkle_root',
+              'merkle_proof_json',
+              'anchored_at',
+              'explorer_url_template',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .where('sealed_sha256', '=', env.sealed_sha256)
+            .where('provider_kind', '!=', 'none')
+            .where('status', '!=', 'skipped')
+            .executeTakeFirst()
+        : undefined;
+
+    const anchorProofOk =
+      anchorRow !== undefined &&
+      env.sealed_sha256 !== null &&
+      (
+        (anchorRow.status !== 'anchored' && anchorRow.status !== 'pending') ||
+        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root)
+      );
+
+    const isSimulated = anchorRow ? isSimulatedSandboxAnchorReceipt({ providerId: anchorRow.provider_id, txId: anchorRow.tx_id }) : false;
+
+    const anchorReceipt =
+      anchorRow && anchorProofOk && !isSimulated
+        ? {
+            providerId: anchorRow.provider_id,
+            providerKind: anchorRow.provider_kind as any,
+            status: anchorRow.status,
+            txId: anchorRow.tx_id,
+            blockRef: anchorRow.block_ref,
+            merkleRoot: anchorRow.merkle_root,
+            anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+            explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
+            anchorLines: anchorRow.status === 'anchored' && anchorRow.provider_kind !== 'none' ? buildAuditCertificateAnchorLines({
+              status: anchorRow.status,
+              providerId: anchorRow.provider_id,
+              providerKind: anchorRow.provider_kind as any,
+              txId: anchorRow.tx_id,
+              blockRef: anchorRow.block_ref,
+              merkleRoot: anchorRow.merkle_root,
+              anchoredAtIso: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+              explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id)
+            }) : undefined,
+          }
+        : undefined;
+
     return {
       envelopeId: env.id,
       status: env.status,
@@ -1156,6 +1226,7 @@ export const envelopeVerify = defineQuery({
         certificateCode: env.certificate_code,
         pointersConsistent,
       },
+      ...(anchorReceipt ? { anchorReceipt } : {}),
     };
   },
 });
@@ -1582,15 +1653,8 @@ const envelopeLineage = defineQuery({
     assertCanAccessEnvelopeRow(ctx, root);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, root);
 
-    const visited = new Set<string>([root.id]);
-    const ancestorsReversed: SignEnvelopeLineageNode[] = [];
-    let currentParentId = root.parent_envelope_id;
-
-    while (currentParentId !== null && ancestorsReversed.length < LINEAGE_MAX_ANCESTOR_DEPTH) {
-      if (visited.has(currentParentId)) break;
-      visited.add(currentParentId);
-
-      let pq = ctx.trx
+    const visibleEnvelopesQuery = () => {
+      let q = ctx.trx
         .selectFrom('ludy_sign.envelope')
         .select([
           'id',
@@ -1604,61 +1668,111 @@ const envelopeLineage = defineQuery({
           'completed_at',
           'created_at',
         ])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', currentParentId);
-      pq = applyEnvelopeVisibilityFilter(pq, ctx);
-      pq = applyMeetingMinutesVisibilityFilter(pq, ctx);
-      const parentRow = await pq.executeTakeFirst();
-      if (!parentRow) break;
+        .where('org_id', '=', ctx.orgId);
+      q = applyEnvelopeVisibilityFilter(q, ctx);
+      q = applyMeetingMinutesVisibilityFilter(q, ctx);
+      return q;
+    };
 
-      ancestorsReversed.push(toLineageNode(parentRow, -(ancestorsReversed.length + 1)));
-      currentParentId = parentRow.parent_envelope_id;
-    }
+    const { rows: lineageRows } = await sql<{
+      direction: 'ancestor' | 'descendant';
+      id: string;
+      title: string;
+      status: SignEnvelopeLineageNode['status'];
+      seal_status: SignEnvelopeLineageNode['sealStatus'];
+      source_kind: SignEnvelopeLineageNode['sourceKind'];
+      parent_envelope_id: string | null;
+      relationship_kind: SignEnvelopeLineageNode['relationshipKind'];
+      certificate_code: string | null;
+      completed_at: Date | string | null;
+      created_at: Date | string;
+      depth: number;
+    }>`
+      WITH RECURSIVE
+        visible_env AS NOT MATERIALIZED (${visibleEnvelopesQuery()}),
+        ancestors(
+          id, title, status, seal_status, source_kind, parent_envelope_id,
+          relationship_kind, certificate_code, completed_at, created_at,
+          depth, path
+        ) AS (
+          SELECT
+            e.id, e.title, e.status, e.seal_status, e.source_kind, e.parent_envelope_id,
+            e.relationship_kind, e.certificate_code, e.completed_at, e.created_at,
+            -1 AS depth,
+            ARRAY[${root.id}::uuid, e.id] AS path
+          FROM visible_env AS e
+          WHERE ${root.parent_envelope_id}::uuid IS NOT NULL
+            AND e.id = ${root.parent_envelope_id}::uuid
+            AND e.id <> ${root.id}::uuid
+          UNION ALL
+          SELECT
+            p.id, p.title, p.status, p.seal_status, p.source_kind, p.parent_envelope_id,
+            p.relationship_kind, p.certificate_code, p.completed_at, p.created_at,
+            a.depth - 1 AS depth,
+            a.path || p.id
+          FROM ancestors AS a
+          INNER JOIN visible_env AS p
+            ON p.id = a.parent_envelope_id
+          WHERE a.parent_envelope_id IS NOT NULL
+            AND a.depth > ${-LINEAGE_MAX_ANCESTOR_DEPTH}
+            AND NOT (p.id = ANY(a.path))
+        ),
+        descendants(
+          id, title, status, seal_status, source_kind, parent_envelope_id,
+          relationship_kind, certificate_code, completed_at, created_at,
+          depth, path
+        ) AS (
+          SELECT
+            c.id, c.title, c.status, c.seal_status, c.source_kind, c.parent_envelope_id,
+            c.relationship_kind, c.certificate_code, c.completed_at, c.created_at,
+            1 AS depth,
+            ARRAY[${root.id}::uuid, c.id] AS path
+          FROM visible_env AS c
+          WHERE c.parent_envelope_id = ${root.id}::uuid
+            AND c.id <> ${root.id}::uuid
+          UNION ALL
+          SELECT
+            c.id, c.title, c.status, c.seal_status, c.source_kind, c.parent_envelope_id,
+            c.relationship_kind, c.certificate_code, c.completed_at, c.created_at,
+            d.depth + 1 AS depth,
+            d.path || c.id
+          FROM descendants AS d
+          INNER JOIN visible_env AS c
+            ON c.parent_envelope_id = d.id
+          WHERE d.depth < ${LINEAGE_MAX_DESCENDANTS}
+            AND NOT (c.id = ANY(d.path))
+        ),
+        limited_descendants AS (
+          SELECT
+            id, title, status, seal_status, source_kind, parent_envelope_id,
+            relationship_kind, certificate_code, completed_at, created_at, depth
+          FROM descendants
+          WHERE id NOT IN (SELECT id FROM ancestors)
+          ORDER BY depth ASC, created_at ASC, id ASC
+          LIMIT ${LINEAGE_MAX_DESCENDANTS}
+        )
+      SELECT
+        'ancestor'::text AS direction,
+        id, title, status, seal_status, source_kind, parent_envelope_id,
+        relationship_kind, certificate_code, completed_at, created_at, depth
+      FROM ancestors
+      UNION ALL
+      SELECT
+        'descendant'::text AS direction,
+        id, title, status, seal_status, source_kind, parent_envelope_id,
+        relationship_kind, certificate_code, completed_at, created_at, depth
+      FROM limited_descendants
+      ORDER BY direction ASC, depth ASC, created_at ASC, id ASC
+    `.execute(ctx.trx);
 
-    const ancestors = ancestorsReversed.reverse();
+    const ancestors: SignEnvelopeLineageNode[] = [];
     const descendants: SignEnvelopeLineageNode[] = [];
-    const depthById = new Map<string, number>([[root.id, 0]]);
-    let frontier: string[] = [root.id];
-
-    while (frontier.length > 0 && descendants.length < LINEAGE_MAX_DESCENDANTS) {
-      const frontierIds = frontier;
-      const remaining = LINEAGE_MAX_DESCENDANTS - descendants.length;
-
-      let cq = ctx.trx
-        .selectFrom('ludy_sign.envelope')
-        .select([
-          'id',
-          'title',
-          'status',
-          'seal_status',
-          'source_kind',
-          'parent_envelope_id',
-          'relationship_kind',
-          'certificate_code',
-          'completed_at',
-          'created_at',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('parent_envelope_id', 'in', frontierIds);
-      cq = applyEnvelopeVisibilityFilter(cq, ctx);
-      cq = applyMeetingMinutesVisibilityFilter(cq, ctx);
-      const childRows = await cq
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .limit(remaining)
-        .execute();
-
-      const nextFrontier: string[] = [];
-      for (const child of childRows) {
-        if (descendants.length >= LINEAGE_MAX_DESCENDANTS) break;
-        if (visited.has(child.id)) continue;
-        visited.add(child.id);
-        const childDepth = (depthById.get(child.parent_envelope_id ?? '') ?? 0) + 1;
-        depthById.set(child.id, childDepth);
-        descendants.push(toLineageNode(child, childDepth));
-        nextFrontier.push(child.id);
+    for (const row of lineageRows) {
+      if (row.direction === 'ancestor') {
+        ancestors.push(toLineageNode(row, Number(row.depth)));
+      } else {
+        descendants.push(toLineageNode(row, Number(row.depth)));
       }
-      frontier = nextFrontier;
     }
 
     return {
@@ -2459,6 +2573,8 @@ const signAiRenewalBriefSource = defineQuery({
   },
 });
 
+const SIGN_SIGNER_DIRECTORY_SCAN_LIMIT = 2000;
+
 const signerDirectory = defineQuery({
   name: 'sign.signer.directory',
   input: zSignSignerDirectoryInput,
@@ -2470,49 +2586,95 @@ const signerDirectory = defineQuery({
     const escapedSearch =
       trimmedSearch.length > 0 ? `%${trimmedSearch.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
 
-    const searchClause =
-      escapedSearch !== null
-        ? sql`AND (s.name ILIKE ${escapedSearch} ESCAPE '\\' OR COALESCE(s.email, '') ILIKE ${escapedSearch} ESCAPE '\\' OR COALESCE(s.phone, '') ILIKE ${escapedSearch} ESCAPE '\\')`
-        : sql``;
-
-    const { rows } = await sql<{
+    type DirectoryRow = {
       name: string;
       email: string | null;
       phone: string | null;
       signer_role: 'signer' | 'approver' | 'cc';
       last_used_at: Date | string;
-    }>`
-      SELECT name, email, phone, signer_role, last_used_at
-      FROM (
-        SELECT DISTINCT ON (
-          pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
-          pg_catalog.btrim(COALESCE(s.phone, '')),
-          pg_catalog.lower(pg_catalog.btrim(s.name))
-        )
-          s.name,
-          s.email,
-          s.phone,
-          s.signer_role,
-          s.created_at AS last_used_at
-        FROM ludy_sign.signer AS s
-        INNER JOIN ludy_sign.envelope AS e
-          ON e.org_id = s.org_id AND e.id = s.envelope_id
-        WHERE s.org_id = ${ctx.orgId}
-          AND e.org_id = ${ctx.orgId}
-          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-          AND s.signer_role != 'cc'
-          AND s.name <> 'Erased signer'
-          ${searchClause}
-        ORDER BY
-          pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
-          pg_catalog.btrim(COALESCE(s.phone, '')),
-          pg_catalog.lower(pg_catalog.btrim(s.name)),
-          s.created_at DESC,
-          s.id DESC
-      ) AS deduped
-      ORDER BY last_used_at DESC, name ASC
-      LIMIT ${limit}
-    `.execute(ctx.trx);
+    };
+
+    const { rows } =
+      escapedSearch === null
+        ? await sql<DirectoryRow>`
+            WITH recent_signers AS (
+              SELECT
+                s.id,
+                s.name,
+                s.email,
+                s.phone,
+                s.signer_role,
+                s.created_at
+              FROM ludy_sign.signer AS s
+              INNER JOIN ludy_sign.envelope AS e
+                ON e.org_id = s.org_id AND e.id = s.envelope_id
+              WHERE s.org_id = ${ctx.orgId}
+                AND e.org_id = ${ctx.orgId}
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND s.signer_role != 'cc'
+                AND s.name <> 'Erased signer'
+              ORDER BY s.created_at DESC, s.id DESC
+              LIMIT ${SIGN_SIGNER_DIRECTORY_SCAN_LIMIT}
+            )
+            SELECT name, email, phone, signer_role, last_used_at
+            FROM (
+              SELECT DISTINCT ON (
+                pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+                pg_catalog.btrim(COALESCE(s.phone, '')),
+                pg_catalog.lower(pg_catalog.btrim(s.name))
+              )
+                s.name,
+                s.email,
+                s.phone,
+                s.signer_role,
+                s.created_at AS last_used_at
+              FROM recent_signers AS s
+              ORDER BY
+                pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+                pg_catalog.btrim(COALESCE(s.phone, '')),
+                pg_catalog.lower(pg_catalog.btrim(s.name)),
+                s.created_at DESC,
+                s.id DESC
+            ) AS deduped
+            ORDER BY last_used_at DESC, name ASC
+            LIMIT ${limit}
+          `.execute(ctx.trx)
+        : await sql<DirectoryRow>`
+            SELECT name, email, phone, signer_role, last_used_at
+            FROM (
+              SELECT DISTINCT ON (
+                pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+                pg_catalog.btrim(COALESCE(s.phone, '')),
+                pg_catalog.lower(pg_catalog.btrim(s.name))
+              )
+                s.name,
+                s.email,
+                s.phone,
+                s.signer_role,
+                s.created_at AS last_used_at
+              FROM ludy_sign.signer AS s
+              INNER JOIN ludy_sign.envelope AS e
+                ON e.org_id = s.org_id AND e.id = s.envelope_id
+              WHERE s.org_id = ${ctx.orgId}
+                AND e.org_id = ${ctx.orgId}
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND s.signer_role != 'cc'
+                AND s.name <> 'Erased signer'
+                AND (
+                  s.name ILIKE ${escapedSearch} ESCAPE '\\'
+                  OR COALESCE(s.email, '') ILIKE ${escapedSearch} ESCAPE '\\'
+                  OR COALESCE(s.phone, '') ILIKE ${escapedSearch} ESCAPE '\\'
+                )
+              ORDER BY
+                pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+                pg_catalog.btrim(COALESCE(s.phone, '')),
+                pg_catalog.lower(pg_catalog.btrim(s.name)),
+                s.created_at DESC,
+                s.id DESC
+            ) AS deduped
+            ORDER BY last_used_at DESC, name ASC
+            LIMIT ${limit}
+          `.execute(ctx.trx);
 
     return {
       items: rows.map((row) => ({
@@ -3151,7 +3313,231 @@ const envelopeFieldResponses = defineQuery({
 });
 
 
+const zEnvelopePrepPagesSourceInput = z
+  .strictObject({
+    envelopeId: zId,
+    documentId: zId.nullable().optional(),
+    pages: z
+      .array(
+        z.strictObject({
+          sourcePage: z.number().int().min(1).max(200),
+          rotateDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+        }),
+      )
+      .min(1)
+      .max(200),
+    confirmDropAffectedFields: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    const seen = new Set<number>();
+    for (let i = 0; i < value.pages.length; i += 1) {
+      const pageOp = value.pages[i];
+      if (!pageOp) continue;
+      if (seen.has(pageOp.sourcePage)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'sourcePage'],
+          message: `Duplicate sourcePage ${pageOp.sourcePage} is not allowed`,
+        });
+      }
+      seen.add(pageOp.sourcePage);
+    }
+  });
+
+const envelopePrepPagesSource = defineQuery({
+  name: 'sign.envelope.prep_pages_source',
+  input: zEnvelopePrepPagesSourceInput,
+  access: SIGN_WRITERS,
+  handler: async (ctx, input) => {
+    assertUser(ctx);
+    const userId = ctx.actor.type === 'user' ? ctx.actor.userId : '';
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'approval_status',
+        'direct_link_id',
+        'pending_merge_values_json',
+        'source_kind',
+        'source_id',
+        'source_file_id',
+        'source_storage_key',
+        'source_generation',
+        'source_sha256',
+        'inspect_status',
+        'page_count',
+        'version',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, row);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
+    assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+    assertEnvelopeDraftUnlocked(row);
+    if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        409,
+        'Draft PDF pages cannot be edited while preparing a public self-serve or Word-merge envelope',
+      );
+    }
+
+    let targetDoc: {
+      id: string;
+      doc_index: number;
+      file_id: string;
+      storage_key: string;
+      generation: string;
+      source_sha256: string;
+      inspect_status: string;
+      page_count: number | null;
+    } | null = null;
+
+    if (input.documentId) {
+      const found = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select([
+          'id',
+          'doc_index',
+          'file_id',
+          'storage_key',
+          'generation',
+          'source_sha256',
+          'inspect_status',
+          'page_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('id', '=', input.documentId)
+        .executeTakeFirst();
+      if (!found) {
+        throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
+      }
+      targetDoc = found;
+    } else {
+      const firstDoc = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select([
+          'id',
+          'doc_index',
+          'file_id',
+          'storage_key',
+          'generation',
+          'source_sha256',
+          'inspect_status',
+          'page_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .orderBy('doc_index', 'asc')
+        .orderBy('id', 'asc')
+        .executeTakeFirst();
+      targetDoc = firstDoc ?? null;
+    }
+
+    const inspectStatus = targetDoc ? targetDoc.inspect_status : row.inspect_status;
+    if (inspectStatus === 'failed') {
+      throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot edit pages of a PDF whose inspection failed');
+    }
+
+    const effectivePageCount = targetDoc ? targetDoc.page_count : row.page_count;
+    if (effectivePageCount !== null) {
+      for (const op of input.pages) {
+        if (op.sourcePage > effectivePageCount) {
+          throw new DomainError(
+            'SIGN_INVALID_PAGE_PREP',
+            422,
+            `Requested sourcePage ${op.sourcePage} exceeds document page count ${effectivePageCount}`,
+          );
+        }
+      }
+    }
+
+    const fileId = targetDoc ? targetDoc.file_id : row.source_file_id;
+    const storageKey = targetDoc ? targetDoc.storage_key : row.source_storage_key;
+    const generation = targetDoc ? targetDoc.generation : row.source_generation;
+    const sha256 = targetDoc ? targetDoc.source_sha256 : row.source_sha256;
+    if (!fileId || !storageKey || !generation || !sha256) {
+      throw new DomainError('SIGN_INVALID_SOURCE_FILE', 409, 'Draft envelope has no source PDF file');
+    }
+
+    const fileRow = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'filename'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', fileId)
+      .executeTakeFirst();
+
+    let fieldsQuery = ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select(['id', 'page_number', 'document_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id);
+    if (targetDoc) {
+      if (targetDoc.doc_index === 1) {
+        const docId = targetDoc.id;
+        fieldsQuery = fieldsQuery.where((eb) =>
+          eb.or([eb('document_id', '=', docId), eb('document_id', 'is', null)]),
+        );
+      } else {
+        fieldsQuery = fieldsQuery.where('document_id', '=', targetDoc.id);
+      }
+    } else {
+      fieldsQuery = fieldsQuery.where('document_id', 'is', null);
+    }
+    const fields = await fieldsQuery.execute();
+
+    const opBySourcePage = new Map<number, { newPage: number; rotateDeg: 0 | 90 | 180 | 270 }>();
+    for (let i = 0; i < input.pages.length; i += 1) {
+      const op = input.pages[i];
+      if (!op) continue;
+      opBySourcePage.set(op.sourcePage, { newPage: i + 1, rotateDeg: op.rotateDeg });
+    }
+
+    const affectedPagesSet = new Set<number>();
+    let affectedFieldCount = 0;
+    for (const field of fields) {
+      const mapped = opBySourcePage.get(field.page_number);
+      if (!mapped || mapped.rotateDeg !== 0) {
+        affectedFieldCount += 1;
+        affectedPagesSet.add(field.page_number);
+      }
+    }
+    if (affectedFieldCount > 0 && !input.confirmDropAffectedFields) {
+      const affectedPages = [...affectedPagesSet].sort((a, b) => a - b);
+      throw new DomainError(
+        'SIGN_PREP_AFFECTS_FIELDS',
+        409,
+        'Some placed fields sit on deleted or rotated pages and require confirmation to drop',
+        { affectedFieldCount, affectedPages },
+      );
+    }
+
+    return {
+      envelopeId: row.id,
+      documentId: targetDoc?.id ?? null,
+      docIndex: targetDoc?.doc_index ?? 1,
+      fileId,
+      storageKey,
+      generation,
+      sha256,
+      filename: fileRow?.filename ?? 'document.pdf',
+      expectedVersion: row.version,
+      pageCount: effectivePageCount,
+    };
+  },
+});
+
 export const signQueries: SignQueryList = [
+  envelopePrepPagesSource,
   envelopeList,
   envelopeFieldResponses,
   signerDirectory,
@@ -3187,6 +3573,7 @@ export const signQueries: SignQueryList = [
   ...signApiKeyQueries,
   ...signMcpQueries,
   ...signDocxConvertQueries,
+  ...signDriveImportQueries,
   ...signEnvelopeDocumentQueries,
   ...signDepositQueries,
   ...signInstallmentQueries,
@@ -3198,6 +3585,7 @@ export const signQueries: SignQueryList = [
   ...signBrandingQueries,
   ...signFolderQueries,
   ...signClauseSnippetQueries,
+  ...signMessagingQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
   ...signPulseQueries,

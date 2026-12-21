@@ -1,9 +1,9 @@
 # 0069. Open Hash Anchor Provider Interface (OSS) and Ludy Cloud DOS Chain Adapter
 
-- Status: **Proposed** (authored on `2026-12-15` for [#9036](https://github.com/DOS/Ludy/issues/9036)).
+- Status: **Accepted** (authored on `2026-12-15` for [#9036](https://github.com/DOS/Ludy/issues/9036); owner approved on `2026-12-16` for [#9179](https://github.com/DOS/Ludy/issues/9179)).
 - Date: 2026-12-15
 - Deciders: owner (JOY).
-- Issues: [#9036](https://github.com/DOS/Ludy/issues/9036).
+- Issues: [#9036](https://github.com/DOS/Ludy/issues/9036), [#9179](https://github.com/DOS/Ludy/issues/9179).
 - Builds on: [ADR-0007](0007-tenancy-and-context.md), [ADR-0013](0013-evidence-storage-and-integrity.md), [ADR-0027](0027-oss-core-and-crove-cloud.md), [ADR-0030](0030-composition-root.md), [AGENTS.md](../../AGENTS.md), and [scope.md](../product/scope.md).
 - Plan: [esign.md](../plan/esign.md), [esign-vietnam-legal-2026.md](../research/esign-vietnam-legal-2026.md).
 - Vietnamese owner summary: [0069-esign-open-hash-anchor-provider.vi.md](0069-esign-open-hash-anchor-provider.vi.md).
@@ -41,7 +41,7 @@ export const HASH_ANCHOR_KINDS = [
   'none',
   'opentimestamps',
   'rfc3161_tsa',
-  'evm_rpc',
+  'evm_json_rpc',
   'custom',
 ] as const;
 export type HashAnchorKind = (typeof HASH_ANCHOR_KINDS)[number];

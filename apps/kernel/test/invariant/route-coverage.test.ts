@@ -64,6 +64,7 @@ const PUBLIC: Record<string, string> = {
   '/api/quote/view': "a sent quote's page (#2694): a signed, expiring, revocable quote link is the credential; rate limited per client, it answers one quote document and nothing else",
   '/api/minutes/view': "the published minutes of a meeting, for a person outside the org (#4822): the link's token is the credential, in the POST JSON body (never the URL), stored hashed, 30 day expiry, revocable; rate limited per client; one opaque 404 for an unknown, revoked, expired, switched-off or unpublished link; no-store, no-referrer and noindex; answers only the published summary, decisions and action items, never the transcript, a draft or the recording",
   '/api/quote/logo': "the logo of a sent quote's letterhead (#2814): the quote link's token is the credential, as for /api/quote/view; rate limited per client, it answers that one quote's seller logo and nothing else",
+  '/api/quote/accept': 'public CRM quote direct customer self-accept (#9750): 43-char fragment token in POST JSON body (never URL), per-IP and per-token-hash rate limits, 4 KB cap, no-store/no-referrer headers, publicPageAllowed -> opaque 404, atomic server-side NUMERIC recalculation and worker Runtime.execute order finalization',
   '/api/sign/view': 'public eSign link view (#3324): single-use fragment token is the credential in the JSON body; rate limited per IP and token hash, enforces org_app_on and entitlement with opaque 404',
   '/api/sign/pdf': 'public eSign source PDF stream (#3324): same token in JSON body; enforces OTP gate (403 OTP_REQUIRED), bounded concurrency, and opaque 404',
   '/api/sign/otp/request': 'public eSign email OTP challenge request (#3324): same token in JSON body; rate limited per IP, token hash, and DB hourly cap',
@@ -81,7 +82,7 @@ const PUBLIC: Record<string, string> = {
   '/api/sign/direct/start': 'public eSign direct link self-service start (#3551): atomically enforces max_uses + optional OTP, instantiates sent envelope, and returns single-use signing token without storing plaintext tokens',
   '/api/sign/public-hub/:orgSlug': 'public eSign self-service template hub (#3820): GET lists only active 1-signer templates with listed_on_public_hub = true (opaque 404 when empty/off/unentitled); POST runs view/pdf/otp/start via ludy_sign.public_hub_* definers without exposing direct-link tokens',
   '/api/report/view': "Social's client report link (#643): a signed, expiring report link is the credential",
-  '/cal/:file': 'the posting calendar feed (#862): an unguessable feed token in the file name is the credential',
+  '/cal/:file': 'the read-only .ics / webcal:// calendar feeds (#862 social, booking, #6752 personal to-dos, #9409 projects): an unguessable 43-char token hashed via SHA-256 is the credential; rate limited per IP, Cache-Control: private, no-store on project feeds, opaque 404 when off/unentitled/revoked',
   '/l/:code': 'short link redirects (#706): public by design, they only redirect to the stored target',
   '/b/:slug': 'link-in-bio pages (#707): public by design',
   '/api/booking/:org/:type':
@@ -156,6 +157,8 @@ const PUBLIC: Record<string, string> = {
     'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/-/c/:token':
     'public Email campaign click-count and safe-redirect endpoint (#545, Email E8, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement), resolves target_url and revision strictly from ludy_email.campaign_link in the database so no open redirect is possible, refuses tampered, unknown, expired, or off-org tokens with a generic 404 without mutating state or redirecting, sets strict CSP, no-store, no-referrer, and noindex headers, and increments click_count only when marketing_setting.click_tracking_enabled is true',
+  '/-/o/:token':
+    'public Email opt-in campaign open-count pixel endpoint (#9082, Email V1 D-2, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement) and isAutomated bot filtering, returns a uniform 1x1 transparent GIF with strict CSP, no-store, no-referrer, nosniff, and noindex headers on every outcome (including invalid, expired, off-org, or unentitled tokens), and increments ludy_email.campaign.open_count only when marketing_setting.open_tracking_enabled is true',
   '/api/bot/exchange':
     'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, org_app_on + entitlement checks, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
   '/api/bot/chunk':
@@ -178,14 +181,70 @@ const PUBLIC: Record<string, string> = {
     'public Projects shareable intake form submission (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404, strict per-IP and per-form rate limits and body size cap, and writes tainted = true rows into ludy_projects.project_triage_item without touching ludy_kernel.task directly',
   '/api/projects/portal/deliverable/download':
     'public Projects client portal curated deliverable download (#8342, Wave 17F Slice 2, ADR-0062): POST JSON body with 43-char 256-bit capability token and attachmentId (never token in GET URL), enforces org_app_on + entitlement opaque 404, optional OTP session cookie/header when allowed_emails is set, strict per-attachment portal opt-in allowlist on allowlisted portal_task items, bounded concurrency, and isolated BlobStore streaming with attachment disposition and no-store/no-referrer/nosniff headers',
+  '/api/finance/document-request/view':
+    'public Finance document-request upload link view (#9725, Wave 4B Step 2-1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed (org_app_on + active non-viewer creator + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers, and minimal safe projection without internal IDs or recipient PII',
+  '/api/finance/document-request/upload':
+    'public Finance document-request upload link file submission (#9725, Wave 4B Step 2-1): POST multipart/form-data with 43-char 256-bit capability token (never in URL), enforces publicPageAllowed -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencySemaphore before bodyLimit, 10 MiB cap, magic-byte sniffType allowlist, safeFilename, and writes exclusively via ludy_finance.document_request_public_record_upload (narrow SECURITY DEFINER granted only to ludy_app, matching ludy_sign.public_record_attachment, because ludy_kernel.enter_system_context requires ludy_worker)',
+  '/api/finance/balance-confirm/view':
+    'public Finance online balance confirmation link view (#9888, Wave 5B-1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers, and frozen snapshot projection without internal IDs',
+  '/api/finance/balance-confirm/respond':
+    'public Finance online balance confirmation link response (#9888, Wave 5B-1): POST JSON body with mandatory x-balance-confirm-token header before body parsing, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencyLimiter({ total: 4, perKey: 2 }), 8 KiB JSON cap, single-response already_responded 409 lock, and writes exclusively via ludy_finance.balance_confirmation_public_respond',
+  '/api/v1/sign/envelopes/:id/send':
+    'external eSign REST opt-in envelope send (#9930 Wave 34B): Bearer org API key hashed via SHA-256, enforces sign:send scope and org api_direct_send_enabled = true opt-in, org_app_on + entitlement opaque 404, tight per-key rate limit (10/min), and strict exclusion of hr_contract and meeting_minutes envelopes',
+  '/api/social/listening/webhook/:hookKey':
+    'BYO social listening and review webhook receiver (#9894 Slice 1, graduated from Step 0 #10002): gates 32-char base64url hookKey SHA-256 lookup via ludy_social.listening_webhook_lookup checking org_app_on + entitlement -> opaque 404 (ADR-0053), per-IP and per-source rate limits, 64 KB cap, constant-time HMAC-SHA256 verification against CredentialBroker-sealed source secret, and writes tainted = true rows via ludy_social.listening_webhook_ingest',
+  '/api/hr/kiosk/status':
+    'paired shared-device HR kiosk status heartbeat (POST only, #10095 Stage 38B S38B-2): authenticated solely by revocable SHA-256-hashed device token in x-ludy-kiosk-token header or POST JSON body (never URL query), gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg (org_app_on + entitlement -> opaque 404), 30/min per-IP and per-device-hash rate limits, 2 KiB cap, no-store/no-referrer/nosniff/noindex headers, updates last_seen_at and returns zero-PII device/branch metadata',
+  '/api/hr/kiosk/qr':
+    'paired shared-device HR kiosk rotating QR token issuer (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg -> opaque 404, 30/min per-IP and per-device-hash rate limits, 2 KiB cap, no-store/no-referrer/nosniff/noindex headers, returns current and next lqr1.* rotating QR tokens without exposing hmac_key',
+  '/api/hr/kiosk/punch':
+    'paired shared-device HR kiosk online PIN punch (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 20/min per-IP and per-device-hash rate limits, 2 KiB cap, Node scrypt + timingSafeEqual (dummy scrypt on miss), 5-fail/15m lockout, idempotent attendance_log write via public_kiosk_pin_punch, and strictly masked zero-PII confirmation',
+  '/api/hr/kiosk/offline-sync':
+    'paired shared-device HR kiosk offline punch batch sync (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 10/min per-IP and per-device-hash rate limits, 32 KiB cap, <= 50 items, optional scrypt PIN verification in tab memory, idempotent enqueue into ludy_hr.kiosk_offline_punch (review_status = pending) via public_kiosk_offline_enqueue without direct attendance_log writes',
+  '/api/projects/portal/document-request/upload':
+    'public Projects client portal document-request tainted file upload (#10250, Wave 32B Slice 1, graduated from Step 0 #10264): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or multipart form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP (10/min) + per-token (10/min) rate limits and concurrency caps (16 global / 2 per IP) before bodyLimit, <= 10 MiB magic-byte allowlist rejecting SVG/HTML/XHTML/XML/binaries, and writes exclusively via ludy_projects.portal_document_request_preflight and portal_document_request_record_upload with tainted = true',
+  '/api/v1/email/send':
+    'external Email API v1 transactional send (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
+  '/api/v1/email/messages/:id':
+    'external Email API v1 message status lookup (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
+  '/api/projects/portal/change-order/decide':
+    'public Projects client portal scope change order decision (#10401, Wave 33B Slice 1, graduated from Step 0 #10407): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + per-token-hash (10/min) rate limits before bodyLimit(8192), writes exclusively via ludy_projects.portal_change_order_decide with tainted = true, and never mutates project budget, hours, target dates, or milestones directly',
+  '/api/v1/email/contacts/upsert':
+    'external Email API v1 contact upsert (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, optional Idempotency-Key, per-IP + per-key rate limits, 64 KB cap, and upserts CRM party + normalized email contact_point via ludy_email.api_v1_contact_upsert',
+  '/api/v1/email/subscriptions':
+    'external Email API v1 consent and subscription sync (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, strict refusal of PDPL erasure and spam complaint suppressions on opt_in, attested api or double_opt_in / opt_out via ludy_email.api_v1_subscription_record',
+  '/api/v1/email/audiences/:id/members':
+    'external Email API v1 static audience member add/remove (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, static list-only validation and org-scoped contact ownership via ludy_email.api_v1_audience_members_mutate',
+  '/api/v1/email/sequences/:id/enroll':
+    'external Email API v1 sequence enrollment (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, requires approved active sequence and subscribed non-suppressed contact via ludy_email.api_v1_sequence_enroll',
+  '/api/v1/email/templates':
+    'external Email API v1.2 published transactional template discovery list (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and lists only active published custom transactional templates (kind = transactional, api_slug IS NOT NULL, published_version IS NOT NULL, archived_at IS NULL) via ludy_email.api_v1_templates_list',
+  '/api/v1/email/templates/:id':
+    'external Email API v1.2 published transactional template detail (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns one active published custom transactional template via ludy_email.api_v1_template_get',
+  '/api/v1/email/domains':
+    'external Email API v1.2 verified sender domain discovery (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns org sender domain readiness strictly omitting verify_token and dkim_public_key via ludy_email.api_v1_domains_list',
+  '/api/notes/wiki/view':
+    'public read-only multi-page Wiki share link view (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token in x-ludy-wiki-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when require_otp is true, per-IP and per-token-hash rate limits, and serves up to 100 live shared org pages in the notebook via ludy_notes.notebook_share_link_view / notebook_share_link_open',
+  '/api/notes/wiki/otp/request':
+    'public read-only multi-page Wiki share link email OTP request (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, uniform anti-enumeration response, and queues 6-digit OTP via ludy_notes.notebook_share_otp_request',
+  '/api/notes/wiki/otp/verify':
+    'public read-only multi-page Wiki share link email OTP verify (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, 5-attempt lockout, and verifies OTP via ludy_notes.notebook_share_otp_verify before minting an HttpOnly HMAC session cookie',
+  '/api/projects/portal/csat':
+    'public Projects client portal handover/milestone CSAT submission (#10803, Wave 35A Slice 1, graduated from Step 0 #10807): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + pre-body per-token-hash (10/min) rate limits before portalBodyLimit(4096), and writes exclusively via ludy_projects.portal_csat_submit with tainted = true and advisory-locked 50-row cap',
+  '/api/projects/work-order/view':
+    'public Projects subcontractor work order magic-link view (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST JSON with 43-char 256-bit capability token in x-work-order-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and reads via ludy_projects.work_order_public_view',
+  '/api/projects/work-order/submit':
+    'public Projects subcontractor work order delivery submission (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST JSON with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits and body size cap, and writes exclusively via ludy_projects.work_order_public_submit with tainted = true',
+  '/api/projects/work-order/attachment':
+    'public Projects subcontractor work order deliverable attachment upload (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST upload with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits, preflight quota check via ludy_projects.work_order_public_preflight_attachment, MIME/size validation, and tainted = true metadata recording via ludy_projects.work_order_public_record_attachment',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/-/o/:token':
-    'public Email opt-in campaign open-count pixel endpoint (#9082, Email V1 D-2, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement) and isAutomated bot filtering, returns a uniform 1x1 transparent GIF with strict CSP, no-store, no-referrer, nosniff, and noindex headers on every outcome (including invalid, expired, off-org, or unentitled tokens), and increments ludy_email.campaign.open_count only when marketing_setting.open_tracking_enabled is true',
+  '/api/projects/work-order/attachments/:id':
+    'public Projects subcontractor work order pending attachment removal (#11080, Step 0 #11199): DELETE with 43-char 256-bit capability token in x-work-order-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and removes only unsubmitted pending attachments (submission_id IS NULL) via ludy_projects.work_order_public_delete_attachment before blob cleanup',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -301,6 +360,21 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/c/:token');
     for (const route of registered) {
       expect(['GET', 'HEAD'], `/-/c/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /-/o/:token GET-only once registered (#9082)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/o/:token');
+    expect(registered.length).toBeGreaterThanOrEqual(1);
+    for (const route of registered) {
+      expect(['GET', 'HEAD'], `/-/o/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /api/projects/work-order/attachments/:id DELETE-only once registered (#11080)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/projects/work-order/attachments/:id');
+    for (const route of registered) {
+      expect(route.method, `/api/projects/work-order/attachments/:id must be DELETE-only, found ${route.method}`).toBe('DELETE');
     }
   });
 
@@ -487,6 +561,12 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/issueTemplates/create'],
       ['POST', '/api/rpc/projects/issueTemplates/update'],
       ['POST', '/api/rpc/projects/issueTemplates/delete'],
+      // Projects Client Portal Document Requests (Wave 32B Slice 1, #10250): authenticated download and RPC management stay closed to extension tokens.
+      ['GET', `/api/projects/portal/document-requests/${UUID}/download`],
+      ['POST', '/api/rpc/projects/portal/docRequests/list'],
+      ['POST', '/api/rpc/projects/portal/docRequests/create'],
+      ['POST', '/api/rpc/projects/portal/docRequests/review'],
+      ['POST', '/api/rpc/projects/portal/docRequests/delete'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

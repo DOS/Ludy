@@ -6,7 +6,8 @@
 // - Optional marketing coworker 3-step AI draft (always tainted draft, metered via AI budget; core works 100% with AI off)
 // - Sandboxed srcDoc preview iframe (sandbox="") with HTML escaping and http(s)-only CTA links
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
@@ -20,6 +21,7 @@ import {
   type EmailSequenceStepInput,
   type EmailTemplateLocale,
   type EmailTopic,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -42,14 +44,17 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { EmailSequenceFunnelPanel } from './email-sequence-funnel-panel.tsx';
 import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { resolveEmailDefaultPack } from '../lib/email-defaults.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 interface StepDraft {
+  id: string;
   stepOrder: number;
   delayHours: number;
   locale: EmailTemplateLocale;
@@ -57,6 +62,9 @@ interface StepDraft {
   preheader: string;
   blocks: EmailBlock[];
 }
+
+let seqStepIdCounter = 0;
+const nextStepId = () => `seq-step-${++seqStepIdCounter}`;
 
 const DELAY_PRESETS = [
   { hours: 0, key: 'delayImmediate' },
@@ -66,6 +74,7 @@ const DELAY_PRESETS = [
 
 const DEFAULT_STEPS: StepDraft[] = [
   {
+    id: 'default-step-1',
     stepOrder: 1,
     delayHours: 0,
     locale: 'vi',
@@ -77,6 +86,7 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
   {
+    id: 'default-step-2',
     stepOrder: 2,
     delayHours: 72,
     locale: 'vi',
@@ -88,6 +98,7 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
   {
+    id: 'default-step-3',
     stepOrder: 3,
     delayHours: 168,
     locale: 'vi',
@@ -99,6 +110,50 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
 ];
+
+const DEFAULT_STEPS_EN: StepDraft[] = [
+  {
+    id: 'default-step-1',
+    stepOrder: 1,
+    delayHours: 0,
+    locale: 'en',
+    subject: 'Welcome to {{org_name}}',
+    preheader: 'Thank you for subscribing',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Welcome {{recipient_name}}' },
+      { type: 'text', text: 'Thank you for subscribing to {{topic_name}} from {{org_name}}.' },
+    ],
+  },
+  {
+    id: 'default-step-2',
+    stepOrder: 2,
+    delayHours: 72,
+    locale: 'en',
+    subject: 'A quick guide to get started',
+    preheader: 'Three practical tips for day one',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Quick guide for {{recipient_name}}' },
+      { type: 'text', text: 'Here are a few tips to help you get started with {{org_name}}.' },
+    ],
+  },
+  {
+    id: 'default-step-3',
+    stepOrder: 3,
+    delayHours: 168,
+    locale: 'en',
+    subject: 'Next steps from {{org_name}}',
+    preheader: 'We are here whenever you need a hand',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Need help getting set up?' },
+      { type: 'text', text: 'Reply directly to this email if you need assistance from {{org_name}}.' },
+    ],
+  },
+];
+
+function defaultSequenceSteps(pack: LocalizationPack): StepDraft[] {
+  const source = pack === 'global' ? DEFAULT_STEPS_EN : DEFAULT_STEPS;
+  return source.map((s) => ({ ...s, id: nextStepId(), blocks: s.blocks.map((b) => ({ ...b })) }));
+}
 
 const STATUS_VARIANT: Record<EmailSequenceStatus, 'outline' | 'secondary' | 'default' | 'destructive'> = {
   draft: 'outline',
@@ -121,17 +176,8 @@ const ENROLLMENT_STATUS_VARIANT: Record<EmailSequenceEnrollmentStatus, 'outline'
 const refreshSequences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequence.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.email.sequenceFunnel.key() });
 };
-
-function MoreIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 fill-current">
-      <circle cx="3" cy="8" r="1.4" />
-      <circle cx="8" cy="8" r="1.4" />
-      <circle cx="13" cy="8" r="1.4" />
-    </svg>
-  );
-}
 
 function readFirstHeading(blocks: readonly EmailBlock[]): string {
   const b = blocks.find((item) => item.type === 'heading');
@@ -199,7 +245,10 @@ function safePreviewHref(raw: string | null | undefined): string | null {
   }
 }
 
-export function buildSandboxedStepPreviewHtml(step: Pick<StepDraft, 'subject' | 'preheader' | 'blocks' | 'locale'>): string {
+export function buildSandboxedStepPreviewHtml(
+  step: Pick<StepDraft, 'subject' | 'preheader' | 'blocks' | 'locale'>,
+  options?: { qcLabelEnabled?: boolean },
+): string {
   const parts: string[] = [];
   for (const b of step.blocks) {
     if (b.type === 'heading') {
@@ -227,7 +276,11 @@ export function buildSandboxedStepPreviewHtml(step: Pick<StepDraft, 'subject' | 
     step.locale === 'en'
       ? 'You received this email because you subscribed to this topic. Unsubscribe anytime.'
       : 'Bạn nhận được thư này vì đã đăng ký chủ đề tương ứng. Bạn có thể hủy đăng ký bất kỳ lúc nào.';
-  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:CanvasText;background:Canvas;"><div style="font-size:12px;color:GrayText;margin-bottom:8px;"><strong>[QC] ${escapeHtml(step.subject)}</strong>${step.preheader ? ` | ${escapeHtml(step.preheader)}` : ''}</div><hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:0 0 14px;" />${parts.join('')}<hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:18px 0 10px;" /><p style="margin:0;font-size:11px;color:GrayText;">${escapeHtml(footerNote)}</p></body></html>`;
+  const showQcPrefix = options?.qcLabelEnabled ?? true;
+  const trimmedSubject = step.subject.trim();
+  const displaySubject =
+    showQcPrefix && !/^\[qc\]\s*/i.test(trimmedSubject) ? `[QC] ${step.subject}` : step.subject;
+  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:CanvasText;background:Canvas;"><div style="font-size:12px;color:GrayText;margin-bottom:8px;"><strong>${escapeHtml(displaySubject)}</strong>${step.preheader ? ` | ${escapeHtml(step.preheader)}` : ''}</div><hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:0 0 14px;" />${parts.join('')}<hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:18px 0 10px;" /><p style="margin:0;font-size:11px;color:GrayText;">${escapeHtml(footerNote)}</p></body></html>`;
 }
 
 function formatDelayLabel(delayHours: number, t: ReturnType<typeof useTranslations<'email.sequences'>>): string {
@@ -243,18 +296,31 @@ function stoppedTotal(counts: EmailSequenceDetail['counts']): number {
 export function EmailSequencesPanel({
   topics,
   role,
+  active = true,
+  localizationPack,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
+  active?: boolean;
+  localizationPack?: LocalizationPack | undefined;
 }) {
   const t = useTranslations('email.sequences');
   const tUtm = useTranslations('email.utm');
   const f = useFormat();
+  const effectivePack = resolveEmailDefaultPack(localizationPack);
   const canApprove = role === 'owner' || role === 'admin';
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [sheetOpen, setSheetOpen] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setSheetOpen(false);
+      setSelectedId(null);
+    }
+  }, [active]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingWasApproved, setEditingWasApproved] = useState(false);
 
@@ -269,13 +335,17 @@ export function EmailSequencesPanel({
   const [utmContent, setUtmContent] = useState('');
   const [utmError, setUtmError] = useState<string | null>(null);
   const [aiDrafted, setAiDrafted] = useState(false);
-  const [steps, setSteps] = useState<StepDraft[]>(DEFAULT_STEPS);
+  const [steps, setSteps] = useState<StepDraft[]>(() => defaultSequenceSteps(effectivePack));
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [aiGoal, setAiGoal] = useState('');
-  const [aiLang, setAiLang] = useState<EmailTemplateLocale>('vi');
+  const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
 
   const listQuery = useQuery(orpc.email.sequences.queryOptions({ input: {} }));
+  const marketingStatusQuery = useQuery({
+    ...orpc.email.marketingStatus.queryOptions(),
+    enabled: active,
+  });
   const detailQuery = useQuery({
     ...orpc.email.sequence.queryOptions({ input: { id: selectedId ?? '' } }),
     enabled: Boolean(selectedId),
@@ -285,7 +355,7 @@ export function EmailSequencesPanel({
     ...orpc.email.createSequence.mutationOptions(),
     onSuccess: (created) => {
       refreshSequences();
-      setSelectedId(created.id);
+      if (activeRef.current) setSelectedId(created.id);
       setSheetOpen(false);
       toast(t('createdToast'), 'success');
     },
@@ -295,7 +365,7 @@ export function EmailSequencesPanel({
     ...orpc.email.updateSequence.mutationOptions(),
     onSuccess: (updated) => {
       refreshSequences();
-      setSelectedId(updated.id);
+      if (activeRef.current) setSelectedId(updated.id);
       setSheetOpen(false);
       toast(t('updatedToast'), 'success');
     },
@@ -359,7 +429,8 @@ export function EmailSequencesPanel({
     setUtmError(null);
     setAiDrafted(false);
     setAiGoal('');
-    setSteps(DEFAULT_STEPS.map((s) => ({ ...s, blocks: s.blocks.map((b) => ({ ...b })) })));
+    setAiLang(effectivePack === 'global' ? 'en' : 'vi');
+    setSteps(defaultSequenceSteps(effectivePack));
     setActiveStepIdx(0);
     setSheetOpen(true);
   };
@@ -381,6 +452,7 @@ export function EmailSequencesPanel({
     setAiGoal('');
     setSteps(
       detail.steps.map((s) => ({
+        id: s.id,
         stepOrder: s.stepOrder,
         delayHours: s.delayHours,
         locale: s.locale,
@@ -406,9 +478,10 @@ export function EmailSequencesPanel({
     const nextSteps = reindexSteps([
       ...steps,
       {
+        id: nextStepId(),
         stepOrder: nextOrder,
         delayHours: 72,
-        locale: steps[steps.length - 1]?.locale ?? 'vi',
+        locale: steps[steps.length - 1]?.locale ?? (effectivePack === 'global' ? 'en' : 'vi'),
         subject: t('newStepDefaultSubject', { step: String(nextOrder) }),
         preheader: '',
         blocks: [{ type: 'text', text: t('newStepDefaultBody') }],
@@ -483,12 +556,13 @@ export function EmailSequencesPanel({
   };
 
   const activeStep = steps[activeStepIdx] ?? steps[0];
+  const qcLabelEnabled = marketingStatusQuery.data?.setting?.qcLabelEnabled ?? (effectivePack !== 'global');
   const activeStepLint = activeStep
     ? lintEmailCampaignContent({
         subject: activeStep.subject,
         preheader: activeStep.preheader,
         blocks: activeStep.blocks,
-        qcLabelEnabled: true,
+        qcLabelEnabled,
       })
     : [];
   const activeButton = activeStep ? readFirstButton(activeStep.blocks) : { label: '', url: '' };
@@ -553,13 +627,13 @@ export function EmailSequencesPanel({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <Badge variant="outline">{seq.topicName}</Badge>
-                      <Badge variant="outline">{t('stepCountBadge', { count: String(seq.stepCount) })}</Badge>
+                      <Badge variant="outline" className="tabular-nums">{t('stepCountBadge', { count: String(seq.stepCount) })}</Badge>
                       {seq.aiDrafted && <Badge variant="secondary">{t('aiDraftBadge')}</Badge>}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <Badge variant="default">{t('pillActive', { count: String(seq.counts.active) })}</Badge>
-                      <Badge variant="secondary">{t('pillCompleted', { count: String(seq.counts.completed) })}</Badge>
-                      <Badge variant="outline">{t('pillStopped', { count: String(stopped) })}</Badge>
+                      <Badge variant="default" className="tabular-nums">{t('pillActive', { count: String(seq.counts.active) })}</Badge>
+                      <Badge variant="secondary" className="tabular-nums">{t('pillCompleted', { count: String(seq.counts.completed) })}</Badge>
+                      <Badge variant="outline" className="tabular-nums">{t('pillStopped', { count: String(stopped) })}</Badge>
                     </div>
                   </button>
                 </Card>
@@ -730,6 +804,8 @@ export function EmailSequencesPanel({
                   />
                 </StatStrip>
 
+                <EmailSequenceFunnelPanel sequenceId={detail.id} />
+
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-foreground">{t('timelineHeading')}</h4>
                   <ol className="relative space-y-3 pl-7 before:absolute before:left-3 before:top-3 before:bottom-3 before:w-px before:bg-border" data-testid="email-sequence-timeline">
@@ -824,9 +900,9 @@ export function EmailSequencesPanel({
         </div>
       )}
 
-      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl overflow-y-auto">
-          <form onSubmit={handleSave} className="flex flex-col h-full">
+      <Sheet open={active && sheetOpen} onOpenChange={setSheetOpen}>
+        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl">
+          <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
             <SheetHeader>
               <div className="flex items-center gap-1.5">
                 <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
@@ -903,6 +979,7 @@ export function EmailSequencesPanel({
                 fallbackCampaignSlug="sequence"
                 defaultContentValue={`step-${(activeStep?.stepOrder ?? 1)}`}
                 sampleUrl={activeButton.url}
+                localizationPack={effectivePack}
               />
               {utmError && <ErrorText>{utmError}</ErrorText>}
 
@@ -959,6 +1036,7 @@ export function EmailSequencesPanel({
                             setAiDrafted(true);
                             setSteps(
                               res.steps.map((s) => ({
+                                id: nextStepId(),
                                 stepOrder: s.stepOrder,
                                 delayHours: s.delayHours,
                                 locale: s.locale,
@@ -1000,10 +1078,10 @@ export function EmailSequencesPanel({
                     {steps.map((step, idx) => {
                       const isCurrent = idx === activeStepIdx;
                       return (
-                        <li key={idx} className="relative">
+                        <li key={step.id} className="relative">
                           <span
                             aria-hidden="true"
-                            className={`absolute -left-6 top-3 flex size-5 items-center justify-center rounded-full border text-xs font-semibold ${isCurrent ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-muted-foreground'}`}
+                            className={`absolute -left-6 top-3 flex size-5 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${isCurrent ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-muted-foreground'}`}
                           >
                             {idx + 1}
                           </span>
@@ -1029,7 +1107,7 @@ export function EmailSequencesPanel({
                                 aria-label={t('stepMenuAria', { step: String(idx + 1) })}
                                 className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8 md:min-w-8"
                               >
-                                <MoreIcon />
+                                <MoreHorizontalIcon className="size-4" />
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem disabled={idx === 0} onClick={() => moveStep(idx, -1)}>
@@ -1192,7 +1270,7 @@ export function EmailSequencesPanel({
                       <iframe
                         aria-label={t('previewHeading')}
                         sandbox=""
-                        srcDoc={buildSandboxedStepPreviewHtml(activeStep)}
+                        srcDoc={buildSandboxedStepPreviewHtml(activeStep, { qcLabelEnabled })}
                         className="h-52 w-full rounded-md border border-border bg-card"
                         data-testid="email-sequence-step-preview"
                       />

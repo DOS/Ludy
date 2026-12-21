@@ -2,28 +2,42 @@
 // the receivables and payables per party, from posted entries, with one Excel workbook of all of them. The period
 // lock (#329) and the year archive have their own Kết thúc kỳ tab (#3602). The financial statements tab (issue #154) shows the DRAFT B01-DNN and B02-DNN
 // of the same period, with a workbook of its own.
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
+import { isGlobalPack, type StatementKind, type StatementVarianceMap } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import {
+  StatementDrilldownSheet,
+  StatementVarianceCommentaryCard,
+  VariancePctBadge,
+  type StatementDrilldownTarget,
+} from '../components/finance/statement-drilldown-sheet.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
 import { Tt58BooksPanel } from '../components/tt58-books-panel.tsx';
 import { Tt58StatementsPanel } from '../components/tt58-statements-panel.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
-import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
 import { partySearch } from '../lib/parties.ts';
+import {
+  computeFallbackLineVariance,
+  formatDeltaMoney,
+  isDrillableStatementLineCode,
+  varianceAmountToneClass,
+} from '../lib/statement-variance.ts';
 import {
   LEDGER_TABS,
   b02Comparison,
@@ -110,7 +124,7 @@ function PartyTable({
   if (ledger.rows.length === 0) return <Empty title={t('partiesEmpty')} hint={t('partiesEmptyHint')} />;
   return (
     <>
-      <DataTable
+      <DataTable scrollFade
         stickyFirstCol
         stacked
         numeric={[2, 3, 4, 5]}
@@ -214,7 +228,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const ledger = { ...first, lines: pages.flatMap((page) => page.lines) };
   return (
     <>
-    <DataTable
+    <DataTable scrollFade
       stickyFirstCol
       numeric={[6, 7, 8]}
       head={[
@@ -302,7 +316,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   );
 }
 
-interface StatementLine {
+export interface StatementLine {
   code: string;
   label: string;
   amount: string;
@@ -310,34 +324,40 @@ interface StatementLine {
   total: boolean;
 }
 
-interface UnmappedRow {
+export interface UnmappedRow {
   accountCode: string;
   accountName: string | null;
   partyName: string | null;
   amount: string;
 }
 
-// A column beside the statement's own (#2090): its heading and the amount of each line by code, and what its period's
-// own statement would warn about: B01 not balancing, and balances no line reads.
-interface ExtraColumn {
+// A column beside the statement's own (#2090, #10959): its heading, line amounts by code, optional server-computed
+// variance map (Delta VND / Delta % / trend), and what its period's own statement would warn about.
+export interface ExtraColumn {
   head: string;
   amounts: Record<string, string>;
+  variance?: StatementVarianceMap | null | undefined;
   balanced?: boolean;
   unmapped: number;
 }
 
-// One statement: its lines with the codes of the form, totals in bold, then the balances no line reads. `amountHead`
-// heads the statement's own column and `extra` the comparison columns after it; `control` sits beside the title.
-function StatementTable({
+// One statement: its lines with the codes of the form, totals in bold, Delta VND / Delta % columns when compared,
+// click-to-drilldown on every non-header line, then the balances no line reads.
+export function StatementTable({
   title,
+  statement,
   control,
   amountHead,
   extra,
   lines,
   unmapped,
   totals = { assets: '200', sources: '500' },
+  activeLineCode,
+  drilldownSheetId,
+  onLineClick,
 }: {
   title: string;
+  statement?: StatementKind | undefined;
   control?: ReactNode;
   amountHead: string;
   extra: ExtraColumn[];
@@ -345,13 +365,27 @@ function StatementTable({
   unmapped: UnmappedRow[];
   // The codes of total assets and total sources the unbalanced warning of a column names (200 and 500 under TT133, 280 and 440 under TT99).
   totals?: { assets: string; sources: string };
+  activeLineCode?: string | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: StatementLine, trigger: HTMLButtonElement) => void) | undefined;
 }) {
   const t = useTranslations('ledger');
   const f = useFormat();
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const tableHead = [
+    t('columns.item'),
+    t('columns.lineCode'),
+    amountHead,
+    ...extra.flatMap((c) => [c.head, t('columns.deltaVnd'), t('columns.deltaPct')]),
+  ];
+  const numericColumns = [2, ...extra.flatMap((_, i) => [3 + i * 3, 4 + i * 3, 5 + i * 3])];
   return (
-    <section className="space-y-3">
+    <section className="space-y-3" data-testid={statement ? `statement-table-${statement}` : undefined}>
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          {onLineClick ? <p className="text-xs text-subtle-foreground">{t('drilldown.clickLineHint')}</p> : null}
+        </div>
         {control}
       </div>
       {extra.map((column) => (
@@ -381,20 +415,61 @@ function StatementTable({
           </ul>
         </Alert>
       )}
-      <DataTable stickyFirstCol numeric={[2, ...extra.map((_, i) => 3 + i)]} head={[t('columns.item'), t('columns.lineCode'), amountHead, ...extra.map((c) => c.head)]}>
-        {lines.map((line) => (
-          // A total adds up the lines above it and stays in place, with the totals' rule over it (#2002).
-          <TableRow key={line.code} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
-            <TableCell className="text-foreground">{line.label}</TableCell>
-            <TableCell className="font-mono text-xs text-muted-foreground">{line.code}</TableCell>
-            <TableCell className={NUM}>{f.money(line.amount)}</TableCell>
-            {extra.map((column) => (
-              <TableCell key={column.head} className={NUM}>
-                {f.money(columnAmount(column.amounts, line.code))}
+      <DataTable scrollFade stickyFirstCol numeric={numericColumns} head={tableHead}>
+        {lines.map((line) => {
+          const drillable = Boolean(onLineClick && isDrillableStatementLineCode(line.code));
+          const isExpanded = drillable && activeLineCode === line.code;
+          return (
+            // A total adds up the lines above it and stays in place, with the totals' rule over it (#2002).
+            <TableRow key={line.code} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
+              <TableCell className={drillable ? 'p-0 text-foreground' : 'text-foreground'}>
+                {drillable ? (
+                  <button
+                    type="button"
+                    className="flex min-h-11 w-full max-w-full items-center justify-between gap-2 px-3 py-2 text-left text-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    aria-expanded={isExpanded}
+                    aria-controls={isExpanded ? drilldownSheetId : undefined}
+                    aria-label={t('drilldown.openLineAria', { code: line.code, label: line.label })}
+                    data-testid={`statement-row-${statement ?? 'line'}-${line.code}`}
+                    onClick={(event) => onLineClick?.(line, event.currentTarget)}
+                  >
+                    <span className="min-w-0 break-words">{line.label}</span>
+                  </button>
+                ) : (
+                  line.label
+                )}
               </TableCell>
-            ))}
-          </TableRow>
-        ))}
+              <TableCell className="font-mono text-xs text-muted-foreground">{line.code}</TableCell>
+              <TableCell className={NUM}>
+                <MoneyText>{f.money(line.amount)}</MoneyText>
+              </TableCell>
+              {extra.map((column) => {
+                const prior = columnAmount(column.amounts, line.code);
+                const lineVariance = column.variance?.[line.code] ?? computeFallbackLineVariance(line.amount, prior);
+                return (
+                  <Fragment key={column.head}>
+                    <TableCell className={NUM}>
+                      <MoneyText>{f.money(prior)}</MoneyText>
+                    </TableCell>
+                    <TableCell
+                      className={cn(NUM, varianceAmountToneClass(lineVariance.direction))}
+                      data-testid={`statement-delta-vnd-${statement ?? 'line'}-${line.code}`}
+                    >
+                      <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, 'VND')}</MoneyText>
+                    </TableCell>
+                    <TableCell className={NUM}>
+                      <VariancePctBadge
+                        deltaPct={lineVariance.deltaPct}
+                        direction={lineVariance.direction}
+                        testId={`statement-delta-pct-${statement ?? 'line'}-${line.code}`}
+                      />
+                    </TableCell>
+                  </Fragment>
+                );
+              })}
+            </TableRow>
+          );
+        })}
       </DataTable>
     </section>
   );
@@ -519,7 +594,7 @@ function B09MovementTable({
   return (
     <div className="space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
-      <DataTable
+      <DataTable scrollFade
         stickyFirstCol
         numeric={[2, 3, 4, 5]}
         head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
@@ -562,12 +637,12 @@ function B09PartyTable({
   const t = useTranslations('ledger');
   const f = useFormat();
   return (
-    <div className="space-y-2">
+    <div className="ludy-cv-section space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
       {rows.length === 0 ? (
         <p className="text-xs text-subtle-foreground">{t('partiesEmpty')}</p>
       ) : (
-        <DataTable
+        <DataTable scrollFade
           stickyFirstCol
           numeric={[2, 3, 4, 5, 6, 7]}
           head={[
@@ -624,7 +699,7 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
       <B09MovementTable heading={t('b09Sections.inventories')} rows={notes.inventories.rows} total={notes.inventories.total} />
       <div className="space-y-2">
         <h3 className="text-sm font-medium text-foreground">{t('b09Sections.fixedAssets')}</h3>
-        <DataTable
+        <DataTable scrollFade
           stickyFirstCol
           numeric={[2, 3, 4, 5]}
           head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
@@ -659,7 +734,11 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
 function Statements({ period }: { period: string }) {
   const t = useTranslations('ledger');
   const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
+  const drilldownSheetId = `statement-drilldown-${useId()}`;
+  const drilldownTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [activeDrilldown, setActiveDrilldown] = useState<StatementDrilldownTarget | null>(null);
   const statementYear = Number(period.slice(0, 4));
   const checkTt58 = entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
   const tt58Query = useQuery({
@@ -684,6 +763,15 @@ function Statements({ period }: { period: string }) {
   });
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
+  useEffect(() => {
+    setActiveDrilldown(null);
+  }, [period, entity.legalEntityId, compare]);
+
+  const openDrilldown = (target: StatementDrilldownTarget, trigger: HTMLButtonElement) => {
+    drilldownTriggerRef.current = trigger;
+    setActiveDrilldown(target);
+  };
+
   if (checkTt58 && tt58Query.isPending) return <TableSkeleton columns={4} />;
   if (checkTt58 && tt58Query.error) return <LoadError error={tt58Query.error} refetch={tt58Query.refetch} isFetching={tt58Query.isFetching} />;
   if (tt58Active && tt58Query.data) {
@@ -704,11 +792,25 @@ function Statements({ period }: { period: string }) {
   const form = tt99 ? 'DN' : 'DNN';
   const against = b02Comparison(data.comparison, compare);
   const isYear = data.period.kind === 'year';
+  const b01CompareHead = startOfYear ? t('columns.startOfYear', { date: f.date(startOfYear.asOf) }) : undefined;
+  const b02CompareHead = against
+    ? t(against.kind === 'previous' ? 'columns.previousPeriod' : isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: against.period })
+    : undefined;
+  const b03CompareHead = data.b03?.lastYear
+    ? t(isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: data.b03.lastYear.period })
+    : undefined;
+  const commentaryB02Period =
+    data.variance?.topMovers.b02Basis === 'previous'
+      ? (data.comparison.previous?.period ?? null)
+      : data.variance?.topMovers.b02Basis === 'lastYear'
+        ? (data.comparison.lastYear?.period ?? null)
+        : null;
   const b02Extra: ExtraColumn[] = against
     ? [
         {
-          head: t(against.kind === 'previous' ? 'columns.previousPeriod' : isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: against.period }),
+          head: b02CompareHead ?? against.period,
           amounts: against.amounts,
+          variance: against.kind === 'previous' ? data.variance?.b02Previous : data.variance?.b02LastYear,
           unmapped: against.unmapped,
         },
       ]
@@ -719,7 +821,7 @@ function Statements({ period }: { period: string }) {
         <Alert className="max-w-3xl flex-1 border-warning/30 bg-warning/10 text-warning" role="note">
           {t('statementsDraft')}
         </Alert>
-        <Button loading={exportXlsx.isPending} variant="outline" onClick={() => exportXlsx.mutate()}>
+        <Button className="min-h-11" loading={exportXlsx.isPending} variant="outline" onClick={() => exportXlsx.mutate()}>
           {t('statementsExport')}
         </Button>
       </div>
@@ -740,25 +842,59 @@ function Statements({ period }: { period: string }) {
           {t('statementsUnbalanced', { assets: tt99 ? '280' : '200', sources: tt99 ? '440' : '500' })}
         </Alert>
       )}
+      <StatementVarianceCommentaryCard
+        period={period}
+        legalEntityId={entity.legalEntityId}
+        regime={tt99 ? 'tt99' : 'tt133'}
+        b01Balanced={data.b01.balanced}
+        compareB02Period={commentaryB02Period}
+        compareB01AsOf={startOfYear?.asOf ?? null}
+        variance={data.variance}
+      />
       <StatementTable
+        statement="b01"
         title={t('b01Title', { form, date: f.date(data.b01.asOf) })}
         amountHead={t('columns.endOfPeriod')}
         extra={
           startOfYear
-            ? [{ head: t('columns.startOfYear', { date: f.date(startOfYear.asOf) }), amounts: startOfYear.amounts, balanced: startOfYear.balanced, unmapped: startOfYear.unmapped }]
+            ? [
+                {
+                  head: b01CompareHead ?? startOfYear.asOf,
+                  amounts: startOfYear.amounts,
+                  variance: data.variance?.b01StartOfYear,
+                  balanced: startOfYear.balanced,
+                  unmapped: startOfYear.unmapped,
+                },
+              ]
             : []
         }
         lines={data.b01.lines}
         unmapped={data.b01.unmapped}
         totals={tt99 ? { assets: '280', sources: '440' } : { assets: '200', sources: '500' }}
+        activeLineCode={activeDrilldown?.statement === 'b01' ? activeDrilldown.lineCode : null}
+        drilldownSheetId={drilldownSheetId}
+        onLineClick={(line, trigger) =>
+          openDrilldown(
+            {
+              statement: 'b01',
+              lineCode: line.code,
+              lineLabel: line.label,
+              fromDate: data.period.from,
+              toDate: data.b01.asOf,
+              ...(startOfYear ? { compareToDate: startOfYear.asOf, compareLabel: b01CompareHead } : {}),
+            },
+            trigger,
+          )
+        }
       />
       <StatementTable
+        statement="b02"
         title={t('b02Title', { form, from: f.date(data.b02.from), to: f.date(data.b02.to) })}
         control={
           data.comparison.previous && (
             <label className="block text-xs">
               <span className="text-subtle-foreground">{t('compareWith')}</span>
-              <NativeSelect aria-label={t('compareWith')} className="mt-1 w-56 max-w-full" value={compare} onChange={(e) => setCompare(e.target.value as StatementCompare)}>
+              <NativeSelect aria-label={t('compareWith')} className="mt-1 min-h-11 w-56 max-w-full" value={compare} onChange={(e) => setCompare(e.target.value as StatementCompare)}>
                 <NativeSelectOption value="last_year">{t('compareLastYear')}</NativeSelectOption>
                 <NativeSelectOption value="previous">{t('comparePrevious')}</NativeSelectOption>
               </NativeSelect>
@@ -769,6 +905,23 @@ function Statements({ period }: { period: string }) {
         extra={b02Extra}
         lines={data.b02.lines}
         unmapped={data.b02.unmapped}
+        activeLineCode={activeDrilldown?.statement === 'b02' ? activeDrilldown.lineCode : null}
+        drilldownSheetId={drilldownSheetId}
+        onLineClick={(line, trigger) =>
+          openDrilldown(
+            {
+              statement: 'b02',
+              lineCode: line.code,
+              lineLabel: line.label,
+              fromDate: data.b02.from,
+              toDate: data.b02.to,
+              ...(against?.from && against.to
+                ? { compareFromDate: against.from, compareToDate: against.to, compareLabel: b02CompareHead }
+                : {}),
+            },
+            trigger,
+          )
+        }
       />
       {data.b03 && (
         <div className="space-y-3">
@@ -776,19 +929,58 @@ function Statements({ period }: { period: string }) {
             {t('b03DraftNotice')}
           </Alert>
           <StatementTable
+            statement="b03"
             title={t('b03Title', { from: f.date(data.b03.from), to: f.date(data.b03.to) })}
             amountHead={t(isYear ? 'columns.thisYear' : 'columns.thisPeriod')}
             extra={
               data.b03.lastYear
-                ? [{ head: t(isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: data.b03.lastYear.period }), amounts: data.b03.lastYear.amounts, unmapped: 0 }]
+                ? [
+                    {
+                      head: b03CompareHead ?? data.b03.lastYear.period,
+                      amounts: data.b03.lastYear.amounts,
+                      variance: data.variance?.b03LastYear,
+                      unmapped: 0,
+                    },
+                  ]
                 : []
             }
             lines={data.b03.lines}
             unmapped={[]}
+            activeLineCode={activeDrilldown?.statement === 'b03' ? activeDrilldown.lineCode : null}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={(line, trigger) =>
+              openDrilldown(
+                {
+                  statement: 'b03',
+                  lineCode: line.code,
+                  lineLabel: line.label,
+                  fromDate: data.b03!.from,
+                  toDate: data.b03!.to,
+                  ...(data.b03?.lastYear
+                    ? {
+                        compareFromDate: data.b03.lastYear.from,
+                        compareToDate: data.b03.lastYear.to,
+                        compareLabel: b03CompareHead,
+                      }
+                    : {}),
+                },
+                trigger,
+              )
+            }
           />
         </div>
       )}
       {data.b09 && <B09NotesSection notes={data.b09} from={data.b02.from} to={data.b02.to} />}
+      <StatementDrilldownSheet
+        open={activeDrilldown !== null}
+        onClose={() => setActiveDrilldown(null)}
+        slug={slug}
+        period={period}
+        legalEntityId={entity.legalEntityId}
+        target={activeDrilldown}
+        sheetId={drilldownSheetId}
+        finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
+      />
     </div>
   );
 }
@@ -805,6 +997,7 @@ export function LedgerPage() {
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const canConfirm = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
   const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
@@ -817,7 +1010,9 @@ export function LedgerPage() {
     setSearch({ period: key === defaultKey ? undefined : key });
   };
   const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
-  const tab: LedgerTab = search.report ?? 'trialBalance';
+  const visibleLedgerTabs = isGlobalOrg ? LEDGER_TABS.filter((id) => id !== 'statements') : LEDGER_TABS;
+  const requestedTab: LedgerTab = search.report ?? 'trialBalance';
+  const tab: LedgerTab = isGlobalOrg && requestedTab === 'statements' ? 'trialBalance' : requestedTab;
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
@@ -857,7 +1052,7 @@ export function LedgerPage() {
           </Button>
         }
       />
-      <div className="mb-4 flex flex-wrap items-end gap-3">
+      <div className="mb-4 flex flex-wrap items-end gap-3 accounting-sticky-filter bg-background pb-3 pt-2">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('kind')}</span>
           <NativeSelect
@@ -908,14 +1103,14 @@ export function LedgerPage() {
             room below for the active tab's underline. */}
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b">
-            {LEDGER_TABS.map((id) => (
+            {visibleLedgerTabs.map((id) => (
               <TabsTrigger key={id} value={id} className="flex-none px-3">
                 {t(`tabs.${id}`)}
               </TabsTrigger>
             ))}
           </TabsList>
         </div>
-        <TabsContent value="trialBalance">
+        <TabsContent value="trialBalance" className="accounting-below-fold mt-4">
           {data ? (
             <>
               {!data.trialBalance.balanced && (
@@ -926,7 +1121,7 @@ export function LedgerPage() {
               {rows.length === 0 ? (
                 <LedgerEmpty />
               ) : (
-                <DataTable
+                <DataTable scrollFade
                   stickyFirstCol
                   numeric={[2, 3, 4, 5, 6, 7]}
                   head={[
@@ -957,7 +1152,7 @@ export function LedgerPage() {
                         {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
                         <button
                           type="button"
-                          className="inline-flex text-link underline-offset-4 hover:underline max-md:min-h-11 max-md:items-center"
+                          className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
                           aria-label={t('openAccountLedger', { code: row.accountCode })}
                           onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
                         >
@@ -982,7 +1177,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="generalLedger">
+        <TabsContent value="generalLedger" className="accounting-below-fold mt-4">
           {data ? (
             <>
               {account === null ? (
@@ -1007,7 +1202,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="parties">
+        <TabsContent value="parties" className="accounting-below-fold mt-4">
           {data ? (
             <>
               <div className="space-y-8">
@@ -1041,11 +1236,11 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="statements">
+        <TabsContent value="statements" className="accounting-below-fold mt-4">
           <Statements period={period} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
-        <TabsContent value="closing">
+        <TabsContent value="closing" className="accounting-below-fold mt-4">
           <section aria-labelledby="ledger-closing">
             <h2 id="ledger-closing" className="mb-3 text-sm font-semibold">
               {t('closingTitle')}

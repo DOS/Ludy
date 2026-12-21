@@ -3,6 +3,7 @@
 // with opt-in E8 campaign click tracking link rewriting (#545).
 import type { CampaignRenderContextResult } from '@ludy/mod-email';
 import { rewriteCampaignClickHtmlLinks, rewriteCampaignClickTextLinks } from './email-click.ts';
+import { appendCampaignOpenPixelHtml } from './email-open.ts';
 import type { MailTemplate } from './mail-queue.ts';
 
 export const EMAIL_CAMPAIGN_TEMPLATE = 'email.campaign';
@@ -21,6 +22,8 @@ export const emailCampaignMailTemplate: MailTemplate = {
         : undefined;
     const clickTrackingSnapshot =
       typeof input.payload.clickTrackingEnabled === 'boolean' ? input.payload.clickTrackingEnabled : undefined;
+    const openTrackingSnapshot =
+      typeof input.payload.openTrackingEnabled === 'boolean' ? input.payload.openTrackingEnabled : undefined;
     const abVariant =
       input.payload.abVariant === 'A' || input.payload.abVariant === 'B' || input.payload.abVariant === 'winner'
         ? input.payload.abVariant
@@ -31,6 +34,7 @@ export const emailCampaignMailTemplate: MailTemplate = {
       ...(topicId ? { topicId } : {}),
       ...(campaignRevision !== undefined ? { campaignRevision } : {}),
       ...(clickTrackingSnapshot !== undefined ? { clickTrackingSnapshot } : {}),
+      ...(openTrackingSnapshot !== undefined ? { openTrackingSnapshot } : {}),
       ...(abVariant !== undefined ? { abVariant } : {}),
       brandName: input.brand,
       publicUrl: input.publicUrl,
@@ -64,14 +68,25 @@ export const emailCampaignMailTemplate: MailTemplate = {
         });
       }
     }
+    if (rendered.openTrackingEnabled && input.campaignOpenUrl) {
+      const effectiveRevision = rendered.campaignRevision ?? campaignRevision ?? 1;
+      const openPixelUrl = input.campaignOpenUrl({
+        campaignId: input.sourceId,
+        revision: effectiveRevision,
+      });
+      if (openPixelUrl) {
+        html = appendCampaignOpenPixelHtml(html, openPixelUrl);
+      }
+    }
 
+    const replyTo = rendered.replyTo ?? input.conversationAddress ?? undefined;
     return {
       subject: rendered.subject,
       text,
       html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
-      ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(rendered.listId ? { listId: rendered.listId } : {}),
       ...(rendered.feedbackId ? { feedbackId: rendered.feedbackId } : {}),
       ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),
@@ -102,13 +117,14 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
       unsubscribeUrl: null,
     });
     if (!rendered.sendable) return null;
+    const replyTo = rendered.replyTo ?? input.conversationAddress ?? undefined;
     return {
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
-      ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),
       ...(rendered.dkimSelector ? { dkimSelector: rendered.dkimSelector } : {}),
     };

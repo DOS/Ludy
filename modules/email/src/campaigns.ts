@@ -22,10 +22,13 @@ import {
   lintEmailCampaignContent,
   lintEmailContent,
   tableWrite,
+  vietnamDayBounds,
+  vietnamMonth,
   vietnamToday,
   zEmailBlock,
   zEmailCampaignAiPersistDraftCall,
   zEmailCampaignAiPersistRewriteCall,
+  zEmailCampaignCloneCall,
   zEmailCampaignCreateCall,
   zEmailCampaignDecideCall,
   zEmailCampaignGetInput,
@@ -57,6 +60,7 @@ import {
   type EmailCampaignPauseReason,
   type EmailCampaignRecipientStatus,
   type EmailCampaignRecipientView,
+  type EmailCampaignReplyThread,
   type EmailCampaignSkipReason,
   type EmailCampaignStatus,
   type EmailCampaignTestSendResult,
@@ -84,15 +88,19 @@ import {
   withoutRemoteImages,
 } from './domain/campaigns.ts';
 import {
+  defaultLegalAddressForPack,
+  defaultQcLabelForPack,
   normalizeAndValidateUtmConfig,
   renderEmailTemplate,
   resolveCampaignUtmParams,
+  resolveEmailDefaultPublicUrl,
   sampleMergeFields,
   type MarketingFooterContext,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
-import { complaintsSupported, deploymentBrandName, deploymentSender } from './settings.ts';
+import { readOrgEmailLocale } from './org-locale.ts';
+import { complaintsSupported, defaultMonthlySendCap, deploymentBrandName, deploymentPublicUrl, deploymentSender } from './settings.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -169,6 +177,7 @@ interface CampaignRow {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  open_count: number;
 }
 
 const CAMPAIGN_COLS = [
@@ -215,6 +224,7 @@ const CAMPAIGN_COLS = [
   'c.utm_medium',
   'c.utm_campaign',
   'c.utm_content',
+  'c.open_count',
 ] as const;
 
 interface MarketingSettingRow {
@@ -223,6 +233,9 @@ interface MarketingSettingRow {
   four_eyes_above: number;
   four_eyes_enabled: boolean;
   click_tracking_enabled: boolean;
+  open_tracking_enabled: boolean;
+  monthly_send_cap: number | null;
+  api_daily_send_cap: number;
   warmup_daily_cap: number;
   warmup_last_scaled_on: Date | string | null;
   max_daily_cap: number;
@@ -239,6 +252,9 @@ const SETTING_COLS = [
   'four_eyes_above',
   'four_eyes_enabled',
   'click_tracking_enabled',
+  'open_tracking_enabled',
+  'monthly_send_cap',
+  'api_daily_send_cap',
   'warmup_daily_cap',
   'warmup_last_scaled_on',
   'max_daily_cap',
@@ -254,6 +270,9 @@ const DEFAULT_SETTING: EmailMarketingSetting = {
   fourEyesEnabled: true,
   fourEyesAbove: EMAIL_DEFAULT_FOUR_EYES_ABOVE,
   clickTrackingEnabled: false,
+  openTrackingEnabled: false,
+  monthlySendCap: null,
+  apiDailySendCap: 1000,
   warmupDailyCap: 50,
   maxDailyCap: 1000,
   guardPausedAt: null,
@@ -269,6 +288,9 @@ function settingView(row: MarketingSettingRow | undefined): EmailMarketingSettin
     fourEyesEnabled: row.four_eyes_enabled,
     fourEyesAbove: row.four_eyes_above,
     clickTrackingEnabled: row.click_tracking_enabled,
+    openTrackingEnabled: row.open_tracking_enabled,
+    monthlySendCap: row.monthly_send_cap,
+    apiDailySendCap: row.api_daily_send_cap,
     warmupDailyCap: row.warmup_daily_cap,
     maxDailyCap: row.max_daily_cap,
     guardPausedAt: row.guard_paused_at ? row.guard_paused_at.toISOString() : null,
@@ -286,10 +308,31 @@ async function readMarketingSettingRow(ctx: Pick<QueryContext, 'orgId' | 'trx'>)
     .executeTakeFirst()) as MarketingSettingRow | undefined;
 }
 
-async function ensureMarketingSettingForWrite(ctx: Pick<CommandContext, 'orgId' | 'trx'>): Promise<MarketingSettingRow> {
+export async function readMarketingSetting(ctx: Pick<QueryContext, 'orgId' | 'trx'>): Promise<EmailMarketingSetting> {
+  const row = await readMarketingSettingRow(ctx);
+  if (row) return settingView(row);
+  const orgLocale = await readOrgEmailLocale(ctx);
+  return {
+    ...DEFAULT_SETTING,
+    qcLabelEnabled: defaultQcLabelForPack(orgLocale.localizationPack),
+  };
+}
+
+export async function ensureMarketingSettingForWrite(ctx: Pick<CommandContext, 'orgId' | 'trx'>): Promise<MarketingSettingRow> {
+  const existing = (await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select([...SETTING_COLS])
+    .where('org_id', '=', ctx.orgId)
+    .forUpdate()
+    .executeTakeFirst()) as MarketingSettingRow | undefined;
+  if (existing) return existing;
+  const orgLocale = await readOrgEmailLocale(ctx);
   await ctx.trx
     .insertInto('ludy_email.marketing_setting')
-    .values({ org_id: ctx.orgId })
+    .values({
+      org_id: ctx.orgId,
+      qc_label_enabled: defaultQcLabelForPack(orgLocale.localizationPack),
+    })
     .onConflict((oc) => oc.column('org_id').doNothing())
     .execute();
   return (await ctx.trx
@@ -478,13 +521,14 @@ export async function resolveOrgMarketingFrom(
   const orgName = tenant?.name ?? '';
   const rows = await ctx.trx
     .selectFrom('ludy_email.sender_domain')
-    .select(['id', 'domain', 'status', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
+    .select(['id', 'domain', 'status', 'is_default', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
     .where('org_id', '=', ctx.orgId)
     .orderBy('domain', 'asc')
     .execute();
   const domains: SenderDomainState[] = rows.map((r) => ({
     domain: r.domain,
     status: r.status,
+    isDefault: r.is_default,
     spfOk: r.spf_ok,
     dkimOk: r.dkim_ok,
     dmarcPresent: r.dmarc_present,
@@ -608,10 +652,27 @@ async function computeGuardMetrics(
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
 
+  const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
+  const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
+  const { rows: monthRows } = await sql<{ month_cnt: string }>`
+    SELECT pg_catalog.count(*)::text AS month_cnt
+      FROM ludy_kernel.mail_message m
+     WHERE m.org_id = ${ctx.orgId}::uuid
+       AND m.stream = 'marketing'
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+       AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+       AND m.created_at >= ${monthStart}
+       AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
+
   const sentCount = Number(sentRows[0]?.sent_cnt ?? '0');
   const complaintCount = Number(evRows[0]?.complaints ?? '0');
   const hardBounceCount = Number(evRows[0]?.hard_bounces ?? '0');
   const sentToday = Number(todayRows[0]?.today_cnt ?? '0');
+  const sentThisMonth = Number(monthRows[0]?.month_cnt ?? '0');
+  const { rows: apiTodayRows } = await sql<{ cnt: number }>`
+    SELECT ludy_email.api_daily_usage_today() AS cnt
+  `.execute(ctx.trx);
+  const apiDailySentToday = Number(apiTodayRows[0]?.cnt ?? 0);
   const evalResult = evaluateMarketingGuardRates({ sentCount, complaintCount, hardBounceCount });
 
   return {
@@ -624,6 +685,9 @@ async function computeGuardMetrics(
       hardBounceRate: evalResult.hardBounceRate,
       sentToday,
       effectiveDailyCap: Math.min(setting.warmupDailyCap, setting.maxDailyCap),
+      sentThisMonth,
+      effectiveMonthlyCap: setting.monthlySendCap ?? defaultMonthlySendCap(),
+      apiDailySentToday,
       complaintsSupported: complaintsSupported(),
     },
     breached: evalResult.breached,
@@ -811,8 +875,12 @@ async function computeAbVariantAnalytics(
 async function computeCampaignAnalytics(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   campaignId: string,
-  clickTrackingEnabled: boolean,
-  abEnabled = false,
+  opts: {
+    clickTrackingEnabled: boolean;
+    openTrackingEnabled: boolean;
+    openCount: number;
+    abEnabled?: boolean;
+  },
 ): Promise<EmailCampaignAnalytics> {
   const { rows: mailAggRows } = await sql<{
     sent_cnt: string;
@@ -887,7 +955,80 @@ async function computeCampaignAnalytics(
     lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
   }));
 
-  const ab = abEnabled ? await computeAbVariantAnalytics(ctx, campaignId) : null;
+  const { rows: replyCountRows } = await sql<{ reply_cnt: string }>`
+    SELECT pg_catalog.count(*)::text AS reply_cnt
+      FROM ludy_kernel.conversation
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND kind = 'email'
+       AND campaign_id = ${campaignId}::uuid`.execute(ctx.trx);
+
+  const { rows: replyRows } = await sql<{
+    conversation_id: string;
+    subject: string | null;
+    status: string;
+    last_inbound_at: Date | null;
+    contact_name: string | null;
+    contact_address: string | null;
+    preview: string | null;
+    suppression_proposal_id: string | null;
+    suppression_proposal_status: string | null;
+  }>`
+    SELECT
+      c.id AS conversation_id,
+      c.subject,
+      c.status,
+      c.last_inbound_at,
+      i.display_name AS contact_name,
+      i.external_user_id AS contact_address,
+      (
+        SELECT pg_catalog.left(m.body, 400)
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = c.org_id
+          AND m.conversation_id = c.id
+          AND m.direction = 'in'
+          AND m.platform_removed_at IS NULL
+        ORDER BY m.seq DESC
+        LIMIT 1
+      ) AS preview,
+      sp.id AS suppression_proposal_id,
+      sp.status AS suppression_proposal_status
+    FROM ludy_kernel.conversation c
+    LEFT JOIN ludy_kernel.conversation_identity i
+      ON i.org_id = c.org_id
+     AND i.id = c.identity_id
+     AND i.erased_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.status
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = c.org_id
+        AND p.command = 'email.reply.suppress_approved'
+        AND p.payload ->> 'conversationId' = c.id::text
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT 1
+    ) sp ON TRUE
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.kind = 'email'
+      AND c.campaign_id = ${campaignId}::uuid
+    ORDER BY c.last_inbound_at DESC NULLS LAST, c.id DESC
+    LIMIT 50`.execute(ctx.trx);
+
+  const replies: EmailCampaignReplyThread[] = replyRows.map((r) => {
+    const flatPreview = (r.preview ?? '').replace(/\s+/g, ' ').trim();
+    const preview = flatPreview.length <= 200 ? flatPreview : `${flatPreview.slice(0, 199)}…`;
+    return {
+      conversationId: r.conversation_id,
+      contactName: r.contact_name,
+      contactEmail: r.contact_address,
+      subject: r.subject,
+      preview,
+      status: r.status === 'new' || r.status === 'pending' || r.status === 'resolved' ? r.status : 'new',
+      lastInboundAt: r.last_inbound_at ? new Date(r.last_inbound_at).toISOString() : null,
+      suppressionProposalId: r.suppression_proposal_id,
+      suppressionStatus: (r.suppression_proposal_status as EmailCampaignReplyThread['suppressionStatus']) ?? null,
+    };
+  });
+
+  const ab = opts.abEnabled ? await computeAbVariantAnalytics(ctx, campaignId) : null;
 
   return {
     sentCount: Number(agg?.sent_cnt ?? '0'),
@@ -897,8 +1038,12 @@ async function computeCampaignAnalytics(
     softBouncedCount: Number(agg?.soft_bounced_cnt ?? '0'),
     complainedCount: Number(agg?.complained_cnt ?? '0'),
     unsubscribedCount: Number(unsubRows[0]?.unsub_cnt ?? '0'),
-    clickTrackingEnabled,
+    replyCount: Number(replyCountRows[0]?.reply_cnt ?? '0'),
+    replies,
+    clickTrackingEnabled: opts.clickTrackingEnabled,
     totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
+    openTrackingEnabled: opts.openTrackingEnabled,
+    openCount: Math.max(0, Number(opts.openCount ?? 0)),
     links,
     ...(ab ? { ab } : {}),
   };
@@ -908,8 +1053,7 @@ async function buildCampaignDetail(
   ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agent' | 'memberVy' | 'query' | 'installed' | 'appEnabled'>,
   row: CampaignRow & { topic_name: string; audience_name: string },
 ): Promise<EmailCampaignDetail> {
-  const settingRow = await readMarketingSettingRow(ctx);
-  const setting = settingView(settingRow);
+  const setting = await readMarketingSetting(ctx);
   const estimatedEligibleCount =
     row.recipient_snapshot_done && row.total_recipients > 0
       ? row.total_recipients
@@ -1014,7 +1158,12 @@ async function buildCampaignDetail(
     abPhase: (r.ab_phase as EmailAbPhase | null) ?? null,
   }));
 
-  const analytics = await computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled, row.ab_enabled);
+  const analytics = await computeCampaignAnalytics(ctx, row.id, {
+    clickTrackingEnabled: setting.clickTrackingEnabled,
+    openTrackingEnabled: setting.openTrackingEnabled,
+    openCount: Number(row.open_count ?? 0),
+    abEnabled: row.ab_enabled,
+  });
 
   return {
     campaign: campaignView(row, setting.qcLabelEnabled),
@@ -1053,7 +1202,7 @@ export const emailCampaignList = defineQuery({
   input: zEmailCampaignListInput,
   access: MEMBERS,
   handler: async (ctx, input): Promise<EmailCampaignList> => {
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     let q = ctx.trx
       .selectFrom('ludy_email.campaign as c')
       .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
@@ -1088,13 +1237,18 @@ export const emailCampaignAnalytics = defineQuery({
   handler: async (ctx, input): Promise<EmailCampaignAnalytics> => {
     const row = await ctx.trx
       .selectFrom('ludy_email.campaign')
-      .select(['id', 'ab_enabled'])
+      .select(['id', 'ab_enabled', 'open_count'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
     if (!row) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
-    const setting = settingView(await readMarketingSettingRow(ctx));
-    return computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled, row.ab_enabled);
+    const setting = await readMarketingSetting(ctx);
+    return computeCampaignAnalytics(ctx, row.id, {
+      clickTrackingEnabled: setting.clickTrackingEnabled,
+      openTrackingEnabled: setting.openTrackingEnabled,
+      openCount: Number(row.open_count ?? 0),
+      abEnabled: row.ab_enabled,
+    });
   },
 });
 
@@ -1148,7 +1302,7 @@ export async function insertCampaignDraftRow(
   }
 
   await assertTopicAndAudienceExist(ctx, input.topicId, input.audienceId);
-  const setting = settingView(await readMarketingSettingRow(ctx));
+  const setting = await readMarketingSetting(ctx);
   const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
   if (subject.length > 240) {
     throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
@@ -1272,7 +1426,7 @@ async function updateCampaignDraftRow(
   const replyTo = nextReplyToRaw ? nextReplyToRaw.trim().toLowerCase() : null;
 
   await assertTopicAndAudienceExist(ctx, nextTopicId, nextAudienceId);
-  const setting = settingView(await readMarketingSettingRow(ctx));
+  const setting = await readMarketingSetting(ctx);
   const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
   if (subject.length > 240) {
     throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
@@ -1430,7 +1584,7 @@ export async function reviseSentBackCampaignDraftRow(
   if (meta.status !== 'draft' || !last || last.decision !== 'rejected' || last.revision !== meta.revision - 1) {
     throw new DomainError('DRAFT_NOT_SENT_BACK', 409, 'Bản nháp chưa được người duyệt gửi lại để sửa', { campaignId: input.id, status: meta.status });
   }
-  const setting = settingView(await readMarketingSettingRow(ctx));
+  const setting = await readMarketingSetting(ctx);
   // Nothing to revise when the content the writer would save hashes to what is saved (the same hash the writer computes, so key order and spacing do not matter).
   const abConfig = normalizeAndValidateAbConfig(
     {
@@ -1544,6 +1698,83 @@ export const emailCampaignUpdate = defineCommand({
   handler: async (ctx, input): Promise<EmailCampaign> => updateCampaignDraftRow(ctx, input),
 });
 
+function buildClonedCampaignName(sourceName: string, locale: EmailTemplateLocale, overrideName?: string): string {
+  if (overrideName?.trim()) {
+    return Array.from(overrideName.trim()).slice(0, 120).join('').trimEnd();
+  }
+  const suffix = locale === 'vi' ? ' (Bản sao)' : ' (Copy)';
+  const maxBase = 120 - Array.from(suffix).length;
+  const trimmed = sourceName.trim();
+  const chars = Array.from(trimmed);
+  const base = chars.length > maxBase ? chars.slice(0, maxBase).join('').trimEnd() : trimmed;
+  return `${base || 'Campaign'}${suffix}`.slice(0, 120);
+}
+
+export const emailCampaignClone = defineCommand({
+  name: 'email.campaign.clone',
+  input: zEmailCampaignCloneCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', [
+      'name',
+      'topic_id',
+      'audience_id',
+      'locale',
+      'from_local_part',
+      'reply_to',
+      'subject',
+      'preheader',
+      'blocks',
+      'revision',
+      'content_hash',
+      'ai_drafted',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
+      'created_by',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailCampaign> => {
+    const source = await loadCampaignWithNames(ctx, input.id);
+    if (!source) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    const cloned = await insertCampaignDraftRow(ctx, {
+      name: buildClonedCampaignName(source.name, source.locale, input.name),
+      topicId: source.topic_id,
+      audienceId: source.audience_id,
+      locale: source.locale,
+      fromLocalPart: source.from_local_part,
+      replyTo: source.reply_to,
+      subject: source.subject,
+      preheader: source.preheader,
+      blocks: parseBlocks(source.blocks),
+      aiDrafted: source.ai_drafted,
+      abEnabled: source.ab_enabled,
+      abSubjectB: source.ab_subject_b,
+      abPreheaderB: source.ab_preheader_b,
+      abSplitPercent: source.ab_split_percent,
+      abWaitHours: source.ab_wait_hours,
+      abWinnerMetric: source.ab_winner_metric,
+      utmEnabled: source.utm_enabled,
+      utmSource: source.utm_source,
+      utmMedium: source.utm_medium,
+      utmCampaign: source.utm_campaign,
+      utmContent: source.utm_content,
+    });
+    ctx.audit({ campaignId: cloned.id, clonedFromId: source.id });
+    return cloned;
+  },
+});
+
 export const emailCampaignAiDraft = defineCommand({
   name: 'email.campaign.ai_draft',
   input: zEmailCampaignAiPersistDraftCall,
@@ -1634,7 +1865,7 @@ export const emailCampaignSubmit = defineCommand({
       throw new DomainError('CAMPAIGN_NOT_DRAFT', 409, 'Chỉ gửi duyệt được chiến dịch đang ở trạng thái nháp');
     }
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const blocks = parseBlocks(existing.blocks);
     const effectiveSubject = normalizeCampaignSubject(existing.subject, setting.qcLabelEnabled);
     if (effectiveSubject.length > 240) {
@@ -1725,7 +1956,7 @@ export const emailCampaignDecide = defineCommand({
       throw new DomainError('CAMPAIGN_CHANGED', 409, 'Chiến dịch đã thay đổi nội dung kể từ khi mở; hãy tải lại để xem bản mới nhất');
     }
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
     if (input.decision === 'approved' && setting.fourEyesEnabled && eligibleCount > setting.fourEyesAbove) {
       if (existing.created_by === ctx.actor.userId || existing.updated_by === ctx.actor.userId) {
@@ -1835,11 +2066,10 @@ export const emailCampaignSchedule = defineCommand({
       throw new DomainError('CAMPAIGN_APPROVAL_REQUIRED', 409, 'Không tìm thấy quyết định duyệt khớp với nội dung chiến dịch');
     }
 
-    const settingRow = await readMarketingSettingRow(ctx);
-    if (settingRow?.guard_paused_at) {
+    const setting = await readMarketingSetting(ctx);
+    if (setting.guardPausedAt !== null) {
       throw new DomainError('MARKETING_GUARD_PAUSED', 409, 'Luồng tiếp thị của tổ chức đang tạm dừng bởi cơ chế bảo vệ tỷ lệ lỗi');
     }
-    const setting = settingView(settingRow);
     const effectiveScheduleSubject = normalizeCampaignSubject(existing.subject, setting.qcLabelEnabled);
     if (effectiveScheduleSubject.length > 240) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
@@ -1867,24 +2097,34 @@ export const emailCampaignSchedule = defineCommand({
     if (scheduleBlocking.length > 0) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, scheduleBlocking[0]!.detail, { issues: scheduleBlocking });
     }
-    const needEligibleCheck = setting.fourEyesEnabled || existing.ab_enabled;
-    if (needEligibleCheck) {
-      const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
-      if (existing.ab_enabled && eligibleCount < EMAIL_AB_MIN_RECIPIENTS) {
-        throw new DomainError(
-          'CAMPAIGN_AB_MIN_RECIPIENTS',
-          422,
-          `Thử nghiệm A/B cần tối thiểu ${EMAIL_AB_MIN_RECIPIENTS} người nhận hợp lệ (hiện có ${eligibleCount})`,
-          { minRequired: EMAIL_AB_MIN_RECIPIENTS, actual: eligibleCount },
-        );
-      }
-      if (setting.fourEyesEnabled && eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
-        throw new DomainError(
-          'FOUR_EYES_REQUIRED',
-          409,
-          `Số người nhận hiện tại (${eligibleCount}) vượt ngưỡng ${setting.fourEyesAbove}; cần một chủ sở hữu hoặc quản trị viên khác duyệt (bốn mắt).`,
-        );
-      }
+    const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
+    if (existing.ab_enabled && eligibleCount < EMAIL_AB_MIN_RECIPIENTS) {
+      throw new DomainError(
+        'CAMPAIGN_AB_MIN_RECIPIENTS',
+        422,
+        `Thử nghiệm A/B cần tối thiểu ${EMAIL_AB_MIN_RECIPIENTS} người nhận hợp lệ (hiện có ${eligibleCount})`,
+        { minRequired: EMAIL_AB_MIN_RECIPIENTS, actual: eligibleCount },
+      );
+    }
+    if (setting.fourEyesEnabled && eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
+      throw new DomainError(
+        'FOUR_EYES_REQUIRED',
+        409,
+        `Số người nhận hiện tại (${eligibleCount}) vượt ngưỡng ${setting.fourEyesAbove}; cần một chủ sở hữu hoặc quản trị viên khác duyệt (bốn mắt).`,
+      );
+    }
+    const { metrics: scheduleQuota } = await computeGuardMetrics(ctx, setting, ctx.now);
+    if (scheduleQuota.sentThisMonth >= scheduleQuota.effectiveMonthlyCap) {
+      throw new DomainError(
+        'MONTHLY_SEND_CAP_EXCEEDED',
+        429,
+        `Đã đạt hạn mức gửi hàng tháng (${scheduleQuota.sentThisMonth}/${scheduleQuota.effectiveMonthlyCap}); hãy tăng hạn mức gửi tháng hoặc đợi sang tháng sau`,
+        {
+          sentThisMonth: scheduleQuota.sentThisMonth,
+          effectiveMonthlyCap: scheduleQuota.effectiveMonthlyCap,
+          estimatedEligibleCount: eligibleCount,
+        },
+      );
     }
 
     const from = await resolveOrgMarketingFrom(ctx, existing.from_local_part, existing.reply_to);
@@ -2012,7 +2252,7 @@ export const emailCampaignPause = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
     ctx.audit({ campaignId: loaded.id, previousStatus: existing.status });
     return campaignView(loaded, setting.qcLabelEnabled);
@@ -2036,11 +2276,10 @@ export const emailCampaignResume = defineCommand({
       throw new DomainError('CAMPAIGN_NOT_PAUSED', 409, 'Chiến dịch hiện không ở trạng thái tạm dừng');
     }
 
-    const settingRow = await readMarketingSettingRow(ctx);
-    if (settingRow?.guard_paused_at) {
+    const setting = await readMarketingSetting(ctx);
+    if (setting.guardPausedAt !== null) {
       throw new DomainError('MARKETING_GUARD_PAUSED', 409, 'Hãy khôi phục bảo vệ tiếp thị của tổ chức trước khi tiếp tục chiến dịch');
     }
-    const setting = settingView(settingRow);
     if (setting.fourEyesEnabled) {
       const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
       if (eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
@@ -2051,6 +2290,19 @@ export const emailCampaignResume = defineCommand({
         );
       }
     }
+    const { metrics: resumeQuota } = await computeGuardMetrics(ctx, setting, ctx.now);
+    if (resumeQuota.sentThisMonth >= resumeQuota.effectiveMonthlyCap) {
+      throw new DomainError(
+        'MONTHLY_SEND_CAP_EXCEEDED',
+        429,
+        `Đã đạt hạn mức gửi hàng tháng (${resumeQuota.sentThisMonth}/${resumeQuota.effectiveMonthlyCap}); hãy tăng hạn mức gửi tháng hoặc đợi sang tháng sau`,
+        {
+          sentThisMonth: resumeQuota.sentThisMonth,
+          effectiveMonthlyCap: resumeQuota.effectiveMonthlyCap,
+        },
+      );
+    }
+
     const from = await resolveOrgMarketingFrom(ctx, existing.from_local_part, existing.reply_to);
     if (!from.ok) {
       throw new DomainError(
@@ -2121,7 +2373,7 @@ export const emailCampaignCancel = defineCommand({
       .where('status', '=', 'pending')
       .execute();
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
     ctx.audit({ campaignId: loaded.id, previousStatus: existing.status });
     return campaignView(loaded, setting.qcLabelEnabled);
@@ -2159,7 +2411,7 @@ export const emailCampaignTestSend = defineCommand({
     const campaign = await loadCampaignWithNames(ctx, input.id);
     if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const blocks = parseBlocks(campaign.blocks);
     const chosenVariant = input.abVariant ?? 'A';
     if (chosenVariant === 'B' && (!campaign.ab_enabled || !campaign.ab_subject_b)) {
@@ -2265,7 +2517,7 @@ export const emailMarketingStatus = defineQuery({
   input: z.strictObject({}),
   access: MEMBERS,
   handler: async (ctx): Promise<EmailMarketingStatus> => {
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const { metrics } = await computeGuardMetrics(ctx, setting, new Date());
     return { setting, metrics };
   },
@@ -2283,6 +2535,9 @@ export const emailMarketingSettingUpdate = defineCommand({
       'four_eyes_enabled',
       'four_eyes_above',
       'click_tracking_enabled',
+      'open_tracking_enabled',
+      'monthly_send_cap',
+      'api_daily_send_cap',
       'updated_at',
     ]),
   ],
@@ -2298,6 +2553,9 @@ export const emailMarketingSettingUpdate = defineCommand({
         four_eyes_enabled: input.fourEyesEnabled ?? existing.four_eyes_enabled,
         four_eyes_above: input.fourEyesAbove ?? existing.four_eyes_above,
         click_tracking_enabled: input.clickTrackingEnabled ?? existing.click_tracking_enabled,
+        open_tracking_enabled: input.openTrackingEnabled ?? existing.open_tracking_enabled,
+        monthly_send_cap: input.monthlySendCap !== undefined ? input.monthlySendCap : existing.monthly_send_cap,
+        api_daily_send_cap: input.apiDailySendCap !== undefined ? input.apiDailySendCap : existing.api_daily_send_cap,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2309,6 +2567,9 @@ export const emailMarketingSettingUpdate = defineCommand({
       fourEyesEnabled: updated.four_eyes_enabled,
       fourEyesAbove: updated.four_eyes_above,
       clickTrackingEnabled: updated.click_tracking_enabled,
+      openTrackingEnabled: updated.open_tracking_enabled,
+      monthlySendCap: updated.monthly_send_cap,
+      apiDailySendCap: updated.api_daily_send_cap,
     });
     return settingView(updated);
   },
@@ -2571,9 +2832,9 @@ export const emailCampaignDispatch = defineCommand({
         .execute();
     } else if (
       campaign.status === 'paused' &&
-      campaign.pause_reason === 'daily_cap' &&
       campaign.paused_at &&
-      vietnamToday(campaign.paused_at) < vietnamToday(ctx.now)
+      ((campaign.pause_reason === 'daily_cap' && vietnamToday(campaign.paused_at) < vietnamToday(ctx.now)) ||
+        (campaign.pause_reason === 'monthly_cap' && vietnamMonth(campaign.paused_at) < vietnamMonth(ctx.now)))
     ) {
       await ctx.trx
         .updateTable('ludy_email.campaign')
@@ -2898,7 +3159,11 @@ export const emailCampaignDispatch = defineCommand({
 
     const dailyLimit = Math.min(effectiveWarmupCap, settingRow.max_daily_cap);
     const remainingDaily = Math.max(0, dailyLimit - guardCheck.status.metrics.sentToday);
-    if (remainingDaily === 0) {
+    const remainingMonthly = Math.max(
+      0,
+      guardCheck.status.metrics.effectiveMonthlyCap - guardCheck.status.metrics.sentThisMonth,
+    );
+    if (remainingMonthly === 0 || remainingDaily === 0) {
       let pendingProbe = ctx.trx
         .selectFrom('ludy_email.campaign_recipient')
         .select('id')
@@ -2910,24 +3175,25 @@ export const emailCampaignDispatch = defineCommand({
       }
       const hasPending = await pendingProbe.limit(1).executeTakeFirst();
       if (hasPending) {
+        const capReason = remainingMonthly === 0 ? 'monthly_cap' : 'daily_cap';
         await ctx.trx
           .updateTable('ludy_email.campaign')
           .set({
             status: 'paused',
             paused_at: ctx.now,
-            pause_reason: 'daily_cap',
+            pause_reason: capReason,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', campaign.id)
           .execute();
-        return { action: 'paused_daily_cap', queued: 0, skipped: 0 };
+        return { action: capReason === 'monthly_cap' ? 'paused_monthly_cap' : 'paused_daily_cap', queued: 0, skipped: 0 };
       }
       await finalizeCampaignIfDone(ctx, campaign.id);
       return { action: 'done', queued: 0, skipped: 0 };
     }
 
-    const takeLimit = Math.min(input.batchLimit, remainingDaily);
+    const takeLimit = Math.min(input.batchLimit, remainingDaily, remainingMonthly);
     let pendingQuery = ctx.trx
       .selectFrom('ludy_email.campaign_recipient')
       .select(['id', 'contact_point_id', 'ab_variant', 'ab_phase'])
@@ -3160,6 +3426,7 @@ export const emailCampaignDispatch = defineCommand({
               topicId: campaign.topic_id,
               campaignRevision: campaign.revision,
               clickTrackingEnabled: settingRow.click_tracking_enabled,
+              openTrackingEnabled: settingRow.open_tracking_enabled,
               ...(effVariant ? { abVariant: effVariant } : {}),
             },
           };
@@ -3219,6 +3486,34 @@ export const emailCampaignDispatch = defineCommand({
     }
 
     await finalizeCampaignIfDone(ctx, campaign.id);
+
+    if (queued > 0 && queued >= remainingMonthly) {
+      let pendingAfter = ctx.trx
+        .selectFrom('ludy_email.campaign_recipient')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('campaign_id', '=', campaign.id)
+        .where('status', '=', 'pending');
+      if (campaign.ab_enabled && !abWinner) {
+        pendingAfter = pendingAfter.where('ab_phase', '=', 'test');
+      }
+      const hasPendingAfter = await pendingAfter.limit(1).executeTakeFirst();
+      if (hasPendingAfter) {
+        await ctx.trx
+          .updateTable('ludy_email.campaign')
+          .set({
+            status: 'paused',
+            paused_at: ctx.now,
+            pause_reason: 'monthly_cap',
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', campaign.id)
+          .execute();
+        return { action: 'paused_monthly_cap', queued, skipped };
+      }
+    }
+
     return { action: 'dispatched', queued, skipped };
   },
 });
@@ -3461,6 +3756,8 @@ export interface CampaignRenderContextResult {
   senderDomainId?: string | null;
   dkimSelector?: string | null;
   clickTrackingEnabled?: boolean;
+  openTrackingEnabled?: boolean;
+  campaignRevision?: number;
   clickLinks?: readonly CampaignRenderContextLink[];
 }
 
@@ -3472,11 +3769,12 @@ export const emailCampaignRenderContext = defineQuery({
     topicId: zId.optional(),
     campaignRevision: z.number().int().positive().optional(),
     clickTrackingSnapshot: z.boolean().optional(),
+    openTrackingSnapshot: z.boolean().optional(),
     abVariant: z.enum(EMAIL_AB_VARIANTS).optional(),
     testRecipientName: z.string().optional(),
     testRecipientEmail: z.string().optional(),
     brandName: z.string().default('Ludy'),
-    publicUrl: z.string().default('https://ludy.vn'),
+    publicUrl: z.string().trim().min(1).max(340).optional(),
     unsubscribeUrl: z.string().nullable().default(null),
   }),
   access: 'system',
@@ -3502,7 +3800,7 @@ export const emailCampaignRenderContext = defineQuery({
       };
     }
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const useVariantB =
       campaign.ab_enabled &&
       Boolean(campaign.ab_subject_b) &&
@@ -3511,7 +3809,16 @@ export const emailCampaignRenderContext = defineQuery({
     const effectivePreheader = useVariantB ? (campaign.ab_preheader_b ?? campaign.preheader) : campaign.preheader;
     const subjectTemplate = normalizeCampaignSubject(rawSubject, setting.qcLabelEnabled);
     const blocks = parseBlocks(campaign.blocks);
-    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const resolvedPublicUrl = resolveEmailDefaultPublicUrl({
+      explicitPublicUrl: input.publicUrl,
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
+    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, resolvedPublicUrl, {
+      locale: campaign.locale,
+      localizationPack: orgLocale.localizationPack,
+    });
     const linkAbVariant = campaign.ab_enabled ? (input.abVariant ?? 'A') : '';
     const utmParams = resolveCampaignUtmParams(
       {
@@ -3545,7 +3852,13 @@ export const emailCampaignRenderContext = defineQuery({
           topic_name: campaign.topic_name,
         },
         undefined,
-        { utm: utmParams },
+        {
+          utm: utmParams,
+          localizationPack: orgLocale.localizationPack,
+          countryCode: orgLocale.countryCode,
+          legalAddress: orgLocale.address,
+          publicUrl: resolvedPublicUrl,
+        },
       );
       return {
         sendable: true,
@@ -3560,6 +3873,7 @@ export const emailCampaignRenderContext = defineQuery({
         senderDomainId: from.senderDomainId,
         dkimSelector: from.dkimSelector,
         clickTrackingEnabled: false,
+        openTrackingEnabled: false,
         clickLinks: [],
       };
     }
@@ -3628,10 +3942,12 @@ export const emailCampaignRenderContext = defineQuery({
       recipientEmail = cp.value_norm;
     }
 
-    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${resolvedPublicUrl}/unsubscribe/preview`;
     const footer: MarketingFooterContext = {
       legalName: from.orgName || input.brandName,
-      legalAddress: campaign.locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+      legalAddress:
+        orgLocale.address?.trim() ||
+        defaultLegalAddressForPack(orgLocale.localizationPack, campaign.locale, orgLocale.countryCode),
       topicReason:
         campaign.locale === 'vi'
           ? `bạn đã đăng ký nhận "${campaign.topic_name}"`
@@ -3664,6 +3980,7 @@ export const emailCampaignRenderContext = defineQuery({
 
     const linkRevision = input.campaignRevision ?? campaign.revision;
     const trackingActive = setting.clickTrackingEnabled && (input.clickTrackingSnapshot ?? true);
+    const openTrackingActive = setting.openTrackingEnabled && (input.openTrackingSnapshot ?? true);
     const clickLinks: CampaignRenderContextLink[] = trackingActive
       ? (
           await ctx.trx
@@ -3696,6 +4013,8 @@ export const emailCampaignRenderContext = defineQuery({
       senderDomainId: from.senderDomainId,
       dkimSelector: from.dkimSelector,
       clickTrackingEnabled: trackingActive,
+      openTrackingEnabled: openTrackingActive,
+      campaignRevision: linkRevision,
       clickLinks,
     };
   },
@@ -3706,7 +4025,7 @@ export const emailLintQuery = defineQuery({
   input: zEmailLintInput,
   access: MEMBERS,
   handler: async (ctx, input): Promise<EmailLintResult> => {
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     const qcLabelEnabled = input.kind === 'campaign' ? (input.qcLabelEnabled ?? setting.qcLabelEnabled) : false;
     const issues =
       input.kind === 'campaign'
@@ -3753,6 +4072,7 @@ export interface EmailWelcomeEnqueueResult {
     | 'domain_unverified'
     | 'guard_paused'
     | 'daily_cap'
+    | 'monthly_cap'
     | 'freq_cap_24h'
     | undefined;
 }
@@ -3900,6 +4220,10 @@ export const emailWelcomeEnqueue = defineCommand({
       ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'daily_cap' });
       return { queued: false, skipReason: 'daily_cap' };
     }
+    if (guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'monthly_cap' });
+      return { queued: false, skipReason: 'monthly_cap' };
+    }
 
     const since24h = new Date(ctx.now.getTime() - 86_400_000);
     const { rows: freqRows } = await sql<{ cnt: string }>`
@@ -3972,7 +4296,7 @@ export const emailWelcomeRenderContext = defineQuery({
     templateId: zId,
     templateVersion: z.number().int().positive(),
     brandName: z.string().default('Ludy'),
-    publicUrl: z.string().default('https://ludy.vn'),
+    publicUrl: z.string().trim().min(1).max(340).optional(),
     unsubscribeUrl: z.string().nullable().default(null),
   }),
   access: 'system',
@@ -4042,7 +4366,7 @@ export const emailWelcomeRenderContext = defineQuery({
       };
     }
 
-    const setting = settingView(await readMarketingSettingRow(ctx));
+    const setting = await readMarketingSetting(ctx);
     if (setting.guardPausedAt !== null) {
       return {
         sendable: false,
@@ -4103,12 +4427,23 @@ export const emailWelcomeRenderContext = defineQuery({
     }
 
     const blocks = parseBlocks(tpl.blocks);
-    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
-    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const resolvedPublicUrl = resolveEmailDefaultPublicUrl({
+      explicitPublicUrl: input.publicUrl,
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
     const locale = tpl.locale === 'en' ? 'en' : 'vi';
+    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, resolvedPublicUrl, {
+      locale,
+      localizationPack: orgLocale.localizationPack,
+    });
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${resolvedPublicUrl}/unsubscribe/preview`;
     const footer: MarketingFooterContext = {
       legalName: from.orgName || input.brandName,
-      legalAddress: locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+      legalAddress:
+        orgLocale.address?.trim() ||
+        defaultLegalAddressForPack(orgLocale.localizationPack, locale, orgLocale.countryCode),
       topicReason:
         locale === 'vi'
           ? `bạn đã đăng ký nhận "${topic.name}"`
@@ -4151,6 +4486,7 @@ export const emailWelcomeRenderContext = defineQuery({
       senderDomainId: from.senderDomainId,
       dkimSelector: from.dkimSelector,
       clickTrackingEnabled: false,
+      openTrackingEnabled: false,
       clickLinks: [],
     };
   },
@@ -4159,6 +4495,7 @@ export const emailWelcomeRenderContext = defineQuery({
 export const campaignCommands = [
   emailCampaignCreate,
   emailCampaignUpdate,
+  emailCampaignClone,
   emailCampaignAiDraft,
   emailCampaignAiRewrite,
   emailCampaignSubmit,

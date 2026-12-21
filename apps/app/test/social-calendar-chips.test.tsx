@@ -224,7 +224,8 @@ describe('best posting times on the week view (#2221)', () => {
     client.current.setQueryData(['social', 'metrics', 'summary'], history);
     const html = open();
     expect(count(html, 'data-testid="best-slot"')).toBe(1);
-    const when = new Date(Date.parse(/data-slot="([^"]+)" title/.exec(html)?.[1] ?? '')).getTime();
+    const bestSlotTag = /<button\b[^>]*data-testid="best-slot"[^>]*>/.exec(html)?.[0] ?? '';
+    const when = new Date(Date.parse(/data-slot="([^"]+)"/.exec(bestSlotTag)?.[1] ?? '')).getTime();
     const shown = new Date(when);
     expect(shown.getDay()).toBe(3);
     expect(shown.getHours()).toBe(10);

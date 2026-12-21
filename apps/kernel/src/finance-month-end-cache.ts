@@ -6,7 +6,7 @@
 // Every entry is strictly scoped by (kind, orgId, userId, legalEntityId, month) so cross-tenant
 // and cross-member legal-entity boundaries are never bypassed.
 
-export type MonthEndReportKind = 'tax_risk_audit' | 'managerial_pnl';
+export type MonthEndReportKind = 'tax_risk_audit' | 'managerial_pnl' | 'tax_calendar_hub';
 
 export interface MonthEndReportCacheKey {
   kind: MonthEndReportKind;
@@ -94,17 +94,23 @@ export class MonthEndReportCache {
     return promise;
   }
 
-  invalidate(orgId: string, month?: string): void {
+  invalidate(orgId: string, month?: string, legalEntityId?: string): void {
     this.generation += 1;
-    const orgToken = `\0${orgId}\0`;
-    const monthToken = month !== undefined ? `\0${month}\0` : null;
+    const matches = (k: string): boolean => {
+      const [kind, keyOrgId, , keyLegalEntityId, keyMonth] = k.split('\0');
+      if (keyOrgId !== orgId) return false;
+      if (legalEntityId !== undefined && keyLegalEntityId !== '' && keyLegalEntityId !== legalEntityId) {
+        return false;
+      }
+      return month === undefined || keyMonth === month || kind === 'tax_calendar_hub';
+    };
     for (const k of this.entries.keys()) {
-      if (k.includes(orgToken) && (monthToken === null || k.includes(monthToken))) {
+      if (matches(k)) {
         this.entries.delete(k);
       }
     }
     for (const k of this.inflight.keys()) {
-      if (k.includes(orgToken) && (monthToken === null || k.includes(monthToken))) {
+      if (matches(k)) {
         this.inflight.delete(k);
       }
     }

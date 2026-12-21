@@ -50,6 +50,25 @@ interface DigestPayload {
   last: { published: number; channels: { name: string; published: number; failed: number }[]; top: { text: string; channel: string; engagement: number; path: string }[]; failures: { total: number; items: { text: string }[] } };
   next: { days: { date: string; planned: number }[]; emptyQueueDays: { channel: string; dates: string[] }[] };
   review: { total: number; items: { text: string; path: string }[] } | null;
+  listening?: {
+    total: number;
+    prevTotal: number;
+    totalDelta: number;
+    sentiment: { positive: number; neutral: number; negative: number; urgent_complaint: number; unclassified: number };
+    negativeAndUrgent: number;
+    prevNegativeAndUrgent: number;
+    negativeDelta: number;
+    reviewCount: number;
+    avgRating: number | null;
+    prevAvgRating: number | null;
+    ratingDelta: number | null;
+    unresolvedUrgentCount: number;
+    topUrgentItems: { platform: string; itemKind: string; authorName: string | null; snippet: string; rating: number | null; sentiment: string }[];
+    topKeywords: { keyword: string; count: number }[];
+    topPlatforms: { platform: string; count: number; negativeCount: number }[];
+    path: string;
+    urgentPath: string;
+  };
 }
 
 suite('social weekly digest on PostgreSQL (#1104)', () => {
@@ -466,5 +485,167 @@ suite('social weekly digest on PostgreSQL (#1104)', () => {
     expect(page.rows).toHaveLength(1);
     const after = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_social.digest_due($1, 500)', [page.rows[0]?.org_id]);
     expect(after.rows.every((r) => r.org_id > (page.rows[0]?.org_id ?? ''))).toBe(true);
+  });
+
+  it('includes listening & review weekly digest in Monday social.digest mail when items exist, omits when none, and respects mute/mail-off (#10226)', async () => {
+    const oWithListening = await org();
+    const oWithoutListening = await org();
+    const muted = await person('listen-muted');
+    const mailOff = await person('listen-mailoff');
+    await addMember(oWithListening, muted, 'member');
+    await addMember(oWithListening, mailOff, 'member');
+    await exec(oWithListening, muted, 'social.notification.mute', { kind: 'weekly_digest', muted: true });
+    await exec(oWithListening, mailOff, 'social.notification.mail', { enabled: false });
+
+    const week = await weekIn(ZONE);
+    const priorStart = new Date(week.last_start.getTime() - 7 * 24 * 3_600_000);
+
+    // Seed listening items in last week and prior week for oWithListening (plus a post in oWithoutListening so it sends without listening).
+    const connNoListen = await connection(oWithoutListening, 'Trang không lắng nghe');
+    await published(oWithoutListening, connNoListen, 'Bài tuần trước', hours(week.last_start, 24), 5);
+
+    await admin(async (c) => {
+      const seedRows = [
+        // Last week: 1 positive (5*), 1 urgent_complaint open (1*) -> avg 3.0, total 2, negativeAndUrgent 1
+        {
+          platform: 'google_reviews',
+          author: '<script>alert(1)</script> Khách A',
+          body: 'Giao chậm và hộp móp nặng',
+          rating: 1,
+          sentiment: 'urgent_complaint',
+          status: 'open',
+          keywords: ['giao cham', 'hong'],
+          at: hours(week.last_start, 36),
+        },
+        {
+          platform: 'facebook',
+          author: 'Khách B',
+          body: 'Dịch vụ rất tốt',
+          rating: 5,
+          sentiment: 'positive',
+          status: 'open',
+          keywords: ['tot'],
+          at: hours(week.last_start, 72),
+        },
+        // Prior week: 1 negative resolved (4*) -> prevTotal 1, prevNegativeAndUrgent 1, prevAvgRating 4.0
+        {
+          platform: 'google_reviews',
+          author: 'Khách cũ',
+          body: 'Tuần trước hơi lâu',
+          rating: 4,
+          sentiment: 'negative',
+          status: 'resolved',
+          keywords: ['giao cham'],
+          at: hours(priorStart, 48),
+        },
+      ];
+      for (let i = 0; i < seedRows.length; i += 1) {
+        const r = seedRows[i]!;
+        await c.query(
+          `INSERT INTO ludy_social.listening_item
+             (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
+              author_name, body, rating, published_at, sentiment, matched_keywords, status, decided_at, tainted, actor_origin)
+           VALUES
+             ($1, $2, NULL, 'manual', 'Weekly Digest Seed', $3, $4, 'review',
+              $5, $6, $7, $8, $9, $10, $11, $12, true, 'user')`,
+          [
+            oWithListening.orgId,
+            randomUUID(),
+            `wd-seed-${i}`,
+            r.platform,
+            r.author,
+            r.body,
+            r.rating,
+            r.at,
+            r.sentiment,
+            r.keywords,
+            r.status,
+            r.status === 'open' ? null : r.at,
+          ],
+        );
+      }
+    });
+
+    // Run social.digest.send for both orgs.
+    expect(await worker.execute('social.digest.send', {}, { actor: system, orgId: oWithListening.orgId })).toMatchObject({
+      state: 'sent',
+      week: week.iso_week,
+      mails: 3, // owner, admin, member (muted, mailOff, viewer excluded)
+    });
+    // Idempotency: second run is claimed and queues zero additional mails.
+    expect(await worker.execute('social.digest.send', {}, { actor: system, orgId: oWithListening.orgId })).toMatchObject({
+      state: 'claimed',
+      week: week.iso_week,
+      mails: 0,
+    });
+    expect(await worker.execute('social.digest.send', {}, { actor: system, orgId: oWithoutListening.orgId })).toMatchObject({
+      state: 'sent',
+      week: week.iso_week,
+      mails: 3,
+    });
+
+    // Muted, mail-off, and viewer receive nothing.
+    for (const u of [muted, mailOff, oWithListening.viewer]) {
+      expect(await digestOf(oWithListening, u)).toEqual([]);
+    }
+
+    // Active listening org payload carries the weekly listening digest with WoW deltas and safe app paths.
+    const [ownerMail] = await digestOf(oWithListening, oWithListening.owner);
+    expect(ownerMail?.payload.listening).toMatchObject({
+      total: 2,
+      prevTotal: 1,
+      totalDelta: 1,
+      sentiment: { positive: 1, neutral: 0, negative: 0, urgent_complaint: 1, unclassified: 0 },
+      negativeAndUrgent: 1,
+      prevNegativeAndUrgent: 1,
+      negativeDelta: 0,
+      reviewCount: 2,
+      avgRating: 3,
+      prevAvgRating: 4,
+      ratingDelta: -1,
+      unresolvedUrgentCount: 1,
+      topKeywords: expect.arrayContaining([{ keyword: 'giao cham', count: 1 }]),
+      topPlatforms: expect.arrayContaining([
+        { platform: 'google_reviews', count: 1, negativeCount: 1 },
+        { platform: 'facebook', count: 1, negativeCount: 0 },
+      ]),
+    });
+    expect(ownerMail?.payload.listening?.path).toMatch(/^\/[a-z0-9-]+\/social\/listening$/);
+    expect(ownerMail?.payload.listening?.urgentPath).toMatch(/^\/[a-z0-9-]+\/social\/listening\?sentiment=urgent_complaint$/);
+
+    // Template renders escaped HTML and clean text.
+    const rendered = await renderDigestMail({
+      messageId: randomUUID(),
+      subject: ownerMail?.subject ?? null,
+      payload: ownerMail?.payload as unknown as Record<string, unknown>,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: async () => {
+        throw new Error('unused');
+      },
+    });
+    expect(rendered?.text).toContain('Lắng nghe & Đánh giá tuần qua');
+    expect(rendered?.text).toContain('Tổng đề cập & đánh giá: 2 (+1 so với tuần trước)');
+    expect(rendered?.text).toContain('Điểm đánh giá trung bình: 3,0/5 (2 lượt đánh giá, -1,0 so với tuần trước)');
+    expect(rendered?.html).not.toContain('<script>alert(1)</script>');
+    expect(rendered?.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(rendered?.html).toContain(`href="https://ludy.test${ownerMail?.payload.listening?.urgentPath}"`);
+
+    // Org without listening items has no listening block in its digest payload or rendered email.
+    const [noListenMail] = await digestOf(oWithoutListening, oWithoutListening.owner);
+    expect(noListenMail?.payload.listening).toBeUndefined();
+    const renderedNoListen = await renderDigestMail({
+      messageId: randomUUID(),
+      subject: noListenMail?.subject ?? null,
+      payload: noListenMail?.payload as unknown as Record<string, unknown>,
+      publicUrl: 'https://ludy.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: async () => {
+        throw new Error('unused');
+      },
+    });
+    expect(renderedNoListen?.text).not.toContain('Lắng nghe & Đánh giá tuần qua');
   });
 });

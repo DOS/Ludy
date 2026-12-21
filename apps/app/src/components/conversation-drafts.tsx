@@ -4,7 +4,7 @@
 // edits it and sends it. Nothing is sent by the coworker. Without a model, or when it gave none, the reply box works as it always did and says nothing
 // alarming. The saved replies are the org's own text, matched to the customer's words and offered next to the draft.
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
   contactNameOf,
@@ -28,17 +28,54 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import * as apiModule from '../lib/api.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatDateTime } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 
-const activeOrg = () => (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg?.() ?? null;
+function readCacheEpoch(): number {
+  try {
+    const qc = (apiModule as { queryClient?: unknown }).queryClient;
+    if (qc && typeof qc === 'object') {
+      return getCacheEpoch(qc as QueryClient);
+    }
+  } catch {
+    // Partial vi.mock namespace proxies may omit queryClient.
+  }
+  return 0;
+}
+
+// Patch queryClient.clear() eagerly when present so any org-switch clear increments the epoch immediately (#9366).
+readCacheEpoch();
+
+export const activeOrg = (): string | null => {
+  let fn: (() => string | null) | undefined;
+  try {
+    // Partial vi.mock namespace proxies throw when reading omitted optional exports such as getCurrentOrg.
+    fn = (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg;
+  } catch {
+    return null;
+  }
+  return typeof fn === 'function' ? fn() : null;
+};
+
+export const activeOrgEpoch = (): number => readCacheEpoch();
+
+export const isSameOrgEpoch = (
+  expectedOrg: string | null | undefined,
+  expectedEpoch: number | undefined,
+): boolean => {
+  if (expectedOrg !== activeOrg()) return false;
+  if (expectedEpoch !== undefined && expectedEpoch !== activeOrgEpoch()) return false;
+  return true;
+};
 
 export { contactNameOf };
 
@@ -79,7 +116,9 @@ export function DraftAskTrigger({
   const answerable = last !== undefined && last.direction === 'in' && !last.removed;
   const ask = useMutation({
     mutationFn: () => client.conversations.draftRequest({ conversationId: detail.conversation.id }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       refresh();
     },
   });
@@ -141,7 +180,9 @@ export function DraftPanel({
         ...(timing ? { activeMs: timing.activeMs, elapsedMs: timing.elapsedMs } : {}),
       });
     },
-    onSuccess: (_data, retry) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, retry, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (retry) onDraftDecided?.();
       refresh();
     },
@@ -154,7 +195,9 @@ export function DraftPanel({
         ...(timing ? { activeMs: timing.activeMs, elapsedMs: timing.elapsedMs } : {}),
       });
     },
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       onDraftDecided?.();
       refresh();
     },
@@ -217,9 +260,23 @@ export function DraftPanel({
         <div className="flex flex-wrap items-center gap-1.5" aria-label={t('draft.suggestions')} data-testid="conversation-suggestions">
           <span className="text-xs text-muted-foreground">{t('draft.suggestions')}</span>
           {detail.suggestions.map((s) => (
-            <Button key={s.id} type="button" size="sm" className={cn('h-7 rounded-full px-2.5 text-xs', TOUCH_BUTTON)} variant="outline" title={s.body} data-testid="conversation-suggestion" onClick={() => onUseSaved(s)}>
-              {s.title}
-            </Button>
+            <Tooltip key={s.id}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={cn('h-7 rounded-full px-2.5 text-xs', TOUCH_BUTTON)}
+                    variant="outline"
+                    data-testid="conversation-suggestion"
+                    onClick={() => onUseSaved(s)}
+                  />
+                }
+              >
+                {s.title}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs whitespace-pre-wrap break-words">{s.body}</TooltipContent>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -229,6 +286,212 @@ export function DraftPanel({
 
 export type SavedReplyDraft = { id: string | null; title: string; body: string; keywords: string };
 
+export type QueryCacheSnapshot = Array<[QueryKey, unknown]>;
+export type QueryCacheClientOps = {
+  cancelQueries?: (filters: { queryKey: QueryKey; exact?: boolean }) => Promise<void>;
+  getQueriesData?: (filters: { queryKey: QueryKey }) => QueryCacheSnapshot;
+  getQueryData?: (key: QueryKey) => unknown;
+  getQueryState?: (key: QueryKey) => { status?: string; fetchStatus?: string; dataUpdatedAt?: number; dataUpdateCount?: number } | undefined;
+  setQueryData?: (key: QueryKey, updater: unknown, options?: { updatedAt?: number }) => void;
+  invalidateQueries?: (filters: { queryKey: QueryKey; exact?: boolean }) => Promise<void>;
+};
+
+const snapshotOrgs = new WeakMap<QueryCacheSnapshot, string | null>();
+const snapshotEpochs = new WeakMap<QueryCacheSnapshot, number>();
+const snapshotCancelledFetching = new WeakMap<QueryCacheSnapshot, QueryKey[]>();
+
+function isSnapshotOrgEpochCurrent(snapshots: QueryCacheSnapshot): boolean {
+  if (!snapshotOrgs.has(snapshots) && !snapshotEpochs.has(snapshots)) return true;
+  return isSameOrgEpoch(snapshotOrgs.get(snapshots), snapshotEpochs.get(snapshots));
+}
+
+export async function snapshotQueryCaches(
+  prefixes: readonly QueryKey[],
+  shouldInclude?: (key: QueryKey, data: unknown) => boolean,
+): Promise<QueryCacheSnapshot> {
+  const org = activeOrg();
+  const orgEpoch = activeOrgEpoch();
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.getQueriesData !== 'function') {
+    const empty: QueryCacheSnapshot = [];
+    snapshotOrgs.set(empty, org);
+    snapshotEpochs.set(empty, orgEpoch);
+    snapshotCancelledFetching.set(empty, []);
+    return empty;
+  }
+  const seen = new Set<string>();
+  const candidateKeys: QueryKey[] = [];
+  const fallbackData = new Map<string, unknown>();
+  for (const queryKey of prefixes) {
+    for (const [key, data] of qc.getQueriesData({ queryKey })) {
+      const id = JSON.stringify(key);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
+      if (shouldInclude && !shouldInclude(key, data)) continue;
+      candidateKeys.push(key);
+      fallbackData.set(id, data);
+    }
+  }
+  const cancelledFetching = candidateKeys.filter((key) => qc.getQueryState?.(key)?.fetchStatus === 'fetching');
+  if (candidateKeys.length > 0 && typeof qc.cancelQueries === 'function') {
+    await Promise.all(candidateKeys.map((queryKey) => qc.cancelQueries!({ queryKey, exact: true })));
+  }
+  if (!isSameOrgEpoch(org, orgEpoch)) {
+    const empty: QueryCacheSnapshot = [];
+    snapshotOrgs.set(empty, org);
+    snapshotEpochs.set(empty, orgEpoch);
+    snapshotCancelledFetching.set(empty, []);
+    return empty;
+  }
+  const out: QueryCacheSnapshot = [];
+  for (const key of candidateKeys) {
+    if (qc.getQueryState?.(key)?.status === 'error') continue;
+    const latest = typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : fallbackData.get(JSON.stringify(key));
+    if (latest === undefined) continue;
+    out.push([key, latest]);
+  }
+  snapshotOrgs.set(out, org);
+  snapshotEpochs.set(out, orgEpoch);
+  snapshotCancelledFetching.set(out, cancelledFetching);
+  return out;
+}
+
+export function refetchCancelledSnapshots(snapshots: QueryCacheSnapshot | undefined): void {
+  if (!snapshots) return;
+  if (!isSnapshotOrgEpochCurrent(snapshots)) return;
+  const cancelledKeys = snapshotCancelledFetching.get(snapshots);
+  if (!cancelledKeys || cancelledKeys.length === 0) return;
+  snapshotCancelledFetching.delete(snapshots);
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.invalidateQueries !== 'function') return;
+  for (const queryKey of cancelledKeys) {
+    if (qc.getQueryState?.(queryKey)?.status === 'error') continue;
+    if (typeof qc.getQueryData === 'function' && qc.getQueryData(queryKey) === undefined) continue;
+    void qc.invalidateQueries({ queryKey, exact: true });
+  }
+}
+
+export function restoreQueryCaches(snapshots: QueryCacheSnapshot | undefined): void {
+  if (!snapshots) return;
+  if (!isSnapshotOrgEpochCurrent(snapshots)) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (snapshots.length > 0 && typeof qc.setQueryData === 'function') {
+    for (const [key, data] of snapshots) {
+      if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
+      if (typeof qc.getQueryData === 'function') {
+        const current = qc.getQueryData(key);
+        if (current === undefined || current === data) continue;
+      }
+      qc.setQueryData(key, data);
+    }
+  }
+  refetchCancelledSnapshots(snapshots);
+}
+
+function sameSavedReplyArrays(a: readonly SavedReplyView[], b: readonly SavedReplyView[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function updateSavedRepliesCaches(
+  snapshots: QueryCacheSnapshot,
+  mapReplies: (replies: readonly SavedReplyView[]) => SavedReplyView[],
+  mapSuggestions?: (suggestions: readonly SavedReplyView[]) => SavedReplyView[],
+): void {
+  if (!isSnapshotOrgEpochCurrent(snapshots)) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') return;
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if ('replies' in data && Array.isArray((data as { replies?: unknown }).replies)) {
+      const prev = data as { replies: SavedReplyView[] };
+      const next = mapReplies(prev.replies);
+      if (!sameSavedReplyArrays(prev.replies, next)) {
+        qc.setQueryData(key, { ...prev, replies: next });
+      }
+    } else if (mapSuggestions && 'suggestions' in data && Array.isArray((data as { suggestions?: unknown }).suggestions)) {
+      const prev = data as ConversationDetail;
+      const next = mapSuggestions(prev.suggestions);
+      if (!sameSavedReplyArrays(prev.suggestions, next)) {
+        qc.setQueryData(key, { ...prev, suggestions: next });
+      }
+    }
+  }
+}
+
+type SavedReplyRollbackTarget =
+  | { mode: 'create'; optimisticId: string }
+  | { mode: 'update' | 'delete'; id: string };
+
+function revertSavedReplyList(
+  currentList: SavedReplyView[],
+  snapshotList: SavedReplyView[],
+  target: SavedReplyRollbackTarget,
+): SavedReplyView[] {
+  if (target.mode === 'create') {
+    return currentList.filter((r) => r.id !== target.optimisticId);
+  }
+  const snapIdx = snapshotList.findIndex((r) => r.id === target.id);
+  if (snapIdx < 0) return currentList;
+  const prevItem = snapshotList[snapIdx]!;
+  if (target.mode === 'update') {
+    return currentList.map((r) => (r.id === target.id ? prevItem : r));
+  }
+  if (currentList.some((r) => r.id === target.id)) return currentList;
+  const next = [...currentList];
+  next.splice(Math.min(snapIdx, next.length), 0, prevItem);
+  return next;
+}
+
+function revertSavedReplyEntry(
+  snapshots: QueryCacheSnapshot | undefined,
+  expectedOrg: string | null | undefined,
+  expectedEpoch: number | undefined,
+  target: SavedReplyRollbackTarget,
+): void {
+  if (!snapshots) return;
+  if (!isSameOrgEpoch(expectedOrg, expectedEpoch)) return;
+  if (!isSnapshotOrgEpochCurrent(snapshots)) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (snapshots.length > 0 && typeof qc.setQueryData === 'function') {
+    for (const [key, data] of snapshots) {
+      if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+      const current = typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : data;
+      if (!current || typeof current !== 'object') continue;
+      if (
+        'replies' in data &&
+        Array.isArray((data as { replies?: unknown }).replies) &&
+        'replies' in current &&
+        Array.isArray((current as { replies?: unknown }).replies)
+      ) {
+        const prevReplies = (data as { replies: SavedReplyView[] }).replies;
+        const curObj = current as { replies: SavedReplyView[] };
+        const nextReplies = revertSavedReplyList(curObj.replies, prevReplies, target);
+        if (!sameSavedReplyArrays(curObj.replies, nextReplies)) {
+          qc.setQueryData(key, { ...curObj, replies: nextReplies });
+        }
+      } else if (
+        'suggestions' in data &&
+        Array.isArray((data as { suggestions?: unknown }).suggestions) &&
+        'suggestions' in current &&
+        Array.isArray((current as { suggestions?: unknown }).suggestions)
+      ) {
+        const prevSuggestions = (data as ConversationDetail).suggestions;
+        const curDetail = current as ConversationDetail;
+        const nextSuggestions = revertSavedReplyList(curDetail.suggestions, prevSuggestions, target);
+        if (!sameSavedReplyArrays(curDetail.suggestions, nextSuggestions)) {
+          qc.setQueryData(key, { ...curDetail, suggestions: nextSuggestions });
+        }
+      }
+    }
+  }
+  refetchCancelledSnapshots(snapshots);
+}
+
 // Holds the saved-reply draft and save/delete mutations so the Inbox page can keep them alive across settings drawer close/reopen.
 export function useSavedRepliesState() {
   const [editing, setEditing] = useState<SavedReplyDraft | null>(null);
@@ -237,26 +500,96 @@ export function useSavedRepliesState() {
   editingIdRef.current = editing?.id ?? null;
   const editingKindRef = useRef<'add' | 'edit' | null>(null);
   const returnReplyIdRef = useRef<string | null>(null);
+  const savedRepliesKey = (): QueryKey =>
+    (orpc.conversations as { savedReplies?: { key?: () => QueryKey } } | undefined)?.savedReplies?.key?.() ?? [
+      'conversations',
+      'savedReplies',
+    ];
+  const detailKey = (): QueryKey =>
+    (orpc.conversations as { get?: { key?: () => QueryKey } } | undefined)?.get?.key?.() ?? ['conversations', 'get'];
+  const detailHasSavedReply =
+    (replyId: string) =>
+    (_key: QueryKey, data: unknown): boolean => {
+      if (!data || typeof data !== 'object' || !('suggestions' in data)) return true;
+      const suggestions = (data as { suggestions?: unknown }).suggestions;
+      return Array.isArray(suggestions) && suggestions.some((s) => Boolean(s && typeof s === 'object' && (s as { id?: unknown }).id === replyId));
+    };
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.conversations.savedReplies.key() });
+    void queryClient.invalidateQueries({ queryKey: savedRepliesKey() });
     // Refresh open conversation details so DraftPanel suggestions reflect updated or deleted replies at once.
-    void queryClient.invalidateQueries({ queryKey: orpc.conversations.get.key() });
+    void queryClient.invalidateQueries({ queryKey: detailKey() });
   };
   type SaveArgs = { session: number; id: string | null; title: string; body: string; keywords: string[] };
   const save = useMutation({
     mutationFn: async ({ id, title, body, keywords }: SaveArgs) => {
       const input = { title, body, keywords };
-      if (id) await client.conversations.updateSavedReply({ id, ...input });
-      else await client.conversations.createSavedReply(input);
+      if (id) {
+        await client.conversations.updateSavedReply({ id, ...input });
+        return { id };
+      }
+      const created = (await client.conversations.createSavedReply(input)) as { id?: string } | undefined;
+      return { id: created?.id ?? null };
     },
-    onSuccess: (_data, { session }) => {
+    onMutate: async ({ session, id, title, body, keywords }) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      const optimisticId = id ? null : `optimistic-${session}-${Date.now()}`;
+      const snapshots = await snapshotQueryCaches(
+        id ? [savedRepliesKey(), detailKey()] : [savedRepliesKey()],
+        id ? detailHasSavedReply(id) : undefined,
+      );
+      if (isSameOrgEpoch(org, orgEpoch)) {
+        updateSavedRepliesCaches(
+          snapshots,
+          (replies) =>
+            id
+              ? replies.map((r) => (r.id === id ? { ...r, title, body, keywords } : r))
+              : [...replies, { id: optimisticId!, title, body, keywords, useCount: 0 }],
+          id ? (suggestions) => suggestions.map((s) => (s.id === id ? { ...s, title, body, keywords } : s)) : undefined,
+        );
+      }
+      return { org, orgEpoch, snapshots, optimisticId };
+    },
+    onError: (_error, vars, context) => {
+      if (vars.id) {
+        revertSavedReplyEntry(context?.snapshots, context?.org, context?.orgEpoch, { mode: 'update', id: vars.id });
+      } else if (context?.optimisticId) {
+        revertSavedReplyEntry(context?.snapshots, context?.org, context?.orgEpoch, { mode: 'create', optimisticId: context.optimisticId });
+      }
+    },
+    onSuccess: (done, { session }, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      if (context?.optimisticId && done?.id) {
+        const qc = queryClient as QueryCacheClientOps;
+        const current = qc.getQueriesData?.({ queryKey: savedRepliesKey() }) ?? [];
+        updateSavedRepliesCaches(current, (replies) =>
+          replies.map((r) => (r.id === context.optimisticId ? { ...r, id: done.id! } : r)),
+        );
+      }
       if (editSessionRef.current === session) setEditing(null);
       reload();
     },
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.conversations.deleteSavedReply({ id }),
-    onSuccess: (_data, id) => {
+    onMutate: async (id) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()], detailHasSavedReply(id));
+      if (isSameOrgEpoch(org, orgEpoch)) {
+        updateSavedRepliesCaches(
+          snapshots,
+          (replies) => replies.filter((r) => r.id !== id),
+          (suggestions) => suggestions.filter((s) => s.id !== id),
+        );
+      }
+      return { org, orgEpoch, snapshots };
+    },
+    onError: (_error, id, context) => {
+      revertSavedReplyEntry(context?.snapshots, context?.org, context?.orgEpoch, { mode: 'delete', id });
+    },
+    onSuccess: (_data, id, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (editingIdRef.current === id) {
         // The deleted row's Edit button is about to leave the DOM, so direct post-close focus straight to the Add button instead.
         editingKindRef.current = 'add';
@@ -350,19 +683,23 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
   };
   return (
     <section className="space-y-3" aria-label={t('saved.title')} data-testid="saved-replies">
-      <div>
+      <div className="flex items-center gap-1.5">
         <p className="text-sm font-medium text-foreground">{t('saved.title')}</p>
-        <p className="text-xs text-subtle-foreground">{t('saved.hint')}</p>
-        <p className="text-xs text-subtle-foreground" data-testid="saved-reply-name-hint">
-          {t('saved.nameHint', { placeholder: SAVED_REPLY_NAME_PLACEHOLDER })}
-        </p>
-        <p className="text-xs text-subtle-foreground" data-testid="saved-reply-merge-hint">
-          {t('saved.mergeHint', {
-            company: SAVED_REPLY_COMPANY_PLACEHOLDER,
-            booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
-            deal: SAVED_REPLY_DEAL_PLACEHOLDER,
-          })}
-        </p>
+        <InfoPopover label={t('saved.title')} title={t('saved.title')} side="bottom" align="start">
+          <div className="space-y-1.5 text-xs">
+            <p>{t('saved.hint')}</p>
+            <p data-testid="saved-reply-name-hint">
+              {t('saved.nameHint', { placeholder: SAVED_REPLY_NAME_PLACEHOLDER })}
+            </p>
+            <p data-testid="saved-reply-merge-hint">
+              {t('saved.mergeHint', {
+                company: SAVED_REPLY_COMPANY_PLACEHOLDER,
+                booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
+                deal: SAVED_REPLY_DEAL_PLACEHOLDER,
+              })}
+            </p>
+          </div>
+        </InfoPopover>
       </div>
       {list.isError && <ErrorText>{errorMessage(list.error)}</ErrorText>}
       {list.data && list.data.replies.length === 0 && !editing && <p className="text-sm text-muted-foreground">{t('saved.empty')}</p>}
@@ -386,9 +723,9 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
                   size="sm"
                   className={TOUCH_BUTTON}
                   variant="ghost"
-                  disabled={save.isPending || (remove.isPending && remove.variables === r.id)}
+                  disabled={r.id.startsWith('optimistic-') || save.isPending || (remove.isPending && remove.variables === r.id)}
                   onClick={() => {
-                    if (save.isPending || (remove.isPending && remove.variables === r.id)) return;
+                    if (r.id.startsWith('optimistic-') || save.isPending || (remove.isPending && remove.variables === r.id)) return;
                     save.reset();
                     editSessionRef.current += 1;
                     editingKindRef.current = 'edit';
@@ -403,10 +740,10 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
                   size="sm"
                   className={TOUCH_BUTTON}
                   variant="ghost"
-                  disabled={save.isPending || remove.isPending}
+                  disabled={r.id.startsWith('optimistic-') || save.isPending || remove.isPending}
                   loading={remove.isPending && remove.variables === r.id}
                   onClick={() => {
-                    if (!save.isPending && !remove.isPending) remove.mutate(r.id);
+                    if (!r.id.startsWith('optimistic-') && !save.isPending && !remove.isPending) remove.mutate(r.id);
                   }}
                 >
                   {t('saved.delete')}
@@ -503,17 +840,18 @@ export function useAutoDraftState() {
   return useMutation({
     mutationFn: async (autoDraft: boolean) => {
       const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
       await client.conversations.setAutoDraft({ autoDraft });
-      return { org, autoDraft };
+      return { org, orgEpoch, autoDraft };
     },
-    onSuccess: async ({ org, autoDraft }) => {
-      // Do not cancel or write org B's cache if the user switched orgs before org A's request resolved.
-      if (activeOrg() !== org) return;
+    onSuccess: async ({ org, orgEpoch, autoDraft }) => {
+      // Do not cancel or write org B's (or a later org A epoch's) cache if the user switched orgs before org A's request resolved (#9366).
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await Promise.all([
         queryClient.cancelQueries({ queryKey: ['conversation-intents'] }),
         queryClient.cancelQueries({ queryKey: ['conversation-contact-matches'] }),
       ]);
-      if (activeOrg() !== org) return;
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       const autoDraftKey = orpc.conversations?.autoDraft?.queryOptions?.({ input: {} }).queryKey;
       if (autoDraftKey) queryClient.setQueryData(autoDraftKey, { autoDraft });
       if (!autoDraft) {
@@ -552,4 +890,52 @@ export function AutoDraftControl({ isAdmin, set }: { isAdmin: boolean; set: Retu
 export function AutoDraftSetting({ isAdmin }: { isAdmin: boolean }) {
   const set = useAutoDraftState();
   return <AutoDraftControl isAdmin={isAdmin} set={set} />;
+}
+
+export function useAutoAttachmentAiState() {
+  return useMutation({
+    mutationFn: async (autoAttachmentAi: boolean) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      await client.conversations.setAutoAttachmentAi({ autoAttachmentAi });
+      return { org, orgEpoch, autoAttachmentAi };
+    },
+    onSuccess: async ({ org, orgEpoch, autoAttachmentAi }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
+      const key = orpc.conversations?.autoAttachmentAi?.queryOptions?.({ input: {} }).queryKey;
+      if (key) queryClient.setQueryData(key, { autoAttachmentAi });
+      const autoKey = orpc.conversations?.autoAttachmentAi?.key?.();
+      if (autoKey) void queryClient.invalidateQueries({ queryKey: autoKey });
+      const getKey = orpc.conversations?.get?.key?.();
+      if (getKey) void queryClient.invalidateQueries({ queryKey: getKey });
+    },
+  });
+}
+
+// Whether voice notes and PDF/Office customer files are transcribed/summarized automatically on arrival (#9833).
+export function AutoAttachmentAiControl({ isAdmin, set }: { isAdmin: boolean; set: ReturnType<typeof useAutoAttachmentAiState> }) {
+  const t = useTranslations('conversations');
+  const aiOn = getConfig().aiEnabled === true;
+  const opts = orpc.conversations?.autoAttachmentAi?.queryOptions?.({ input: {} });
+  const current = useQuery({
+    ...(opts ?? { queryKey: ['conversations', 'autoAttachmentAi'] as const, queryFn: () => Promise.resolve(undefined as { autoAttachmentAi: boolean } | undefined) }),
+    enabled: aiOn,
+  });
+  if (!aiOn || !current.data) return null;
+  return (
+    <section className="space-y-1 text-sm" aria-label={t('autoAttachmentAi.label')} data-testid="auto-attachment-ai">
+      <label className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-2">
+        <Checkbox
+          checked={current.data.autoAttachmentAi}
+          disabled={!isAdmin || set.isPending}
+          data-testid="auto-attachment-ai-toggle"
+          aria-label={t('autoAttachmentAi.label')}
+          onCheckedChange={(on) => set.mutate(on === true)}
+        />
+        <span className="font-medium text-foreground">{t('autoAttachmentAi.label')}</span>
+      </label>
+      <p className="text-xs text-subtle-foreground">{t('autoAttachmentAi.hint')}</p>
+      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
+    </section>
+  );
 }

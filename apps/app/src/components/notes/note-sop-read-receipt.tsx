@@ -216,7 +216,7 @@ export function NoteSopReadReceipt({
                 <span>{t('acknowledgedBadge', { rev: String(myAck.acknowledgedRevision ?? currentRev) })}</span>
               </Badge>
               {myAck.acknowledgedAt && !inline && (
-                <span className="text-subtle-foreground tabular-nums">
+                <span className="text-muted-foreground tabular-nums">
                   {t('acknowledgedOn', { date: f.date(myAck.acknowledgedAt) })}
                 </span>
               )}
@@ -242,7 +242,7 @@ export function NoteSopReadReceipt({
             </span>
           </Button>
         ) : (
-          <span className="text-xs text-subtle-foreground tabular-nums" data-testid="note-sop-ack-summary-count">
+          <span className="text-xs text-muted-foreground tabular-nums" data-testid="note-sop-ack-summary-count">
             {t('trackerPill', {
               acked: String(summary.acknowledgedCurrentCount),
               total: String(summary.totalMembers),
@@ -333,7 +333,7 @@ export function NoteSopReadReceipt({
                       {t(`trackerGroups.${group.status}`, { count: String(group.items.length) })}
                     </h3>
                     {group.items.length === 0 ? (
-                      <p className="text-xs text-subtle-foreground">{t('trackerEmptyGroup')}</p>
+                      <p className="text-xs text-muted-foreground">{t('trackerEmptyGroup')}</p>
                     ) : (
                       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
                         {group.items.map((member) => (
@@ -346,7 +346,7 @@ export function NoteSopReadReceipt({
                               <p className="truncate font-medium text-foreground">
                                 {member.name ?? t('unknownMember')}
                               </p>
-                              <p className="text-xs text-subtle-foreground">{member.role}</p>
+                              <p className="text-xs text-muted-foreground">{member.role}</p>
                             </div>
                             <div className="flex items-center gap-1.5">
                               {member.status === 'current' && (

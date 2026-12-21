@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
+import type { SignHashAnchorReceipt } from './sign-anchor-display.ts';
 import {
   SIGN_BULK_CHECK_ROWS_MAX,
   SIGN_BULK_MAX_RECIPIENTS,
@@ -23,8 +24,10 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignFieldValidation,
   zSignPricingTableConfig,
   type contract,
+  type SignFieldValidation,
   type SignPricingTableConfig,
   type SignApiKeyRecord,
   type SignApiKeyScope,
@@ -38,6 +41,8 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignDriveImportCompletedResult,
+  type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
   type SignEnvelopeCancelScheduledSendInput,
   type SignEnvelopeCancelScheduledSendResult,
@@ -510,6 +515,7 @@ export interface SignFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   valueText: string | null;
   valueChecked: boolean | null;
   attachmentFileId?: string | null | undefined;
@@ -688,6 +694,7 @@ export interface PublicSignField {
   options?: readonly string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
@@ -758,6 +765,9 @@ export type PublicSignViewState =
       branding?: SignPublicBranding | null | undefined;
       title: string;
       maskedEmail: string | null;
+      maskedPhone?: string | null;
+      smsOtpAvailable?: boolean;
+      znsOtpAvailable?: boolean;
       inPerson?: boolean;
     }
   | {
@@ -813,6 +823,7 @@ export interface PublicCertificateVerifyResponse {
   completedAt?: string;
   signerCount?: number;
   eventCount?: number;
+  anchorReceipt?: SignHashAnchorReceipt | undefined;
 }
 
 export class SignSessionMismatchError extends Error {
@@ -952,7 +963,7 @@ export async function fetchUserScopeForSession(
   if (expectedSessionId && before.sessionId !== expectedSessionId) {
     return null;
   }
-  const rpcUrl = `${serverOrigin()}/api/rpc`;
+  const rpcUrl = `${serverOrigin(true)}/api/rpc`;
   const meClient = createORPCClient<ContractRouterClient<typeof contract>>(
     new RPCLink({ url: rpcUrl, headers: () => requestHeaders(before.token, null) }),
   );
@@ -1104,6 +1115,41 @@ export async function convertSignDocx(file: File, orgSlug?: string | null): Prom
   throw new ClientError('sign.docxTimedOut', (t) => t('sign.docxTimedOut'));
 }
 
+export type { SignDriveImportCompletedResult };
+
+const DRIVE_IMPORT_POLL_INTERVAL_MS = 1_000;
+const DRIVE_IMPORT_TIMEOUT_MS = 90_000;
+
+export async function importSignFromGoogleDrive(fileId: string): Promise<SignDriveImportCompletedResult> {
+  const started: SignDriveImportResult = await client.sign.driveImport.start({ fileId });
+  if (started.status === 'completed') return started;
+
+  const jobId = started.jobId;
+  const deadline = Date.now() + DRIVE_IMPORT_TIMEOUT_MS;
+  let lastTransientError: unknown = null;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, remaining))));
+    try {
+      const payload = await client.sign.driveImport.status({ jobId });
+      lastTransientError = null;
+      if (payload.status === 'completed') return payload;
+    } catch (error) {
+      const status =
+        error && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+          ? (error as { status: number }).status
+          : null;
+      if (status !== null && status >= 400 && status < 500 && status !== 429) {
+        throw error;
+      }
+      lastTransientError = error;
+    }
+  }
+
+  if (lastTransientError !== null) throw lastTransientError;
+  throw new ClientError('sign.driveImportTimedOut', (t) => t('sign.driveImportTimedOut'));
+}
+
 export async function downloadSignFile(fileId: string): Promise<Blob> {
   return fetchFile(fileId);
 }
@@ -1201,7 +1247,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )
@@ -1242,6 +1288,12 @@ export const signApi = {
     sharedSummary: SignSharedSummary | null;
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  prepEnvelopePages: (input: {
+    envelopeId: string;
+    documentId?: string | null;
+    pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
+    confirmDropAffectedFields?: boolean;
+  }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
   sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
     client.sign.envelope.send({
       envelopeId,
@@ -1306,7 +1358,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )
@@ -1343,7 +1395,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )
@@ -1403,6 +1455,8 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
+      prefillValue?: string | null;
     }>,
   ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
@@ -1581,6 +1635,7 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
   addTemplateDocument: (input: {
@@ -2527,6 +2582,7 @@ export interface SignTemplateFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
 }
 
 export interface SignTemplateDocumentSummary {
@@ -2699,6 +2755,10 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
       raw.condition && typeof raw.condition === 'object' ? (raw.condition as SignFieldCondition) : null,
     formula:
       raw.formula && typeof raw.formula === 'object' ? (raw.formula as SignFieldFormula) : null,
+    validation:
+      raw.validation && typeof raw.validation === 'object'
+        ? (zSignFieldValidation.safeParse(raw.validation).data ?? null)
+        : null,
     attachment,
   };
 }
@@ -2759,10 +2819,43 @@ function normalizePublicDepositSummary(raw: unknown): SignPublicDepositSummary |
   };
 }
 
+const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function resolveClientSignEmbedContext():
+  | { mode: 'standalone' }
+  | { mode: 'embed'; embedOrgSlug: string }
+  | { mode: 'invalid_embed' } {
+  if (typeof window === 'undefined') return { mode: 'standalone' };
+  const params = new URLSearchParams(window.location.search);
+  let framed = false;
+  try {
+    framed = window.parent !== window;
+  } catch {
+    framed = true;
+  }
+  const embedParam = params.get('embed') === '1';
+  if (!framed && !embedParam) return { mode: 'standalone' };
+  const rawOrg = params.get('org')?.trim().toLowerCase() ?? '';
+  if (!embedParam || !SIGN_EMBED_ORG_SLUG_RE.test(rawOrg)) {
+    return { mode: 'invalid_embed' };
+  }
+  return { mode: 'embed', embedOrgSlug: rawOrg };
+}
+
 // Public signing ceremony endpoints: token sits exclusively inside JSON POST bodies.
 export const publicSignApi = {
-  view: async (token: string): Promise<PublicSignViewState> => {
-    const raw = await postPublicJson<Record<string, unknown>>('/api/sign/view', { token });
+  view: async (token: string, options?: { embedOrgSlug?: string | undefined }): Promise<PublicSignViewState> => {
+    const embedContext = options?.embedOrgSlug
+      ? { mode: 'embed' as const, embedOrgSlug: options.embedOrgSlug }
+      : resolveClientSignEmbedContext();
+    if (embedContext.mode === 'invalid_embed') {
+      throw new PublicSignError(404, 'NOT_FOUND', 'Signing link not found');
+    }
+    const body =
+      embedContext.mode === 'embed'
+        ? { token, embedOrgSlug: embedContext.embedOrgSlug }
+        : { token };
+    const raw = await postPublicJson<Record<string, unknown>>('/api/sign/view', body);
     if (raw.state === 'ready') {
       const legacySigner = (raw.signer && typeof raw.signer === 'object' ? raw.signer : null) as Record<string, unknown> | null;
       const rawFields = Array.isArray(raw.fields) ? (raw.fields as Array<Record<string, unknown>>) : [];
@@ -2913,8 +3006,14 @@ export const publicSignApi = {
     return new Uint8Array(buffer);
   },
 
-  requestOtp: (token: string) =>
-    postPublicJson<{ sent: boolean; expiresInMinutes?: number; maskedEmail?: string | null }>('/api/sign/otp/request', { token }),
+  requestOtp: (token: string, channel?: 'email' | 'sms' | 'zns') =>
+    postPublicJson<{
+      sent: boolean;
+      expiresInMinutes?: number;
+      maskedEmail?: string | null;
+      channel?: 'email' | 'sms' | 'zns';
+      maskedPhone?: string | null;
+    }>('/api/sign/otp/request', channel && channel !== 'email' ? { token, channel } : { token }),
 
   verifyOtp: (token: string, otpCode: string) =>
     postPublicJson<{ ok: boolean; locked: boolean; attemptsRemaining: number; expired?: boolean; notReady?: boolean }>('/api/sign/otp/verify', {

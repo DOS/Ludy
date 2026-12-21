@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The notes screens' small rules (issue #1671, #3559, plan docs/plan/notes.md §3.9 and §3.10, docs/plan/notes-v2.md V2-4).
 import {
+  NOTE_EMBED_MAX_IDS,
+  NOTE_KNOWLEDGE_QA_QUESTION_MAX,
   NOTE_LIST_VIEWS,
   NOTE_MAX_DEPTH,
   NOTE_TAGS_MAX,
@@ -8,7 +10,16 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_STACK_MAX,
   TODO_TITLE_MAX,
+  isSopReviewOverdue,
+  type Note,
+  type NoteDocKind,
+  type NoteLink,
+  type NoteListInput,
   type NoteListView,
+  type NoteSopStatusFilter,
+  type NoteSummary,
+  type NoteVisibility,
+  type NotebookSummary,
 } from '@ludy/kernel-contract';
 
 // Tags as typed, separated by commas: trimmed, lower case, each once, as many as a note keeps.
@@ -52,12 +63,73 @@ export interface NotesSearch {
   tag?: string;
   q?: string;
   askVy?: '1';
+  askQ?: string;
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isNoteUuid(value: string): boolean {
   return ID.test(value);
+}
+
+export type NoteEmbedType = 'task' | 'project';
+
+export interface NoteEmbedToken {
+  embedType: NoteEmbedType;
+  id: string;
+}
+
+export function parseNoteEmbedToken(inner: string): NoteEmbedToken | null {
+  if (inner.startsWith('task:')) {
+    const id = inner.slice(5);
+    return ID.test(id) ? { embedType: 'task', id: id.toLowerCase() } : null;
+  }
+  if (inner.startsWith('project:')) {
+    const id = inner.slice(8);
+    return ID.test(id) ? { embedType: 'project', id: id.toLowerCase() } : null;
+  }
+  return null;
+}
+
+export function parseNoteEmbedLine(line: string): NoteEmbedToken | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{{') || !trimmed.endsWith('}}')) return null;
+  return parseNoteEmbedToken(trimmed.slice(2, -2));
+}
+
+/** Extracts deduplicated, bounded Task & Project embed UUIDs from standalone `{{task:...}}` / `{{project:...}}` lines outside code fences and backticks. */
+export function extractNoteEmbedIds(body: string): { taskIds: string[]; projectIds: string[] } {
+  if (!body.includes('{{')) return { taskIds: [], projectIds: [] };
+  const taskIds: string[] = [];
+  const projectIds: string[] = [];
+  const seenTasks = new Set<string>();
+  const seenProjects = new Set<string>();
+  const lines = body.replace(/\r\n?/g, '\n').split('\n');
+  let activeFence: { char: '`' | '~'; len: number } | null = null;
+
+  for (const line of lines) {
+    if (activeFence !== null) {
+      if (isClosingFenceLine(line, activeFence)) activeFence = null;
+      continue;
+    }
+    const opened = fenceMarkerOfLine(line);
+    if (opened !== null) {
+      activeFence = opened;
+      continue;
+    }
+    const embed = parseNoteEmbedLine(line);
+    if (embed === null) continue;
+    if (embed.embedType === 'task') {
+      if (!seenTasks.has(embed.id) && taskIds.length < NOTE_EMBED_MAX_IDS) {
+        seenTasks.add(embed.id);
+        taskIds.push(embed.id);
+      }
+    } else if (!seenProjects.has(embed.id) && projectIds.length < NOTE_EMBED_MAX_IDS) {
+      seenProjects.add(embed.id);
+      projectIds.push(embed.id);
+    }
+  }
+  return { taskIds, projectIds };
 }
 
 export function normalizeWikiTitle(value: string): string {
@@ -130,6 +202,10 @@ export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
   }
   if (typeof search.q === 'string' && search.q.trim() !== '') out.q = search.q.trim().slice(0, 200);
   if (search.askVy === '1' || search.askVy === 1 || search.askVy === true) out.askVy = '1';
+  if (typeof search.askQ === 'string') {
+    const askQ = search.askQ.trim().slice(0, NOTE_KNOWLEDGE_QA_QUESTION_MAX);
+    if (askQ !== '') out.askQ = askQ;
+  }
   return out;
 }
 
@@ -189,14 +265,44 @@ function stripWikiLinksLinear(line: string): string {
   return out;
 }
 
+function stripEmbedTokensLinear(line: string): string {
+  if (!line.includes('{{')) return line;
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (
+      line[i] === '{' &&
+      line[i + 1] === '{' &&
+      (line.startsWith('task:', i + 2) || line.startsWith('project:', i + 2))
+    ) {
+      const windowEnd = Math.min(line.length, i + 50);
+      const closeOffset = line.slice(i + 2, windowEnd).indexOf('}}');
+      if (closeOffset !== -1) {
+        const close = i + 2 + closeOffset;
+        if (parseNoteEmbedToken(line.slice(i + 2, close)) !== null) {
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+    out += line[i]!;
+    i++;
+  }
+  return out;
+}
+
 /** Turns a note line or selection into plain to-do title text, trimmed and clamped to TODO_TITLE_MAX. */
 export function cleanNoteLineText(raw: string): string {
   const lines = raw
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) =>
-      stripWikiLinksLinear(line.replace(BLOCK_PREFIX, ''))
-        .replace(INLINE_MARKDOWN, (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''))
+      stripEmbedTokensLinear(
+        stripWikiLinksLinear(line.replace(BLOCK_PREFIX, '')).replace(
+          INLINE_MARKDOWN,
+          (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''),
+        ),
+      )
         .replace(/\s+/g, ' ')
         .trim(),
     )
@@ -517,4 +623,248 @@ export function getNoteSubtreeHeight<T extends { id: string; parentNoteId?: stri
   };
 
   return walk(noteId, new Set([noteId]), 0);
+}
+
+/** Builds an immediate placeholder Note from an already-loaded NoteSummary while the full body loads. */
+export function buildNotePlaceholderFromSummary(summary: NoteSummary): Note {
+  return {
+    ...summary,
+    body: '',
+    links: [],
+    attachments: [],
+  };
+}
+
+export interface NoteListFilterInput {
+  view?: NoteListView | undefined;
+  notebookId?: NoteListInput['notebookId'] | undefined;
+  stackName?: string | undefined;
+  tag?: string | undefined;
+  target?: NoteListInput['target'] | undefined;
+  docKind?: NoteDocKind | undefined;
+  docType?: NoteDocKind | undefined;
+  sopStatus?: NoteSopStatusFilter | undefined;
+  visibility?: NoteVisibility | undefined;
+  parentId?: string | null | undefined;
+  parentNoteId?: string | null | undefined;
+  limit?: number | undefined;
+  [key: string]: unknown;
+}
+
+export interface NoteListFilterContext {
+  notebooks?: readonly Pick<NotebookSummary, 'id' | 'stackName'>[] | undefined;
+  links?: readonly Pick<NoteLink, 'targetType' | 'targetId'>[] | undefined;
+  todayIso?: string | undefined;
+}
+
+const KNOWN_NOTE_LIST_FILTER_KEYS = new Set([
+  'view',
+  'notebookId',
+  'stackName',
+  'tag',
+  'target',
+  'docKind',
+  'docType',
+  'sopStatus',
+  'visibility',
+  'parentId',
+  'parentNoteId',
+  'limit',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Extracts the active list filter parameters from either an oRPC queryKey or a direct test queryKey. */
+export function extractNoteListFilterFromKey(queryKey: readonly unknown[]): NoteListFilterInput | undefined {
+  const last = queryKey[queryKey.length - 1];
+  if (!isPlainRecord(last)) return undefined;
+  if ('input' in last) {
+    return isPlainRecord(last.input) ? (last.input as NoteListFilterInput) : undefined;
+  }
+  const hasAnyListKey = Object.keys(last).some((k) => KNOWN_NOTE_LIST_FILTER_KEYS.has(k));
+  return hasAnyListKey ? (last as NoteListFilterInput) : undefined;
+}
+
+/** Checks whether a note summary satisfies every active filter on a cached `notes.list` query key. */
+export function matchesNoteListFilter(
+  noteSummary: NoteSummary,
+  filter: NoteListFilterInput,
+  context?: NoteListFilterContext,
+): boolean {
+  for (const [key, value] of Object.entries(filter)) {
+    if (value !== undefined && !KNOWN_NOTE_LIST_FILTER_KEYS.has(key)) {
+      return false;
+    }
+  }
+
+  if (filter.view !== undefined) {
+    if (filter.view === 'trash') {
+      if (noteSummary.deletedAt === null) return false;
+    } else {
+      if (noteSummary.deletedAt !== null) return false;
+      if (filter.view === 'archived') {
+        if (noteSummary.archivedAt === null) return false;
+      } else {
+        if (noteSummary.archivedAt !== null) return false;
+        if (filter.view === 'mine' && !noteSummary.mine) return false;
+        if (filter.view === 'shared' && noteSummary.visibility !== 'org') return false;
+        if (filter.view === 'pinned' && !noteSummary.pinned) return false;
+      }
+    }
+  }
+
+  if (filter.notebookId !== undefined) {
+    const noteNotebookId = noteSummary.notebookId ?? null;
+    if (filter.notebookId === 'unfiled') {
+      if (noteNotebookId !== null) return false;
+    } else if (noteNotebookId !== filter.notebookId) {
+      return false;
+    }
+  }
+
+  if (filter.stackName !== undefined) {
+    const noteNotebookId = noteSummary.notebookId ?? null;
+    if (!noteNotebookId || !context?.notebooks) return false;
+    const notebook = context.notebooks.find((b) => b.id === noteNotebookId);
+    if (!notebook || notebook.stackName !== filter.stackName) return false;
+  }
+
+  if (filter.tag !== undefined) {
+    const expectedTag = filter.tag.trim().toLowerCase();
+    if (!noteSummary.tags.some((t) => t.toLowerCase() === expectedTag)) return false;
+  }
+
+  if (filter.docKind !== undefined && filter.docType !== undefined && filter.docKind !== filter.docType) {
+    return false;
+  }
+  const expectedDocKind = filter.docKind ?? filter.docType;
+  if (expectedDocKind !== undefined && (noteSummary.docKind ?? 'note') !== expectedDocKind) {
+    return false;
+  }
+
+  if (filter.sopStatus !== undefined) {
+    if ((noteSummary.docKind ?? 'note') !== 'sop') return false;
+    if (filter.sopStatus === 'review_due') {
+      if (noteSummary.sopStatus !== 'active') return false;
+      const overdueByDate =
+        typeof context?.todayIso === 'string' &&
+        context.todayIso !== '' &&
+        isSopReviewOverdue(noteSummary.docKind, noteSummary.sopStatus, noteSummary.reviewDueOn, context.todayIso);
+      if (noteSummary.reviewOverdue !== true && !overdueByDate) {
+        return false;
+      }
+    } else if ((noteSummary.sopStatus ?? null) !== filter.sopStatus) {
+      return false;
+    }
+  }
+
+  if (filter.target !== undefined) {
+    const expectedTarget: unknown = filter.target;
+    const links = context?.links;
+    if (
+      !isPlainRecord(expectedTarget) ||
+      typeof expectedTarget.targetType !== 'string' ||
+      typeof expectedTarget.targetId !== 'string' ||
+      !links
+    ) {
+      return false;
+    }
+    const { targetType, targetId } = expectedTarget;
+    if (!links.some((l) => l.targetType === targetType && l.targetId === targetId)) {
+      return false;
+    }
+  }
+
+  if (filter.visibility !== undefined && noteSummary.visibility !== filter.visibility) {
+    return false;
+  }
+
+  if (filter.parentId !== undefined && filter.parentNoteId !== undefined && filter.parentId !== filter.parentNoteId) {
+    return false;
+  }
+  const expectedParentId = filter.parentId !== undefined ? filter.parentId : filter.parentNoteId;
+  if (expectedParentId !== undefined && (noteSummary.parentNoteId ?? null) !== expectedParentId) {
+    return false;
+  }
+
+  return true;
+}
+
+function resolveFilterArg(filterOrView: NoteListView | NoteListFilterInput | undefined): NoteListFilterInput | undefined {
+  if (filterOrView === undefined) return undefined;
+  return typeof filterOrView === 'string' ? { view: filterOrView } : filterOrView;
+}
+
+function prependRespectingLimit(
+  items: readonly NoteSummary[],
+  entry: NoteSummary,
+  limit: number | undefined,
+): NoteSummary[] {
+  const next = [entry, ...items];
+  return typeof limit === 'number' && limit > 0 && next.length > limit ? next.slice(0, limit) : next;
+}
+
+/** Applies an optimistic pin/unpin update to a cached Notes list view while preserving active query filters. */
+export function applyOptimisticPinToNoteList(
+  items: readonly NoteSummary[],
+  noteSummary: NoteSummary,
+  pinned: boolean,
+  filterOrView?: NoteListView | NoteListFilterInput,
+  context?: NoteListFilterContext,
+): NoteSummary[] {
+  const filter = resolveFilterArg(filterOrView);
+  const view = filter?.view;
+  const updatedItem: NoteSummary = { ...noteSummary, pinned };
+  const existsInList = items.some((item) => item.id === noteSummary.id);
+
+  if (view === 'pinned') {
+    const matches = filter
+      ? matchesNoteListFilter(updatedItem, filter, context)
+      : pinned && updatedItem.deletedAt === null && updatedItem.archivedAt === null;
+    if (!pinned || !matches) {
+      return existsInList ? items.filter((item) => item.id !== noteSummary.id) : (items as NoteSummary[]);
+    }
+    if (existsInList) {
+      return items.some((item) => item.id === noteSummary.id && !item.pinned)
+        ? items.map((item) => (item.id === noteSummary.id ? { ...item, pinned: true } : item))
+        : (items as NoteSummary[]);
+    }
+    return prependRespectingLimit(items, updatedItem, filter?.limit);
+  }
+
+  if (!items.some((item) => item.id === noteSummary.id && item.pinned !== pinned)) {
+    return items as NoteSummary[];
+  }
+  return items.map((item) => (item.id === noteSummary.id ? { ...item, pinned } : item));
+}
+
+/** Applies an optimistic archive update to a cached Notes list view while preserving active query filters. */
+export function applyOptimisticArchiveToNoteList(
+  items: readonly NoteSummary[],
+  noteSummary: NoteSummary,
+  archivedAt: string,
+  filterOrView?: NoteListView | NoteListFilterInput,
+  context?: NoteListFilterContext,
+): NoteSummary[] {
+  const filter = resolveFilterArg(filterOrView);
+  const view = filter?.view;
+  const archivedItem: NoteSummary = { ...noteSummary, archivedAt, pinned: false };
+  const existsInList = items.some((item) => item.id === noteSummary.id);
+
+  if (view === 'archived') {
+    const matches = filter
+      ? matchesNoteListFilter(archivedItem, filter, context)
+      : archivedItem.deletedAt === null;
+    if (!matches) {
+      return existsInList ? items.filter((item) => item.id !== noteSummary.id) : (items as NoteSummary[]);
+    }
+    if (existsInList) {
+      return items.map((item) => (item.id === noteSummary.id ? { ...item, archivedAt, pinned: false } : item));
+    }
+    return prependRespectingLimit(items, archivedItem, filter?.limit);
+  }
+
+  return existsInList ? items.filter((item) => item.id !== noteSummary.id) : (items as NoteSummary[]);
 }

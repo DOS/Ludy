@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sales call insights for a meeting linked to an open deal (L26, #4920, ADR-0049): on the recorder's click, their own Vy extracts customer concerns/objections, buying signals and agreed next steps
-// with owners from the transcript, each citing at least one existing transcript line ID. Customer talk-time share is computed in code from mapped speaker labels. Results are tainted, returned to the
+// Sales call insights for a meeting linked to an open deal (L26, #4920, ADR-0049): on the recorder's click, their own Vy extracts what the customer needs (#9278), customer concerns/objections, buying signals
+// and agreed next steps with owners from the transcript, each citing at least one existing transcript line ID. Customer talk-time share is computed in code from mapped speaker labels. Results are tainted, returned to the
 // recorder alone and stored nowhere (member_vy_result holds counts only); the deal is never mutated.
 import { z } from 'zod';
 import { CHAPTER_SECOND_MAX } from './meeting-chapters.ts';
@@ -69,6 +69,9 @@ export const zSalesInsightAnswer = z.strictObject({
     .nullable(),
   deal: zSalesInsightDeal.nullable(),
   customerTalkShare: zSalesInsightTalkShare.nullable(),
+  // What the customer says they need or want to solve (#9278): the same item as a concern, up to 5, each citing transcript lines. Optional so an answer made before the bucket existed still parses; the server
+  // always sends it now (an empty list when the model named none).
+  needs: z.array(zSalesInsightItem).max(SALES_INSIGHT_ITEMS_MAX).optional(),
   concerns: z.array(zSalesInsightItem).max(SALES_INSIGHT_ITEMS_MAX),
   buyingSignals: z.array(zSalesInsightItem).max(SALES_INSIGHT_ITEMS_MAX),
   nextSteps: z.array(zSalesInsightNextStep).max(SALES_INSIGHT_ITEMS_MAX),

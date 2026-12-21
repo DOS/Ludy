@@ -12,7 +12,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   BOT_GRANT_TTL_SECONDS,
-  LIVE_CHUNK_WINDOW_SECONDS,
   captureCallOf,
   zBotConfirmNotice,
   zBotNoticeConfirmed,
@@ -55,6 +54,48 @@ export function setBotRtmsEnabled(enabled: boolean): void {
   botRtmsEnabled = enabled;
 }
 
+// The meeting a recorder's bot command acts on, with what every gate below reads. Read once before the locks (so a non-recorder is refused before it can wait on, or hold, the meeting row) and again after
+// them (#10387): a meeting deleted, ended, or whose consent record or retention changed between the first read and the lock is judged as it is now, never as it was.
+async function readBotMeeting(ctx: CommandContext, meetingId: string) {
+  return ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select([
+      'id',
+      'recorder_user_id',
+      'ended_at',
+      'live_notes',
+      'consent_confirmed_by',
+      'consent_notice_version',
+      sql<string>`audio_retention_date::text`.as('audio_day'),
+      sql<string | null>`text_retention_date::text`.as('text_day'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+}
+
+type BotMeeting = NonNullable<Awaited<ReturnType<typeof readBotMeeting>>>;
+
+// 404 for a meeting gone or past its text period, 403 for anyone but its recorder.
+function requireRecorder(ctx: CommandContext, meeting: BotMeeting | undefined, userId: string, forbidden: string): BotMeeting {
+  if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, forbidden);
+  return meeting;
+}
+
+// The gates of a bot that may still record: the consent record (ADR-0047 point 6), the audio period, and a recording not yet ended.
+function requireRecordable(ctx: CommandContext, meeting: BotMeeting): void {
+  if (meeting.consent_confirmed_by !== meeting.recorder_user_id || meeting.consent_notice_version.trim() === '') {
+    throw new DomainError('CONSENT_MISSING', 409, 'The meeting has no consent record');
+  }
+  if (meeting.audio_day <= vnDay(ctx.now)) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
+  if (meeting.ended_at !== null) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
+}
+
+// The longest a piece may claim its audio began, counting the time the kernel held it: a bound only so the interval arithmetic stays sane. It is far above LIVE_CHUNK_WINDOW_SECONDS, so it never pushes a
+// piece's start later than the bot said (which would loosen the notice gate); a claim beyond it is refused whole.
+const MAX_PIECE_AGO_MS = 24 * 3600 * 1000;
+
 export const meetingBotStart = defineCommand({
   name: 'meetings.bot.start',
   input: zBotStart,
@@ -68,36 +109,15 @@ export const meetingBotStart = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<BotStarted | BotStartedNoGrant> => {
     const userId = userOf(ctx.actor);
     if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select([
-        'id',
-        'recorder_user_id',
-        'ended_at',
-        'consent_confirmed_by',
-        'consent_notice_version',
-        sql<string>`audio_retention_date::text`.as('audio_day'),
-        sql<string | null>`text_retention_date::text`.as('text_day'),
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
-    if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may start the bot');
-    // No bot without the record of who told the participants (ADR-0047 point 6): confirmed by the recorder, with a notice version.
-    if (meeting.consent_confirmed_by !== meeting.recorder_user_id || meeting.consent_notice_version.trim() === '') {
-      throw new DomainError('CONSENT_MISSING', 409, 'The meeting has no consent record');
-    }
-    if (meeting.audio_day <= vnDay(ctx.now)) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
-    if (meeting.ended_at !== null) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
+    const meeting = requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may start the bot');
+    requireRecordable(ctx, meeting);
     const call = captureCallOf(input.joinUrl);
     if (call === null || call.platform !== 'zoom') throw new DomainError('BOT_PLATFORM_UNSUPPORTED', 422, 'The bot joins Zoom calls only');
     // Lock order matches meetings.bot.chunk, meetingRecordingStopped, and recordSealedMedia: live media advisory lock first, then meeting row, then capture/session.
     await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const { rows: lockedMeeting } = await sql<{ ended: boolean }>`
-      SELECT (ended_at IS NOT NULL) AS ended FROM ludy_meetings.meeting WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid`.execute(ctx.trx);
-    if (lockedMeeting[0]?.ended === true) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
+    // Judged again as the locked row now stands (#10387): deleted, ended, consent withdrawn or retention passed while this waited.
+    requireRecordable(ctx, requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may start the bot'));
     // A meeting has one capture row for its whole life (capture_session_meeting_uq): when it has one, the meeting is either being recorded by something (the call is held) or its recording is over.
     const { rows: existing } = await sql<{ kind: CaptureRunning['kind']; since: Date | string; live: boolean }>`
       SELECT kind, started_at AS since, (ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds') AS live
@@ -168,10 +188,14 @@ export const meetingBotChunk = defineCommand({
       // and a slow kernel makes the gate stricter, never looser. The same session row is held (FOR UPDATE) by bot_session_use above, so the moment read is the one that gated the piece. No row, or no moment, refuses.
       beforeStore: async () => {
         const held = input.receivedAtMs === undefined ? 0 : Math.max(0, Math.round(performance.now() - input.receivedAtMs));
-        const ago = Math.min(input.startedAgoMs + held, LIVE_CHUNK_WINDOW_SECONDS * 1000);
+        // Never clamped down to the window (#10387): a lower `ago` would move the piece's start later and loosen the gate on a slow kernel. Only an absurd claim is bounded, and it is refused.
+        const ago = input.startedAgoMs + held;
+        if (!Number.isSafeInteger(ago) || ago > MAX_PIECE_AGO_MS) throw new DomainError('BOT_PIECE_BEFORE_NOTICE', 409, 'The piece holds audio from before the participants were told');
+        // The moment is read from this bot's own session, not whichever session of the meeting is latest.
         const gate = await sql<{ before_notice: boolean | null }>`
           SELECT (pg_catalog.clock_timestamp() - (${ago}::bigint * interval '1 millisecond')) < notice_confirmed_at AS before_notice
-            FROM ludy_meetings.bot_session_status(${input.meetingId}::uuid)`.execute(ctx.trx);
+            FROM ludy_meetings.bot_session_status(${input.meetingId}::uuid)
+           WHERE session_id = ${bot.sessionId}::uuid`.execute(ctx.trx);
         if (gate.rows[0]?.before_notice !== false) throw new DomainError('BOT_PIECE_BEFORE_NOTICE', 409, 'The piece holds audio from before the participants were told');
       },
     });
@@ -189,14 +213,8 @@ export const meetingBotStatus = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: QueryContext, input): Promise<BotStatus> => {
     const userId = userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (!botEnabled) return zBotStatus.parse({ enabled: false, session: null });
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['recorder_user_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
     if (meeting.recorder_user_id !== userId) return zBotStatus.parse({ enabled: true, session: null });
     const { rows } = await sql<{
       session_id: string;
@@ -214,11 +232,14 @@ export const meetingBotStatus = defineQuery({
         FROM ludy_meetings.bot_session_status(${input.meetingId}::uuid)`.execute(ctx.trx);
     const row = rows[0];
     if (!row) return zBotStatus.parse({ enabled: true, session: null });
+    // An unknown code is a broken definer, not an ended session: fail closed rather than show a state that may be false (#10387).
+    const status = BOT_STATUS_CODES[Number(row.status_code)];
+    if (status === undefined) throw new DomainError('INTERNAL', 500, 'The bot session has an unknown status');
     return zBotStatus.parse({
       enabled: true,
       session: {
         sessionId: row.session_id,
-        status: BOT_STATUS_CODES[Number(row.status_code)] ?? 'ended',
+        status,
         createdAt: new Date(row.created_at).toISOString(),
         expiresAt: new Date(row.expires_at).toISOString(),
         claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null,
@@ -244,30 +265,13 @@ export const meetingBotConfirmNotice = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<BotNoticeConfirmed> => {
     const userId = userOf(ctx.actor);
     if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select([
-        'id',
-        'recorder_user_id',
-        'ended_at',
-        'consent_confirmed_by',
-        'consent_notice_version',
-        sql<string>`audio_retention_date::text`.as('audio_day'),
-        sql<string | null>`text_retention_date::text`.as('text_day'),
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
-    if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may confirm the bot notice');
-    if (meeting.consent_confirmed_by !== meeting.recorder_user_id || meeting.consent_notice_version.trim() === '') {
-      throw new DomainError('CONSENT_MISSING', 409, 'The meeting has no consent record');
-    }
-    if (meeting.audio_day <= vnDay(ctx.now)) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
-    if (meeting.ended_at !== null) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
+    const meeting = requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may confirm the bot notice');
+    requireRecordable(ctx, meeting);
     // Same lock order as meetings.bot.start and meetings.bot.chunk: media advisory lock first, then meeting row.
     await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // Judged again under the lock (#10387): no notice is confirmed for a meeting ended, emptied of consent or past retention while this waited.
+    requireRecordable(ctx, requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may confirm the bot notice'));
     const { rows } = await sql<{ session_id: string; notice_confirmed_at: Date | string }>`
       SELECT session_id, notice_confirmed_at FROM ludy_meetings.bot_session_confirm_notice(${input.meetingId}::uuid)`.execute(ctx.trx);
     const confirmed = rows[0];
@@ -291,28 +295,27 @@ export const meetingBotStop = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<BotStopped> => {
     const userId = userOf(ctx.actor);
     if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'recorder_user_id', 'live_notes', sql<string | null>`text_retention_date::text`.as('text_day')])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
-    if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may stop the bot');
+    requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may stop the bot');
     await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // Read again under the lock (#10387), so live_notes and ended_at are the row's as it stands now.
+    const meeting = requireRecorder(ctx, await readBotMeeting(ctx, input.meetingId), userId, 'Only the meeting recorder may stop the bot');
     const { rows: endedRows } = await sql<{ session_id: string; ended_at: Date | string }>`
       SELECT session_id, ended_at FROM ludy_meetings.bot_session_end(${input.meetingId}::uuid)`.execute(ctx.trx);
     const endedSession = endedRows[0] ?? null;
-    const { rows: capRows } = await sql<{ kind: string }>`
-      SELECT kind FROM ludy_meetings.capture_session
+    const { rows: capRows } = await sql<{ kind: string; ended: boolean; lost: boolean }>`
+      SELECT kind, (ended_at IS NOT NULL) AS ended, (ended_reason = 'lost') AS lost FROM ludy_meetings.capture_session
        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid`.execute(ctx.trx);
-    const isBotCapture = capRows[0]?.kind === 'bot';
+    const capture = capRows[0];
+    const isBotCapture = capture?.kind === 'bot';
+    // A repeat stop (#10387): no session was ended now, the bot capture is already closed as stopped and the meeting already ended. Nothing is closed, stopped or stamped again; the discard below still runs
+    // (it finds nothing on a true repeat) so no live piece can outlive a stop.
+    const alreadyStopped = endedSession === null && capture?.kind === 'bot' && capture.ended && !capture.lost && meeting.ended_at !== null;
     const stopped = endedSession !== null || isBotCapture;
     let chunksDiscarded = 0;
     let liveLinesDeleted = 0;
     if (stopped) {
-      if (isBotCapture) await endCapture(ctx, input.meetingId, 'stopped');
+      if (isBotCapture && !alreadyStopped) await endCapture(ctx, input.meetingId, 'stopped');
       const { rows: recRows } = await sql<{ recorded: boolean }>`
         SELECT (EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid)
              OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid)) AS recorded`.execute(ctx.trx);
@@ -326,19 +329,21 @@ export const meetingBotStop = defineCommand({
           .where('meeting_id', '=', input.meetingId)
           .executeTakeFirst();
         liveLinesDeleted = Number(deletedLines.numDeletedRows ?? 0);
-        if (meeting.live_notes) {
+        if (meeting.live_notes && !alreadyStopped) {
           await ctx.tryRun(
             'meetings.live.stop',
             { meetingId: input.meetingId },
             { recover: (refusal) => refusal.code === 'MEDIA_RETENTION_PASSED' || refusal.code === 'LIVE_NOTES_NOT_ENABLED' },
           );
         }
-        await ctx.trx
-          .updateTable('ludy_meetings.meeting')
-          .set({ ended_at: sql`COALESCE(ended_at, ${ctx.now}::timestamptz)`, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', input.meetingId)
-          .execute();
+        if (!alreadyStopped) {
+          await ctx.trx
+            .updateTable('ludy_meetings.meeting')
+            .set({ ended_at: sql`COALESCE(ended_at, ${ctx.now}::timestamptz)`, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.meetingId)
+            .execute();
+        }
       }
     }
     ctx.audit({

@@ -6,29 +6,86 @@ import { createActiveRecordingStore } from '../src/screens/meetings/active-recor
 import {
   allowedConsentMethodsForPolicy,
   appendPendingRecordingNote,
+  collectNewConsentRejectionIds,
   CONSENT_NOTICE_VERSION,
   consentMethodAllowedForPolicy,
   consentMethodLabelKey,
   countNotesBodyPoints,
+  DEFAULT_STANDARD_CONSENT_METHOD,
+  DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
   formatNoteTimestamp,
   formatQuickNoteLine,
   formatRecordingClock,
+  isBuiltInSummaryTemplate,
   MAX_MEETING_AUDIO_BYTES,
+  MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   normalizeMeetingAudioMimeType,
+  normalizeSummaryTemplate,
   RECORDING_NOTICE_TEXT,
+  requiresPreRecordingConsentBox,
+  resolveEffectiveConsentPolicy,
   sanitizeAudioFilename,
   sanitizePendingRecordingNotes,
   sanitizeQuickNoteText,
+  summaryTemplateLabelKey,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
 } from '../src/screens/meetings/recording-model.ts';
 
 describe('pre-audio consent gate validation', () => {
-  it('blocks viewer role, empty/overlong titles, unconfirmed consent, and platform_notice', () => {
+  it('allows 1-click standard recording without consent UI interaction while blocking viewer, bad title, and platform_notice', () => {
+    expect(DEFAULT_STANDARD_CONSENT_METHOD).toBe('told_at_start');
+    expect(requiresPreRecordingConsentBox('standard')).toBe(false);
+    expect(requiresPreRecordingConsentBox('strict')).toBe(true);
+
+    expect(
+      validatePreRecordingConsent({
+        title: 'Họp giao ban sáng',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: null,
+        consentConfirmed: false,
+        consentPolicy: 'standard',
+        role: 'member',
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        title: 'Họp giao ban sáng',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: CONSENT_NOTICE_VERSION,
+        consentConfirmed: true,
+      },
+    });
+
+    expect(
+      validatePreRecordingConsent({
+        title: 'Weekly sync',
+        language: 'en',
+        visibility: 'org',
+        consentMethod: undefined,
+        consentConfirmed: false,
+        consentPolicy: 'standard',
+        role: 'owner',
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        title: 'Weekly sync',
+        language: 'en',
+        visibility: 'org',
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: CONSENT_NOTICE_VERSION,
+        consentConfirmed: true,
+      },
+    });
+
     expect(
       validatePreRecordingConsent({
         title: 'Họp tuần',
@@ -76,21 +133,9 @@ describe('pre-audio consent gate validation', () => {
         role: 'member',
       }),
     ).toEqual({ ok: false, reason: 'invalid_consent_method' });
-
-    expect(
-      validatePreRecordingConsent({
-        title: 'Họp tuần',
-        language: 'vi',
-        visibility: 'attendees',
-        consentMethod: 'told_at_start',
-        consentConfirmed: false,
-        consentPolicy: 'standard',
-        role: 'member',
-      }),
-    ).toEqual({ ok: false, reason: 'consent_not_confirmed' });
   });
 
-  it('enforces strict org consent policy (forbids told_at_start, allows written methods only)', () => {
+  it('enforces strict org consent policy (requires written method and explicit confirmation)', () => {
     expect(allowedConsentMethodsForPolicy('standard')).toEqual([
       'told_at_start',
       'in_invite',
@@ -110,12 +155,36 @@ describe('pre-audio consent gate validation', () => {
         title: 'Họp hội đồng',
         language: 'vi',
         visibility: 'org',
+        consentMethod: null,
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'admin',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_consent_method' });
+
+    expect(
+      validatePreRecordingConsent({
+        title: 'Họp hội đồng',
+        language: 'vi',
+        visibility: 'org',
         consentMethod: 'told_at_start',
         consentConfirmed: true,
         consentPolicy: 'strict',
         role: 'admin',
       }),
     ).toEqual({ ok: false, reason: 'strict_policy_requires_written' });
+
+    expect(
+      validatePreRecordingConsent({
+        title: 'Họp hội đồng',
+        language: 'vi',
+        visibility: 'org',
+        consentMethod: 'in_writing',
+        consentConfirmed: false,
+        consentPolicy: 'strict',
+        role: 'admin',
+      }),
+    ).toEqual({ ok: false, reason: 'consent_not_confirmed' });
 
     expect(
       validatePreRecordingConsent({
@@ -138,6 +207,63 @@ describe('pre-audio consent gate validation', () => {
         consentConfirmed: true,
       },
     });
+  });
+
+  it('resolves effective consent policy fail-closed on strict fallback or online query error', () => {
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'standard',
+        isReadOnly: false,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('standard');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: undefined,
+        isReadOnly: true,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('standard');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'strict',
+        isReadOnly: false,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('strict');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'standard',
+        isReadOnly: false,
+        policyQueryError: true,
+        strictFallbackAfterReject: true,
+      }),
+    ).toBe('strict');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: undefined,
+        isReadOnly: false,
+        policyQueryError: true,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('strict');
+  });
+
+  it('detects unseen CONSENT_METHOD_NOT_ALLOWED queue failures for immediate policy invalidation', () => {
+    const seen = new Set<string>(['already-seen']);
+    const items = [
+      { id: 'already-seen', status: 'failed' as const, lastErrorCode: 'CONSENT_METHOD_NOT_ALLOWED' },
+      { id: 'new-reject', status: 'failed' as const, lastErrorCode: 'CONSENT_METHOD_NOT_ALLOWED' },
+      { id: 'other-err', status: 'failed' as const, lastErrorCode: 'NETWORK_ERROR' },
+      { id: 'queued-item', status: 'queued' as const, lastErrorCode: 'CONSENT_METHOD_NOT_ALLOWED' },
+      { id: 'uploaded-item', status: 'uploaded' as const, lastErrorCode: null },
+    ];
+    expect(collectNewConsentRejectionIds(items, seen)).toEqual(['new-reject']);
+    seen.add('new-reject');
+    expect(collectNewConsentRejectionIds(items, seen)).toEqual([]);
   });
 
   it('exposes standard recording notice text in vi and en and maps all consent method labels', () => {
@@ -235,6 +361,15 @@ describe('Slice 3b wiring and safety guards', () => {
 
   it('enforces pre-recording consent gate, preserves active recording across lock unmounts, and disposes on org-switch/sign-out', () => {
     expect(recordScreenSource).toContain('validatePreRecordingConsent');
+    expect(recordScreenSource).toContain('requiresPreRecordingConsentBox');
+    expect(recordScreenSource).toContain('resolveEffectiveConsentPolicy');
+    expect(recordScreenSource).toContain('showConsentBox');
+    expect(recordScreenSource).toContain('strictFallbackAfterReject');
+    expect(recordScreenSource).toContain('DEFAULT_STANDARD_CONSENT_METHOD');
+    expect(recordScreenSource).toContain('collectNewConsentRejectionIds');
+    expect(recordScreenSource).toContain("queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug, normalizedUserId, queueEpoch]");
+    expect(recordScreenSource).toContain('invalidateQueries');
+    expect(recordScreenSource).toContain('meetings.record.setupHeading');
     expect(recordScreenSource).toContain('!consentCheck.ok');
     expect(recordScreenSource).toContain('recorderAvailable !== true');
     expect(recordScreenSource).toContain('!scope');
@@ -246,7 +381,7 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('enableBackgroundRecording: true');
     expect(recordScreenSource).toContain('activeRecordingStore');
     expect(recordScreenSource).not.toContain('recorder.dispose()');
-    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
+    expect(recordScreenSource).toContain('accessibilityLiveRegion');
     expect(listScreenSource).toContain("role !== 'viewer'");
     expect(listScreenSource).toContain('RecordMeetingScreen');
     expect(listScreenSource).toContain('activeRecordingStore');
@@ -360,6 +495,42 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('appendPendingRecordingNote');
     expect(recordScreenSource).toContain('recorderStatus.durationMs');
     expect(recordScreenSource).toContain('minHeight: 48');
-    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
+    expect(recordScreenSource).toContain('accessibilityLiveRegion');
+  });
+
+  it('normalizes the 5 Vietnamese summary templates, maps i18n keys, persists selection in activeRecordingStore, and wires Slice 3d picker', () => {
+    expect(MEETING_SUMMARY_TEMPLATES).toEqual(['general', 'briefing', 'customer', 'supplier', 'one_on_one']);
+    expect(DEFAULT_SUMMARY_TEMPLATE).toBe('general');
+
+    for (const tpl of MEETING_SUMMARY_TEMPLATES) {
+      expect(isBuiltInSummaryTemplate(tpl)).toBe(true);
+      expect(normalizeSummaryTemplate(tpl)).toBe(tpl);
+      expect(summaryTemplateLabelKey(tpl)).toBe(`meetings.record.template.${tpl}`);
+    }
+
+    expect(isBuiltInSummaryTemplate('custom')).toBe(false);
+    expect(isBuiltInSummaryTemplate('unknown')).toBe(false);
+    expect(normalizeSummaryTemplate(undefined)).toBe('general');
+    expect(normalizeSummaryTemplate(null)).toBe('general');
+    expect(normalizeSummaryTemplate('custom')).toBe('general');
+
+    const store = createActiveRecordingStore();
+    store.set({
+      serverUrl: 'https://ludy.test',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp nhà cung cấp',
+      language: 'vi',
+      visibility: 'attendees',
+      summaryTemplate: 'supplier',
+      consentMethod: 'in_writing',
+      consentPolicy: 'strict',
+    });
+    expect(store.get()?.summaryTemplate).toBe('supplier');
+
+    expect(recordScreenSource).toContain('MEETING_SUMMARY_TEMPLATES');
+    expect(recordScreenSource).toContain('summaryTemplateLabelKey');
+    expect(recordScreenSource).toContain('summaryTemplate: meta.summaryTemplate ?? DEFAULT_SUMMARY_TEMPLATE');
   });
 });

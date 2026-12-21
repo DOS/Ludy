@@ -13,7 +13,7 @@ describe('trial balance account drill-down (#6267)', () => {
     expect(source).toMatch(/onClick=\{\(\) => setSearch\(\{ report: 'generalLedger', account: row\.accountCode \}\)\}/);
     expect(source).toMatch(/aria-label=\{t\('openAccountLedger', \{ code: row\.accountCode \}\)\}/);
     // A 44 px target on a phone.
-    expect(source).toMatch(/max-md:min-h-11[^"]*"\s+aria-label=\{t\('openAccountLedger'/);
+    expect(source).toMatch(/min-h-11[^"]*"\s+aria-label=\{t\('openAccountLedger'/);
   });
 
   it('the label exists in both languages and names the account', () => {

@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMo
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Badge } from '@ludy/ui/components/badge';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,13 +18,12 @@ import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { LocaleSwitcher } from '../i18n/provider.tsx';
-import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
+import { menuIcon } from '../lib/menu-icons.ts';
 import {
   ADMIN_ITEMS,
   ALL_NAV,
   BELL_ITEM,
   SETTINGS_ITEMS,
-  TOP_ITEMS,
   appOfPath,
   currentMenuItem,
   MENU_JOB_NAME,
@@ -103,6 +101,9 @@ import { EntitySwitcher } from './entity-switcher.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
+
+const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1';
+
 
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
 // switcher; Tài chính names its jobs (lean nav F2, #4792): the sales invoices open Bán hàng (with the customers and the reminders as tabs), the vendors are Mua hàng, the journal opens Sổ sách (with the ledger and the
@@ -209,6 +210,7 @@ export interface ShellNavProps {
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
   secondaryRef?: Ref<HTMLDivElement>;
+  isGlobalPack?: boolean | undefined;
 }
 
 export type ClickModifierEvent = Pick<
@@ -276,7 +278,6 @@ export function ShellNav({
   app,
   settingsItems,
   visibleNav,
-  appDots,
   badges,
   sidebarProjects,
   sidebarMyWork,
@@ -294,31 +295,34 @@ export function ShellNav({
   mode = 'sidebar',
   secondaryCollapsed = false,
   secondaryRef,
+  isGlobalPack = false,
 }: ShellNavProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
   const tmw = useTranslations('myWork');
   const navigate = useNavigate();
   const groupIdBase = useId();
-  const switcherHost = useRef<HTMLDivElement>(null);
-  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [treeOverrides, setTreeOverrides] = useState<Record<string, boolean>>({});
   const hasBadge = (items: readonly NavItem[]) => items.some((item) => Boolean(badges[item.label]));
   // Exactly one item is marked current: the one of the longest path that holds the screen, a tab keeping its menu item (#3225).
   // The router's own fuzzy match would also mark Engage's Posts (`social`) on the Inbox (`social/inbox`), so it is turned off below.
   const { pathname, searchStr } = useLocation();
   const [pendingPath, setPendingPath] = useState<string | null>(null);
+  const [pendingSearch, setPendingSearch] = useState<string | null>(null);
   useEffect(() => {
     setPendingPath(null);
-  }, [pathname]);
+    setPendingSearch(null);
+  }, [pathname, searchStr]);
   useEffect(() => {
-    if (pendingPath === null) return;
+    if (pendingPath === null && pendingSearch === null) return;
     const timer = setTimeout(() => {
       setPendingPath(null);
+      setPendingSearch(null);
     }, PENDING_NAV_RESET_MS);
     return () => clearTimeout(timer);
-  }, [pendingPath]);
+  }, [pendingPath, pendingSearch]);
   const effectivePathname = resolveOptimisticPath(pathname, pendingPath);
+  const effectiveSearchStr = pendingSearch ?? searchStr;
   useEffect(() => {
     setTreeOverrides({});
   }, [effectivePathname]);
@@ -332,9 +336,14 @@ export function ShellNav({
     [visibleNav],
   );
   const isPathVisible = (to: string) => visibleNavPaths.has(to);
-  const markPendingPath = (targetPath: string, event: ClickModifierEvent) => {
-    if (isPlainLeftClick(event) && targetPath !== pathname) {
+  const markPendingPath = (targetPath: string, event: ClickModifierEvent, targetSearch?: string) => {
+    if (!isPlainLeftClick(event)) return;
+    if (targetPath !== pathname) {
       setPendingPath(targetPath);
+      setPendingSearch(targetSearch ?? null);
+    } else {
+      setPendingPath(null);
+      setPendingSearch(targetSearch !== undefined && targetSearch !== searchStr ? targetSearch : null);
     }
   };
   const encodedSlug = encodeURIComponent(slug);
@@ -363,11 +372,11 @@ export function ShellNav({
   const activeMyWorkNav = useActiveMyWorkNavSelection(effectivePathname, searchStr);
   const onNotesRoute = isNotesPath(effectivePathname);
   const activeNotesNav = useActiveNotesNavSelection(effectivePathname, searchStr);
-  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, searchStr);
+  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, effectiveSearchStr);
   const activeEngageContacts = activeEngageContactsItem(effectivePathname);
   const activeEngageSocial = activeEngageSocialItem(effectivePathname);
   const activeEngageAds = activeEngageAdsItem(effectivePathname);
-  const activeEngageEmail = activeEngageEmailItem(effectivePathname, searchStr);
+  const activeEngageEmail = activeEngageEmailItem(effectivePathname, effectiveSearchStr);
   const activeFinanceDocuments = activeFinanceDocumentsItem(effectivePathname);
   const activeFinanceSales = activeFinanceSalesItem(effectivePathname);
   const activeFinanceTax = activeFinanceTaxItem(effectivePathname);
@@ -586,6 +595,7 @@ export function ShellNav({
         { key: 'topics', label: t('engageSidebar.emailTopics'), icon: 'declarations', search: { tab: 'topics' }, testId: 'sidebar-engage-email-topics' },
         { key: 'domains', label: t('engageSidebar.emailDomains'), icon: 'signVerify', search: { tab: 'domains' }, testId: 'sidebar-engage-email-domains' },
         { key: 'messages', label: t('engageSidebar.emailMessages'), icon: 'documents', search: { tab: 'messages' }, testId: 'sidebar-engage-email-messages' },
+        { key: 'api', label: t('engageSidebar.emailApi'), icon: 'reports', search: { tab: 'api' }, testId: 'sidebar-engage-email-api' },
       ];
       const hrPayrollItems: ReadonlyArray<{
         key: HrPayrollSubItem;
@@ -657,6 +667,7 @@ export function ShellNav({
           | '/$slug/payment-reminders'
           | '/$slug/vat'
           | '/$slug/accounting/fct'
+          | '/$slug/accounting/tax-calendar'
           | '/$slug/portal-invoices'
           | '/$slug/household'
           | '/$slug/stock'
@@ -713,7 +724,7 @@ export function ShellNav({
                     data-testid={entry.testId}
                     data-active={entry.active ? 'true' : undefined}
                     className={cn(
-                      'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                      SIDEBAR_SUBITEM_CLASS,
                       entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                     )}
                     activeOptions={{ exact: true }}
@@ -768,6 +779,7 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:tax', setFinanceTaxExpanded),
           toggleLabel: t('financeSidebar.toggleTax'),
           entries: [
+            { key: 'taxCalendar', to: '/$slug/accounting/tax-calendar', label: t('financeSidebar.taxCalendar'), icon: 'bookings', testId: 'sidebar-finance-tax-calendar', active: activeFinanceTax === 'taxCalendar' },
             { key: 'vat', to: '/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
             { key: 'fct', to: '/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
             { key: 'portalInvoices', to: '/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
@@ -800,8 +812,12 @@ export function ShellNav({
             { key: 'ledger', to: '/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
             { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
             { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
-            { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
-            { key: 'riskControl', to: '/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
+            ...(!isGlobalPack
+              ? [
+                  { key: 'monthEnd', to: '/$slug/accounting/month-end' as const, label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
+                  { key: 'riskControl', to: '/$slug/accounting/risk-control' as const, label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
+                ]
+              : []),
           ],
         });
       }
@@ -833,7 +849,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
@@ -882,7 +898,7 @@ export function ShellNav({
                       data-testid={`sidebar-engage-inbox-${bucket.key}`}
                       data-active={isBucketActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'location' as const } : {})}
@@ -937,7 +953,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -989,7 +1005,7 @@ export function ShellNav({
                       data-testid={`sidebar-engage-social-${entry.key}`}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -1039,7 +1055,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
@@ -1081,15 +1097,15 @@ export function ShellNav({
                         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
                           return;
                         }
+                        markPendingPath(resolveRoutePath('/$slug/email'), event, `?tab=${entry.key}`);
                         event.preventDefault();
-                        markPendingPath(resolveRoutePath('/$slug/email'), event);
                         void navigate({ to: '/$slug/email', params: { slug }, search: entry.search });
                         onNavigate?.();
                       }}
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -1129,7 +1145,7 @@ export function ShellNav({
                   data-testid="sidebar-tasks-team"
                   data-active={onTasksRoute ? 'true' : undefined}
                   className={cn(
-                    'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                    SIDEBAR_SUBITEM_CLASS,
                     onTasksRoute ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
@@ -1151,7 +1167,7 @@ export function ShellNav({
                   data-testid="sidebar-tasks-my-work"
                   data-active={onMyWorkRoute && activeMyWorkNav === null ? 'true' : undefined}
                   className={cn(
-                    'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                    SIDEBAR_SUBITEM_CLASS,
                     onMyWorkRoute && activeMyWorkNav === null ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
@@ -1178,7 +1194,7 @@ export function ShellNav({
                         navigateMyWorkBucket(selection);
                       }}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
@@ -1214,7 +1230,7 @@ export function ShellNav({
                             navigateMyWorkBucket(selection);
                           }}
                           className={cn(
-                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            SIDEBAR_SUBITEM_CLASS,
                             isListActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                           )}
                           {...(isListActive ? { 'aria-current': 'page' as const } : {})}
@@ -1270,7 +1286,7 @@ export function ShellNav({
                         navigateNotesView(selection);
                       }}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
@@ -1307,7 +1323,7 @@ export function ShellNav({
                             navigateNotesView(selection);
                           }}
                           className={cn(
-                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            SIDEBAR_SUBITEM_CLASS,
                             isNotebookActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                           )}
                           {...(isNotebookActive ? { 'aria-current': 'page' as const } : {})}
@@ -1357,7 +1373,7 @@ export function ShellNav({
                     }}
                     data-testid={`sidebar-project-item-${proj.id}`}
                     className={cn(
-                      'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
+                      cn(SIDEBAR_SUBITEM_CLASS, 'flex-1'),
                       isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                     )}
                     {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
@@ -1422,7 +1438,7 @@ export function ShellNav({
                               }}
                               data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
                               className={cn(
-                                'flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-6 md:py-0.5',
+                                SIDEBAR_SUBITEM_CLASS,
                                 tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
                               )}
                             >
@@ -1462,9 +1478,6 @@ export function ShellNav({
   const resolvedSettingsItems = settingsItems ?? installedItems(installedModules(), SETTINGS_ITEMS);
   const settingsPersonalItems = resolvedSettingsItems.filter((item) => item.group === 'personal');
   const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
-  const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
-  const activeSwitcherIcon: NavIconName = current ? APP_ICON[current.id] : settingsSelected ? 'settings' : 'overview';
-  const activeSwitcherName = current ? appSwitcherLabel(current.id) : settingsSelected ? t('settings') : t('overview');
   const menuGroups: ReadonlyArray<{ id: string; heading: HeadedGroupId | null; ariaLabel?: string; items: readonly (NavItem | SettingsNavItem)[] }> = current
     ? current.groups.map((group) => {
         const heading = isHeadedGroup(group.id) ? group.id : null;
@@ -1479,93 +1492,12 @@ export function ShellNav({
 
   if (mode === 'sidebar' && secondaryCollapsed) return null;
 
-  const renderAppSwitcher = () => (
-    <div ref={switcherHost} className="shrink-0">
-      <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
-        <PopoverTrigger
-          data-testid="app-switcher-trigger"
-          className="group/switcher flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-sidebar-border/80 bg-card/80 px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:bg-sidebar-accent md:min-h-9 md:py-1.5"
-        >
-          <span className="sr-only">{t('appSwitcherLabel')}: </span>
-          <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
-            <NavIcon name={activeSwitcherIcon} className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1 truncate">{activeSwitcherName}</span>
-          <NavIcon
-            name="expand"
-            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/switcher:rotate-180 motion-reduce:transition-none"
-          />
-        </PopoverTrigger>
-        <PopoverContent
-          container={switcherHost}
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          aria-label={t('appsLabel')}
-          data-testid="app-switcher-popover"
-          className="w-54 p-1.5"
-        >
-          <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
-            {TOP_ITEMS.map((item) => {
-              const isOverviewCurrent = item.to === currentTo;
-              return (
-                <li key={item.to}>
-                  <Link
-                    to={item.to}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(item.to), event);
-                      setSwitcherOpen(false);
-                      onNavigate?.();
-                    }}
-                    activeOptions={{ exact: true }}
-                    {...(isOverviewCurrent ? { 'aria-current': 'page' as const } : {})}
-                    className={sidebarRowClass(isOverviewCurrent)}
-                  >
-                    <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isOverviewCurrent && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                    {isOverviewCurrent && <ProjectIcon name="check" className="size-3.5 shrink-0 text-primary" />}
-                  </Link>
-                </li>
-              );
-            })}
-            <li aria-hidden="true" className="my-1 border-t border-sidebar-border/60" />
-            {apps.map((a) => {
-              const selected = a.id === current?.id;
-              const showDot = hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true;
-              return (
-                <li key={a.id}>
-                  <Link
-                    to={a.home}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(a.home), event);
-                      setSwitcherOpen(false);
-                    }}
-                    aria-current={selected ? 'true' : undefined}
-                    className={sidebarRowClass(selected)}
-                  >
-                    <NavIcon name={APP_ICON[a.id]} className={cn('size-4 shrink-0', selected && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{appSwitcherLabel(a.id)}</span>
-                    {showDot && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />}
-                    {selected && <ProjectIcon name="check" className="size-3.5 shrink-0 text-primary" />}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </PopoverContent>
-      </Popover>
-    </div>
-  );
-
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
     // On a phone the whole column scrolls as one (#3588); on desktop the unified 240px column scrolls its middle section
     // while keeping the App Switcher pinned at top and Settings pinned at bottom-left (#7958, #7972).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 max-md:min-h-full md:py-3">
-        {renderAppSwitcher()}
         {isDrawer && (
           <div className="flex items-center gap-1.5">
             <button
@@ -1754,7 +1686,7 @@ export function ShellNav({
                             data-testid={`sidebar-sign-shortcut-${entry.key}`}
                             {...(entry.active ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
-                              'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                              cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
                               entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                             )}
                           >
@@ -1791,7 +1723,7 @@ export function ShellNav({
                                 data-testid={`sidebar-sign-folder-${folder.id}`}
                                 {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                                 className={cn(
-                                  'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                                  cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
                                   isFolderActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                                 )}
                               >
@@ -1812,51 +1744,7 @@ export function ShellNav({
                 </>
               )}
             </>
-          ) : (
-            <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
-              {TOP_ITEMS.map((item) => {
-                const isOverviewCurrent = item.to === currentTo;
-                return (
-                  <li key={item.to}>
-                    <Link
-                      to={item.to}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(item.to), event);
-                        onNavigate?.();
-                      }}
-                      activeOptions={{ exact: true }}
-                      {...(isOverviewCurrent ? { 'aria-current': 'page' as const } : {})}
-                      className={sidebarRowClass(isOverviewCurrent)}
-                    >
-                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isOverviewCurrent && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-              {apps.map((a) => {
-                const showDot = hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true;
-                return (
-                  <li key={a.id}>
-                    <Link
-                      to={a.home}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(a.home), event);
-                      }}
-                      // Switching apps keeps the phone drawer open, so the new app's menu is there to pick from.
-                      className={sidebarRowClass(false)}
-                    >
-                      <NavIcon name={APP_ICON[a.id]} className="size-4 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{appSwitcherLabel(a.id)}</span>
-                      {showDot && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          ) : null}
         </div>
         {showProjectsCustomize && (
           <div className="border-t border-sidebar-border pt-2">
@@ -1864,7 +1752,7 @@ export function ShellNav({
               type="button"
               onClick={() => setCustomizeNavOpen(true)}
               data-testid="project-nav-customize-trigger"
-              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-1"
+              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1"
             >
               <ProjectIcon name="filters" className="size-3.5 shrink-0" />
               <span className="truncate">{t('projectNavCustomize.trigger')}</span>
@@ -1872,80 +1760,82 @@ export function ShellNav({
             <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
           </div>
         )}
-        <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
-          <ul className="flex flex-col gap-0.5">
-            {isDrawer && BELL_ITEM && ((bellItem) => {
-              const bellCurrent = bellItem.to === currentTo;
-              const bellBadge = badges[bellItem.label] as string | number | null | undefined;
-              return (
-                <li key={bellItem.to}>
-                  <Link
-                    to={bellItem.to}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(bellItem.to), event);
-                      onNavigate?.();
-                    }}
-                    activeOptions={{ exact: true }}
-                    {...(bellCurrent ? { 'aria-current': 'page' as const } : {})}
-                    className={sidebarRowClass(bellCurrent)}
-                  >
-                    <NavIcon name={menuIcon(bellItem.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t('bell')}</span>
-                    {bellBadge ? (
-                      <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{bellBadge}</span>
-                    ) : null}
-                  </Link>
-                </li>
-              );
-            })(BELL_ITEM)}
-            {ADMIN_ITEMS.map((item) => {
-              if (item.to !== '/$slug/settings') {
-                const isItemCurrent = item.to === currentTo;
+        {isDrawer && (
+          <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
+            <ul className="flex flex-col gap-0.5">
+              {BELL_ITEM && ((bellItem) => {
+                const bellCurrent = bellItem.to === currentTo;
+                const bellBadge = badges[bellItem.label] as string | number | null | undefined;
                 return (
-                  <li key={item.to}>
+                  <li key={bellItem.to}>
                     <Link
-                      to={item.to}
+                      to={bellItem.to}
                       params={{ slug }}
                       onClick={(event) => {
-                        markPendingPath(resolveRoutePath(item.to), event);
+                        markPendingPath(resolveRoutePath(bellItem.to), event);
                         onNavigate?.();
                       }}
                       activeOptions={{ exact: true }}
-                      {...(isItemCurrent ? { 'aria-current': 'page' as const } : {})}
-                      className={sidebarRowClass(isItemCurrent)}
+                      {...(bellCurrent ? { 'aria-current': 'page' as const } : {})}
+                      className={sidebarRowClass(bellCurrent)}
                     >
-                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isItemCurrent && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                      <NavIcon name={menuIcon(bellItem.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
+                      <span className="min-w-0 flex-1 truncate">{t('bell')}</span>
+                      {bellBadge ? (
+                        <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{bellBadge}</span>
+                      ) : null}
                     </Link>
                   </li>
                 );
-              }
-              // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
-              // to "page" on /<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
-              return (
-                <li key={item.to}>
-                  <a
-                    href={`/${encodeURIComponent(slug)}/settings`}
-                    data-testid="rail-settings-link"
-                    aria-current={settingsSelected ? 'true' : undefined}
-                    onClick={(event) => {
-                      if (!isPlainLeftClick(event)) return;
-                      markPendingPath(resolveRoutePath(item.to), event);
-                      event.preventDefault();
-                      void navigate({ to: item.to, params: { slug } });
-                    }}
-                    className={sidebarRowClass(settingsSelected)}
-                  >
-                    <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', settingsSelected && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-          {isDrawer && <AccountPopover slug={slug} orgs={orgs} email={email} variant="drawer" onNavigate={onNavigate} />}
-        </div>
+              })(BELL_ITEM)}
+              {ADMIN_ITEMS.map((item) => {
+                if (item.to !== '/$slug/settings') {
+                  const isItemCurrent = item.to === currentTo;
+                  return (
+                    <li key={item.to}>
+                      <Link
+                        to={item.to}
+                        params={{ slug }}
+                        onClick={(event) => {
+                          markPendingPath(resolveRoutePath(item.to), event);
+                          onNavigate?.();
+                        }}
+                        activeOptions={{ exact: true }}
+                        {...(isItemCurrent ? { 'aria-current': 'page' as const } : {})}
+                        className={sidebarRowClass(isItemCurrent)}
+                      >
+                        <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isItemCurrent && 'text-primary')} />
+                        <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                      </Link>
+                    </li>
+                  );
+                }
+                // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
+                // to "page" on /<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
+                return (
+                  <li key={item.to}>
+                    <a
+                      href={`/${encodeURIComponent(slug)}/settings`}
+                      data-testid="rail-settings-link"
+                      aria-current={settingsSelected ? 'true' : undefined}
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        markPendingPath(resolveRoutePath(item.to), event);
+                        event.preventDefault();
+                        void navigate({ to: item.to, params: { slug } });
+                      }}
+                      className={sidebarRowClass(settingsSelected)}
+                    >
+                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', settingsSelected && 'text-primary')} />
+                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+            <AccountPopover slug={slug} orgs={orgs} email={email} variant="drawer" onNavigate={onNavigate} />
+          </div>
+        )}
       </div>
     </nav>
   );
@@ -1984,10 +1874,10 @@ function MoreGroup({ id, className, label, containsCurrent, hasBadge, children }
 
 type ShellOrg = ShellNavProps['orgs'][number];
 
-// Picking an org in the org menu: the phone drawer closes first, then the org's overview opens, as the native select did.
-export function switchOrg(navigate: (to: { to: '/$slug/overview'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
+// Picking an org in the org menu: the phone drawer closes first, then the org's Vy home opens (#10889).
+export function switchOrg(navigate: (to: { to: '/$slug/vy'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
   onNavigate?.();
-  void navigate({ to: '/$slug/overview', params: { slug } });
+  void navigate({ to: '/$slug/vy', params: { slug } });
 }
 
 // The org switch (#3579): a button with the current org's name opens a menu of every org the caller belongs to, the
@@ -2019,12 +1909,6 @@ export function OrgMenu({ slug, orgs, onNavigate }: { slug: string; orgs: readon
           <span className="min-w-0 flex-1 truncate" title={current?.name ?? slug}>
             {current?.name ?? slug}
           </span>
-          {current?.externallySynced && (
-            <Badge variant="secondary" data-testid="org-menu-synced-badge" className="shrink-0">
-              <span aria-hidden="true">{t('orgSynced')}</span>
-              <span className="sr-only">{t('orgSyncedHint')}</span>
-            </Badge>
-          )}
           <NavIcon name="expand" className="shrink-0 text-muted-foreground" />
         </DropdownMenuTrigger>
         {/* Base UI names the menu by its button ("Tổ chức: DOS"). */}
@@ -2034,12 +1918,6 @@ export function OrgMenu({ slug, orgs, onNavigate }: { slug: string; orgs: readon
               <DropdownMenuRadioItem key={o.orgId} value={o.slug} label={o.name}>
                 {/* A long company name wraps here, so two similar names stay told apart; the button cuts it off. */}
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{o.name}</span>
-                {o.externallySynced && (
-                  <Badge variant="secondary" data-testid="org-menu-item-synced-badge" className="shrink-0">
-                    <span aria-hidden="true">{t('orgSynced')}</span>
-                    <span className="sr-only">{t('orgSyncedHint')}</span>
-                  </Badge>
-                )}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -2085,15 +1963,6 @@ export function AccountPanel({
           {t('org')}
         </p>
         <OrgMenu slug={slug} orgs={orgs} onNavigate={onNavigate} />
-        {orgs.length > 1 && (
-          <Link
-            to="/clients"
-            onClick={onNavigate}
-            className="flex min-h-11 items-center rounded-md px-2 text-sm text-link hover:bg-accent hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8"
-          >
-            {t('allClients')}
-          </Link>
-        )}
       </div>
       <div className="space-y-2 border-t pt-2.5">
         <div className="flex items-center justify-between gap-2 px-1">

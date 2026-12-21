@@ -9,7 +9,9 @@ import {
   type ProjectBoard,
   type ProjectColumn,
   type ProjectColumnColor,
+  type ProjectHealthStatus,
   type ProjectLabelColorToken,
+  type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
   type ProjectStatus,
   type ProjectSummary,
@@ -18,6 +20,7 @@ import {
   type ProjectTaskPriority,
   type ProjectTaskProjectEntry,
   type ProjectTaskRef,
+  type ProjectWeeklyStatusAudience,
 } from '@ludy/kernel-contract';
 import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
@@ -103,6 +106,20 @@ export const MILESTONE_STATUS_VARIANT: Record<ProjectMilestoneStatus, 'default' 
   archived: 'outline',
 };
 
+export const MILESTONE_BILLING_STATUS_VARIANT: Record<
+  ProjectMilestoneBillingStatus,
+  'outline' | 'brand' | 'warning' | 'success'
+> = {
+  none: 'outline',
+  ready_for_acceptance: 'brand',
+  acceptance_sent: 'warning',
+  accepted: 'brand',
+  invoice_proposed: 'warning',
+  invoiced: 'warning',
+  partially_collected: 'warning',
+  collected: 'success',
+};
+
 export function normalizeStringSet(values: readonly string[]): string[] {
   return [...new Set(values)].sort();
 }
@@ -123,8 +140,9 @@ export function projectWeeklyStatusQueryKey(
   slug: string,
   projectId: string,
   language: 'vi' | 'en',
-): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en'] {
-  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language];
+  audience: ProjectWeeklyStatusAudience = 'executive',
+): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en', ProjectWeeklyStatusAudience] {
+  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language, audience];
 }
 
 export function projectCycleSummaryQueryKey(
@@ -199,7 +217,7 @@ export function compareBoardTasks(
 }
 
 export function sortBoardTasks<T extends Pick<ProjectTaskCard, 'due' | 'createdAt' | 'id'>>(tasks: readonly T[]): T[] {
-  return [...tasks].sort(compareBoardTasks);
+  return tasks.toSorted(compareBoardTasks);
 }
 
 export interface TaskPlacement {
@@ -383,6 +401,15 @@ export function projectStatusVariant(status: ProjectStatus): 'brand' | 'warning'
   if (status === 'active') return 'brand';
   if (status === 'on_hold') return 'warning';
   if (status === 'done') return 'success';
+  return 'outline';
+}
+
+export function projectHealthVariant(
+  health: ProjectHealthStatus | null,
+): 'success' | 'warning' | 'destructive' | 'outline' {
+  if (health === 'on_track') return 'success';
+  if (health === 'at_risk') return 'warning';
+  if (health === 'off_track') return 'destructive';
   return 'outline';
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Projects list and board/list screens (/$slug/projects and /$slug/projects/$id, issue #2591, ADR-0048).
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { hashKey, useMutation, useQuery } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PROJECT_SORT_FIELDS,
   type FilterAst,
@@ -12,6 +12,7 @@ import {
   type ProjectCustomFieldFilter,
   type ProjectCustomFieldSortDirection,
   type ProjectCycleFilter,
+  type ProjectMetaField,
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
   type ProjectSavedViewSort,
@@ -26,11 +27,11 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
@@ -68,21 +69,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
-import { ProjectSpreadsheetView } from '../components/projects/project-spreadsheet-view.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
-import { ProjectShortcutsDialog } from '../components/project-shortcuts-dialog.tsx';
 import {
   ProjectWorkToolbar,
   resolveSavedViewDeselectState,
   type ProjectWorkViewMode,
   type WorkViewFilterSnapshot,
 } from '../components/project-work-toolbar.tsx';
-import { ProjectTimelineView } from '../components/project-timeline.tsx';
-import { ProjectCalendarView } from '../components/projects/project-calendar-view.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
-import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
-import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import {
   ProjectCustomFieldTypedControl,
   ProjectCustomFieldsDialog,
@@ -97,41 +92,21 @@ import {
   downloadProjectTasksCsv,
   projectCsvFilename,
 } from '../lib/project-csv-export.ts';
-import { ProjectAutomationStudio } from '../components/project-automation-studio.tsx';
-import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
-import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
-import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
 import {
   ProjectGoalsPanel,
   ProjectHeaderGoalAlignment,
   ProjectsGoalsToggleControl,
 } from '../components/project-goals-panel.tsx';
-import {
-  CreateProjectTaskWithTemplateDialog,
-  ProjectIssueTemplatesDialog,
-} from '../components/project-issue-templates-dialog.tsx';
-import { ProjectLabelsDialog } from '../components/project-labels-dialog.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
-import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
-import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
-import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
-import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-source-dialog.tsx';
-import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
-import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
 import {
-  ProjectPortfolioView,
-  type PortfolioHealthFilter,
-} from '../components/projects/project-portfolio-view.tsx';
-import { ProjectPortfolioGantt } from '../components/projects/project-portfolio-gantt.tsx';
+  ProjectHrOkrBadge,
+  useHrOkrAlignmentOptions,
+} from '../components/projects/project-hr-okr-field.tsx';
+import type { PortfolioHealthFilter } from '../components/projects/project-portfolio-view.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
-import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
-import {
-  ProjectCommsInboxPanel,
-  ProjectCommsWorkspace,
-} from '../components/projects/project-comms-workspace.tsx';
 import {
   AttachTaskDialog,
   CreateProjectDialog,
@@ -149,14 +124,186 @@ import {
   type ProjectSavedViewState,
 } from '../components/project-saved-views-bar.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
+import { taskRevisionPrecondition } from '../components/task-checklist.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
+
+const LazyProjectSpreadsheetView = lazy(() =>
+  import('../components/projects/project-spreadsheet-view.tsx').then((m) => ({
+    default: m.ProjectSpreadsheetView,
+  })),
+);
+const LazyProjectShortcutsDialog = lazy(() =>
+  import('../components/project-shortcuts-dialog.tsx').then((m) => ({
+    default: m.ProjectShortcutsDialog,
+  })),
+);
+const LazyProjectTimelineView = lazy(() =>
+  import('../components/project-timeline.tsx').then((m) => ({
+    default: m.ProjectTimelineView,
+  })),
+);
+const LazyProjectCalendarView = lazy(() =>
+  import('../components/projects/project-calendar-view.tsx').then((m) => ({
+    default: m.ProjectCalendarView,
+  })),
+);
+const LazyProjectNavCustomizeDialog = lazy(() =>
+  import('../components/project-nav-customize-dialog.tsx').then((m) => ({
+    default: m.ProjectNavCustomizeDialog,
+  })),
+);
+const LazyProjectColumnsDialog = lazy(() =>
+  import('../components/project-columns-dialog.tsx').then((m) => ({
+    default: m.ProjectColumnsDialog,
+  })),
+);
+const LazyProjectMetaFieldsDialog = lazy(() =>
+  import('../components/projects/project-meta-fields-dialog.tsx').then((m) => ({
+    default: m.ProjectMetaFieldsDialog,
+  })),
+);
+const LazyProjectAutomationStudio = lazy(() =>
+  import('../components/project-automation-studio.tsx').then((m) => ({
+    default: m.ProjectAutomationStudio,
+  })),
+);
+const LazyProjectAutomationsDialog = lazy(() =>
+  import('../components/project-automations-dialog.tsx').then((m) => ({
+    default: m.ProjectAutomationsDialog,
+  })),
+);
+const LazyProjectDeliveryAnalyticsPanel = lazy(() =>
+  import('../components/project-delivery-analytics-panel.tsx').then((m) => ({
+    default: m.ProjectDeliveryAnalyticsPanel,
+  })),
+);
+const LazyProjectGithubSettingsDialog = lazy(() =>
+  import('../components/project-github-settings.tsx').then((m) => ({
+    default: m.ProjectGithubSettingsDialog,
+  })),
+);
+const LazyCreateProjectTaskWithTemplateDialog = lazy(() =>
+  import('../components/project-issue-templates-dialog.tsx').then((m) => ({
+    default: m.CreateProjectTaskWithTemplateDialog,
+  })),
+);
+const LazyProjectIssueTemplatesDialog = lazy(() =>
+  import('../components/project-issue-templates-dialog.tsx').then((m) => ({
+    default: m.ProjectIssueTemplatesDialog,
+  })),
+);
+const LazyProjectPlaybooksPanel = lazy(() =>
+  import('../components/projects/project-playbooks-panel.tsx').then((m) => ({
+    default: m.ProjectPlaybooksPanel,
+  })),
+);
+const LazyProjectLabelsDialog = lazy(() =>
+  import('../components/project-labels-dialog.tsx').then((m) => ({
+    default: m.ProjectLabelsDialog,
+  })),
+);
+const LazyProjectPortalPanel = lazy(() =>
+  import('../components/project-portal-panel.tsx').then((m) => ({
+    default: m.ProjectPortalPanel,
+  })),
+);
+const LazyProjectPortalDocReminderVyCard = lazy(() =>
+  import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
+    default: m.ProjectPortalDocReminderVyCard,
+  })),
+);
+const LazyProjectRoadmapPanel = lazy(() =>
+  import('../components/project-roadmap-panel.tsx').then((m) => ({
+    default: m.ProjectRoadmapPanel,
+  })),
+);
+const LazyProjectTriagePanel = lazy(() =>
+  import('../components/project-triage-panel.tsx').then((m) => ({
+    default: m.ProjectTriagePanel,
+  })),
+);
+const LazyProjectTasksFromSourceDialog = lazy(() =>
+  import('../components/project-tasks-from-source-dialog.tsx').then((m) => ({
+    default: m.ProjectTasksFromSourceDialog,
+  })),
+);
+const LazyProjectTemplateDialog = lazy(() =>
+  import('../components/project-template-dialog.tsx').then((m) => ({
+    default: m.ProjectTemplateDialog,
+  })),
+);
+const LazyProjectCrmKickoffPickerDialog = lazy(() =>
+  import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
+    default: m.ProjectCrmKickoffPickerDialog,
+  })),
+);
+const LazyProjectTimeTab = lazy(() =>
+  import('../components/project-time-panel.tsx').then((m) => ({
+    default: m.ProjectTimeTab,
+  })),
+);
+const LazyProjectPortfolioView = lazy(() =>
+  import('../components/projects/project-portfolio-view.tsx').then((m) => ({
+    default: m.ProjectPortfolioView,
+  })),
+);
+const LazyProjectPortfolioGantt = lazy(() =>
+  import('../components/projects/project-portfolio-gantt.tsx').then((m) => ({
+    default: m.ProjectPortfolioGantt,
+  })),
+);
+const LazyProjectProfitabilityView = lazy(() =>
+  import('../components/projects/project-profitability-view.tsx').then((m) => ({
+    default: m.ProjectProfitabilityView,
+  })),
+);
+const LazyProjectRetainerOpsView = lazy(() =>
+  import('../components/projects/project-retainer-ops-view.tsx').then((m) => ({
+    default: m.ProjectRetainerOpsView,
+  })),
+);
+const LazyProjectMarginAuditTrigger = lazy(() =>
+  import('../components/projects/project-margin-audit-dialog.tsx').then((m) => ({
+    default: m.ProjectMarginAuditTrigger,
+  })),
+);
+const LazyProjectWorkloadPanel = lazy(() =>
+  import('../components/project-workload-panel.tsx').then((m) => ({
+    default: m.ProjectWorkloadPanel,
+  })),
+);
+const LazyProjectCommsInboxPanel = lazy(() =>
+  import('../components/projects/project-comms-workspace.tsx').then((m) => ({
+    default: m.ProjectCommsInboxPanel,
+  })),
+);
+const LazyProjectCommsWorkspace = lazy(() =>
+  import('../components/projects/project-comms-workspace.tsx').then((m) => ({
+    default: m.ProjectCommsWorkspace,
+  })),
+);
+const LazyProjectHandoverPackDrawer = lazy(() =>
+  import('../components/projects/project-handover-pack-drawer.tsx').then((m) => ({
+    default: m.ProjectHandoverPackDrawer,
+  })),
+);
+const LazyProjectCrmKickoffVyCard = lazy(() =>
+  import('../components/projects/project-crm-kickoff-vy-card.tsx').then((m) => ({
+    default: m.ProjectCrmKickoffVyCard,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
-import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import type { TaskStatus } from '../lib/agents.ts';
+import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { useCrmAppEnabled, useMessengerAppEnabled } from '../lib/cross-app-modules.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
+  PROJECT_LABEL_TONE,
   PROJECT_STATUSES,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
@@ -180,6 +327,7 @@ import {
   type TaskPlacement,
 } from '../lib/projects.ts';
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
+import { formatMetaFieldDisplayValue } from '../lib/project-meta-fields.ts';
 import { toast } from '../lib/toast.ts';
 import {
   EMPTY_TASK_FILTER,
@@ -207,6 +355,39 @@ import {
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import '../styles/projects-motion.css';
+import { runViewTransition } from '../lib/view-transition.ts';
+import {
+  applyOptimisticBulkTaskUpdate,
+  applyOptimisticTaskCreate,
+  applyOptimisticTaskFieldPatch,
+  applyOptimisticTaskRemove,
+  beginProjectBoardWave,
+  cancelProjectBoardQueries,
+  captureCurrentOrg,
+  commitOptimisticBulkPatchBaseline,
+  commitOptimisticTaskFieldBaseline,
+  endProjectBoardWave,
+  finishOptimisticBulkPatch,
+  finishOptimisticTaskCreate,
+  finishOptimisticTaskFieldPatch,
+  finishOptimisticTaskRemove,
+  invalidateClientProjectQueries,
+  isOptimisticTaskPending,
+  isSameOrgContext,
+  isSameProjectOrgEpoch,
+  readLatestTaskRevision,
+  reconcileOptimisticTaskCreate,
+  rollbackOptimisticBulkPatch,
+  rollbackOptimisticTaskCreate,
+  rollbackOptimisticTaskFieldPatch,
+  rollbackOptimisticTaskRemove,
+  serializeTaskMutation,
+  updateOptimisticTaskRevision,
+  type OptimisticCreateTaskContext,
+  type OptimisticFieldContext,
+  type OptimisticRemoveTaskContext,
+} from '../lib/project-optimistic.ts';
 
 export function boardOrderClientForOrg(
   targetSlug: string,
@@ -230,10 +411,12 @@ function ProjectCardItem({
   slug,
   project,
   goalsEnabled,
+  metaFields,
 }: {
   slug: string;
   project: ProjectSummary;
   goalsEnabled: boolean;
+  metaFields?: readonly ProjectMetaField[] | undefined;
 }) {
   const t = useTranslations('projects');
   const f = useFormat();
@@ -242,6 +425,20 @@ function ProjectCardItem({
   const alignedGoals = goalsEnabled ? (project.goals ?? []) : [];
   const visibleGoals = alignedGoals.slice(0, 2);
   const overflowGoalCount = alignedGoals.length - visibleGoals.length;
+  const metaFieldById = new Map((metaFields ?? []).map((mf) => [mf.id, mf]));
+  const formattedMetaPills = (project.metaFieldValues ?? [])
+    .map((val) => {
+      const mf = metaFieldById.get(val.fieldId);
+      const formatted = formatMetaFieldDisplayValue(mf, val, {
+        money: f.money,
+        number: f.number,
+        date: f.date,
+      });
+      return formatted ? { val, mf, formatted } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const visibleMetaPills = formattedMetaPills.slice(0, 4);
+  const overflowMetaCount = formattedMetaPills.length - visibleMetaPills.length;
 
   return (
     <li className="min-w-0">
@@ -268,6 +465,47 @@ function ProjectCardItem({
             </div>
             {project.description && (
               <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{project.description}</p>
+            )}
+            {project.hrAlignment && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-hr-okr">
+                <ProjectHrOkrBadge
+                  alignment={project.hrAlignment}
+                  testId={`project-card-hr-okr-${project.id}`}
+                  compact
+                />
+              </div>
+            )}
+            {visibleMetaPills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-meta-pills">
+                {visibleMetaPills.map(({ val, formatted }) => (
+                  <Badge
+                    key={val.fieldId}
+                    variant="outline"
+                    className={cn(
+                      'max-w-full gap-1 text-xs tabular-nums text-foreground',
+                      formatted.option ? PROJECT_LABEL_TONE[formatted.option.colorToken] : '',
+                    )}
+                    data-testid={`project-card-meta-pill-${val.fieldId}`}
+                  >
+                    {formatted.option && (
+                      <span
+                        className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[formatted.option.colorToken]}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="max-w-44 truncate">{`${val.label}: ${formatted.text}`}</span>
+                  </Badge>
+                ))}
+                {overflowMetaCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className="text-xs tabular-nums"
+                    data-testid="project-card-meta-overflow"
+                  >
+                    {t('metaFields.cardOverflowBadge', { count: String(overflowMetaCount) })}
+                  </Badge>
+                )}
+              </div>
             )}
             {visibleGoals.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-goals">
@@ -343,29 +581,93 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
+  const f = useFormat();
   const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'inbox' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined' || !window.location) return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
-  const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt'>(() => {
+  const [triageNotifyPending, setTriageNotifyPending] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.location) return false;
+    return new URLSearchParams(window.location.search).get('notify') === 'pending';
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (!window.location) return;
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      setWorkspaceTab(
+        tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap'
+          ? tab
+          : 'projects',
+      );
+      setTriageNotifyPending(params.get('notify') === 'pending');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
+  const [projectsViewMode, setProjectsViewMode] = useState<
+    'cards' | 'portfolio' | 'gantt' | 'profitability' | 'retainers'
+  >(() => {
     if (typeof window === 'undefined' || !window.location) return 'cards';
     const view = new URLSearchParams(window.location.search).get('view');
-    return view === 'portfolio' || view === 'gantt' ? view : 'cards';
+    return view === 'portfolio' ||
+      view === 'gantt' ||
+      view === 'profitability' ||
+      view === 'retainers'
+      ? view
+      : 'cards';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
+  const [hrOkrFilter, setHrOkrFilter] = useState(() => {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const okr = new URLSearchParams(window.location.search).get('okr') ?? '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(okr) ? okr : '';
+  });
   const [search, setSearch] = useState('');
+  const prevProjectsSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevProjectsSlugRef.current !== slug) {
+      prevProjectsSlugRef.current = slug;
+      setHrOkrFilter('');
+    }
+  }, [slug]);
   const [portfolioHealth, setPortfolioHealth] = useState<PortfolioHealthFilter>('all');
   const [portfolioOwner, setPortfolioOwner] = useState('');
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
+  const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
+  const projectsViewContainerRef = useRef<HTMLDivElement>(null);
 
-  const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt') => {
-    setProjectsViewMode(nextMode);
+  const selectProjectsViewMode = (
+    nextMode: 'cards' | 'portfolio' | 'gantt' | 'profitability' | 'retainers',
+  ) => {
+    if (nextMode !== projectsViewMode) {
+      const activeInContainer =
+        typeof document !== 'undefined' &&
+        projectsViewContainerRef.current !== null &&
+        document.activeElement !== null &&
+        projectsViewContainerRef.current.contains(document.activeElement);
+      runViewTransition(
+        () => {
+          setProjectsViewMode(nextMode);
+        },
+        {
+          cardMorph: false,
+          focusTarget: activeInContainer ? () => projectsViewContainerRef.current : undefined,
+        },
+      );
+    } else {
+      setProjectsViewMode(nextMode);
+    }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
         const url = new URL(window.location.href);
@@ -393,11 +695,17 @@ export function ProjectsPage() {
   const statuses = statusFilterParam(statusFilter);
   const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
   const activeGoalFilter = goalsSettingsQuery.data?.goalsEnabled !== false && goalFilter ? goalFilter : undefined;
+  const hrOkrOptionsQuery = useHrOkrAlignmentOptions({
+    enabled: workspaceTab === 'projects',
+    orgSlug: slug,
+  });
+  const activeHrOkrFilter = hrOkrFilter || undefined;
   const query = useQuery({
     ...orpc.projects.list.queryOptions({
       input: {
         ...(statuses ? { status: statuses } : {}),
         ...(activeGoalFilter ? { goalId: activeGoalFilter } : {}),
+        ...(activeHrOkrFilter ? { hrOkrObjectiveId: activeHrOkrFilter } : {}),
       },
     }),
     enabled: workspaceTab === 'projects' && projectsViewMode === 'cards',
@@ -408,13 +716,18 @@ export function ProjectsPage() {
         ...(portfolioIncludeArchived ? { includeArchived: true } : {}),
         ...(portfolioHealth !== 'all' ? { healthStatus: portfolioHealth } : {}),
         ...(portfolioOwner ? { ownerUserId: portfolioOwner } : {}),
+        ...(activeHrOkrFilter ? { hrOkrObjectiveId: activeHrOkrFilter } : {}),
         ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch.slice(0, 120) } : {}),
       },
     }),
-    enabled: workspaceTab === 'projects' && projectsViewMode !== 'cards',
+    enabled: workspaceTab === 'projects' && (projectsViewMode === 'portfolio' || projectsViewMode === 'gantt'),
   });
   const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
   const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
+  const meQuery = useQuery(orpc.me.get.queryOptions());
+  const meOrgs = Array.isArray(meQuery.data?.orgs) ? meQuery.data.orgs : undefined;
+  const meRole = meOrgs?.find((o) => o.slug === slug)?.role;
+  const isOrgAdmin = meRole !== undefined ? (meRole === 'owner' || meRole === 'admin') : canToggleGoals;
   const goalsFilterQuery = useQuery({
     ...orpc.projects.goal.list.queryOptions({ input: { includeArchived: false, includeHrOptions: false } }),
     enabled: goalsEnabled && workspaceTab === 'projects' && projectsViewMode === 'cards',
@@ -422,7 +735,11 @@ export function ProjectsPage() {
   const filterGoals = goalsFilterQuery.data?.goals ?? [];
 
   const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
+  const crmEnabled = useCrmAppEnabled(canWrite && workspaceTab === 'projects');
   const projects = filterProjects(query.data?.projects ?? [], search);
+  const moneyRollups = (query.data?.metaFieldRollups ?? []).filter(
+    (rollup) => rollup.fieldType === 'money' && rollup.totalsByCurrency.length > 0,
+  );
   const filterTabs: readonly ProjectStatusFilter[] = ['open', ...PROJECT_STATUSES, 'all'];
 
   return (
@@ -431,8 +748,21 @@ export function ProjectsPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          (canWrite && workspaceTab === 'projects') || canToggleGoals ? (
+          (canWrite && workspaceTab === 'projects') || canToggleGoals || (isOrgAdmin && workspaceTab === 'projects') ? (
             <div className="flex flex-wrap items-center gap-2">
+              {isOrgAdmin && workspaceTab === 'projects' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 gap-1.5 md:min-h-9"
+                  onClick={() => setMetaFieldsOpen(true)}
+                  data-testid="projects-meta-fields-button"
+                >
+                  <ProjectIcon name="tag" className="size-4 shrink-0" />
+                  <span>{t('metaFields.manageButton')}</span>
+                </Button>
+              )}
               {canToggleGoals && (
                 <Popover open={settingsPopoverOpen} onOpenChange={setSettingsPopoverOpen}>
                   <PopoverTrigger
@@ -473,6 +803,17 @@ export function ProjectsPage() {
               )}
               {canWrite && workspaceTab === 'projects' && (
                 <>
+                  {crmEnabled && (
+                    <Button
+                      variant="outline"
+                      className="min-h-11 md:min-h-9"
+                      onClick={() => setCrmKickoffOpen(true)}
+                      data-testid="create-from-crm-quote-button"
+                    >
+                      <ProjectIcon name="file" />
+                      {t('crmKickoff.openPickerBtn')}
+                    </Button>
+                  )}
                   <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
                     <ProjectIcon name="template" />
                     {t('createFromTemplate')}
@@ -500,6 +841,12 @@ export function ProjectsPage() {
                 url.searchParams.delete('tab');
               } else {
                 url.searchParams.set('tab', nextTab);
+              }
+              if (nextTab !== 'triage') {
+                url.searchParams.delete('notify');
+                setTriageNotifyPending(false);
+              } else if (triageNotifyPending) {
+                url.searchParams.set('notify', 'pending');
               }
               window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
             } catch {
@@ -544,46 +891,97 @@ export function ProjectsPage() {
       </Tabs>
 
       {workspaceTab === 'inbox' ? (
-        <ProjectCommsInboxPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectCommsInboxPanel orgSlug={slug} />
+        </Suspense>
       ) : workspaceTab === 'goals' ? (
         <ProjectGoalsPanel orgSlug={slug} />
       ) : workspaceTab === 'workload' ? (
-        <ProjectWorkloadPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectWorkloadPanel orgSlug={slug} />
+        </Suspense>
       ) : workspaceTab === 'triage' ? (
-        <ProjectTriagePanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectTriagePanel
+            orgSlug={slug}
+            initialNotifyPending={triageNotifyPending}
+            onNotifyPendingChange={(next) => {
+              setTriageNotifyPending(next);
+              if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+                try {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('tab', 'triage');
+                  if (next) url.searchParams.set('notify', 'pending');
+                  else url.searchParams.delete('notify');
+                  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+                } catch {
+                  // Ignore invalid synthetic test URLs.
+                }
+              }
+            }}
+          />
+        </Suspense>
       ) : workspaceTab === 'roadmap' ? (
-        <ProjectRoadmapPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectRoadmapPanel orgSlug={slug} />
+        </Suspense>
       ) : (
         <>
+          {metaFieldsOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectMetaFieldsDialog
+                open={metaFieldsOpen}
+                onOpenChange={setMetaFieldsOpen}
+                orgSlug={slug}
+                canManage={isOrgAdmin}
+              />
+            </Suspense>
+          )}
+
           <CreateProjectDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
+            orgSlug={slug}
             onCreated={(projectId) => {
               void navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
             }}
           />
 
-          <ProjectTemplateDialog
-            mode="create"
-            open={templateOpen}
-            onOpenChange={setTemplateOpen}
-            onCreated={(projectId, result) => {
-              const nav = navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
-              const createdSops = result?.createdSopNotes ?? [];
-              if (createdSops.length > 0) {
-                const firstSop = createdSops[0]!;
-                toast(t('templates.createdWithSopsToast', { count: createdSops.length }), 'success', {
-                  holdUntil: nav,
-                  action: {
-                    label: t('templates.openSopAction'),
-                    run: () => {
-                      void navigate({ to: '/$slug/notes', params: { slug }, search: { note: firstSop.id } });
-                    },
-                  },
-                });
-              }
-            }}
-          />
+          {templateOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectTemplateDialog
+                mode="create"
+                open={templateOpen}
+                onOpenChange={setTemplateOpen}
+                onCreated={(projectId, result) => {
+                  const nav = navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
+                  const createdSops = result?.createdSopNotes ?? [];
+                  if (createdSops.length > 0) {
+                    const firstSop = createdSops[0]!;
+                    toast(t('templates.createdWithSopsToast', { count: createdSops.length }), 'success', {
+                      holdUntil: nav,
+                      action: {
+                        label: t('templates.openSopAction'),
+                        run: () => {
+                          void navigate({ to: '/$slug/notes', params: { slug }, search: { note: firstSop.id } });
+                        },
+                      },
+                    });
+                  }
+                }}
+              />
+            </Suspense>
+          )}
+
+          {crmEnabled && crmKickoffOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectCrmKickoffPickerDialog
+                open={crmKickoffOpen}
+                onOpenChange={setCrmKickoffOpen}
+                slug={slug}
+              />
+            </Suspense>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
@@ -628,6 +1026,30 @@ export function ProjectsPage() {
                 <ProjectIcon name="calendar" className="size-3.5" />
                 {t('viewSwitcher.gantt')}
               </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'profitability' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'profitability'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('profitability')}
+                data-testid="projects-view-profitability"
+              >
+                <ProjectIcon name="trendingUp" className="size-3.5" />
+                {t('viewSwitcher.profitability')}
+              </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'retainers' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'retainers'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('retainers')}
+                data-testid="projects-view-retainers"
+              >
+                <ProjectIcon name="repeat" className="size-3.5" />
+                {t('viewSwitcher.retainers')}
+              </Button>
             </div>
 
             {projectsViewMode === 'cards' && (
@@ -661,6 +1083,25 @@ export function ProjectsPage() {
                     ))}
                   </NativeSelect>
                 )}
+                {(hrOkrOptionsQuery.objectives.length > 0 || hrOkrFilter !== '') && (
+                  <NativeSelect
+                    value={hrOkrFilter}
+                    onChange={(e) => setHrOkrFilter(e.target.value)}
+                    aria-label={t('hrOkr.filterLabel')}
+                    className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+                    data-testid="projects-hr-okr-filter"
+                  >
+                    <NativeSelectOption value="">{t('hrOkr.filterAll')}</NativeSelectOption>
+                    {hrOkrFilter !== '' && !hrOkrOptionsQuery.objectives.some((obj) => obj.id === hrOkrFilter) && (
+                      <NativeSelectOption value={hrOkrFilter}>{t('hrOkr.restrictedBadge')}</NativeSelectOption>
+                    )}
+                    {hrOkrOptionsQuery.objectives.map((obj) => (
+                      <NativeSelectOption key={obj.id} value={obj.id}>
+                        {`${obj.quarter} · ${obj.title}`}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
                 <div className="w-full sm:w-64">
                   <Input
                     type="search"
@@ -674,54 +1115,89 @@ export function ProjectsPage() {
             )}
           </div>
 
-          {projectsViewMode === 'portfolio' ? (
-            <ProjectPortfolioView
-              slug={slug}
-              data={portfolioQuery.data}
-              isPending={portfolioQuery.isPending}
-              error={portfolioQuery.error}
-              isFetching={portfolioQuery.isFetching}
-              refetch={() => {
-                void portfolioQuery.refetch();
-              }}
-              healthFilter={portfolioHealth}
-              ownerFilter={portfolioOwner}
-              search={search}
-              includeArchived={portfolioIncludeArchived}
-              onHealthFilterChange={setPortfolioHealth}
-              onOwnerFilterChange={setPortfolioOwner}
-              onSearchChange={setSearch}
-              onIncludeArchivedChange={setPortfolioIncludeArchived}
-            />
+          <div ref={projectsViewContainerRef} tabIndex={-1} className="outline-none">
+            {projectsViewMode === 'portfolio' ? (
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectPortfolioView
+                slug={slug}
+                data={portfolioQuery.data}
+                isPending={portfolioQuery.isPending}
+                error={portfolioQuery.error}
+                isFetching={portfolioQuery.isFetching}
+                refetch={() => {
+                  void portfolioQuery.refetch();
+                }}
+                healthFilter={portfolioHealth}
+                ownerFilter={portfolioOwner}
+                hrOkrFilter={hrOkrFilter}
+                hrOkrOptions={hrOkrOptionsQuery.objectives}
+                search={search}
+                includeArchived={portfolioIncludeArchived}
+                onHealthFilterChange={setPortfolioHealth}
+                onOwnerFilterChange={setPortfolioOwner}
+                onHrOkrFilterChange={setHrOkrFilter}
+                onSearchChange={setSearch}
+                onIncludeArchivedChange={setPortfolioIncludeArchived}
+              />
+            </Suspense>
           ) : projectsViewMode === 'gantt' ? (
-            <ProjectPortfolioGantt
-              slug={slug}
-              data={portfolioQuery.data}
-              isPending={portfolioQuery.isPending}
-              error={portfolioQuery.error}
-              isFetching={portfolioQuery.isFetching}
-              refetch={() => {
-                void portfolioQuery.refetch();
-              }}
-              healthFilter={portfolioHealth}
-              ownerFilter={portfolioOwner}
-              search={search}
-              includeArchived={portfolioIncludeArchived}
-              onHealthFilterChange={setPortfolioHealth}
-              onOwnerFilterChange={setPortfolioOwner}
-              onSearchChange={setSearch}
-              onIncludeArchivedChange={setPortfolioIncludeArchived}
-            />
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectPortfolioGantt
+                slug={slug}
+                data={portfolioQuery.data}
+                isPending={portfolioQuery.isPending}
+                error={portfolioQuery.error}
+                isFetching={portfolioQuery.isFetching}
+                refetch={() => {
+                  void portfolioQuery.refetch();
+                }}
+                healthFilter={portfolioHealth}
+                ownerFilter={portfolioOwner}
+                search={search}
+                includeArchived={portfolioIncludeArchived}
+                onHealthFilterChange={setPortfolioHealth}
+                onOwnerFilterChange={setPortfolioOwner}
+                onSearchChange={setSearch}
+                onIncludeArchivedChange={setPortfolioIncludeArchived}
+              />
+            </Suspense>
+          ) : projectsViewMode === 'profitability' ? (
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectProfitabilityView
+                slug={slug}
+                advisorSlot={(ctx) =>
+                  ctx.canViewFinancials ? (
+                    <Suspense fallback={null}>
+                      <LazyProjectMarginAuditTrigger
+                        slug={slug}
+                        disabled={ctx.hasDateWindowError}
+                        filters={{
+                          ...(ctx.fromOn !== undefined && ctx.toOn !== undefined
+                            ? { fromOn: ctx.fromOn, toOn: ctx.toOn }
+                            : {}),
+                          ...(ctx.currency !== undefined ? { currency: ctx.currency } : {}),
+                          ...(ctx.includeArchived ? { includeArchived: true } : {}),
+                        }}
+                      />
+                    </Suspense>
+                  ) : null
+                }
+              />
+            </Suspense>
+          ) : projectsViewMode === 'retainers' ? (
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectRetainerOpsView slug={slug} />
+            </Suspense>
           ) : query.isPending ? (
             <ListSkeleton />
           ) : query.error ? (
             <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
           ) : projects.length === 0 ? (
             <Empty
-              title={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFiltered') : t('empty')}
-              hint={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFilteredHint') : t('emptyHint')}
+              title={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) || Boolean(activeHrOkrFilter) ? t('emptyFiltered') : t('empty')}
+              hint={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) || Boolean(activeHrOkrFilter) ? t('emptyFilteredHint') : t('emptyHint')}
               action={
-                canWrite && !search.trim() && !activeGoalFilter ? (
+                canWrite && !search.trim() && !activeGoalFilter && !activeHrOkrFilter ? (
                   <Button onClick={() => setCreateOpen(true)}>
                     <ProjectIcon name="plus" />
                     {t('newProject')}
@@ -731,16 +1207,79 @@ export function ProjectsPage() {
             />
           ) : (
             <>
+              {moneyRollups.length > 0 && (
+                <Card
+                  className="space-y-2 border-border bg-muted/20 p-3.5"
+                  data-testid="projects-meta-rollup-bar"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-foreground">{t('metaFields.rollupBarLabel')}</p>
+                    {search.trim().length > 0 && (
+                      <span
+                        className="text-xs text-muted-foreground"
+                        data-testid="projects-meta-rollup-search-note"
+                      >
+                        {t('metaFields.rollupSearchNote')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    {moneyRollups.map((rollup) => (
+                      <div
+                        key={rollup.fieldId}
+                        className="min-w-44 space-y-1 rounded-lg border border-border bg-card px-3 py-2"
+                        data-testid={`projects-meta-rollup-field-${rollup.fieldId}`}
+                      >
+                        <p className="text-xs font-medium text-muted-foreground">{rollup.label}</p>
+                        <div className="flex flex-wrap items-baseline gap-2.5">
+                          {rollup.totalsByCurrency.map((entry) => {
+                            const code = entry.currencyCode ?? rollup.currencyCode ?? 'VND';
+                            return (
+                              <div
+                                key={code}
+                                className="flex items-baseline gap-1.5 tabular-nums"
+                                data-testid={`projects-meta-rollup-sum-${rollup.fieldId}-${code}`}
+                              >
+                                <span className="text-sm font-semibold text-foreground">
+                                  {f.money(entry.sum, code)}
+                                </span>
+                                <span className="text-xs text-muted-foreground">
+                                  {`(${t('metaFields.rollupProjectsCount', { count: String(entry.count) })})`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {query.data?.truncated && (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="projects-meta-rollup-truncated"
+                    >
+                      {t('metaFields.rollupTruncatedNote', { count: String(query.data.projects.length) })}
+                    </p>
+                  )}
+                </Card>
+              )}
               {query.data?.truncated && (
                 <p className="text-xs text-muted-foreground">{t('truncated', { count: String(projects.length) })}</p>
               )}
               <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="projects-list">
                 {projects.map((project) => (
-                  <ProjectCardItem key={project.id} slug={slug} project={project} goalsEnabled={goalsEnabled} />
+                  <ProjectCardItem
+                    key={project.id}
+                    slug={slug}
+                    project={project}
+                    goalsEnabled={goalsEnabled}
+                    metaFields={query.data?.metaFields}
+                  />
                 ))}
               </ul>
             </>
           )}
+          </div>
         </>
       )}
     </div>
@@ -970,6 +1509,44 @@ export function resolveTimeTabTasks({
   return boardFiltered ? [] : boardTasks;
 }
 
+export function taskDetailToProjectTaskCard(detail: {
+  task: {
+    id: string;
+    title: string;
+    description: string | null;
+    status: TaskStatus;
+    assigneePositionId: string | null;
+    parentTaskId: string | null;
+    tainted: boolean;
+    checkedOut: boolean;
+    due: string | null;
+    checklist: TaskChecklistStep[];
+    revision?: number | undefined;
+    createdAt: string;
+  };
+  comments?: readonly unknown[] | undefined;
+}): ProjectTaskCard {
+  const item = detail.task;
+  return {
+    id: item.id,
+    title: item.title,
+    description: item.description ?? null,
+    status: item.status,
+    columnId: null,
+    assigneePositionId: item.assigneePositionId ?? null,
+    startOn: null,
+    due: item.due ?? null,
+    checklist: item.checklist ?? [],
+    ...(item.revision !== undefined ? { revision: item.revision } : {}),
+    tainted: item.tainted,
+    checkedOut: item.checkedOut,
+    commentCount: detail.comments?.length ?? 0,
+    createdAt: item.createdAt,
+    addedAt: item.createdAt,
+    parentTaskId: item.parentTaskId ?? null,
+  };
+}
+
 export function ProjectDetailPage() {
   const { id } = useParams({ strict: false }) as { id?: string };
   return <ProjectDetailView key={id} />;
@@ -996,6 +1573,9 @@ export function ProjectDetailView({
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const signAppEnabled = useSignAppEnabled();
+  const messengerEnabled = useMessengerAppEnabled();
+  const activeQueryClient = useQueryClient();
+  const workViewContainerRef = useRef<HTMLDivElement>(null);
 
   const [initialRequestedView] = useState<ProjectViewMode | undefined>(() => {
     if (initialView !== undefined) return initialView;
@@ -1011,6 +1591,8 @@ export function ProjectDetailView({
     if (initialRequestedView) return initialRequestedView;
     return typeof window === 'undefined' ? 'board' : defaultProjectView(window.innerWidth);
   });
+  const viewRef = useRef<ProjectViewMode>(view);
+  viewRef.current = view;
   const [commsChannelId, setCommsChannelId] = useState<string | null>(() => {
     if (typeof window === 'undefined' || !window.location) return null;
     return new URLSearchParams(window.location.search).get('channelId');
@@ -1025,6 +1607,20 @@ export function ProjectDetailView({
   });
   const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
   const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const initialUrlTaskIdRef = useRef<string | null>(
+    (() => {
+      if (typeof window === 'undefined' || !window.location) return null;
+      const taskParam = new URLSearchParams(window.location.search).get('task') ?? '';
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskParam)
+        ? taskParam.toLowerCase()
+        : null;
+    })(),
+  );
+  const initialUrlTaskHandledRef = useRef<string | null>(null);
+  const [detailTriageNotifyPending, setDetailTriageNotifyPending] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.location) return false;
+    return new URLSearchParams(window.location.search).get('notify') === 'pending';
+  });
   const pendingOpenTaskIdRef = useRef<string | null>(null);
   useEffect(() => () => {
     pendingOpenTaskIdRef.current = null;
@@ -1042,6 +1638,7 @@ export function ProjectDetailView({
   lastWorkViewRef.current = lastWorkView;
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
+  const [handoverPackOpen, setHandoverPackOpen] = useState(false);
   const [cyclesExpanded, setCyclesExpanded] = useState(initialCyclesExpanded);
   const [infoDrawerOpen, setInfoDrawerOpen] = useState(initialInfoDrawerOpen);
   const [milestonesStripOpen, setMilestonesStripOpen] = useState(initialMilestonesStripOpen);
@@ -1076,6 +1673,7 @@ export function ProjectDetailView({
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
   const [issueTemplatesOpen, setIssueTemplatesOpen] = useState(false);
+  const [playbooksOpen, setPlaybooksOpen] = useState(false);
   const [createFromTemplateOpen, setCreateFromTemplateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customFieldsOpen, setCustomFieldsOpen] = useState(false);
@@ -1176,15 +1774,47 @@ export function ProjectDetailView({
       next.viewMode === 'analytics'
         ? next.viewMode
         : 'board';
-    setView(restoredView);
-    if (
-      restoredView === 'board' ||
-      restoredView === 'list' ||
-      restoredView === 'table' ||
-      restoredView === 'calendar' ||
-      restoredView === 'timeline'
-    ) {
-      setLastWorkView(restoredView);
+    const commitSavedViewState = () => {
+      setView(restoredView);
+      if (
+        restoredView === 'board' ||
+        restoredView === 'list' ||
+        restoredView === 'table' ||
+        restoredView === 'calendar' ||
+        restoredView === 'timeline'
+      ) {
+        setLastWorkView(restoredView);
+      }
+      setPriorityFilters(nextPriorities);
+      setIssueTypeFilters(nextIssueTypes);
+      setLabelFilters([...nextLabelIds]);
+      setMilestoneFilter(nextMilestoneId);
+      setCycleFilter(nextCycleFilter);
+      setCustomFieldFilters([...nextCustomFieldFilters]);
+      setPositionId(nextPositionId);
+      setIncludeCancelled(nextIncludeCancelled);
+      setTimelinePositionId(nextPositionId);
+      setTimelineIncludeCancelled(nextIncludeCancelled);
+      setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
+      setSort(next.sort);
+      setSortByCustomFieldId('');
+      setSortDirection('asc');
+      setSelectedTaskIds([]);
+      setKernelViewClearKey((n) => n + 1);
+      lastSelectedTaskIdRef.current = null;
+    };
+    if (restoredView !== view) {
+      const activeInContainer =
+        typeof document !== 'undefined' &&
+        workViewContainerRef.current !== null &&
+        document.activeElement !== null &&
+        workViewContainerRef.current.contains(document.activeElement);
+      runViewTransition(commitSavedViewState, {
+        cardMorph: (view === 'board' || view === 'list') && (restoredView === 'board' || restoredView === 'list'),
+        focusTarget: activeInContainer ? () => workViewContainerRef.current : undefined,
+      });
+    } else {
+      commitSavedViewState();
     }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
@@ -1199,23 +1829,6 @@ export function ProjectDetailView({
         // Ignore invalid synthetic test URLs.
       }
     }
-    setPriorityFilters(nextPriorities);
-    setIssueTypeFilters(nextIssueTypes);
-    setLabelFilters([...nextLabelIds]);
-    setMilestoneFilter(nextMilestoneId);
-    setCycleFilter(nextCycleFilter);
-    setCustomFieldFilters([...nextCustomFieldFilters]);
-    setPositionId(nextPositionId);
-    setIncludeCancelled(nextIncludeCancelled);
-    setTimelinePositionId(nextPositionId);
-    setTimelineIncludeCancelled(nextIncludeCancelled);
-    setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
-    setSort(next.sort);
-    setSortByCustomFieldId('');
-    setSortDirection('asc');
-    setSelectedTaskIds([]);
-    setKernelViewClearKey((n) => n + 1);
-    lastSelectedTaskIdRef.current = null;
   };
   const boardQueueRef = useRef(createBoardMutationQueue());
   const activeContextRef = useRef({ slug, id });
@@ -1231,6 +1844,8 @@ export function ProjectDetailView({
     setSort(null);
     setMoveError(null);
     setEditingTask(null);
+    pendingOpenTaskIdRef.current = null;
+    setPendingOpenTaskId(null);
     setLabelsOpen(false);
     setMilestonesOpen(false);
     setIssueTemplatesOpen(false);
@@ -1266,6 +1881,7 @@ export function ProjectDetailView({
       labelsOpen ||
       milestonesOpen ||
       issueTemplatesOpen ||
+      playbooksOpen ||
       createFromTemplateOpen ||
       settingsOpen ||
       customFieldsOpen ||
@@ -1291,6 +1907,7 @@ export function ProjectDetailView({
     labelsOpen,
     milestonesOpen,
     issueTemplatesOpen,
+    playbooksOpen,
     createFromTemplateOpen,
     settingsOpen,
     customFieldsOpen,
@@ -1447,77 +2064,341 @@ export function ProjectDetailView({
   });
   const commsUnreadCount = commsChannelsBadgeQuery.data?.unreadTotal ?? 0;
 
+  const resolveViewFocusTarget = () => {
+    if (typeof document === 'undefined' || !workViewContainerRef.current || !document.activeElement) {
+      return undefined;
+    }
+    return workViewContainerRef.current.contains(document.activeElement)
+      ? () => workViewContainerRef.current
+      : undefined;
+  };
+
   const enqueueBoardMutation = (
     optimisticUpdate: (items: readonly ProjectTaskCard[]) => ProjectTaskCard[],
     mutationFn: (orgClient: BoardOrderClient, markCommitted: () => void) => Promise<void>,
   ) => {
     const queryKey = boardQueryOptions.queryKey;
-    void boardQueueRef.current.enqueue({
-      slug,
-      projectId: id,
-      queryKey,
-      keyHash: hashKey(queryKey),
-      clientForOrg: boardOrderClientForOrg,
-      getBoard: (key) => queryClient.getQueryData<ProjectBoard>(key),
-      setBoard: (key, board) => {
-        queryClient.setQueryData<ProjectBoard>(key, board);
+    const originOrg = captureCurrentOrg();
+    const capturedSlug = activeContextRef.current.slug;
+    const capturedProjectId = id;
+    const activeCardIdForFocus =
+      activeTaskId !== null &&
+      typeof document !== 'undefined' &&
+      workViewContainerRef.current !== null &&
+      workViewContainerRef.current.contains(document.activeElement)
+        ? activeTaskId
+        : null;
+    runViewTransition(
+      () => {
+        if (
+          !isSameOrgContext(originOrg) ||
+          activeContextRef.current.slug !== capturedSlug ||
+          activeContextRef.current.id !== capturedProjectId
+        ) {
+          return;
+        }
+        void boardQueueRef.current.enqueue({
+          slug: capturedSlug,
+          projectId: capturedProjectId,
+          queryKey,
+          keyHash: hashKey(queryKey),
+          clientForOrg: boardOrderClientForOrg,
+          getBoard: (key) =>
+            isSameOrgContext(originOrg) && activeContextRef.current.slug === capturedSlug
+              ? activeQueryClient.getQueryData<ProjectBoard>(key)
+              : undefined,
+          setBoard: (key, boardData) => {
+            if (!isSameOrgContext(originOrg) || activeContextRef.current.slug !== capturedSlug) return;
+            activeQueryClient.setQueryData<ProjectBoard>(key, (current) =>
+              current && current.project?.id === capturedProjectId ? boardData : current,
+            );
+          },
+          cancelQueries: (key) => {
+            if (!isSameOrgContext(originOrg) || activeContextRef.current.slug !== capturedSlug) return;
+            void activeQueryClient.cancelQueries({ queryKey: key });
+          },
+          refreshQueries: () => {
+            if (!isSameOrgContext(originOrg) || activeContextRef.current.slug !== capturedSlug) return;
+            invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, originOrg);
+          },
+          isActiveContext: (s, pid) =>
+            isSameOrgContext(originOrg) &&
+            activeContextRef.current.slug === s &&
+            activeContextRef.current.id === pid,
+          onStart: () => setMoveError(null),
+          onError: setMoveError,
+          optimisticUpdate,
+          mutationFn,
+        });
       },
-      cancelQueries: (key) => {
-        void queryClient.cancelQueries({ queryKey: key });
+      {
+        cardMorph: view === 'board' || view === 'list',
+        focusTarget:
+          activeCardIdForFocus !== null && typeof document !== 'undefined'
+            ? () => {
+                if (
+                  !isSameOrgContext(originOrg) ||
+                  activeContextRef.current.slug !== capturedSlug ||
+                  activeContextRef.current.id !== capturedProjectId
+                ) {
+                  return null;
+                }
+                const selector = `[data-task-id="${activeCardIdForFocus}"][data-kbd-active="true"]`;
+                if (typeof document.querySelector === 'function') {
+                  return document.querySelector<HTMLElement>(selector);
+                }
+                return document.body?.querySelector?.<HTMLElement>(selector) ?? null;
+              }
+            : undefined,
       },
-      refreshQueries: refreshProjectQueries,
-      isActiveContext: (capturedSlug, capturedProjectId) =>
-        activeContextRef.current.slug === capturedSlug && activeContextRef.current.id === capturedProjectId,
-      onStart: () => setMoveError(null),
-      onError: setMoveError,
-      optimisticUpdate,
-      mutationFn,
-    });
+    );
   };
 
-  const createTask = useMutation(
-    orpc.projects.createTask.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type CreateTaskMutateHolder = {
+    value: OptimisticCreateTaskContext | undefined;
+    serverTaskId?: string | undefined;
+    cancelled: boolean;
+    settled: boolean;
+    originOrg: string | null;
+    originSlug: string;
+  };
+  const baseCreateTask = orpc.projects.createTask.mutationOptions<CreateTaskMutateHolder>();
+  const createTask = useMutation({
+    ...baseCreateTask,
+    onMutate: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originSlug = activeContextRef.current.slug;
+      cancelProjectBoardQueries(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient, originOrg);
+      const holder: CreateTaskMutateHolder = {
+        value: undefined,
+        cancelled: false,
+        settled: false,
+        originOrg,
+        originSlug,
+      };
+      runViewTransition(
+        () => {
+          if (
+            holder.cancelled ||
+            holder.settled ||
+            !isSameOrgContext(holder.originOrg) ||
+            activeContextRef.current.slug !== holder.originSlug
+          ) {
+            return;
+          }
+          const created = applyOptimisticTaskCreate(activeQueryClient, {
+            projectId: vars.projectId,
+            title: vars.title,
+            description: vars.description,
+            assigneePositionId: vars.assigneePositionId,
+            due: vars.due,
+            checklist: vars.checklist,
+            cycleId: vars.cycleId ?? undefined,
+            status: vars.status,
+            columnId: vars.columnId,
+            priority: vars.priority,
+            issueType: vars.issueType,
+            milestoneId: vars.milestoneId,
+            labelIds: vars.labelIds,
+            beginWave: false,
+            originOrg: holder.originOrg,
+          });
+          if (holder.serverTaskId && isSameOrgContext(holder.originOrg)) {
+            reconcileOptimisticTaskCreate(activeQueryClient, created, holder.serverTaskId);
+          }
+          holder.value = created;
+        },
+        { cardMorph: view === 'board' || view === 'list' },
+      );
+      return holder;
+    },
+    onSuccess: (res, _vars, holder) => {
+      if (
+        !holder ||
+        !isSameOrgContext(holder.originOrg) ||
+        activeContextRef.current.slug !== holder.originSlug
+      ) {
+        finishOptimisticTaskCreate(activeQueryClient, holder?.value);
+        return;
+      }
+      const nextTaskId = (res as { taskId?: string } | undefined)?.taskId;
+      if (nextTaskId) holder.serverTaskId = nextTaskId;
+      if (holder.value) {
+        reconcileOptimisticTaskCreate(activeQueryClient, holder.value, nextTaskId);
+      }
+    },
+    onError: (err, _vars, holder) => {
+      if (holder) holder.cancelled = true;
+      if (
+        !holder ||
+        !isSameOrgContext(holder.originOrg) ||
+        activeContextRef.current.slug !== holder.originSlug
+      ) {
+        finishOptimisticTaskCreate(activeQueryClient, holder?.value);
+        return;
+      }
+      rollbackOptimisticTaskCreate(activeQueryClient, holder.value);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, holder) => {
+      if (holder) {
+        holder.settled = true;
+        finishOptimisticTaskCreate(activeQueryClient, holder.value);
+        endProjectBoardWave(
+          activeQueryClient,
+          () => {
+            if (
+              isSameOrgContext(holder.originOrg) &&
+              activeContextRef.current.slug === holder.originSlug
+            ) {
+              invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
+            }
+          },
+          holder.originOrg,
+        );
+      }
+    },
+  });
 
-  const removeTask = useMutation(
-    orpc.projects.removeTask.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type RemoveTaskMutateHolder = {
+    value: OptimisticRemoveTaskContext | undefined;
+    cancelled: boolean;
+    settled: boolean;
+    committed: boolean;
+    originOrg: string | null;
+    originSlug: string;
+  };
+  const baseRemoveTask = orpc.projects.removeTask.mutationOptions<RemoveTaskMutateHolder>();
+  const removeTask = useMutation({
+    ...baseRemoveTask,
+    onMutate: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originSlug = activeContextRef.current.slug;
+      cancelProjectBoardQueries(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient, originOrg);
+      const holder: RemoveTaskMutateHolder = {
+        value: undefined,
+        cancelled: false,
+        settled: false,
+        committed: false,
+        originOrg,
+        originSlug,
+      };
+      runViewTransition(
+        () => {
+          if (
+            holder.cancelled ||
+            holder.settled ||
+            !isSameOrgContext(holder.originOrg) ||
+            activeContextRef.current.slug !== holder.originSlug
+          ) {
+            return;
+          }
+          holder.value = applyOptimisticTaskRemove(activeQueryClient, {
+            projectId: vars.projectId,
+            taskId: vars.taskId,
+            beginWave: false,
+            originOrg: holder.originOrg,
+          });
+        },
+        { cardMorph: view === 'board' || view === 'list' },
+      );
+      return holder;
+    },
+    onSuccess: (_data, vars, holder) => {
+      if (holder) holder.committed = true;
+      finishOptimisticTaskRemove(activeQueryClient, holder?.value, {
+        committed: true,
+        projectId: vars.projectId,
+        taskId: vars.taskId,
+        originOrg: holder?.originOrg,
+      });
+    },
+    onError: (err, _vars, holder) => {
+      if (holder) holder.cancelled = true;
+      if (
+        !holder ||
+        !isSameOrgContext(holder.originOrg) ||
+        activeContextRef.current.slug !== holder.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticTaskRemove(activeQueryClient, holder.value);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, holder) => {
+      if (holder) {
+        holder.settled = true;
+        finishOptimisticTaskRemove(activeQueryClient, holder.value, {
+          committed: holder.committed,
+          projectId: vars.projectId,
+          taskId: vars.taskId,
+          originOrg: holder.originOrg,
+        });
+        endProjectBoardWave(
+          activeQueryClient,
+          () => {
+            if (
+              isSameOrgContext(holder.originOrg) &&
+              activeContextRef.current.slug === holder.originSlug
+            ) {
+              invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
+            }
+          },
+          holder.originOrg,
+        );
+      }
+    },
+  });
 
-  const setTaskGroupMetadata = useMutation(
-    orpc.projects.task.setMetadata.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type FieldMutationContext = {
+    fieldCtx: OptimisticFieldContext;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+  };
 
-  const updateTaskGroupAssignee = useMutation(
-    orpc.tasks.update.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
-
-  const bulkUpdateTaskGroup = useMutation(
-    orpc.projects.task.bulkUpdate.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  const setTaskGroupMetadata = useMutation(orpc.projects.task.setMetadata.mutationOptions());
+  const updateTaskGroupAssignee = useMutation(orpc.tasks.update.mutationOptions());
+  const bulkUpdateTaskGroup = useMutation(orpc.projects.task.bulkUpdate.mutationOptions());
 
   const handleUpdateTaskGroupFields = (taskId: string, patch: TaskGroupSeedPatch) => {
-    setMoveError(null);
+    if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
     const hasMetaPatch =
       patch.priority !== undefined ||
       patch.milestoneId !== undefined ||
       patch.issueType !== undefined;
     const hasAssigneePatch = patch.assigneePositionId !== undefined;
     if (!hasMetaPatch && !hasAssigneePatch) return;
-    void (async () => {
+
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    const originSlug = activeContextRef.current.slug;
+    const capturedProjectId = id;
+    const guard = { originOrg, originEpoch };
+    const isSameContext = () =>
+      isSameProjectOrgEpoch(activeQueryClient, guard) && activeContextRef.current.slug === originSlug;
+
+    setMoveError(null);
+    const bulkCtx = applyOptimisticBulkTaskUpdate(activeQueryClient, {
+      projectId: capturedProjectId,
+      taskIds: [taskId],
+      priority: patch.priority,
+      milestoneId: patch.milestoneId,
+      milestonesCatalog: boardQuery.data?.milestones,
+      issueType: patch.issueType,
+      assigneePositionId: patch.assigneePositionId,
+      originOrg,
+      originEpoch,
+    });
+
+    void serializeTaskMutation(activeQueryClient, taskId, async () => {
       try {
+        if (!isSameContext()) return;
         if (hasMetaPatch && hasAssigneePatch) {
           await bulkUpdateTaskGroup.mutateAsync({
-            projectId: id,
+            projectId: capturedProjectId,
             taskIds: [taskId],
             ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
             ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
@@ -1525,69 +2406,337 @@ export function ProjectDetailView({
             assigneePositionId: patch.assigneePositionId ?? null,
             idempotencyKey: crypto.randomUUID(),
           });
-          return;
-        }
-        if (hasMetaPatch) {
+        } else if (hasMetaPatch) {
           await setTaskGroupMetadata.mutateAsync({
-            projectId: id,
+            projectId: capturedProjectId,
             taskId,
             ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
             ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
             ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
             idempotencyKey: crypto.randomUUID(),
           });
-          return;
-        }
-        if (hasAssigneePatch) {
-          await updateTaskGroupAssignee.mutateAsync({
+        } else if (hasAssigneePatch) {
+          const fallbackRev = boardTasksRef.current?.find((item) => item.id === taskId)?.revision;
+          const latestRev = readLatestTaskRevision(
+            activeQueryClient,
+            taskId,
+            fallbackRev,
+            capturedProjectId,
+            originOrg,
+          );
+          const updated = (await updateTaskGroupAssignee.mutateAsync({
             id: taskId,
             assigneePositionId: patch.assigneePositionId ?? null,
+            ...taskRevisionPrecondition(latestRev),
             idempotencyKey: crypto.randomUUID(),
-          });
+          })) as { revision?: number | undefined } | undefined;
+          if (typeof updated?.revision === 'number' && isSameContext()) {
+            updateOptimisticTaskRevision(
+              activeQueryClient,
+              taskId,
+              updated.revision,
+              capturedProjectId,
+              originOrg,
+            );
+          }
+        }
+        if (isSameContext()) {
+          commitOptimisticBulkPatchBaseline(activeQueryClient, bulkCtx);
         }
       } catch (err) {
-        setMoveError(err);
+        if (isSameContext()) {
+          rollbackOptimisticBulkPatch(activeQueryClient, bulkCtx);
+          setMoveError(err);
+          toast(errorMessage(err), 'error');
+        }
+      } finally {
+        finishOptimisticBulkPatch(activeQueryClient, bulkCtx, () => {
+          if (isSameContext()) {
+            invalidateClientProjectQueries(
+              activeQueryClient,
+              refreshProjectQueries,
+              originOrg,
+              originEpoch,
+            );
+          }
+        });
       }
-    })();
+    });
   };
 
   const [savingTimelineTaskId, setSavingTimelineTaskId] = useState<string | null>(null);
-  const setTaskDates = useMutation(
-    orpc.projects.setTaskDates.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type SetTaskDatesVars = {
+    projectId: string;
+    taskId: string;
+    startOn?: string | null | undefined;
+    due?: string | null | undefined;
+    idempotencyKey: string;
+  };
+  const baseSetTaskDates = orpc.projects.setTaskDates.mutationOptions();
+  const setTaskDates = useMutation<unknown, unknown, SetTaskDatesVars, FieldMutationContext>({
+    ...(baseSetTaskDates.mutationKey ? { mutationKey: baseSetTaskDates.mutationKey } : {}),
+    mutationFn: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      return serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+        if (
+          !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+          activeContextRef.current.slug !== originSlug
+        ) {
+          return undefined;
+        }
+        if (typeof baseSetTaskDates.mutationFn === 'function') {
+          return (baseSetTaskDates.mutationFn as unknown as (v: SetTaskDatesVars) => Promise<unknown>)(vars);
+        }
+        return orpc.projects.setTaskDates.call(vars);
+      });
+    },
+    onMutate: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      const fieldCtx = applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.taskId,
+        projectId: vars.projectId,
+        field: 'dates',
+        patch: {
+          ...(vars.startOn !== undefined ? { startOn: vars.startOn } : {}),
+          ...(vars.due !== undefined ? { due: vars.due } : {}),
+        },
+        originOrg,
+        originEpoch,
+      });
+      return { fieldCtx, originOrg, originEpoch, originSlug };
+    },
+    onSuccess: (_data, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx.fieldCtx);
+    },
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx.fieldCtx);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx?.fieldCtx, () => {
+        if (
+          ctx &&
+          isSameProjectOrgEpoch(activeQueryClient, ctx) &&
+          activeContextRef.current.slug === ctx.originSlug
+        ) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            ctx.originOrg,
+            ctx.originEpoch,
+          );
+        }
+      });
+    },
+  });
 
-  const setTaskPoints = useMutation(
-    orpc.projects.setTaskPoints.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type SetTaskPointsVars = {
+    projectId: string;
+    taskId: string;
+    storyPoints: number | null;
+    idempotencyKey: string;
+  };
+  const baseSetTaskPoints = orpc.projects.setTaskPoints.mutationOptions();
+  const setTaskPoints = useMutation<unknown, unknown, SetTaskPointsVars, FieldMutationContext>({
+    ...(baseSetTaskPoints.mutationKey ? { mutationKey: baseSetTaskPoints.mutationKey } : {}),
+    mutationFn: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      return serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+        if (
+          !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+          activeContextRef.current.slug !== originSlug
+        ) {
+          return undefined;
+        }
+        if (typeof baseSetTaskPoints.mutationFn === 'function') {
+          return (baseSetTaskPoints.mutationFn as unknown as (v: SetTaskPointsVars) => Promise<unknown>)(vars);
+        }
+        return orpc.projects.setTaskPoints.call(vars);
+      });
+    },
+    onMutate: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      const fieldCtx = applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.taskId,
+        projectId: vars.projectId,
+        field: 'storyPoints',
+        patch: { storyPoints: vars.storyPoints },
+        originOrg,
+        originEpoch,
+      });
+      return { fieldCtx, originOrg, originEpoch, originSlug };
+    },
+    onSuccess: (_data, vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx.fieldCtx, { storyPoints: vars.storyPoints });
+    },
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx.fieldCtx);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx?.fieldCtx, () => {
+        if (
+          ctx &&
+          isSameProjectOrgEpoch(activeQueryClient, ctx) &&
+          activeContextRef.current.slug === ctx.originSlug
+        ) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            ctx.originOrg,
+            ctx.originEpoch,
+          );
+        }
+      });
+    },
+  });
 
-  const setTaskCycle = useMutation(
-    orpc.projects.setTaskCycle.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type SetTaskCycleVars = {
+    projectId: string;
+    taskId: string;
+    cycleId: string | null;
+    idempotencyKey: string;
+  };
+  const baseSetTaskCycle = orpc.projects.setTaskCycle.mutationOptions();
+  const setTaskCycle = useMutation<unknown, unknown, SetTaskCycleVars, FieldMutationContext>({
+    ...(baseSetTaskCycle.mutationKey ? { mutationKey: baseSetTaskCycle.mutationKey } : {}),
+    mutationFn: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      return serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+        if (
+          !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+          activeContextRef.current.slug !== originSlug
+        ) {
+          return undefined;
+        }
+        if (typeof baseSetTaskCycle.mutationFn === 'function') {
+          return (baseSetTaskCycle.mutationFn as unknown as (v: SetTaskCycleVars) => Promise<unknown>)(vars);
+        }
+        return orpc.projects.setTaskCycle.call(vars);
+      });
+    },
+    onMutate: (vars) => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      const originSlug = activeContextRef.current.slug;
+      const fieldCtx = applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.taskId,
+        projectId: vars.projectId,
+        field: 'cycleId',
+        patch: { cycleId: vars.cycleId },
+        originOrg,
+        originEpoch,
+      });
+      return { fieldCtx, originOrg, originEpoch, originSlug };
+    },
+    onSuccess: (_data, vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx.fieldCtx, { cycleId: vars.cycleId });
+    },
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx.fieldCtx);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx?.fieldCtx, () => {
+        if (
+          ctx &&
+          isSameProjectOrgEpoch(activeQueryClient, ctx) &&
+          activeContextRef.current.slug === ctx.originSlug
+        ) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            ctx.originOrg,
+            ctx.originEpoch,
+          );
+        }
+      });
+    },
+  });
 
-  const handleViewChange = (next: ProjectViewMode) => {
-    userPickedView.current = true;
-    setView(next);
-    if (
-      next === 'board' ||
-      next === 'list' ||
-      next === 'table' ||
-      next === 'calendar' ||
-      next === 'timeline'
-    ) {
-      setLastWorkView(next);
-    }
-    if (next !== 'board' && next !== 'list' && next !== 'table') {
-      setSelectedTaskIds([]);
-      lastSelectedTaskIdRef.current = null;
-    }
-    if (next !== 'calendar') {
-      setCalendarVyPanelOpen(false);
+  const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
+    const commitViewState = () => {
+      userPickedView.current = true;
+      setView(next);
+      if (
+        next === 'board' ||
+        next === 'list' ||
+        next === 'table' ||
+        next === 'calendar' ||
+        next === 'timeline'
+      ) {
+        setLastWorkView(next);
+      }
+      if (next !== 'board' && next !== 'list' && next !== 'table') {
+        setSelectedTaskIds([]);
+        lastSelectedTaskIdRef.current = null;
+      }
+      if (next !== 'calendar') {
+        setCalendarVyPanelOpen(false);
+      }
+    };
+    const currentView = viewRef.current;
+    const isWorkMode = (m: ProjectViewMode) =>
+      m === 'board' || m === 'list' || m === 'table' || m === 'calendar' || m === 'timeline';
+    if (opts?.animate !== false && next !== currentView && (isWorkMode(currentView) || isWorkMode(next))) {
+      runViewTransition(commitViewState, {
+        cardMorph: (currentView === 'board' || currentView === 'list') && (next === 'board' || next === 'list'),
+        focusTarget: resolveViewFocusTarget(),
+      });
+    } else {
+      commitViewState();
     }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
@@ -1657,6 +2806,7 @@ export function ProjectDetailView({
       if (nextMessageId) {
         setCommsMessageFocusKey((k) => k + 1);
       }
+      setDetailTriageNotifyPending(params.get('notify') === 'pending');
     };
     window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -1675,7 +2825,9 @@ export function ProjectDetailView({
       return next.length === prev.length ? prev : next;
     });
     if (pendingOpenTaskId) {
-      const target = boardQuery.data.tasks.find((task) => task.id === pendingOpenTaskId);
+      const target =
+        boardQuery.data.tasks.find((task) => task.id === pendingOpenTaskId) ??
+        timeTasksQuery.data?.tasks.find((task) => task.id === pendingOpenTaskId);
       if (target) {
         pendingOpenTaskIdRef.current = null;
         setEditingTaskInitialSection(undefined);
@@ -1683,12 +2835,106 @@ export function ProjectDetailView({
         setPendingOpenTaskId(null);
       }
     }
-  }, [boardQuery.data, boardQuery.isPlaceholderData, pendingOpenTaskId]);
+  }, [boardQuery.data, boardQuery.isPlaceholderData, pendingOpenTaskId, timeTasksQuery.data]);
+
+  const handleOpenProjectTaskById = (taskId: string, opts?: { fallbackNavigate?: boolean }) => {
+    const found =
+      boardTasksRef.current?.find((item) => item.id === taskId) ??
+      boardQuery.data?.tasks.find((item) => item.id === taskId) ??
+      timeTasksQuery.data?.tasks.find((item) => item.id === taskId);
+    if (found) {
+      pendingOpenTaskIdRef.current = null;
+      setPendingOpenTaskId((current) => (current === taskId ? null : current));
+      setEditingTaskInitialSection(undefined);
+      setEditingTask(found);
+      return;
+    }
+
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    const originSlug = activeContextRef.current.slug;
+    const capturedProjectId = activeContextRef.current.id;
+    const isStillCurrent = () =>
+      pendingOpenTaskIdRef.current === taskId &&
+      isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) &&
+      activeContextRef.current.slug === originSlug &&
+      activeContextRef.current.id === capturedProjectId;
+
+    pendingOpenTaskIdRef.current = taskId;
+    setPendingOpenTaskId(taskId);
+
+    void (async () => {
+      let lastError: unknown = null;
+      try {
+        // When active board filters hide the task (e.g. a newly created Client Portal revision task),
+        // refetch the unfiltered project board first (#8722 req #6).
+        const refreshed = boardFiltered ? await timeTasksQuery.refetch() : await boardQuery.refetch();
+        if (!isStillCurrent()) return;
+        if (refreshed.error) {
+          lastError = refreshed.error;
+        }
+        const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
+        if (loaded) {
+          pendingOpenTaskIdRef.current = null;
+          setPendingOpenTaskId((current) => (current === taskId ? null : current));
+          setEditingTaskInitialSection(undefined);
+          setEditingTask(loaded);
+          return;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+
+      if (!isStillCurrent()) return;
+
+      // Fall back to direct single-task fetch when the board is truncated or the task is excluded (e.g. cancelled).
+      try {
+        const orgClient = clientForOrg(originSlug) as {
+          tasks?: { get?: (input: { id: string }) => Promise<Awaited<ReturnType<typeof orpc.tasks.get.call>>> };
+        };
+        const detail =
+          typeof orgClient?.tasks?.get === 'function'
+            ? await orgClient.tasks.get({ id: taskId })
+            : await orpc.tasks.get.call({ id: taskId });
+        if (!isStillCurrent()) return;
+        if (detail?.task) {
+          pendingOpenTaskIdRef.current = null;
+          setPendingOpenTaskId((current) => (current === taskId ? null : current));
+          setEditingTaskInitialSection(undefined);
+          setEditingTask(taskDetailToProjectTaskCard(detail));
+          return;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+
+      if (!isStillCurrent()) return;
+      pendingOpenTaskIdRef.current = null;
+      setPendingOpenTaskId((current) => (current === taskId ? null : current));
+      if (opts?.fallbackNavigate) {
+        void navigate({ to: '/$slug/tasks/$id', params: { slug: originSlug, id: taskId } });
+      } else if (lastError !== null) {
+        toast(errorMessage(lastError), 'error');
+      }
+    })();
+  };
+
+  const handleOpenProjectTaskByIdRef = useRef(handleOpenProjectTaskById);
+  handleOpenProjectTaskByIdRef.current = handleOpenProjectTaskById;
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    const urlTaskId = initialUrlTaskIdRef.current;
+    if (!urlTaskId || initialUrlTaskHandledRef.current === urlTaskId) return;
+    initialUrlTaskHandledRef.current = urlTaskId;
+    handleOpenProjectTaskByIdRef.current(urlTaskId);
+  }, [boardQuery.data, boardQuery.isPlaceholderData]);
 
   const handleToggleTaskSelect = (
     taskId: string,
     opts: { shiftKey: boolean; orderedIds: readonly string[] },
   ) => {
+    if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
     setSelectedTaskIds((prev) => {
       const anchorId = lastSelectedTaskIdRef.current;
       if (opts.shiftKey && anchorId !== null) {
@@ -1696,7 +2942,9 @@ export function ProjectDetailView({
         const endIdx = opts.orderedIds.indexOf(taskId);
         if (startIdx >= 0 && endIdx >= 0) {
           const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
-          const rangeIds = opts.orderedIds.slice(from, to + 1);
+          const rangeIds = opts.orderedIds
+            .slice(from, to + 1)
+            .filter((idItem) => !isOptimisticTaskPending(activeQueryClient, idItem));
           const nextSet = new Set(prev);
           for (const idItem of rangeIds) nextSet.add(idItem);
           lastSelectedTaskIdRef.current = taskId;
@@ -1745,7 +2993,9 @@ export function ProjectDetailView({
           setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'prev'));
           return true;
         case 'edit_task': {
-          if (!canWriteProject || !visibleActiveId) return false;
+          if (!canWriteProject || !visibleActiveId || isOptimisticTaskPending(activeQueryClient, visibleActiveId)) {
+            return false;
+          }
           const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
           if (!target) return false;
           setEditingTaskInitialSection(undefined);
@@ -1753,7 +3003,9 @@ export function ProjectDetailView({
           return true;
         }
         case 'toggle_select':
-          if (!canWriteProject || !visibleActiveId) return false;
+          if (!canWriteProject || !visibleActiveId || isOptimisticTaskPending(activeQueryClient, visibleActiveId)) {
+            return false;
+          }
           handleToggleTaskSelect(visibleActiveId, {
             shiftKey: false,
             orderedIds: visibleTaskIdsRef.current,
@@ -1775,17 +3027,33 @@ export function ProjectDetailView({
           handleViewChange('table');
           return true;
         case 'move_col_prev':
-          if (!canWriteProject || !visibleActiveId || view === 'table') return false;
+          if (
+            !canWriteProject ||
+            !visibleActiveId ||
+            view === 'table' ||
+            isOptimisticTaskPending(activeQueryClient, visibleActiveId)
+          ) {
+            return false;
+          }
           columnMoveSeqRef.current += 1;
           setColumnMoveRequest({ taskId: visibleActiveId, delta: -1, seq: columnMoveSeqRef.current });
           return true;
         case 'move_col_next':
-          if (!canWriteProject || !visibleActiveId || view === 'table') return false;
+          if (
+            !canWriteProject ||
+            !visibleActiveId ||
+            view === 'table' ||
+            isOptimisticTaskPending(activeQueryClient, visibleActiveId)
+          ) {
+            return false;
+          }
           columnMoveSeqRef.current += 1;
           setColumnMoveRequest({ taskId: visibleActiveId, delta: 1, seq: columnMoveSeqRef.current });
           return true;
         case 'open_vy': {
-          if (!canWriteProject || !visibleActiveId) return false;
+          if (!canWriteProject || !visibleActiveId || isOptimisticTaskPending(activeQueryClient, visibleActiveId)) {
+            return false;
+          }
           const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
           if (!target) return false;
           setEditingTaskInitialSection('vy');
@@ -1814,8 +3082,13 @@ export function ProjectDetailView({
   const projectMemberCount = members.filter((m) => m.onProject).length;
   const openCount = tasks.filter((item) => item.status !== 'done' && item.status !== 'cancelled').length;
   const completedTasks = tasks
-    .filter((item) => item.status === 'done')
-    .map((item) => ({ id: item.id, title: item.title, tainted: item.tainted }));
+    .filter((item) => item.status === 'done' && !isOptimisticTaskPending(activeQueryClient, item.id))
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      tainted: item.tainted,
+      milestoneId: item.milestoneId ?? null,
+    }));
   const doneCount = completedTasks.length;
   const boardFiltered =
     Boolean(positionId) ||
@@ -1863,6 +3136,8 @@ export function ProjectDetailView({
     done: () => void,
   ) => {
     const autoCycleId = resolveCreateAutoCycleId();
+    const originOrg = captureCurrentOrg();
+    const originSlug = activeContextRef.current.slug;
     createTask.mutate(
       {
         projectId: project.id,
@@ -1882,7 +3157,12 @@ export function ProjectDetailView({
         ...(input.customFields && input.customFields.length > 0 ? { customFields: input.customFields } : {}),
         idempotencyKey: crypto.randomUUID(),
       },
-      { onSuccess: done },
+      {
+        onSuccess: () => {
+          if (!isSameOrgContext(originOrg) || activeContextRef.current.slug !== originSlug) return;
+          done();
+        },
+      },
     );
   };
 
@@ -2267,6 +3547,14 @@ export function ProjectDetailView({
                   {t('visibility.privateBadge')}
                 </Badge>
               )}
+              {project.hrAlignment && (
+                <ProjectHrOkrBadge
+                  alignment={project.hrAlignment}
+                  testId="project-detail-hr-okr-badge"
+                  compact
+                  className="hidden sm:inline-flex"
+                />
+              )}
             </div>
           </div>
 
@@ -2568,6 +3856,35 @@ export function ProjectDetailView({
           )}
 
           <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
+            {messengerEnabled && (
+              <Link
+                to={messengerObjectThreadPath(slug, 'project', project.id) as never}
+                aria-label={t('messenger.discuss')}
+                data-testid="project-discuss-messenger-link"
+                className={cn(
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0',
+                )}
+              >
+                <NavIcon name="messenger" className="size-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t('messenger.discuss')}</span>
+              </Link>
+            )}
+
+            <Button
+              type="button"
+              variant={handoverPackOpen ? 'secondary' : 'outline'}
+              size="sm"
+              aria-expanded={handoverPackOpen}
+              aria-label={t('handoverPack.triggerAria')}
+              onClick={() => setHandoverPackOpen(true)}
+              data-testid="project-handover-pack-trigger"
+              className="min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0"
+            >
+              <ProjectIcon name="checklist" className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('handoverPack.trigger')}</span>
+            </Button>
+
             <Button
               type="button"
               variant={infoDrawerOpen ? 'secondary' : 'outline'}
@@ -2605,6 +3922,14 @@ export function ProjectDetailView({
                 >
                   <ProjectIcon name="calendar" />
                   <span>{t('weeklyStatus.ask')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setHandoverPackOpen(true)}
+                  data-testid="project-handover-pack-menu-item"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="checklist" />
+                  <span>{t('handoverPack.trigger')}</span>
                 </DropdownMenuItem>
                 {canOpenAcceptance && (
                   <DropdownMenuItem
@@ -2709,6 +4034,14 @@ export function ProjectDetailView({
                   <span>{t('softwareMeta.issueTemplatesButton')}</span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
+                  onClick={() => setPlaybooksOpen(true)}
+                  data-testid="project-playbooks-button"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="checklist" />
+                  <span>{t('playbooks.toolbarButton')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
                   onClick={() => setAutomationsOpen(true)}
                   data-testid="project-automations-button"
                   className="max-md:min-h-11"
@@ -2796,24 +4129,36 @@ export function ProjectDetailView({
                 preSavedViewSnapshotRef.current = null;
                 setSelectedSavedViewId(null);
                 userPickedView.current = true;
-                setView(restored.view);
-                setBar(restored.filters.bar);
-                setSort(restored.filters.sort);
-                setPositionId(restored.filters.positionId);
-                setIncludeCancelled(restored.filters.includeCancelled);
-                setTimelinePositionId(restored.filters.timelinePositionId);
-                setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
-                setPriorityFilters(restored.filters.priorityFilters);
-                setIssueTypeFilters(restored.filters.issueTypeFilters);
-                setLabelFilters(restored.filters.labelFilters);
-                setMilestoneFilter(restored.filters.milestoneFilter);
-                setCycleFilter(restored.filters.cycleFilter);
-                setCustomFieldFilters(restored.filters.customFieldFilters);
-                setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
-                setSortDirection(restored.filters.sortDirection);
-                setSelectedTaskIds([]);
-                setKernelViewClearKey((n) => n + 1);
-                lastSelectedTaskIdRef.current = null;
+                const applyRestoredSavedView = () => {
+                  setView(restored.view);
+                  setBar(restored.filters.bar);
+                  setSort(restored.filters.sort);
+                  setPositionId(restored.filters.positionId);
+                  setIncludeCancelled(restored.filters.includeCancelled);
+                  setTimelinePositionId(restored.filters.timelinePositionId);
+                  setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
+                  setPriorityFilters(restored.filters.priorityFilters);
+                  setIssueTypeFilters(restored.filters.issueTypeFilters);
+                  setLabelFilters(restored.filters.labelFilters);
+                  setMilestoneFilter(restored.filters.milestoneFilter);
+                  setCycleFilter(restored.filters.cycleFilter);
+                  setCustomFieldFilters(restored.filters.customFieldFilters);
+                  setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
+                  setSortDirection(restored.filters.sortDirection);
+                  setSelectedTaskIds([]);
+                  setKernelViewClearKey((n) => n + 1);
+                  lastSelectedTaskIdRef.current = null;
+                };
+                if (restored.view !== view) {
+                  runViewTransition(applyRestoredSavedView, {
+                    cardMorph:
+                      (view === 'board' || view === 'list') &&
+                      (restored.view === 'board' || restored.view === 'list'),
+                    focusTarget: resolveViewFocusTarget(),
+                  });
+                } else {
+                  applyRestoredSavedView();
+                }
                 return;
               }
               if (toolbarActiveSavedViewId === null) {
@@ -3316,18 +4661,20 @@ export function ProjectDetailView({
           </div>
         )}
 
-        <ProjectWeeklyStatus
-          key={project.id}
-          slug={slug}
-          projectId={project.id}
-          projectStatus={project.status}
-          projectVisibility={project.visibility}
-          canManage={project.canManage}
-          otherMemberCount={otherMemberCount}
-          open={weeklyStatusOpen}
-          onOpenChange={setWeeklyStatusOpen}
-          hideTrigger={true}
-        />
+        {weeklyStatusOpen && (
+          <ProjectWeeklyStatus
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canManage={project.canManage}
+            otherMemberCount={otherMemberCount}
+            open={weeklyStatusOpen}
+            onOpenChange={setWeeklyStatusOpen}
+            hideTrigger={true}
+          />
+        )}
 
         {cyclesEnabled && cyclesExpanded && (
           <ProjectCyclesPanel
@@ -3408,8 +4755,10 @@ export function ProjectDetailView({
         />
       )}
 
+      <div ref={workViewContainerRef} tabIndex={-1} className="space-y-3 outline-none">
       {view === 'comms' ? (
-        <ProjectCommsWorkspace
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectCommsWorkspace
           key={project.id}
           slug={slug}
           projectId={project.id}
@@ -3446,38 +4795,10 @@ export function ProjectDetailView({
             }
           }}
           onOpenTask={(taskId) => {
-            const found =
-              boardTasksRef.current.find((item) => item.id === taskId) ??
-              board.tasks.find((item) => item.id === taskId);
-            if (found) {
-              setEditingTaskInitialSection(undefined);
-              setEditingTask(found);
-            } else {
-              pendingOpenTaskIdRef.current = taskId;
-              setPendingOpenTaskId(taskId);
-              void boardQuery
-                .refetch()
-                .then((refreshed) => {
-                  if (pendingOpenTaskIdRef.current !== taskId) return;
-                  pendingOpenTaskIdRef.current = null;
-                  setPendingOpenTaskId((current) => (current === taskId ? null : current));
-                  const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
-                  if (loaded) {
-                    setEditingTaskInitialSection(undefined);
-                    setEditingTask(loaded);
-                  } else {
-                    void navigate({ to: '/$slug/tasks/$id', params: { slug, id: taskId } });
-                  }
-                })
-                .catch(() => {
-                  if (pendingOpenTaskIdRef.current !== taskId) return;
-                  pendingOpenTaskIdRef.current = null;
-                  setPendingOpenTaskId((current) => (current === taskId ? null : current));
-                  void navigate({ to: '/$slug/tasks/$id', params: { slug, id: taskId } });
-                });
-            }
+            handleOpenProjectTaskById(taskId, { fallbackNavigate: true });
           }}
         />
+        </Suspense>
       ) : view === 'notes' && showNotesTab ? (
         <RecordNotesPanel
           slug={slug}
@@ -3487,87 +4808,133 @@ export function ProjectDetailView({
           empty={tn('panel.emptyRecord')}
         />
       ) : view === 'portal' ? (
-        <ProjectPortalPanel
-          key={project.id}
-          projectId={project.id}
-          projectStatus={project.status}
-          slug={slug}
-          tasks={resolveTimeTabTasks({
-            boardFiltered,
-            boardTasks: board.tasks,
-            unfilteredTasks: timeTasksQuery.data?.tasks,
-          })}
-          onOpenTask={(taskId) => {
-            const found =
-              boardTasksRef.current.find((item) => item.id === taskId) ??
-              board.tasks.find((item) => item.id === taskId);
-            if (found) {
-              setEditingTaskInitialSection(undefined);
-              setEditingTask(found);
-            } else {
-              setPendingOpenTaskId(taskId);
-              void boardQuery.refetch().then((refreshed) => {
-                const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
-                if (loaded) {
-                  setEditingTaskInitialSection(undefined);
-                  setEditingTask(loaded);
-                }
-                setPendingOpenTaskId((current) => (current === taskId ? null : current));
-              });
-            }
-          }}
-        />
+        <div className="space-y-4">
+          <Suspense fallback={null}>
+            <LazyProjectPortalDocReminderVyCard
+              key={`doc-reminder-${project.id}`}
+              slug={slug}
+              projectId={project.id}
+              projectStatus={project.status}
+              canWrite={project.canWrite}
+            />
+          </Suspense>
+          <Suspense fallback={<ListSkeleton rows={4} />}>
+            <LazyProjectPortalPanel
+              key={project.id}
+              projectId={project.id}
+              projectStatus={project.status}
+              slug={slug}
+              isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
+              projectBillingMode={project.billingMode ?? null}
+              tasks={resolveTimeTabTasks({
+                boardFiltered,
+                boardTasks: board.tasks,
+                unfilteredTasks: timeTasksQuery.data?.tasks,
+              })}
+              onOpenTask={(taskId) => {
+                handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+              }}
+            />
+          </Suspense>
+        </div>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
-          <ProjectAutomationStudio
+          <Suspense fallback={<ListSkeleton rows={4} />}>
+            <LazyProjectAutomationStudio
+              key={project.id}
+              orgSlug={slug}
+              projectId={project.id}
+              canManage={project.canManage && project.status !== 'archived'}
+              canWrite={project.canWrite && project.status !== 'archived'}
+              columns={board.columns ?? []}
+              labels={board.labels ?? []}
+              members={members}
+              cycles={cyclesQuery.data?.cycles ?? []}
+              customFields={board.customFields ?? []}
+              milestones={board.milestones ?? []}
+              enabled
+              showSummaryHeader
+            />
+          </Suspense>
+        </div>
+      ) : view === 'triage' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectTriagePanel
             key={project.id}
             orgSlug={slug}
             projectId={project.id}
-            canManage={project.canManage && project.status !== 'archived'}
-            canWrite={project.canWrite && project.status !== 'archived'}
-            columns={board.columns ?? []}
-            labels={board.labels ?? []}
-            members={members}
-            cycles={cyclesQuery.data?.cycles ?? []}
-            customFields={board.customFields ?? []}
-            milestones={board.milestones ?? []}
-            enabled
-            showSummaryHeader
+            initialNotifyPending={detailTriageNotifyPending}
+            onOpenTask={(taskId) => handleOpenProjectTaskById(taskId, { fallbackNavigate: true })}
+            onNotifyPendingChange={(next) => {
+              setDetailTriageNotifyPending(next);
+              if (
+                typeof window !== 'undefined' &&
+                typeof window.history?.replaceState === 'function' &&
+                window.location?.href
+              ) {
+                try {
+                  const url = new URL(window.location.href);
+                  if (next) {
+                    url.searchParams.set('notify', 'pending');
+                  } else {
+                    url.searchParams.delete('notify');
+                  }
+                  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+                } catch {
+                  // Ignore invalid synthetic test URLs.
+                }
+              }
+            }}
           />
-        </div>
-      ) : view === 'triage' ? (
-        <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
+        </Suspense>
       ) : view === 'analytics' ? (
-        <ProjectDeliveryAnalyticsPanel
-          key={project.id}
-          slug={slug}
-          projectId={project.id}
-          projectStatus={project.status}
-          projectVisibility={project.visibility}
-          canWrite={project.canWrite}
-          cycles={cyclesQuery.data?.cycles ?? []}
-          selectedCycleId={validMetricsCycleId}
-          onSelectCycleId={setSelectedMetricsCycleId}
-        />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectDeliveryAnalyticsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canWrite={project.canWrite}
+            cycles={cyclesQuery.data?.cycles ?? []}
+            selectedCycleId={validMetricsCycleId}
+            onSelectCycleId={setSelectedMetricsCycleId}
+          />
+        </Suspense>
       ) : view === 'time' ? (
-        <ProjectTimeTab
-          slug={slug}
-          projectId={project.id}
-          canWrite={project.canWrite}
-          tasks={resolveTimeTabTasks({
-            boardFiltered,
-            boardTasks: board.tasks,
-            unfilteredTasks: timeTasksQuery.data?.tasks,
-          })}
-          tasksError={boardFiltered && timeTasksQuery.error ? timeTasksQuery.error : undefined}
-          onRetryTasks={() => void timeTasksQuery.refetch()}
-          members={members}
-          filters={timeFilters}
-          onFiltersChange={setTimeFilters}
-        />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectTimeTab
+            slug={slug}
+            projectId={project.id}
+            project={{
+              id: project.id,
+              name: project.name,
+              status: project.status,
+              visibility: project.visibility,
+              clientPartyId: project.clientPartyId ?? null,
+              targetOn: project.targetOn ?? null,
+            }}
+            canWrite={project.canWrite}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            tasksError={boardFiltered && timeTasksQuery.error ? timeTasksQuery.error : undefined}
+            onRetryTasks={() => void timeTasksQuery.refetch()}
+            members={members}
+            filters={timeFilters}
+            onFiltersChange={setTimeFilters}
+          />
+        </Suspense>
       ) : view === 'calendar' ? (
-        <ProjectCalendarView
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectCalendarView
           projectId={project.id}
+          projectName={project.name}
+          orgSlug={slug}
+          tasksTruncated={board.truncated}
           tasks={tasks}
           milestones={board.milestones ?? []}
           seats={seats}
@@ -3584,6 +4951,7 @@ export function ProjectDetailView({
             createTask.reset();
           }}
           onEditTask={(task) => {
+            if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
             setEditingTaskInitialSection(undefined);
             setEditingTask(task);
           }}
@@ -3601,27 +4969,16 @@ export function ProjectDetailView({
             );
           }}
           onRescheduleTask={(input, onSuccess) => {
-            const queryKey = boardQueryOptions.queryKey;
-            const previousBoard = queryClient.getQueryData<ProjectBoard>(queryKey);
-            if (previousBoard) {
-              queryClient.setQueryData<ProjectBoard>(queryKey, {
-                ...previousBoard,
-                tasks: previousBoard.tasks.map((item) =>
-                  item.id === input.taskId
-                    ? {
-                        ...item,
-                        ...(input.startOn !== undefined ? { startOn: input.startOn } : {}),
-                        due: input.due,
-                      }
-                    : item,
-                ),
-              });
-            }
+            if (isOptimisticTaskPending(activeQueryClient, input.taskId)) return;
+            const originOrg = captureCurrentOrg();
+            const originEpoch = getCacheEpoch(activeQueryClient);
+            const originSlug = activeContextRef.current.slug;
+            const capturedProjectId = project.id;
             setSavingTimelineTaskId(input.taskId);
             setTaskDates.reset();
             setTaskDates.mutate(
               {
-                projectId: project.id,
+                projectId: capturedProjectId,
                 taskId: input.taskId,
                 ...(input.startOn !== undefined ? { startOn: input.startOn } : {}),
                 due: input.due,
@@ -3629,15 +4986,21 @@ export function ProjectDetailView({
               },
               {
                 onSuccess: () => {
+                  if (
+                    !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+                    activeContextRef.current.slug !== originSlug
+                  ) {
+                    return;
+                  }
                   onSuccess?.();
                 },
-                onError: (err) => {
-                  if (previousBoard) {
-                    queryClient.setQueryData<ProjectBoard>(queryKey, previousBoard);
-                  }
-                  toast(errorMessage(err), 'error');
-                },
                 onSettled: () => {
+                  if (
+                    !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+                    activeContextRef.current.slug !== originSlug
+                  ) {
+                    return;
+                  }
                   setSavingTimelineTaskId((current) =>
                     current === input.taskId ? null : current,
                   );
@@ -3646,11 +5009,13 @@ export function ProjectDetailView({
             );
           }}
         />
+        </Suspense>
       ) : view === 'timeline' ? (
         <>
           {timelineQuery.error && <ErrorText>{errorMessage(timelineQuery.error)}</ErrorText>}
           {timelineQuery.data ? (
-            <ProjectTimelineView
+            <Suspense fallback={<ListSkeleton rows={4} />}>
+              <LazyProjectTimelineView
               slug={slug}
               timeline={timelineQuery.data}
               canWrite={timelineQuery.data.project.canWrite}
@@ -3659,6 +5024,10 @@ export function ProjectDetailView({
               saveError={setTaskDates.error}
               onResetSaveError={() => setTaskDates.reset()}
               onSetTaskDates={(input, onSuccess) => {
+                if (isOptimisticTaskPending(activeQueryClient, input.taskId)) return;
+                const originOrg = captureCurrentOrg();
+                const originEpoch = getCacheEpoch(activeQueryClient);
+                const originSlug = activeContextRef.current.slug;
                 setSavingTimelineTaskId(input.taskId);
                 setTaskDates.reset();
                 setTaskDates.mutate(
@@ -3671,9 +5040,21 @@ export function ProjectDetailView({
                   },
                   {
                     onSuccess: () => {
+                      if (
+                        !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+                        activeContextRef.current.slug !== originSlug
+                      ) {
+                        return;
+                      }
                       onSuccess?.();
                     },
                     onSettled: () => {
+                      if (
+                        !isSameProjectOrgEpoch(activeQueryClient, { originOrg, originEpoch }) ||
+                        activeContextRef.current.slug !== originSlug
+                      ) {
+                        return;
+                      }
                       setSavingTimelineTaskId((current) =>
                         current === input.taskId ? null : current,
                       );
@@ -3682,6 +5063,7 @@ export function ProjectDetailView({
                 );
               }}
             />
+            </Suspense>
           ) : timelineQuery.error ? null : (
             <ListSkeleton rows={4} />
           )}
@@ -3696,11 +5078,12 @@ export function ProjectDetailView({
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
           {removeTask.error && <ErrorText>{errorMessage(removeTask.error)}</ErrorText>}
-          {setTaskPoints.error && <ErrorText>{errorMessage(setTaskPoints.error)}</ErrorText>}
-          {setTaskCycle.error && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
+          {Boolean(setTaskPoints.error) && <ErrorText>{errorMessage(setTaskPoints.error)}</ErrorText>}
+          {Boolean(setTaskCycle.error) && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
 
           {view === 'table' ? (
-            <ProjectSpreadsheetView
+            <Suspense fallback={<ListSkeleton rows={4} />}>
+              <LazyProjectSpreadsheetView
               slug={slug}
               projectId={project.id}
               tasks={tasks}
@@ -3724,12 +5107,14 @@ export function ProjectDetailView({
               onSelectAllTasks={
                 project.canWrite && project.status !== 'archived'
                   ? (ids) => {
-                      setSelectedTaskIds([...ids]);
-                      lastSelectedTaskIdRef.current = ids.at(-1) ?? null;
+                      const selectable = ids.filter((taskId) => !isOptimisticTaskPending(activeQueryClient, taskId));
+                      setSelectedTaskIds([...selectable]);
+                      lastSelectedTaskIdRef.current = selectable.at(-1) ?? null;
                     }
                   : undefined
               }
               onSetTaskCycle={(taskId, cycleId) => {
+                if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
                 setTaskCycle.mutate({
                   projectId: project.id,
                   taskId,
@@ -3738,6 +5123,7 @@ export function ProjectDetailView({
                 });
               }}
               onSetTaskPoints={(taskId, storyPoints) => {
+                if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
                 setTaskPoints.mutate({
                   projectId: project.id,
                   taskId,
@@ -3746,6 +5132,7 @@ export function ProjectDetailView({
                 });
               }}
               onMoveStatus={(taskId, nextStatus) => {
+                if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
                 const capturedProjectId = project.id;
                 enqueueBoardMutation(
                   (items) => optimisticMoveTask(items, taskId, nextStatus),
@@ -3758,6 +5145,7 @@ export function ProjectDetailView({
                 );
               }}
               onMoveColumn={(taskId: string, column: ProjectColumn) => {
+                if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
                 const capturedProjectId = project.id;
                 enqueueBoardMutation(
                   (items) => optimisticMoveColumn(items, taskId, column),
@@ -3771,10 +5159,12 @@ export function ProjectDetailView({
               }}
               onCreateTask={handleBoardCreateTask}
               onEditTask={(task) => {
+                if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
                 setEditingTaskInitialSection(undefined);
                 setEditingTask(task);
               }}
             />
+            </Suspense>
           ) : (
           <ProjectBoardView
             slug={slug}
@@ -3821,6 +5211,7 @@ export function ProjectDetailView({
               project.canWrite && project.status !== 'archived' ? handleToggleTaskSelect : undefined
             }
             onSetTaskPoints={(taskId, storyPoints) => {
+              if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
               setTaskPoints.mutate({
                 projectId: project.id,
                 taskId,
@@ -3829,6 +5220,12 @@ export function ProjectDetailView({
               });
             }}
             onMoveStatus={(taskId, nextStatus, placement) => {
+              if (
+                isOptimisticTaskPending(activeQueryClient, taskId) ||
+                (placement?.anchorId !== undefined && isOptimisticTaskPending(activeQueryClient, placement.anchorId))
+              ) {
+                return;
+              }
               const capturedProjectId = project.id;
               enqueueBoardMutation(
                 (items) => optimisticMoveTask(items, taskId, nextStatus, placement),
@@ -3841,6 +5238,12 @@ export function ProjectDetailView({
               );
             }}
             onMoveColumn={(taskId: string, column: ProjectColumn, placement?: TaskPlacement) => {
+              if (
+                isOptimisticTaskPending(activeQueryClient, taskId) ||
+                (placement?.anchorId !== undefined && isOptimisticTaskPending(activeQueryClient, placement.anchorId))
+              ) {
+                return;
+              }
               const capturedProjectId = project.id;
               enqueueBoardMutation(
                 (items) => optimisticMoveColumn(items, taskId, column, placement),
@@ -3853,6 +5256,12 @@ export function ProjectDetailView({
               );
             }}
             onReorderTask={(taskId: string, placement: TaskPlacement) => {
+              if (
+                isOptimisticTaskPending(activeQueryClient, taskId) ||
+                isOptimisticTaskPending(activeQueryClient, placement.anchorId)
+              ) {
+                return;
+              }
               const capturedProjectId = project.id;
               enqueueBoardMutation(
                 (items) => optimisticReorderTask(items, taskId, placement),
@@ -3875,16 +5284,19 @@ export function ProjectDetailView({
             onQuickVyTask={
               project.canWrite && project.status !== 'archived'
                 ? (task) => {
+                    if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
                     setEditingTaskInitialSection('vy');
                     setEditingTask(task);
                   }
                 : undefined
             }
             onEditTask={(task) => {
+              if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
               setEditingTaskInitialSection(undefined);
               setEditingTask(task);
             }}
             onRemoveTask={(taskId) => {
+              if (isOptimisticTaskPending(activeQueryClient, taskId)) return;
               removeTask.mutate({
                 projectId: project.id,
                 taskId,
@@ -3905,6 +5317,7 @@ export function ProjectDetailView({
               labels={board.labels ?? []}
               customFields={board.customFields ?? []}
               cyclesEnabled={cyclesEnabled}
+              projectArchived={project.status === 'archived'}
               onClearSelection={() => {
                 setSelectedTaskIds([]);
                 lastSelectedTaskIdRef.current = null;
@@ -3913,6 +5326,7 @@ export function ProjectDetailView({
           )}
         </>
       )}
+      </div>
 
       </div>
 
@@ -4026,6 +5440,41 @@ export function ProjectDetailView({
               </div>
             </section>
 
+            {project.hrAlignment && (
+              <section className="space-y-2" aria-labelledby="project-inspector-company-okr-heading">
+                <h3
+                  id="project-inspector-company-okr-heading"
+                  className="text-xs font-semibold text-muted-foreground"
+                >
+                  {t('inspector.companyOkrHeading')}
+                </h3>
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                  data-testid="project-inspector-hr-okr"
+                >
+                  <ProjectHrOkrBadge
+                    alignment={project.hrAlignment}
+                    testId="project-inspector-hr-okr-badge"
+                  />
+                  {project.canManage && project.status !== 'archived' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 text-xs md:min-h-7"
+                      data-testid="project-inspector-edit-okr-btn"
+                      onClick={() => {
+                        setInfoDrawerOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <span>{t('inspector.companyOkrEditBtn')}</span>
+                    </Button>
+                  )}
+                </div>
+              </section>
+            )}
+
             {board.goalsEnabled === true && (
               <section className="space-y-2" aria-labelledby="project-inspector-goals-heading">
                 <h3
@@ -4044,6 +5493,17 @@ export function ProjectDetailView({
             )}
 
             <ProjectMeetingsCard projectId={project.id} />
+
+            {Boolean(project.crmQuoteId) && (
+              <Suspense fallback={null}>
+                <LazyProjectCrmKickoffVyCard
+                  projectId={project.id}
+                  crmQuoteId={project.crmQuoteId!}
+                  slug={slug}
+                  canWrite={project.canWrite && project.status !== 'archived'}
+                />
+              </Suspense>
+            )}
 
             {githubEnabled && (
               <section className="space-y-2" aria-labelledby="project-inspector-links-heading">
@@ -4080,7 +5540,11 @@ export function ProjectDetailView({
         </SheetContent>
       </Sheet>
 
-      <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+      {customizeNavOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+        </Suspense>
+      )}
 
       <Dialog
         open={quickAddOpen}
@@ -4239,19 +5703,29 @@ export function ProjectDetailView({
         projectId={project.id}
         disabled={!project.canWrite}
       />
-      <ProjectTasksFromSourceDialog
-        open={proposeSourceOpen}
-        onOpenChange={setProposeSourceOpen}
-        slug={slug}
-        projectId={project.id}
-        projectName={project.name}
-        disabled={!project.canWrite}
-      />
+      {proposeSourceOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectTasksFromSourceDialog
+            open={proposeSourceOpen}
+            onOpenChange={setProposeSourceOpen}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            disabled={!project.canWrite}
+          />
+        </Suspense>
+      )}
       <EditProjectTaskDialog
         slug={slug}
         projectId={project.id}
         canWrite={project.canWrite}
-        task={editingTask ? (board.tasks.find((item) => item.id === editingTask.id) ?? editingTask) : null}
+        task={
+          editingTask
+            ? (board.tasks.find((item) => item.id === editingTask.id) ??
+               timeTasksQuery.data?.tasks.find((item) => item.id === editingTask.id) ??
+               editingTask)
+            : null
+        }
         projectTasks={boardFiltered ? undefined : board.tasks}
         seats={seats}
         cyclesEnabled={cyclesEnabled}
@@ -4272,18 +5746,27 @@ export function ProjectDetailView({
           }
         }}
       />
-      <ProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-      <ProjectTemplateDialog
-        mode="save"
-        open={saveTemplateOpen}
-        onOpenChange={setSaveTemplateOpen}
-        projectId={project.id}
-        initialName={project.name}
-        initialDescription={project.description}
-      />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </Suspense>
+      )}
+      {saveTemplateOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectTemplateDialog
+            mode="save"
+            open={saveTemplateOpen}
+            onOpenChange={setSaveTemplateOpen}
+            projectId={project.id}
+            initialName={project.name}
+            initialDescription={project.description}
+          />
+        </Suspense>
+      )}
       <ProjectSettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        orgSlug={slug}
         project={project}
         members={members}
         canConfigureGithub={canConfigureGithub}
@@ -4306,47 +5789,71 @@ export function ProjectDetailView({
         projectId={project.id}
         canManage={project.canManage && project.status !== 'archived'}
       />
-      <ProjectAutomationsDialog
-        open={automationsOpen}
-        onOpenChange={setAutomationsOpen}
-        orgSlug={slug}
-        projectId={project.id}
-        canManage={project.canManage && project.status !== 'archived'}
-        canWrite={project.canWrite && project.status !== 'archived'}
-        columns={board.columns ?? []}
-        labels={board.labels ?? []}
-        members={members.map((m) => ({ ...m, hasPosition: seats.some((seat) => seat.holder?.type === 'user' && seat.holder.userId === m.userId) }))}
-        cycles={cyclesQuery.data?.cycles ?? []}
-        customFields={board.customFields ?? []}
-        milestones={board.milestones ?? []}
-      />
-      <ProjectGithubSettingsDialog
-        open={githubOpen}
-        onOpenChange={setGithubOpen}
-        orgSlug={slug}
-        project={project}
-        columns={board.columns ?? []}
-      />
-      <ProjectColumnsDialog
-        open={columnsOpen}
-        onOpenChange={setColumnsOpen}
-        projectId={project.id}
-        columns={board.columns ?? []}
-        canManage={project.canManage && project.status !== 'archived'}
-      />
-      <ProjectLabelsDialog
-        open={labelsOpen}
-        onOpenChange={setLabelsOpen}
-        projectId={project.id}
-        labels={board.labels ?? []}
-        canWrite={project.canWrite && project.status !== 'archived'}
-      />
+      {automationsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectAutomationsDialog
+            open={automationsOpen}
+            onOpenChange={setAutomationsOpen}
+            orgSlug={slug}
+            projectId={project.id}
+            canManage={project.canManage && project.status !== 'archived'}
+            canWrite={project.canWrite && project.status !== 'archived'}
+            columns={board.columns ?? []}
+            labels={board.labels ?? []}
+            members={members.map((m) => ({ ...m, hasPosition: seats.some((seat) => seat.holder?.type === 'user' && seat.holder.userId === m.userId) }))}
+            cycles={cyclesQuery.data?.cycles ?? []}
+            customFields={board.customFields ?? []}
+            milestones={board.milestones ?? []}
+          />
+        </Suspense>
+      )}
+      {githubOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectGithubSettingsDialog
+            open={githubOpen}
+            onOpenChange={setGithubOpen}
+            orgSlug={slug}
+            project={project}
+            columns={board.columns ?? []}
+          />
+        </Suspense>
+      )}
+      {columnsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectColumnsDialog
+            open={columnsOpen}
+            onOpenChange={setColumnsOpen}
+            projectId={project.id}
+            columns={board.columns ?? []}
+            canManage={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {labelsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectLabelsDialog
+            open={labelsOpen}
+            onOpenChange={setLabelsOpen}
+            projectId={project.id}
+            labels={board.labels ?? []}
+            canWrite={project.canWrite && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
       <ProjectMilestonesDialog
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
         projectId={project.id}
+        projectName={project.name}
+        projectStatus={project.status}
+        projectVisibility={project.visibility}
+        clientPartyId={project.clientPartyId ?? null}
+        completedTasks={completedTasks}
+        slug={slug}
+        projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+        canViewFinancials={project.canManage}
         goalsEnabled={board.goalsEnabled === true}
         selectedMilestoneId={milestoneFilter}
         onFilterMilestone={(nextMilestoneId) => {
@@ -4354,28 +5861,66 @@ export function ProjectDetailView({
           if (nextMilestoneId) setMilestonesOpen(false);
         }}
       />
-      <ProjectIssueTemplatesDialog
-        open={issueTemplatesOpen}
-        onOpenChange={setIssueTemplatesOpen}
-        projectId={project.id}
-        templates={board.issueTemplates ?? []}
-        labels={board.labels ?? []}
-        canManage={project.canManage && project.status !== 'archived'}
-      />
-      <CreateProjectTaskWithTemplateDialog
-        slug={slug}
-        projectId={project.id}
-        open={createFromTemplateOpen}
-        onOpenChange={setCreateFromTemplateOpen}
-        templates={board.issueTemplates ?? []}
-        seats={seats}
-        labels={board.labels ?? []}
-        milestones={board.milestones ?? []}
-        customFields={board.customFields ?? []}
-        creating={createTask.isPending}
-        error={createTask.error}
-        onCreate={handleBoardCreateTask}
-      />
+      {issueTemplatesOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectIssueTemplatesDialog
+            open={issueTemplatesOpen}
+            onOpenChange={setIssueTemplatesOpen}
+            projectId={project.id}
+            templates={board.issueTemplates ?? []}
+            labels={board.labels ?? []}
+            canManage={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {playbooksOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectPlaybooksPanel
+            open={playbooksOpen}
+            onOpenChange={setPlaybooksOpen}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectArchived={project.status === 'archived'}
+            canManageProject={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {handoverPackOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectHandoverPackDrawer
+            open={handoverPackOpen}
+            onOpenChange={setHandoverPackOpen}
+            slug={slug}
+            project={{
+              id: project.id,
+              name: project.name,
+              status: project.status,
+              visibility: project.visibility,
+              canWrite: project.canWrite,
+              canManage: project.canManage,
+            }}
+          />
+        </Suspense>
+      )}
+      {createFromTemplateOpen && (
+        <Suspense fallback={null}>
+          <LazyCreateProjectTaskWithTemplateDialog
+            slug={slug}
+            projectId={project.id}
+            open={createFromTemplateOpen}
+            onOpenChange={setCreateFromTemplateOpen}
+            templates={board.issueTemplates ?? []}
+            seats={seats}
+            labels={board.labels ?? []}
+            milestones={board.milestones ?? []}
+            customFields={board.customFields ?? []}
+            creating={createTask.isPending}
+            error={createTask.error}
+            onCreate={handleBoardCreateTask}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

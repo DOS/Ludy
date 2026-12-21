@@ -29,7 +29,7 @@ import {
   type ProjectStatusMeeting,
   type ProjectStatusStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { projectIsOpen } from './links.ts';
 import { dayAfter, vnDay, vnDayStart } from './retention.ts';
@@ -39,30 +39,226 @@ import { ROLES, userOf } from './transcript.ts';
 
 export const PROJECT_STATUS_FEATURE = 'meetings.project_status';
 
-// The most published action items read for the window.
-const ITEMS_MAX = 2_000;
+/** Maximum published action_item rows fetched per meeting (per-meeting fact cap + 1 truncation sentinel). */
+export const PROJECT_STATUS_ITEMS_PER_MEETING_LIMIT = PROJECT_STATUS_FACTS_PER_MEETING_MAX + 1;
 
-// One sentence of a published summary: a heading line ("## Tóm tắt") is no sentence, and the markers in front of a line (a bullet, a dash, a quote mark, a list number, several of them: "- 1. foo") are taken off, a line with nothing
-// left is dropped. Anchored, and the loop is bounded.
-const LEADING_MARKS = /^(?:[\s\p{Pd}•·*>]+|\d{1,2}[.)]\s+)/u;
-const HEADING_LINE = /^\s*#{1,6}(?:\s|$)/u;
-function summarySentences(summary: string): string[] {
-  return summary
-    .split(/\r?\n+/u)
-    .filter((line) => !HEADING_LINE.test(line))
-    .map((line) => {
-      let text = line;
-      for (let pass = 0; pass < 4; pass += 1) {
-        const next = text.replace(LEADING_MARKS, '');
-        if (next === text) break;
-        text = next;
-      }
-      return text.trim();
-    })
-    .filter((line) => line !== '');
+const SQL_WS = ' \t\r\n';
+const OPEN_MORE_MAX = 100_000;
+
+// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime,
+// so honor a valid ctx.now whenever present and fall back to new Date() otherwise.
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date }): Date {
+  return 'now' in ctx && ctx.now instanceof Date && !Number.isNaN(ctx.now.getTime()) ? ctx.now : new Date();
 }
 
-const asStrings = (value: unknown): string[] => (Array.isArray(value) ? (value as unknown[]).filter((d): d is string => typeof d === 'string' && d.trim() !== '') : []);
+// One sentence of a published summary: a heading line ("## Tóm tắt") is no sentence, and the markers in front of a line (a bullet, a dash, a quote mark, a list number, several of them: "- 1. foo") are taken off, a line with nothing
+// visible left is dropped. Anchored, line-scanned without splitting the full string into an unbounded array, and bounded to at most `max` kept sentences.
+const LEADING_MARKS = /^(?:[\s\p{Pd}•·*>]+|\d{1,2}[.)]\s+)/u;
+const HEADING_LINE = /^\s*#{1,6}(?:\s|$)/u;
+
+const normalizeLimit = (max: number): number => (Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0);
+
+export function extractSummarySentences(
+  summary: string,
+  max: number = PROJECT_STATUS_FACTS_PER_MEETING_MAX,
+): { items: string[]; truncated: boolean } {
+  const limit = normalizeLimit(max);
+  const items: string[] = [];
+  const len = summary.length;
+  let pos = 0;
+  while (pos < len) {
+    const nl = summary.indexOf('\n', pos);
+    const end = nl === -1 ? len : nl;
+    const lineEnd = end > pos && summary.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    const rawLine = summary.slice(pos, lineEnd);
+    pos = nl === -1 ? len : nl + 1;
+    if (rawLine === '' || HEADING_LINE.test(rawLine)) continue;
+    let text = rawLine;
+    for (let pass = 0; pass < 4; pass += 1) {
+      const next = text.replace(LEADING_MARKS, '');
+      if (next === text) break;
+      text = next;
+    }
+    const cleaned = projectStatusCut(text.trim(), PROJECT_STATUS_FACT_CHARS_MAX);
+    if (projectStatusFlat(cleaned) === '') continue;
+    if (items.length >= limit) {
+      return { items, truncated: true };
+    }
+    items.push(cleaned);
+  }
+  return { items, truncated: false };
+}
+
+/** Extracts at most `max` non-blank decision strings from a JSONB array without allocating an unbounded intermediate array. */
+export function extractDecisions(
+  value: unknown,
+  max: number = PROJECT_STATUS_FACTS_PER_MEETING_MAX,
+): { items: string[]; truncated: boolean } {
+  if (!Array.isArray(value)) return { items: [], truncated: false };
+  const limit = normalizeLimit(max);
+  const items: string[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const entry: unknown = value[i];
+    if (typeof entry !== 'string') continue;
+    const cleaned = projectStatusCut(entry.trim(), PROJECT_STATUS_FACT_CHARS_MAX);
+    if (projectStatusFlat(cleaned) === '') continue;
+    if (items.length >= limit) {
+      return { items, truncated: true };
+    }
+    items.push(cleaned);
+  }
+  return { items, truncated: false };
+}
+
+/**
+ * Groups per-meeting bounded action-item rows into clean titles (up to `perMeetingMax` per meeting)
+ * and tracks every meeting whose SQL read hit the per-meeting truncation sentinel (> `perMeetingMax` raw rows).
+ */
+export function groupBoundedActionItems(
+  rows: ReadonlyArray<{ meeting_id: string; title: string }>,
+  perMeetingMax: number = PROJECT_STATUS_FACTS_PER_MEETING_MAX,
+): { itemsOf: Map<string, string[]>; itemsCutIds: Set<string> } {
+  const limit = normalizeLimit(perMeetingMax);
+  const rawCountOf = new Map<string, number>();
+  const itemsOf = new Map<string, string[]>();
+  const itemsCutIds = new Set<string>();
+  for (const row of rows) {
+    const seen = (rawCountOf.get(row.meeting_id) ?? 0) + 1;
+    rawCountOf.set(row.meeting_id, seen);
+    if (seen > limit) {
+      itemsCutIds.add(row.meeting_id);
+    }
+    if (limit === 0) continue;
+    const list = itemsOf.get(row.meeting_id);
+    if (list !== undefined && list.length >= limit) continue;
+    const cleaned = projectStatusCut(row.title.trim(), PROJECT_STATUS_FACT_CHARS_MAX);
+    if (projectStatusFlat(cleaned) === '') continue;
+    if (list) list.push(cleaned);
+    else itemsOf.set(row.meeting_id, [cleaned]);
+  }
+  return { itemsOf, itemsCutIds };
+}
+
+/**
+ * When a meeting's facts were truncated (either in memory or by the per-meeting SQL limit), pops trailing facts
+ * ending in a digit or "@" (checked after flattening and NFKC normalization) so a phone number or address split
+ * across the truncation boundary cannot survive with its first half exposed.
+ */
+export function trimTrailingBoundaryFacts(
+  facts: ReadonlyArray<{ kind: ProjectStatusKind; text: string }>,
+  truncated: boolean,
+): Array<{ kind: ProjectStatusKind; text: string }> {
+  const kept = facts.slice();
+  if (!truncated) return kept;
+  while (kept.length > 0 && /[\d@]$/u.test(projectStatusFlat((kept[kept.length - 1] as { text: string }).text).normalize('NFKC'))) {
+    kept.pop();
+  }
+  return kept;
+}
+
+export interface ProjectStatusMeetingInput {
+  meetingId: string;
+  title: string;
+  heldAt: Date | string;
+  results: ReadonlyArray<{ summary: string; decisions: unknown }>;
+  itemTitles: readonly string[];
+  itemsTruncatedInSql: boolean;
+  openItems: ReadonlyArray<{ id: string; title: string }>;
+  flaggedOpenIds: ReadonlySet<string>;
+  openCut: boolean;
+}
+
+/**
+ * Pure per-meeting assembly for `meetings.project_status.facts`: prioritizes decisions, then summary sentences,
+ * then action-item titles up to `PROJECT_STATUS_FACTS_PER_MEETING_MAX`, applies the trailing digit/"@" boundary
+ * guard on both in-memory and SQL truncation, filters invisible/control-only titles consistently via `projectStatusFlat`,
+ * and accounts for every unshown open item (flagged, blank/invisible, capped, or open-read cut) in `openMore`.
+ */
+export function buildProjectStatusMeeting(
+  input: ProjectStatusMeetingInput,
+): { meeting: ProjectStatusMeeting | null; cut: boolean } {
+  const factsRaw: Array<{ kind: ProjectStatusKind; text: string }> = [];
+  let factsTruncated = input.itemsTruncatedInSql;
+
+  // Decisions first (what was agreed), bounded to remaining slots.
+  for (const result of input.results) {
+    const remaining = PROJECT_STATUS_FACTS_PER_MEETING_MAX - factsRaw.length;
+    const extracted = extractDecisions(result.decisions, remaining);
+    for (const text of extracted.items) factsRaw.push({ kind: 'decision', text });
+    if (extracted.truncated) {
+      factsTruncated = true;
+      break;
+    }
+  }
+
+  // Summary sentences next (what the minutes say), still probing with remaining = 0 when not yet marked truncated
+  // so overflow past the 12-fact cap sets `cut` and triggers the trailing digit/"@" boundary guard.
+  for (const result of input.results) {
+    const remaining = PROJECT_STATUS_FACTS_PER_MEETING_MAX - factsRaw.length;
+    if (remaining === 0 && factsTruncated) break;
+    const extracted = extractSummarySentences(result.summary, remaining);
+    for (const text of extracted.items) factsRaw.push({ kind: 'summary', text });
+    if (extracted.truncated) {
+      factsTruncated = true;
+      break;
+    }
+  }
+
+  // Action item titles last (what was asked to be done), bounded to remaining slots.
+  for (const rawTitle of input.itemTitles) {
+    const remaining = PROJECT_STATUS_FACTS_PER_MEETING_MAX - factsRaw.length;
+    if (remaining === 0 && factsTruncated) break;
+    const cleaned = projectStatusCut(rawTitle.trim(), PROJECT_STATUS_FACT_CHARS_MAX);
+    if (projectStatusFlat(cleaned) === '') continue;
+    if (factsRaw.length >= PROJECT_STATUS_FACTS_PER_MEETING_MAX) {
+      factsTruncated = true;
+      break;
+    }
+    factsRaw.push({ kind: 'item', text: cleaned });
+  }
+
+  const facts = trimTrailingBoundaryFacts(factsRaw, factsTruncated);
+
+  // An open item flagged contact_in_title or whose title is blank/control/zero-width/bidi-only is never shown in `open`,
+  // and every open item not in `shownOpen` (flagged, blank/invisible, capped, or cut by the open-items read) is counted in `openMore`.
+  const openTitles: string[] = [];
+  for (const item of input.openItems) {
+    if (input.flaggedOpenIds.has(item.id)) continue;
+    const cleaned = projectStatusCut(item.title.trim(), PROJECT_STATUS_FACT_CHARS_MAX);
+    if (projectStatusFlat(cleaned) === '') continue;
+    openTitles.push(cleaned);
+  }
+  const shownOpen = openTitles.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
+  const openMore = Math.min(
+    OPEN_MORE_MAX,
+    Math.max(0, input.openItems.length - shownOpen.length) + (input.openCut ? 1 : 0),
+  );
+
+  // A meeting with nothing to give and nothing to show but open items that are kept out still has its row: the card must not say nothing is open.
+  if (facts.length === 0 && shownOpen.length === 0 && openMore === 0) {
+    return { meeting: null, cut: factsTruncated };
+  }
+
+  return {
+    meeting: {
+      meetingId: input.meetingId,
+      title: input.title,
+      startedAt: new Date(input.heldAt).toISOString(),
+      facts,
+      open: shownOpen,
+      openMore,
+    },
+    cut: factsTruncated,
+  };
+}
+
+// One start of a member's project status at a time: a transaction-level advisory lock per (org, member).
+// Without it two starts (double click or parallel tabs) can both pass the live check and race past monthly AI budget
+// or supersede each other's in-flight model call. Released at commit or rollback.
+export async function lockProjectStatusStart(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
+  const key = `${PROJECT_STATUS_FEATURE}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
 
 export const projectStatusFacts = defineQuery({
   name: 'meetings.project_status.facts',
@@ -76,8 +272,9 @@ export const projectStatusFacts = defineQuery({
     // A project the caller cannot open has no status (see projectIsOpen): the same empty answer as a project with no meeting, so nothing says whether it exists.
     if (!(await projectIsOpen(ctx, input.projectId))) return empty;
     // The window is Vietnam calendar days, as the digest's is: "30 days" is today and the 29 days before it, from the start of that day.
-    const now = new Date();
+    const now = clockNow(ctx);
     const since = new Date(vnDayStart(dayAfter(now, -(PROJECT_STATUS_DAYS - 1))));
+    const todayVn = vnDay(now);
     // The meetings the caller reads (the join runs under the policies of both tables), not yet past their text date, linked to this project, with a published result, newest first. One more than the limit is read,
     // to know whether the limit cut. The day is the one the project's card uses: a meeting with no start time shows the day it was made.
     const readable = await ctx.trx
@@ -87,7 +284,7 @@ export const projectStatusFacts = defineQuery({
       .where('l.org_id', '=', ctx.orgId)
       .where('l.project_id', '=', input.projectId)
       .where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${since}`)
-      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(now))]))
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', todayVn)]))
       .where((eb) =>
         eb.exists(
           eb
@@ -105,7 +302,9 @@ export const projectStatusFacts = defineQuery({
     const meetings = readable.slice(0, PROJECT_STATUS_MEETINGS_MAX);
     if (meetings.length === 0) return empty;
     const ids = meetings.map((m) => m.id);
-    // Published results and published action item titles only, read under the caller's own row security (a published row is read by the readers of its meeting).
+    // Published results and non-dismissed published action item titles only, read under the caller's own row security
+    // (a published row is read by the readers of its meeting). Action items are bounded per meeting via LATERAL
+    // so one heavy meeting can never starve other meetings in the same project.
     const results = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
       .select(['meeting_id', 'summary', 'decisions'])
@@ -114,86 +313,70 @@ export const projectStatusFacts = defineQuery({
       .where('meeting_id', 'in', ids)
       .orderBy('meeting_id')
       .orderBy('id')
+      .limit(ids.length)
       .execute();
-    const items = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(['meeting_id', 'title'])
-      .where('org_id', '=', ctx.orgId)
-      .where('stage', '=', 'published')
-      .where('meeting_id', 'in', ids)
-      // An item whose title carries a phone number, an email or a link (flag contact_in_title) is not given to the model, nor shown: left out in SQL, whatever the rule of today says of its title (as the org-wide
-      // minutes read does). Not `flags = '[]'`: that would also drop an item with another flag.
-      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
-      .orderBy('meeting_id')
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(ITEMS_MAX + 1)
-      .execute();
-    let cut = readable.length > PROJECT_STATUS_MEETINGS_MAX || items.length > ITEMS_MAX;
-    const itemsOf = new Map<string, string[]>();
-    for (const item of items.slice(0, ITEMS_MAX)) {
-      const list = itemsOf.get(item.meeting_id);
-      if (list) list.push(item.title);
-      else itemsOf.set(item.meeting_id, [item.title]);
-    }
-    const resultsOf = new Map<string, { decisions: string[]; summary: string[] }>();
+    const itemRows = (
+      await sql<{ meeting_id: string; title: string }>`
+        SELECT m_ids.meeting_id, a.title
+        FROM pg_catalog.unnest(${sql.val(ids)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+        CROSS JOIN LATERAL (
+          SELECT ai.title, ai.created_at, ai.id
+          FROM ludy_meetings.action_item ai
+          WHERE ai.org_id = ${ctx.orgId}::uuid
+            AND ai.stage = 'published'
+            AND ai.status <> 'dismissed'
+            AND ai.meeting_id = m_ids.meeting_id
+            -- An item whose title carries a phone number, an email or a link (flag contact_in_title) is not given to the model, nor shown: left out in SQL, whatever the rule of today says of its title (as the org-wide
+            -- minutes read does). Not flags = '[]': that would also drop an item with another flag.
+            AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+            AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+          ORDER BY ai.created_at, ai.id
+          LIMIT ${PROJECT_STATUS_ITEMS_PER_MEETING_LIMIT}
+        ) AS a
+        ORDER BY m_ids.ord, a.created_at, a.id
+      `.execute(ctx.trx)
+    ).rows;
+    let cut = readable.length > PROJECT_STATUS_MEETINGS_MAX;
+    const { itemsOf, itemsCutIds } = groupBoundedActionItems(itemRows, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
+    const resultsOf = new Map<string, Array<{ summary: string; decisions: unknown }>>();
     for (const result of results) {
-      const held = resultsOf.get(result.meeting_id) ?? { decisions: [], summary: [] };
-      held.decisions.push(...asStrings(result.decisions));
-      held.summary.push(...summarySentences(result.summary));
-      resultsOf.set(result.meeting_id, held);
+      const list = resultsOf.get(result.meeting_id);
+      if (list) list.push(result);
+      else resultsOf.set(result.meeting_id, [result]);
     }
     // What is still open: the published items of these meetings that no one has finished, by the open-items read the series and the week's card use (so the three agree). It is code's block: Vy is not asked about it.
     const open = await seriesCardItemsOfBatch(ctx.trx, ctx.orgId, ids);
     // The open items flagged contact_in_title when they were written (read in SQL, as the items above are).
-    const openIds = [...open.items.values()].flatMap((list) => list.map((item) => item.id));
+    const openIds = [...new Set([...open.items.values()].flatMap((list) => list.map((item) => item.id)))];
     const flaggedIds = new Set<string>();
     if (openIds.length > 0) {
       const flagged = await ctx.trx
         .selectFrom('ludy_meetings.action_item')
         .select('id')
         .where('org_id', '=', ctx.orgId)
+        .where('stage', '=', 'published')
+        .where('status', '<>', 'dismissed')
         .where('id', 'in', openIds)
         .where(sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
+        .limit(openIds.length)
         .execute();
       for (const row of flagged) flaggedIds.add(row.id);
     }
     const out: ProjectStatusMeeting[] = [];
     for (const meeting of meetings) {
-      const held = resultsOf.get(meeting.id) ?? { decisions: [], summary: [] };
-      // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
-      const all: Array<{ kind: ProjectStatusKind; text: string }> = [
-        ...held.decisions.map((text) => ({ kind: 'decision' as const, text })),
-        ...held.summary.map((text) => ({ kind: 'summary' as const, text })),
-        ...(itemsOf.get(meeting.id) ?? []).map((text) => ({ kind: 'item' as const, text })),
-      ]
-        // A sentence longer than the contract's limit (a paragraph with no line break) is cut to it, never left to fail the parse of the whole read; one cut never leaves half of a surrogate pair.
-        .map((fact) => ({ kind: fact.kind, text: projectStatusCut(fact.text.trim(), PROJECT_STATUS_FACT_CHARS_MAX) }))
-        .filter((fact) => fact.text !== '');
-      if (all.length > PROJECT_STATUS_FACTS_PER_MEETING_MAX) cut = true;
-      const openAll = open.items.get(meeting.id) ?? [];
-      // An open item flagged contact_in_title is not given or shown, and is counted among the ones not shown.
-      const flaggedOpen = openAll.filter((item) => flaggedIds.has(item.id)).length;
-      const openTitles = openAll.filter((item) => !flaggedIds.has(item.id)).map((item) => projectStatusCut(item.title.trim(), PROJECT_STATUS_FACT_CHARS_MAX)).filter((title) => title !== '');
-      const shownOpen = openTitles.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
-      const facts = all.slice(0, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
-      // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
-      // half. The trailing run of such facts is left out too.
-      if (all.length > facts.length) {
-        while (facts.length > 0 && /[\d@]$/u.test(projectStatusFlat((facts[facts.length - 1] as { text: string }).text).normalize('NFKC'))) facts.pop();
-      }
-      // The open items the cap above left out, the ones the open-items read itself stopped at, and the ones flagged for a contact: said, never hidden.
-      const openMore = openTitles.length - shownOpen.length + flaggedOpen + (open.cut.has(meeting.id) ? 1 : 0);
-      // A meeting with nothing to give and nothing to show but open items that are kept out still has its row: the card must not say nothing is open.
-      if (facts.length === 0 && shownOpen.length === 0 && openMore === 0) continue;
-      out.push({
+      const built = buildProjectStatusMeeting({
         meetingId: meeting.id,
         title: meeting.title,
-        startedAt: new Date(meeting.held_at as Date | string).toISOString(),
-        facts,
-        open: shownOpen,
-        openMore,
+        heldAt: meeting.held_at as Date | string,
+        results: resultsOf.get(meeting.id) ?? [],
+        itemTitles: itemsOf.get(meeting.id) ?? [],
+        itemsTruncatedInSql: itemsCutIds.has(meeting.id),
+        openItems: open.items.get(meeting.id) ?? [],
+        flaggedOpenIds: flaggedIds,
+        openCut: open.cut.has(meeting.id),
       });
+      if (built.cut) cut = true;
+      if (built.meeting !== null) out.push(built.meeting);
     }
     return zProjectStatusFacts.parse({ projectId: input.projectId, meetings: out, cut, empty: out.length === 0 });
   },
@@ -212,9 +395,12 @@ export const projectStatusStatus = defineQuery({
   },
 });
 
-// Starts the member's own Vy run for one status: any member with the deployment's switch on. The kernel's run.start then checks vy.use, the org, module and agent kill switches, the global ai switch and the budget,
-// makes the member's Vy and this run, and binds the run to a fresh subject ('meetings.project_status' and an id no screen sees). Nothing is read or sent here, and the run's result row will hold counts only (the route
-// stores them), never a fact or a point.
+// Starts the member's own Vy run for one status: any member with the deployment's switch on. Serialized per (org, member)
+// by a transaction advisory lock + live-run check so double-clicks or parallel tabs reject cleanly with VY_RUN_BUSY (409)
+// instead of superseding an active run or racing past monthly AI budget. The kernel's run.start then checks vy.use, the org,
+// module and agent kill switches, the global ai switch and the budget, makes the member's Vy and this run, and binds the run
+// to a fresh subject ('meetings.project_status' and an id no screen sees). Nothing is read or sent here, and the run's result
+// row will hold counts only (the route stores them), never a fact or a point.
 export const projectStatusStart = defineCommand({
   name: 'meetings.project_status.start',
   input: zBriefEmpty,
@@ -222,9 +408,18 @@ export const projectStatusStart = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     if (!isSummaryEnabled()) throw new DomainError('PROJECT_STATUS_OFF', 422, 'Vy writing the status of a project is not turned on here');
-    const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: PROJECT_STATUS_FEATURE, subjectType: PROJECT_STATUS_FEATURE, subjectId: randomUUID() });
+    await lockProjectStatusStart(ctx.trx, ctx.orgId, userId);
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: PROJECT_STATUS_FEATURE });
+    if (live.status !== 'ok' || live.value.live) {
+      throw new DomainError('VY_RUN_BUSY', 409, 'Vy is already writing a project status for you; wait for it to finish');
+    }
+    const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
+      feature: PROJECT_STATUS_FEATURE,
+      subjectType: PROJECT_STATUS_FEATURE,
+      subjectId: randomUUID(),
+    });
     ctx.audit({ runId: started.runId });
     return zAskStarted.parse({ runId: started.runId });
   },

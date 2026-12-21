@@ -3,7 +3,16 @@
 import { MODULE_SCREENS, buildProjectGitBranchName } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries, renderPortalOtpMail } from '../src/index.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  hasDependencyPath,
+  pickEarliestIsoDate,
+  projectsCommands,
+  projectsManifest,
+  projectsQueries,
+  renderPortalOtpMail,
+} from '../src/index.ts';
 import { assertCanSetPrivateVisibility, canManageProject, resolveCreateMemberIds } from '../src/shared.ts';
 
 describe('@ludy/mod-projects (#2591)', () => {
@@ -19,15 +28,22 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_notice',
       'github_webhook_pending',
       'member_capacity',
+      'portal_csat_rating',
+      'portal_document_request',
       'portal_feedback',
       'portal_link',
+      'portal_messaging_settings',
+      'portal_notification',
       'portal_otp',
       'portal_task',
       'portal_update',
+      'portal_zns_consent',
       'project',
       'project_automation_proposal',
       'project_automation_rule',
       'project_automation_run',
+      'project_calendar_feed',
+      'project_change_order',
       'project_column',
       'project_comms_attachment',
       'project_comms_bookmark',
@@ -39,18 +55,25 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_expense',
       'project_goal',
       'project_goal_link',
+      'project_handover_pack',
       'project_intake_form',
       'project_issue_template',
       'project_label',
       'project_member',
+      'project_meta_field',
+      'project_meta_field_value',
       'project_milestone',
       'project_saved_view',
       'project_task',
       'project_task_field_value',
       'project_task_label',
       'project_triage_item',
+      'project_work_order',
+      'project_work_order_attachment',
+      'project_work_order_submission',
       'roadmap_announcement',
       'roadmap_board',
       'roadmap_item',
@@ -58,6 +81,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'roadmap_signal',
       'roadmap_subscriber',
       'roadmap_vote',
+      'sop_playbook',
+      'sop_playbook_run',
       'task_attachment',
       'task_attachment_blob_cleanup',
       'task_dependency',
@@ -117,20 +142,53 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_custom_field.field_type).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_task_field_value.text_value).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_task_field_value.numeric_value).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field.label).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field.options_json).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field.field_type).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field.currency_code).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field_value.value_text).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_meta_field_value.value_money).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_task_label.label_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocker_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocked_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.rejection_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.approval_status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.finance_draft_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.hr_contractor_payout_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.cost_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billed_at).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.invoice_ref).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.invoice_ref).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.snapshot_json).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.client_summary_md).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_went_well).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_to_improve).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_action_items).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.decided_by_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.tainted).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.priority).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_channel).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.sla_due_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_by).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.conditions).toBe('internal');
@@ -147,16 +205,49 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_comms_attachment.storage_key).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.user_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.steps).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.schedule_config).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.cadence).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.author_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.scope_md).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_tax_code).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.token_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.delivery_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.deliverable_links).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.bank_info).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.ip_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.uploader_ip_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_document_request', table: 'portal_document_request', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_messaging_settings', table: 'portal_messaging_settings', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_notification', table: 'portal_notification', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_zns_consent', table: 'portal_zns_consent', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_calendar_feed', table: 'project_calendar_feed', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_change_order', table: 'project_change_order', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
@@ -164,21 +255,30 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_handover_pack', table: 'project_handover_pack', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order_attachment', table: 'project_work_order_attachment', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order_submission', table: 'project_work_order_submission', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_item', table: 'roadmap_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_signal', table: 'roadmap_signal', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook', table: 'sop_playbook', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook_run', table: 'sop_playbook_run', legalEntityScoped: false, audit: 'command' },
     ]);
     expect(projectsManifest.routes).toEqual(MODULE_SCREENS.projects.routes);
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 162 commands and 97 queries with consistent module prefix', () => {
+  it('exports all 228 commands and 151 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -193,7 +293,18 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
       'projects.automation.run.retry',
+      'projects.calendar_feed.revoke',
+      'projects.calendar_feed.rotate',
+      'projects.calendar_feed.upsert',
       'projects.capacity.upsert',
+      'projects.change_order.apply',
+      'projects.change_order.cancel',
+      'projects.change_order.create',
+      'projects.change_order.link_esign',
+      'projects.change_order.record_internal_decision',
+      'projects.change_order.send_to_portal',
+      'projects.change_order.sync_esign',
+      'projects.change_order.update',
       'projects.column.create',
       'projects.column.delete',
       'projects.column.init_defaults',
@@ -230,6 +341,13 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.expense.create',
+      'projects.expense.create_passthrough_invoice_draft',
+      'projects.expense.delete',
+      'projects.expense.propose_finance_voucher',
+      'projects.expense.reset_rejected_proposal',
+      'projects.expense.unmark_billed',
+      'projects.expense.update',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',
       'projects.github.create_issue',
@@ -249,27 +367,58 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.handover_pack.approve',
+      'projects.handover_pack.generate_draft',
+      'projects.handover_pack.link_esign',
+      'projects.handover_pack.publish_to_portal',
+      'projects.handover_pack.save_retro_to_wiki',
+      'projects.handover_pack.sync_esign',
+      'projects.handover_pack.update',
       'projects.intake_form.create',
       'projects.intake_form.revoke',
       'projects.intake_form.update',
       'projects.issue_template.create',
       'projects.issue_template.delete',
       'projects.issue_template.update',
+      'projects.kickoff_from_note.confirm',
       'projects.label.create',
       'projects.label.delete',
       'projects.label.update',
       'projects.member.add',
       'projects.member.remove',
+      'projects.meta_field.archive',
+      'projects.meta_field.create',
+      'projects.meta_field.reorder',
+      'projects.meta_field.set_value',
+      'projects.meta_field.update',
       'projects.milestone.create',
       'projects.milestone.delete',
+      'projects.milestone.link_acceptance_envelope',
+      'projects.milestone.request_billing_proposal',
+      'projects.milestone.sync_collection_from_event',
       'projects.milestone.update',
+      'projects.milestone.update_billing',
+      'projects.portal.csat.resolve',
+      'projects.portal.doc_request.create',
+      'projects.portal.doc_request.delete',
+      'projects.portal.doc_request.review',
       'projects.portal.feedback.convert_to_task',
+      'projects.portal.feedback.reopen',
       'projects.portal.feedback.reply',
+      'projects.portal.feedback.resolve',
       'projects.portal.feedback.share_to_comms',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
       'projects.portal.link.rotate',
       'projects.portal.link.update',
+      'projects.portal.messaging_settings.set',
+      'projects.portal.notification.approve_send',
+      'projects.portal.notification.create_and_send',
+      'projects.portal.notification.dismiss',
+      'projects.portal.notification.scan_due',
+      'projects.portal.notification.zns_claim',
+      'projects.portal.notification.zns_settle',
+      'projects.portal.notification.zns_stale_settle',
       'projects.portal.otp_mail_data',
       'projects.portal.task.add',
       'projects.portal.task.remove',
@@ -278,13 +427,21 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.update.delete',
       'projects.portal.update.publish',
       'projects.portal.update.save_draft',
+      'projects.portal.zns_consent.confirm',
+      'projects.portal.zns_consent.revoke',
       'projects.project.archive',
       'projects.project.create',
+      'projects.project.create_from_crm_quote',
       'projects.project.create_from_template',
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.batch_month_end_rollover',
+      'projects.retainer.batch_request_billing_proposals',
+      'projects.retainer.batch_spawn_next_month_tasks',
+      'projects.retainer.rollover_cycle',
+      'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
       'projects.roadmap.announcement.publish',
@@ -305,12 +462,17 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.sop_playbook.archive',
+      'projects.sop_playbook.create',
+      'projects.sop_playbook.run_now',
+      'projects.sop_playbook.update',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
       'projects.task.bulk_update',
       'projects.task.create',
       'projects.task.create_sub_issue',
+      'projects.task.from_messenger_message',
       'projects.task.move_column',
       'projects.task.recurrence.clear',
       'projects.task.recurrence.set',
@@ -329,22 +491,37 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.start',
       'projects.template.archive',
       'projects.template.create',
+      'projects.time.batch_approve',
+      'projects.time.batch_submit',
+      'projects.time.create_finance_invoice_draft',
       'projects.time.delete',
+      'projects.time.handoff_hr_contractor_payout',
       'projects.time.log',
       'projects.time.mark_billed',
       'projects.time.start',
       'projects.time.stop',
       'projects.time.unmark_billed',
+      'projects.time.unmark_finance_draft',
+      'projects.time.unmark_hr_payout',
       'projects.time.update',
       'projects.triage.accept',
       'projects.triage.create',
       'projects.triage.decline',
+      'projects.triage.mark_client_notified',
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
+      'projects.work_order.accept',
+      'projects.work_order.cancel',
+      'projects.work_order.create',
+      'projects.work_order.request_revision',
+      'projects.work_order.revoke_link',
+      'projects.work_order.rotate_link',
+      'projects.work_order.update',
       'projects.workload.rebalance',
+      'projects.workload.rebalance_batch',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.ai_meta',
@@ -360,6 +537,13 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.board_snapshots',
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
+      'projects.calendar_feed.get',
+      'projects.cash_forecast.upcoming_inflows',
+      'projects.cash_gap.brief_inputs',
+      'projects.change_order.draft_source',
+      'projects.change_order.esign_status',
+      'projects.change_order.get',
+      'projects.change_order.list',
       'projects.comms.ai_digest_source',
       'projects.comms.attachment.download_meta',
       'projects.comms.attachment.list',
@@ -381,6 +565,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle_summary_source',
       'projects.dependency.list',
       'projects.embeds.resolve',
+      'projects.esign_handoff.vy_draft_source',
+      'projects.expense.cost_audit_source',
+      'projects.expense.list',
+      'projects.expense.live_finance_status',
+      'projects.expense.passthrough_handoff',
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',
@@ -393,27 +582,64 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.handover.email_enroll_options',
+      'projects.handover_pack.esign_status',
+      'projects.handover_pack.get',
+      'projects.handover_pack.list',
+      'projects.handover_pack.vy_client_summary_source',
+      'projects.handover_pack.vy_retrospective_source',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
+      'projects.kickoff_from_note.status',
       'projects.label.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.messenger.card_preview',
+      'projects.messenger.thread_actions_source',
+      'projects.meta_field.ai_schema_source',
+      'projects.meta_field.list',
       'projects.milestone.list',
+      'projects.milestone.live_billing_status',
+      'projects.mobile.daily_brief_status',
+      'projects.okr.linked_projects',
+      'projects.okr.risk_brief_inputs',
+      'projects.portal.cash_csat_vy_source',
+      'projects.portal.csat.list',
+      'projects.portal.doc_request.download_meta',
+      'projects.portal.doc_request.list',
+      'projects.portal.doc_request.reminder_source',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
+      'projects.portal.feedback.reply_draft_source',
       'projects.portal.link.list',
+      'projects.portal.messaging_settings.get',
+      'projects.portal.notification.list',
+      'projects.portal.notification.recipients',
+      'projects.portal.notification.zns_read',
+      'projects.portal.payment_bank_options',
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
+      'projects.portfolio.margin_audit_inputs',
       'projects.portfolio.overview',
+      'projects.portfolio.profitability',
+      'projects.portfolio.utilization',
+      'projects.project.by_crm_source',
+      'projects.project.by_party',
+      'projects.project.client_delivery_brief_source',
+      'projects.project.crm_kickoff_plan_source',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.extension_link_targets',
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.retainer.advisor_inputs',
+      'projects.retainer.month_end_brief_inputs',
+      'projects.retainer.month_end_console',
+      'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
       'projects.roadmap.ai_signal_match_source',
@@ -425,8 +651,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.sop_playbook.advisor_inputs',
+      'projects.sop_playbook.bottlenecks',
+      'projects.sop_playbook.list',
+      'projects.sop_playbook.preview_from_note',
+      'projects.sop_playbook.runs',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
+      'projects.task.bulk_triage_source',
+      'projects.task.goal_alignment',
       'projects.task.list_sub_issues',
       'projects.task.recurrence.get',
       'projects.task_projects',
@@ -435,16 +668,26 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.seats',
       'projects.tasks_from_source.status',
       'projects.template.list',
+      'projects.time.billing_audit_source',
       'projects.time.export_csv',
       'projects.time.invoice_handoff',
       'projects.time.summary',
+      'projects.time.weekly_grid',
       'projects.timeline',
       'projects.today',
+      'projects.triage.by_conversation',
       'projects.triage.list',
+      'projects.triage.resolution_draft_source',
+      'projects.triage.thread_extract_source',
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
+      'projects.work_order.attachment.download_meta',
+      'projects.work_order.audit_submission_source',
+      'projects.work_order.draft_brief_source',
+      'projects.work_order.get',
+      'projects.work_order.list',
       'projects.workload.export_csv',
       'projects.workload.rebalance_assist_source',
       'projects.workload.summary',
@@ -462,14 +705,29 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
+        command.name === 'projects.handover_pack.publish_to_portal' ||
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
+          command.name !== 'projects.portal.csat.resolve' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
-          command.name !== 'projects.portal.feedback.convert_to_task')
+          command.name !== 'projects.portal.feedback.convert_to_task' &&
+          command.name !== 'projects.portal.feedback.resolve' &&
+          command.name !== 'projects.portal.feedback.reopen' &&
+          command.name !== 'projects.portal.zns_consent.confirm' &&
+          command.name !== 'projects.portal.zns_consent.revoke' &&
+          command.name !== 'projects.portal.notification.dismiss' &&
+          command.name !== 'projects.portal.notification.scan_due' &&
+          command.name !== 'projects.portal.notification.zns_claim' &&
+          command.name !== 'projects.portal.notification.zns_settle' &&
+          command.name !== 'projects.portal.notification.zns_stale_settle')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
-      } else if (command.name === 'projects.roadmap.board.create' || command.name === 'projects.roadmap.board.update') {
+      } else if (
+        command.name === 'projects.roadmap.board.create' ||
+        command.name === 'projects.roadmap.board.update' ||
+        command.name === 'projects.change_order.apply'
+      ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
       } else {
@@ -482,23 +740,37 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
+        command.name === 'projects.task.from_messenger_message' ||
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.task.bulk_update' ||
         command.name === 'projects.column.delete' ||
+        command.name === 'projects.project.create_from_crm_quote' ||
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
+        command.name === 'projects.retainer.rollover_cycle' ||
+        command.name === 'projects.retainer.batch_month_end_rollover' ||
+        command.name === 'projects.retainer.batch_spawn_next_month_tasks' ||
+        command.name === 'projects.sop_playbook.run_now' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
         command.name === 'projects.triage.accept' ||
+        command.name === 'projects.triage.create' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||
         command.name === 'projects.github.create_issue' ||
         command.name === 'projects.workload.rebalance' ||
+        command.name === 'projects.workload.rebalance_batch' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
-        command.name.startsWith('projects.weekly_status.')
+        command.name.startsWith('projects.kickoff_from_note.') ||
+        command.name.startsWith('projects.weekly_status.') ||
+        command.name === 'projects.handover_pack.save_retro_to_wiki' ||
+        command.name === 'projects.expense.propose_finance_voucher' ||
+        command.name === 'projects.expense.create_passthrough_invoice_draft' ||
+        command.name === 'projects.time.create_finance_invoice_draft' ||
+        command.name === 'projects.work_order.accept'
       ) {
         expect(command.writes).toBeUndefined();
       } else {
@@ -597,5 +869,109 @@ describe('@ludy/mod-projects (#2591)', () => {
         title: '!!! @@@',
       }),
     ).toBe('chore/OPS-9-task');
+  });
+
+  it('computes Customer 360 progress, earliest due date, and Email enrollment eligibility deterministically (#10399)', () => {
+    // Progress prefers tasks when present, falls back to milestones, clamps out-of-range ratios.
+    expect(
+      computePartyProjectProgressPct({ taskCount: 4, doneTaskCount: 3, milestoneCount: 2, completedMilestoneCount: 0 }),
+    ).toBe(75);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 3, completedMilestoneCount: 1 }),
+    ).toBe(33);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: 5, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(100);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: -1, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+
+    // Earliest ISO date ignores nulls/blanks and compares lexicographically.
+    expect(pickEarliestIsoDate([null, undefined, '', '   '])).toBeNull();
+    expect(pickEarliestIsoDate(['2026-12-25', null, '2026-12-10', '2027-01-02'])).toBe('2026-12-10');
+
+    // Eligibility precedence: no_client_party > erased > no_email > suppressed > already_subscribed > pending_double_opt_in > eligible.
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: false,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_client_party' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'erased' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: '   ',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_email' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'suppressed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'already_subscribed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'pending',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'pending_double_opt_in' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: null,
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'unsubscribed',
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
   });
 });

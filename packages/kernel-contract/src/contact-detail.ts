@@ -197,14 +197,23 @@ function nonAsciiDigitsToSpace(text: string): string {
 // (so an ordinary Chinese sentence keeps its characters). Done before NFKC, which would turn ⑴ into (1); this is the 'fold' view only: the 'keep' and 'space' views still read ⑴ as (1) as before, so reading them as digits can only add holds.
 const SYMBOL_DIGIT_RANGES: readonly (readonly [number, number, number])[] = [
   [0x2474, 0x247c, 1], [0x2488, 0x2490, 1], [0x2776, 0x277e, 1], [0x2780, 0x2788, 1], [0x278a, 0x2792, 1], [0x24ea, 0x24ea, 0], [0x24ff, 0x24ff, 0],
+  // (#9140) Double circled digits (⓵-⓾, ten is 10), circled ideographs (㊀-㊈, ㊉ is 10) and the circled sans-serif zeros.
+  [0x24f5, 0x24fd, 1], [0x24fe, 0x24fe, 10], [0x3280, 0x3288, 1], [0x3289, 0x3289, 10], [0x1f10b, 0x1f10b, 0], [0x1f10c, 0x1f10c, 0],
 ];
 const CJK_NUMERALS = '\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d';
 // A character that is a digit or a numeral of the kinds read here (circled, parenthesised, full-stop, dingbat).
+const CJK_RUN_BASE = /[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu;
+const CJK_RUN_EXTENDED = /[0-9\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[0-9\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu;
 const NUMERALISH = /[\p{Nd}\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
 const SYMBOL_NUMERAL = /[\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
-function foldNumerals(text: string): string {
+// extended false is the reading of #9115 (what dev judges): without the numerals of #9140 (⓵-⓾, ㊀-㊈, the circled sans-serif zeros, CJK numerals mixed with ASCII digits). holdsContactDetail and the scrub judge it as well as the
+// extended one, so the new numerals can only add holds.
+const NUMERAL_SYMBOLS_BASE = /[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu;
+const NUMERAL_SYMBOLS_EXTENDED = /[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792\u24f5-\u24fe\u3280-\u3289\u{1f10b}\u{1f10c}]/gu;
+type ForeignKind = 'fold' | 'keep' | 'space' | 'ascii' | 'prev';
+function foldNumerals(text: string, extended = true): string {
   return text
-    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c, at: number, whole: string) => {
+    .replace(extended ? NUMERAL_SYMBOLS_EXTENDED : NUMERAL_SYMBOLS_BASE, (c, at: number, whole: string) => {
       const cp = c.codePointAt(0) as number;
       // A lone ⑴ or ⒈ is a list marker, printed (1) and 1.: it is read as a digit only when it stands glued to a digit or another numeral, or one separator away from another numeral (⑴⑵⑶, ⑴ ⑵ ⑶), not next to an amount or a year (⑴ 1.500.000đ, ⑴ 2025).
       if ((cp <= 0x247c || (cp >= 0x2488 && cp <= 0x2490)) && cp !== 0x24ea) {
@@ -218,7 +227,8 @@ function foldNumerals(text: string): string {
       for (const [from, to, first] of SYMBOL_DIGIT_RANGES) if (cp >= from && cp <= to) return String(first + cp - from);
       return c;
     })
-    .replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu, (run) =>
+    .replace(extended ? CJK_RUN_EXTENDED : CJK_RUN_BASE, (run) =>
+      // (#9140) With digits in it, a run of 7 or more that holds a CJK numeral: 〇九一2345678, 09一2345678.
       run.replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]/gu, (c) => (c === '\u96f6' ? '0' : String(CJK_NUMERALS.indexOf(c)))),
     );
 }
@@ -279,7 +289,8 @@ function hasPhoneSign(text: string): boolean {
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
   const ascii = asciiDigits(text);
   const digits = asciiDigits(foldNumerals(text));
-  return hasStandaloneCode(text) || (ascii !== text && hasStandaloneCode(ascii)) || (digits !== ascii && hasStandaloneCode(digits));
+  const prev = asciiDigits(foldNumerals(text, false));
+  return hasStandaloneCode(text) || (ascii !== text && hasStandaloneCode(ascii)) || (digits !== ascii && hasStandaloneCode(digits)) || (prev !== ascii && prev !== digits && hasStandaloneCode(prev));
 }
 function hasStandaloneCode(text: string): boolean {
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
@@ -506,6 +517,7 @@ function strongWordBefore(text: string, start: number): boolean {
   return false;
 }
 const WORD_PHONE_DIGITS = /^(?:3[2-9]\d{7}|5[689]\d{7}|7[06-9]\d{7}|8[1-9]\d{7}|9\d{8}|\d?84\d{9,10})$/;
+const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[.,]\d{1,3}$/;
 function joinOneChain(chain: string, text: string, offset: number, word: boolean, sep: SeparatorKind): string {
   {
     if (!sep.has.test(chain)) return chain;
@@ -583,6 +595,8 @@ function joinOneChain(chain: string, text: string, offset: number, word: boolean
         if (behind && context === 1 && !phoneShaped && CURRENCY_WORD_AFTER.test(text.slice(offset + endOfLast, offset + endOfLast + 10))) continue;
         const window = chain.slice(from, endOfLast);
         if (!sep.has.test(window)) continue;
+        // (#9140, Codex review) A clock time with a fraction of a second (09:30:00.123, 00:01:23,456 of a transcript) is no phone number. The colon was no separator before, so dev never read it as one.
+        if (CLOCK_TIME.test(window)) continue;
         return chain.slice(0, from) + window.replace(sep.runAll, '.') + chain.slice(endOfLast);
       }
     }
@@ -629,12 +643,12 @@ function joinChainFrom(chain: string, text: string, offset: number, word: boolea
 const MARK_IN_NUMBER = /(?<![\p{L}\p{M}])\p{M}+/gu;
 const MARK_AFTER_DIGIT = /(?<=\d)\p{M}+/gu;
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
-// before, where it breaks a run of digits); 'space' as a space; 'ascii' as 'fold' but with the numerals of #9108 (⑴ ❶ 一 ...) left as written, the view the rule judged before they were read. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
+// before, where it breaks a run of digits); 'space' as a space; 'prev' as 'fold' without the numerals of #9140 (the reading of #9115); 'ascii' as 'fold' but with the numerals of #9108 (⑴ ❶ 一 ...) left as written, the view the rule judged before they were read. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
 // combination and holds when any does, so reading these digits or marks can never hide what was held before (PO review of #9107, #9119).
-export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' | 'ascii' = 'fold', marks: 'all' | 'digit' = 'all', narrow = false): string {
-  const nfkc = (foreign === 'fold' ? foldNumerals(text) : text).normalize('NFKC');
+export function normaliseContactText(text: string, foreign: ForeignKind = 'fold', marks: 'all' | 'digit' = 'all', narrow = false): string {
+  const nfkc = (foreign === 'fold' ? foldNumerals(text) : foreign === 'prev' ? foldNumerals(text, false) : text).normalize('NFKC');
   return joinPhoneChains(
-    (foreign === 'fold' || foreign === 'ascii' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
+    (foreign === 'fold' || foreign === 'ascii' || foreign === 'prev' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(marks === 'all' ? MARK_IN_NUMBER : MARK_AFTER_DIGIT, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
@@ -745,21 +759,25 @@ export function holdsContactDetail(text: string): boolean {
   return false;
 }
 // The views with the numerals of #9108 left as written (what the rule judged before they were read), in both mark readings.
-const ASCII_VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['ascii', 'all'], ['ascii', 'digit']];
+// The 'fold' reading without the numerals of #9140: judged where the text holds one of them, so they can only add holds.
+const PREV_VIEWS: ReadonlyArray<readonly [ForeignKind, 'all' | 'digit']> = [['prev', 'all'], ['prev', 'digit']];
+const ASCII_VIEWS: ReadonlyArray<readonly [ForeignKind, 'all' | 'digit']> = [['ascii', 'all'], ['ascii', 'digit']];
 // The views of a text besides the main one ('fold' digits, every mark that no letter stands in front of taken off). A view that cannot differ from the main one is not made: the marks read only after a digit differ from the others
 // only in a text with a mark; the digits of other scripts left as they are or read as a space differ only in a text with such a digit or a numeral of #9108; the views with the numerals left as written only in a text with a numeral.
 // Read on the text after NFKC, which is what the normaliser starts from, so that nothing it would see is missed. For a plain sentence this is no view at all.
-function viewsOf(text: string): ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> {
+function viewsOf(text: string): ReadonlyArray<readonly [ForeignKind, 'all' | 'digit']> {
   const nfkc = text.normalize('NFKC');
   const marked = /\p{M}/u.test(nfkc);
   const numerals = foldNumerals(text) !== text;
+  const newNumerals = numerals && foldNumerals(text) !== foldNumerals(text, false);
   const foreignDigits = numerals || /(?!\d)\p{Nd}/u.test(nfkc);
-  const views: Array<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [];
+  const views: Array<readonly [ForeignKind, 'all' | 'digit']> = [];
   if (numerals) for (const view of ASCII_VIEWS) if (view[1] === 'all' || marked) views.push(view);
+  if (newNumerals) for (const view of PREV_VIEWS) if (view[1] === 'all' || marked) views.push(view);
   for (const view of VIEWS) if ((view[0] === 'fold' || foreignDigits) && (view[1] === 'all' || marked)) views.push(view);
   return views;
 }
-const VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
+const VIEWS: ReadonlyArray<readonly [ForeignKind, 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
   'com', 'net', 'org', 'io', 'co', 'vn', 'app', 'dev', 'ai', 'me', 'so', 'gg', 'ly', 'to', 'tv',
@@ -928,16 +946,314 @@ function digitCount(token: string): number {
 }
 // For each token, the digits of the run that starts at it: the tokens from there up to the first one with a letter in it (an empty token is skipped), counted up to PHONE_RUN_DIGITS_MIN (a number cut into groups by
 // spaces, slashes and brackets is one run). One backward pass, each token looked at once: linear however many tokens a removed token has after it (a removed token may have no letter either: "-@-.-").
-function digitRuns(tokens: readonly string[]): number[] {
+function digitRuns(tokens: readonly string[], cap = PHONE_RUN_DIGITS_MIN): number[] {
   const runs: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const token = tokens[i] as string;
     if (token === '') runs[i] = runs[i + 1] as number;
     else if (/\p{L}/u.test(token)) runs[i] = 0;
-    else runs[i] = Math.min(PHONE_RUN_DIGITS_MIN, digitCount(token) + (runs[i + 1] as number));
+    else runs[i] = Math.min(cap, digitCount(token) + (runs[i + 1] as number));
   }
   return runs;
 }
+// For each token, the digits of the run that ends at it and the index of the token the run starts at (-1 when there is none): one forward pass, linear, the mirror of `digitRuns`.
+function digitRunsBefore(tokens: readonly string[], cap = PHONE_RUN_DIGITS_MIN): { digits: number[]; start: number[] } {
+  const digits: number[] = [];
+  const start: number[] = [];
+  let carry = 0;
+  let from = -1;
+  tokens.forEach((token, i) => {
+    if (token !== '') {
+      if (/\p{L}/u.test(token)) {
+        carry = 0;
+        from = -1;
+      } else {
+        const own = digitCount(token);
+        if (carry === 0 && own > 0) from = i;
+        carry = Math.min(cap, carry + own);
+        if (carry === 0) from = -1;
+      }
+    }
+    digits.push(carry);
+    start.push(from);
+  });
+  return { digits, start };
+}
+// How the number next to a removed link is read, from the narrow reading of #9153 (kept as it was, a view of its own) to the wide one of #9156. A word may stand between a removed link and the number it announces
+// ("zalo.me em 912/345/678", "zalo.me: số 912/345/678"): up to `gapWords` of them, letters only, up to `gapLetters` long. Letters stuck to a number are read away in the judged text: in front of it ("x912/345/678", up to
+// `before` letters), and in the wide reading after it ("912/345/678x") and inside it ("912/345x678", "912abc345abc678"; up to three letters, a slash where they were between two digits: the phone runs do not strip it, so the
+// groups stay one number that is judged). Only a token with 7 or more digits of its own is read that way: codes such as "ab12cd34ef56" or "500k" next to a link are no phone number.
+interface Reading {
+  gapWord: RegExp;
+  gapWords: number;
+  // The digits a run needs for the sign to be put on it: 7 in the narrow reading (a landline or service number), 9 in the wide one (a mobile number without its 0), so the longer reach does not hold codes and amounts.
+  minDigits: number;
+  readGlued: (token: string) => string;
+}
+const GLUED_INSIDE = /(?<=\p{N})\p{L}{1,3}(?=\p{N})/gu;
+const GLUED_OUTSIDE = /^\p{L}{1,6}(?=\p{N})|(?<=\p{N})\p{L}{1,3}(?=[^\p{L}]|$)/gu;
+const READINGS: Record<'narrow' | 'wide', Reading> = {
+  narrow: { gapWord: /^[(["'\u201c]?\p{L}{1,6}[)\]"'\u201d:;,.]*$/u, gapWords: 2, minDigits: 7, readGlued: (token) => token.replace(/^\p{L}{1,3}(?=\p{N})/u, '') },
+  wide: { gapWord: /^[(["'\u201c]?\p{L}{1,12}[)\]"'\u201d:;,.]*$/u, gapWords: 4, minDigits: 9, readGlued: (token) => (digitCount(token) >= PHONE_RUN_DIGITS_MIN ? token.replace(GLUED_INSIDE, '/').replace(GLUED_OUTSIDE, '') : token.replace(/^\p{L}{1,3}(?=\p{N})/u, '')) },
+};
+// A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number.
+const CALENDAR_TOKEN = /^(?:\d{1,2}[/.-]\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)$/u;
+// The token without the signs at its ends, by a scan of its first and last characters: linear however many of them there are (a regular expression with `+$` is tried again from each position, so a long run of signs
+// that is not at the end of the token took quadratic time).
+function trimEdges(token: string, lead: string, trail: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && lead.includes(token.charAt(start))) start += 1;
+  while (end > start && trail.includes(token.charAt(end - 1))) end -= 1;
+  return token.slice(start, end);
+}
+// Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
+const isCalendarToken = (token: string): boolean => {
+  const core = trimEdges(token, '([{', ')]},;:.');
+  return CALENDAR_TOKEN.test(core) || isDateRun(core);
+};
+// A date or a time of day as the window reads it (stricter than `isCalendarToken` above, which the older readings keep as it was): a token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number. The day and the month, the hour and the minute
+// must be possible ones: "01-68" or "0/88" is a piece of a number.
+const CALENDAR_DAY_MONTH = /^(\d{1,2})[/.-](\d{1,2})$/u;
+const CALENDAR_TIME = /^(\d{1,2}):(\d{2})(?::\d{2})?(?:[.,]\d{1,3})?$/u;
+// Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
+const isCalendarDate = (token: string): boolean => {
+  const core = trimEdges(token, '([{', ')]},;:.');
+  const dayMonth = CALENDAR_DAY_MONTH.exec(core);
+  if (dayMonth !== null) return Number(dayMonth[1]) >= 1 && Number(dayMonth[1]) <= 31 && Number(dayMonth[2]) >= 1 && Number(dayMonth[2]) <= 12;
+  const time = CALENDAR_TIME.exec(core);
+  if (time !== null) return Number(time[1]) <= 23 && Number(time[2]) <= 59;
+  return isDateRun(core);
+};
+// The window next to a removed link (#9162): the digits of the tokens around it are read as one sequence whatever letters and short words stand among them, so a number cannot be written past a per-token limit ("zalo.me a b c d e
+// 912/345/678", "zalo.me 912abcd345abcd678", "zalo.me 912x34 5x678"). TOKENS_IN_WINDOW tokens are read on each side of the link (it stops at the next removed token); a word of 4 letters or more ends a number that has begun;
+// a date, a time of day, an amount cut by thousands, an address of four numbers, a version or a figure with its unit does not begin or end a number.
+const TOKENS_IN_WINDOW = 10;
+// A number of 7 digits is no contact in the rule (`Tel: 123/4567` is not held), so the window starts at 8. There is no upper limit: digits put after a number do not make it something else.
+const WINDOW_DIGITS_MIN = 8;
+const AMOUNT_TOKEN = /^\d{1,3}(?:[.,]\d{3})+$/u;
+// A figure with its unit or an hour written in Vietnamese: "500k", "1.5tr", "14h30". No slash: a number cut by slashes is never read as an amount.
+const UNIT_TOKEN = /^\d+(?:[.,]\d+)*(?:k|tr|tỷ|ty|đ|d|m|kg|g|cm|mm|km|h\d{0,2}|%|₫)$/iu;
+const IP_TOKEN = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+type WindowKind = 'filler' | 'short' | 'long' | 'neutral' | 'date' | 'stripped' | 'digits';
+function windowKind(token: string): WindowKind {
+  if (token === '' || !/[\p{L}\p{N}]/u.test(token)) return 'filler';
+  const core = trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.');
+  // A word of up to 3 letters (the signs inside it, "a.b" or "x/", do not count) is a short one.
+  if (!/[0-9\uff10-\uff19]/u.test(core)) return core.replace(/[^\p{L}]/gu, '').length <= 3 ? 'short' : 'long';
+  if (isCalendarDate(token)) return 'date';
+  if ((AMOUNT_TOKEN.test(core) && digitCount(core) <= 8) || IP_TOKEN.test(core) || UNIT_TOKEN.test(core) || /^v\d/iu.test(core)) return 'neutral';
+  // A token that the phone runs strip whole (a code such as "DH2026001245" or "ABC-2026-001245": its digits are in one run) leaves nothing to read.
+  if (digitCount(core) >= PHONE_RUN_DIGITS_MIN && !/[0-9\uff10-\uff19]/u.test(stripPhoneRuns(core))) return 'neutral';
+  return 'digits';
+}
+const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
+const WORDY_DIGITS_MAX = 12;
+const WORDY_PHONE_SHAPE = /^(?:0\d{9,10}|[35789]\d{8}|84\d{9,10})$/u;
+// A number that starts with its 0 is a phone number whatever words stand next to it (#9192); the 9 digits of a mobile number without its 0 can be a size or a count ("800 x 600 x 180 mm"), and so can 84 and 9 or 10 digits
+// ("84 kg 3304 kg 56 kg 1982 kg"): a unit inside the window excuses both, as it did, and a unit past the window excuses the 9 digits only.
+const WORDY_PHONE_PREFIXED = /^0\d{9,10}$/u;
+const WORDY_PHONE_NINE = /^[35789]\d{8}$/u;
+// A + in front of a number ("+84 912 ...", "(+84) 912 ...", "+ 84 912 ..."): never the sign of a size or a count.
+const PLUS_IN_FRONT = /^[(["'\u201c]*[+\uff0b]/u;
+const PLUS_ALONE = /^[+\uff0b]$/u;
+const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'voi', 'hay', 'đến', 'den', 'tới', 'toi', 'and', 'or', 'to']);
+// Words that count or measure what the figure before them is ("2083 cái", "15 kg", "1200 x 600 mm"): a list of figures joined by one of them is a list of quantities.
+const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
+// The letters of a short word, in lower case (the signs inside it left out).
+const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
+// A group of just 84 followed right away by another group of digits ("84 886 x 3610 x 31 kg"): the country code of a number, where a quantity list has a word after its 84 ("84 kg 3304 kg ...") (#9305).
+function bareCountryCode(tokens: readonly string[], kinds: readonly (WindowKind | undefined)[], first: number): boolean {
+  if (trimEdges(tokens[first] as string, '(["\'\u201c', ')]"\'\u201d:;,.') !== '84') return false;
+  for (let next = first + 1; next < tokens.length && next <= first + 3; next += 1) {
+    const token = tokens[next] as string;
+    if (token === '') continue;
+    const kind = kinds[next] ?? windowKind(token);
+    if (kind === 'digits') return true;
+    if (kind !== 'filler') return false;
+  }
+  return false;
+}
+// A + in front of the first group of a number, attached ("+84") or alone ("+ 84"): not when it follows a figure or a unit, where it is an addition ("8 kg + 518 x 822 x 340 mm").
+function plusPrefix(tokens: readonly string[], first: number): boolean {
+  let at = first;
+  if (!PLUS_IN_FRONT.test(tokens[at] as string)) {
+    at -= 1;
+    while (at >= 0 && tokens[at] === '') at -= 1;
+    if (at < 0 || !PLUS_ALONE.test(tokens[at] as string)) return false;
+  }
+  let before = at - 1;
+  while (before >= 0 && tokens[before] === '') before -= 1;
+  if (before < 0) return true;
+  const word = tokens[before] as string;
+  return !/[0-9\uff10-\uff19]/u.test(word) && !WORDY_UNITS.has(shortWordKey(word));
+}
+// The 0 and the two digits after it of a Vietnamese mobile number that is assigned today: 032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089 and 090 to 099. A list of times whose groups after the first one join to such a start
+// is no schedule to leave alone (#9346): the minutes and hours of "9 giờ 08, 15 giờ 55, 16 giờ 51" read, joined, as a 0 and 9 digits.
+const ASSIGNED_MOBILE = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)/u;
+// (#9319) The start of a run of groups, read from its digits in order (the groups the window cut come first): a 0 and the size of a phone number, as `WORDY_PHONE_PREFIXED` for 10 and 11 digits and its first 10 for a longer run. The start
+// must be known (`complete`). One short group of junk in front of the number ("zalo.me 1 x 0815 x 555 x 651") does not hide its 0: the run is also read without its first group when that has 3 digits or fewer and 2 groups or more are left.
+function wordyStart(chain: readonly string[], complete: boolean): boolean {
+  if (!complete || chain.length === 0) return false;
+  // No number starts with 00: the minutes of a time ('14 giờ 00, 15 giờ 30') are no 0 that starts a number, read from the start of a run or after one junk group.
+  const phoneStart = (digits: string): boolean => /^0[1-9]/u.test(digits) && (digits.length >= WORDY_DIGITS_MAX ? /^0\d{9}/u : WORDY_PHONE_PREFIXED).test(digits);
+  const whole = chain.join('');
+  if (phoneStart(whole)) return true;
+  const lead = (chain[0] as string).length;
+  const rest = whole.slice(lead);
+  return chain.length >= 3 && lead <= 3 && !(scheduleShaped(chain) && !ASSIGNED_MOBILE.test(rest)) && phoneStart(rest);
+}
+// (#9319) A list of times read as groups: an hour, then pairs of minutes and hours, ending on minutes ("14 giờ 05, 15 giờ 30, 16 giờ 00" is 14 | 05 15 30 16 00). Its first group is no junk in front of a number: dropping it would leave
+// the minutes and hours to read as the digits of a 0 number. Only this exact shape (an hour of 1 or 2 digits, then 2-digit minutes up to 59 and hours up to 23, in turn) is taken out, and not when the rest starts like an assigned mobile number (#9346); it only removes a hold the junk rule adds.
+function scheduleShaped(chain: readonly string[]): boolean {
+  const lead = chain[0] as string;
+  if (lead.length > 2 || Number(lead) > 23 || chain.length < 4 || chain.length % 2 !== 0) return false;
+  for (let i = 1; i < chain.length; i += 1) {
+    const group = chain[i] as string;
+    if (group.length !== 2 || Number(group) > (i % 2 === 1 ? 59 : 23)) return false;
+  }
+  return true;
+}
+const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
+// The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
+// "9:30", "3/4") and stand among the tokens of digits are a group of the number: a number is not cut short by a group that happens to look like a date, an amount or a figure with a unit. At the ends they are left out.
+// A date with its year, an address or a version is never one, and a number that has no token of digits of its own is not read at all.
+function windowNumber(
+  tokens: readonly string[],
+  kinds: (WindowKind | undefined)[],
+  removed: readonly boolean[],
+  at: number,
+  step: 1 | -1,
+  wordy = false,
+): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string; cutRun: string[]; cutFirst: number; cutComplete: boolean } | null {
+  const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
+  let ownTokens = 0;
+  let letters = false;
+  let read = 0;
+  let scanned = 0;
+  // The wordy reading (#9186): a short word may stand between the tokens of digits when it is the same word in every gap ("912 em 345 em 678") or a single letter ("0912 x 345 y 678"); the keys are the words of each gap.
+  const gapKeys: string[] = [];
+  let gapWords: string[] = [];
+  // The short word right in front of the first token of digits (the unit of sizes that are written before a link: "1200 x 600 x 1800 mm, xem https://...").
+  let leadWord = '';
+  // The short word right behind the last group when the window ends first (#9192: "800 x 600 x 180 mm" with five words in front).
+  let beyond = '';
+  let i = at + step;
+  for (; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
+    if (removed[i]) break;
+    const token = tokens[i] as string;
+    if (token === '') continue;
+    scanned += 1;
+    let kind = kinds[i];
+    if (kind === undefined) {
+      kind = windowKind(token);
+      kinds[i] = kind;
+    }
+    // A sign on its own ("/", "-", "|") stands between the groups of a number without being one of the tokens that are read.
+    if (kind !== 'filler') read += 1;
+    // A word of any length between the tokens of digits ends the number ("đơn 12345 và 6789", "lô 2024 số 1234"); in front of the first one it is skipped. The wordy reading lets a short one through.
+    if (kind === 'long' || kind === 'short') {
+      if (wordy && kind === 'short' && ownTokens > 0) {
+        gapWords.push(shortWordKey(token));
+        if (gapWords.length > 2) break;
+        continue;
+      }
+      if (ownTokens > 0) break;
+      items.length = 0;
+      leadWord = kind === 'short' ? shortWordKey(token) : '';
+      continue;
+    }
+    if (gapWords.length > 0 && (kind === 'digits' || kind === 'neutral' || kind === 'date')) {
+      gapKeys.push(gapWords.join(' '));
+      gapWords = [];
+    }
+    if ((kind === 'neutral' || kind === 'date') && digitCount(token) > 4) continue;
+    if (kind !== 'digits' && kind !== 'neutral' && kind !== 'date') continue;
+    items.push({ index: i, kind, digits: digitCount(token), groups: (token.match(DIGIT_GROUP) ?? []).length });
+    if (kind === 'digits') {
+      ownTokens += 1;
+      if (/\p{L}/u.test(token)) letters = true;
+    }
+  }
+  if (ownTokens === 0) return null;
+  let unit = false;
+  let unitBeyond = false;
+  // The number stands before the link and the window ended on its cap with more digits past the start of the number ("sdt 0 x 912 x 345 x 678 kg nhe anh chi oi zalo.me": the 0 is just out of the window): the digits of that token,
+  // which the caller puts in front of the ones in view to see whether the whole is a phone number, so that a unit does not excuse it (#9269). A number after the link starts at the link: more digits at its end only make it longer.
+  let cutDigits = '';
+  // (#9319) The groups past the window's end, nearest first, as far as the same words join them (a bounded walk, like the look-ahead): before the link the start of a run that the window cuts is read from them, after it they add
+  // to the size of the number. `cutComplete` says the start is known: after the link always, before it when the walk ended on something that ends a number (a word, a link, the start of the text) and not on its hop limit.
+  const cutRun: string[] = [];
+  let cutFirst = -1;
+  let cutComplete = false;
+  if (wordy) {
+    // Only a number with words among its groups is read here (the others are the window's), of three tokens of digits at least, and the words are the same in every gap or single letters.
+    if (ownTokens < 3 || gapKeys.length === 0) return null;
+    const key = gapKeys[0] as string;
+    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number.
+    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word)))) return null;
+    if (!gapKeys.every((other) => other === key) && !gapKeys.every((other) => other.length === 1)) return null;
+    // The window ended right behind the last group: the next word is the unit of the figures ("tủ gỗ cao 800 x 600 x 180 mm" with five words in front of the sizes, #9192).
+    if (gapWords.length === 0 && i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW)) {
+      let next = i;
+      let hops = 0;
+      while (next >= 0 && next < tokens.length && !removed[next] && hops < 4 * TOKENS_IN_WINDOW && (tokens[next] === '' || windowKind(tokens[next] as string) === 'filler')) {
+        next += step;
+        hops += 1;
+      }
+      if (hops < 4 * TOKENS_IN_WINDOW && next >= 0 && next < tokens.length && !removed[next]) {
+        const nextKind = windowKind(tokens[next] as string);
+        if (nextKind === 'short') beyond = shortWordKey(tokens[next] as string);
+      }
+    }
+    // A unit ends the number, so a unit word at the cap or past it is no sign that the digits go on ("593 x 390 x 182 mm 36").
+    if (i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW) && !(gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string))) {
+      let words = gapWords.length;
+      let next = i;
+      let hops = 0;
+      while (next >= 0 && next < tokens.length && !removed[next] && hops < 4 * TOKENS_IN_WINDOW) {
+        const nextToken = tokens[next] as string;
+        if (nextToken !== '') {
+          const nextKind = kinds[next] ?? windowKind(nextToken);
+          if (nextKind === 'digits') {
+            cutRun.push((nextToken.match(DIGIT_GROUP) ?? []).join(''));
+            cutFirst = next;
+            words = 0;
+          } else if (nextKind === 'short') {
+            const word = shortWordKey(nextToken);
+            words += 1;
+            // Before the first group a word or two are skipped; between the further groups only the words of the gaps in view join them (the same word, or single letters).
+            if (words > 2 || WORDY_UNITS.has(word) || (cutRun.length > 0 && word !== key && !(key.length === 1 && word.length === 1))) break;
+          } else if (nextKind !== 'filler') break;
+        }
+        next += step;
+        hops += 1;
+      }
+      // `cutDigits` is the one group of #9269 and stays a number before the link; after the link the groups past the window only make the number longer (their digits count for its size, #9319).
+      if (step === -1) cutDigits = cutRun[0] ?? '';
+      cutComplete = step === 1 || (cutRun.length > 0 && hops < 4 * TOKENS_IN_WINDOW);
+    }
+    // A list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them or in front of them ("1200 x 600 x 1800 mm") is no number: the caller drops it when its digits are the 9 of a mobile number without its 0
+    // (or 84 and 9 or 10 digits, for a unit inside the window); a unit past the window counts for the 9 digits only.
+    unit = gapKeys.some((other) => other.split(' ').some((word) => WORDY_UNITS.has(word))) || (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) || WORDY_UNITS.has(leadWord);
+    // Past the window only the sign of a size counts: the figures are joined by an x ("800 x 600 x 180 mm"); other letters and words stay held as on dev (the independent review of #9266).
+    unitBeyond = WORDY_UNITS.has(beyond) && gapKeys.every((other) => other === 'x');
+  }
+  // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
+  while (items.length > 0 && (items[0] as { kind: WindowKind }).kind !== 'digits') items.shift();
+  while (items.length > 0 && (items[items.length - 1] as { kind: WindowKind }).kind !== 'digits') items.pop();
+  let digits = 0;
+  let groups = 0;
+  for (const item of items) {
+    digits += item.digits;
+    groups += item.groups;
+  }
+  const near = (items[0] as { index: number }).index;
+  const far = (items[items.length - 1] as { index: number }).index;
+  const found = { digits, groups, letters, unit, unitBeyond, cutDigits, cutRun, cutFirst, cutComplete };
+  return step === 1 ? { first: near, last: far, ...found } : { first: far, last: near, ...found };
+}
+
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
 const PHONE_RUN_DIGITS_MIN = 7;
 // The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
@@ -956,14 +1272,164 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a phone number (a run of 7 or more, in one token or cut into groups), a phone sign (`Tel:`) stands in the text that is judged
   // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
   // phone runs do not strip.
-  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
+  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false, placed: 'narrow' | 'wide' | 'window' | 'wordy' | null = null): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
-    const runs = markRemoved ? digitRuns(tokens) : [];
     const keptTokens: string[] = [];
+    if (placed === null) {
+      // The strip as it was before this change (dev's own): the sign stands where the removed token stood, in front of a run that starts right behind it. It is kept as its own view, so nothing it judged is lost.
+      const runs = markRemoved ? digitRuns(tokens) : [];
+      tokens.forEach((token, at) => {
+        if (token === '') return;
+        if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
+        else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      });
+      return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
+    }
+    if (placed === 'window' || placed === 'wordy') {
+      // (#9162) The window next to each removed link: its digits are read as one sequence whatever letters and short words stand among them, and the judged text gets the phone sign in front of that number.
+      const removedAt = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
+      const kinds: (WindowKind | undefined)[] = Array.from({ length: tokens.length });
+      // Tokens made of digits and the signs of a phone number only, in a run of 7 digits or more ("1903 4567 8901"): the phone runs strip them whole, so they are no part of what the window reads.
+      for (let i = 0; i < tokens.length; ) {
+        let end = i;
+        let count = 0;
+        while (end < tokens.length && (tokens[end] === '' || PURE_PHONE_TOKEN.test(tokens[end] as string))) {
+          count += digitCount(tokens[end] as string);
+          end += 1;
+        }
+        if (end === i) i += 1;
+        else {
+          if (count >= PHONE_RUN_DIGITS_MIN) for (let k = i; k < end; k += 1) kinds[k] = 'stripped';
+          i = end;
+        }
+      }
+      const numbers: { first: number; last: number }[] = [];
+      tokens.forEach((token, at) => {
+        if (!removedAt[at]) return;
+        for (const step of [1, -1] as const) {
+          const found = windowNumber(tokens, kinds, removedAt, at, step, placed === 'wordy');
+          // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
+          // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
+          if (found === null || found.groups < 2 || (found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN) && found.cutRun.length === 0)) continue;
+          // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
+          if (placed === 'wordy') {
+            let joined = '';
+            for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+            // The wordy reading reads the size of a phone number (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter. A longer run is read for its start only,
+            // when the start is known (a number after the link, or one before it whose start the window did not cut: no digits go on past it) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
+            // a list of figures that goes on after a phone number does not hide it.
+            const long = found.digits > WORDY_DIGITS_MAX || (found.digits === WORDY_DIGITS_MAX && !WORDY_PHONE_SHAPE.test(joined));
+            const plus = plusPrefix(tokens, found.first);
+            const marked = plus || (/^84\d{9,10}$/u.test(joined) && bareCountryCode(tokens, kinds, found.first));
+            const skipped = long ? !((step === 1 || found.cutDigits === '') && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined);
+            // What dev skipped is read once more for its real start (#9319): the groups past the window's cut (a long run before the link), and one junk group in front of the 0. It only adds holds.
+            let started = false;
+            if (skipped) {
+              const inView: string[] = [];
+              for (let i = found.first; i <= found.last; i += 1) {
+                const part = removedAt[i] ? '' : ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+                if (part !== '') inView.push(part);
+              }
+              const cut = step === -1 && found.cutRun.length > 0;
+              const chain = cut ? [...found.cutRun].reverse().concat(inView) : step === 1 ? inView.concat(found.cutRun) : inView;
+              started = wordyStart(chain, !cut || found.cutComplete);
+              if (!started && cut && found.cutComplete && plusPrefix(tokens, found.cutFirst)) started = /^84\d{9}/u.test(chain.join(''));
+              if (!started) continue;
+              // The groups past the window's end are part of the number that is held: their digits are in the judged text, after the phone sign, so the rule sees all of them.
+              if (found.cutRun.length > 0) {
+                if (step === -1) found.first = found.cutFirst;
+                else found.last = found.cutFirst;
+              }
+            }
+            // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
+            // A number that starts with its 0, with a + or with a bare 84 group is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
+            const prefixed = started || long || WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || marked;
+            if (found.unit && !prefixed) continue;
+            if (found.unitBeyond && WORDY_PHONE_NINE.test(joined) && !prefixed) continue;
+          }
+          // Tokens of digits with only spaces and signs between them ("1903 4567 8901") are one run that the phone runs strip whole: nothing to read.
+          let plainRun = true;
+          for (let i = found.first; i <= found.last && plainRun; i += 1) plainRun = kinds[i] === 'digits' || kinds[i] === 'filler' || tokens[i] === '';
+          if (plainRun && !/[0-9\uff10-\uff19]/u.test(stripPhoneRuns(tokens.slice(found.first, found.last + 1).join(' ')))) continue;
+          numbers.push(found);
+        }
+      });
+      const starts = new Map<number, number>();
+      let reach = -1;
+      for (const number of numbers.sort((a, b) => a.first - b.first)) {
+        if (number.first <= reach) continue;
+        starts.set(number.first, number.last);
+        reach = number.last;
+      }
+      let skipTo = -1;
+      tokens.forEach((token, at) => {
+        if (at <= skipTo || token === '' || removedAt[at]) return;
+        const last = starts.get(at);
+        if (last === undefined) {
+          keptTokens.push(token);
+          return;
+        }
+        // The digits of the tokens, whatever stood between them, in groups of three joined by slashes: the phone runs do not strip a slash, and the rule holds such a chain after a phone sign.
+        let digits = '';
+        for (let i = at; i <= last; i += 1) if (!removedAt[i]) digits += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+        // A bar after it keeps a figure that follows from joining the phone run that is stripped ("912/345/678 1.500.000").
+        keptTokens.push(REMOVED_TOKEN_MARK, (digits.match(/.{1,3}/gu) ?? []).join('/'), '|');
+        skipTo = last;
+      });
+      return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
+    }
+    // (#9140) The number may follow the removed token right away, after a short word or two, or with letters stuck to it, or stand in front of it ("912/345/678 zalo.me"): the judged text gets the phone sign where the number
+    // begins, and the letters stuck to any token of that run are read away. A run made only of dates and times of day is left alone where dev held nothing (a reminder "Họp 18/12/2026 9:30 zalo.me" is no phone number).
+    const reading = READINGS[placed];
+    const bare = tokens.map((token) => reading.readGlued(token));
+    const ahead = digitRuns(bare, reading.minDigits);
+    const behind = digitRunsBefore(bare, reading.minDigits);
+    // The first token at or after each index that has a letter in it (the end of the run that starts there), and the count of tokens with digits that are no date or time of day, up to each index.
+    const letterAt: number[] = Array.from({ length: tokens.length + 1 }, () => tokens.length);
+    for (let i = tokens.length - 1; i >= 0; i -= 1) letterAt[i] = /\p{L}/u.test(bare[i] as string) ? i : (letterAt[i + 1] as number);
+    const other: number[] = [0];
+    bare.forEach((token) => other.push((other[other.length - 1] as number) + (digitCount(token) > 0 && !isCalendarToken(token) ? 1 : 0)));
+    const calendarOnly = (from: number, to: number): boolean => (other[to + 1] as number) - (other[from] as number) === 0;
+    const signAt = new Set<number>();
+    const cutDiff: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
+    const mark = (from: number, to: number): void => {
+      signAt.add(from);
+      cutDiff[from] = (cutDiff[from] as number) + 1;
+      cutDiff[to + 1] = (cutDiff[to + 1] as number) - 1;
+    };
+    const removed = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
+    // A token with no letter and no digit ("-", "|", "(") stands between a link and a short word without counting as one.
+    const isFiller = (token: string): boolean => token === '' || !/[\p{L}\p{N}]/u.test(token);
     tokens.forEach((token, at) => {
+      if (!removed[at]) return;
+      let next = at + 1;
+      let gap = 0;
+      while (next < tokens.length && gap < reading.gapWords && !removed[next] && (isFiller(tokens[next] as string) || reading.gapWord.test(tokens[next] as string))) {
+        if (!isFiller(tokens[next] as string)) gap += 1;
+        next += 1;
+      }
+      if ((ahead[next] as number) >= reading.minDigits) {
+        const last = (letterAt[next] as number) - 1;
+        if (!calendarOnly(next, last)) mark(next, last);
+      }
+      let back = at - 1;
+      gap = 0;
+      while (back >= 0 && gap < reading.gapWords && !removed[back] && (isFiller(tokens[back] as string) || reading.gapWord.test(tokens[back] as string))) {
+        if (!isFiller(tokens[back] as string)) gap += 1;
+        back -= 1;
+      }
+      if (back >= 0 && (behind.digits[back] as number) >= reading.minDigits) {
+        const from = behind.start[back] as number;
+        if (!calendarOnly(from, back)) mark(from, back);
+      }
+    });
+    let cutting = 0;
+    tokens.forEach((token, at) => {
+      cutting += cutDiff[at] as number;
       if (token === '') return;
-      if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (signAt.has(at)) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (removed[at]) return;
+      keptTokens.push(cutting > 0 ? reading.readGlued(token) : token);
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
@@ -985,11 +1451,13 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const folded = asciiDigits(foldedRaw === raw ? plain : plainLine(foldedRaw, foldedRaw.length));
   // The texts dev stripped and judged (the text as it is, and with only the digits of other scripts read as ASCII, the numerals of #9108 left as written): each gets every check the folded text gets below, so reading the
   // numerals as digits never takes a fail-closed check away (PO security review of #9115).
-  const devViews = [...new Set([plain, asciiDigits(plain)])].filter((view) => view !== folded);
+  const prevRaw = foldNumerals(raw, false);
+  const foldedPrev = asciiDigits(prevRaw === raw ? plain : plainLine(prevRaw, prevRaw.length));
+  const devViews = [...new Set([plain, asciiDigits(plain), foldedPrev])].filter((view) => view !== folded);
   for (const view of devViews) {
     const own = strip(view);
     if (own === '' || holds(own)) return '';
-    for (const variant of [strip(view, true), strip(view, false, true, true)]) if (variant !== own && holds(variant)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true), strip(view, false, true, true, 'narrow'), strip(view, false, true, true, 'wide'), strip(view, false, true, true, 'window'), strip(view, false, true, true, 'wordy')]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
@@ -1007,5 +1475,10 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // (#9140) The text stripped with a phone word where a link, an address or a scheme word was taken out in front of a mobile-sized number: fails closed when that holds. It only adds holds.
   const withMark = strip(folded, false, true, true);
   if (withMark !== collapsed && holds(withMark)) return '';
+  // (#9140) And with the sign where the number begins when it stands in front of the removed token, or a short word or letters stand between them: a view of its own next to the one above, so it can only add holds.
+  for (const reading of ['narrow', 'wide', 'window', 'wordy'] as const) {
+    const withPlaced = strip(folded, false, true, true, reading);
+    if (withPlaced !== collapsed && withPlaced !== withMark && holds(withPlaced)) return '';
+  }
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }

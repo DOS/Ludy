@@ -38,13 +38,21 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.adsSync ||
                 name === QUEUES.adsAutoboost ||
                 name === QUEUES.emailDomainCheck ||
+                name === QUEUES.emailCampaignReplyAi ||
+                name === QUEUES.emailHookDeliver ||
                 name === QUEUES.mcpWake ||
+                name === QUEUES.crmDyBundleGenerate ||
                 name === QUEUES.meetingHook ||
                 name === QUEUES.meetingChat ||
                 name === QUEUES.meetingsImport ||
                 name === QUEUES.projectsGithubHydrate ||
                 name === QUEUES.projectsGithubOutbound ||
-                name === QUEUES.signHookDeliver
+                name === QUEUES.projectsPortalZnsDeliver ||
+                name === QUEUES.signHookDeliver ||
+                name === QUEUES.signAnchorSubmit ||
+                name === QUEUES.signZnsDeliver ||
+                name === QUEUES.signSmsDeliver ||
+                name === QUEUES.crmEnrichmentBatchScan
               ? 'stately'
               : 'standard',
         ]),
@@ -59,6 +67,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
     expect(queueOptions(QUEUES.signPdfSeal)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signCaReconcile)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signBulkDispatch)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
+    expect(queueOptions(QUEUES.crmDyBundleGenerate)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.extract)).toBe('{"policy":"standard","deadLetter":"kernel-job.dlq"}');
   });
 

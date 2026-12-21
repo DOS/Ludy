@@ -25,6 +25,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -40,6 +41,7 @@ import {
 } from '@ludy/ui/components/sheet';
 import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { AiActionButton } from './ai-action-button.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -123,6 +125,7 @@ export interface EmailAudiencesPanelProps {
   initialEditorOpen?: boolean;
   initialKind?: EmailAudienceKind;
   initialFilter?: EmailSegmentFilter;
+  active?: boolean;
 }
 
 export function EmailAudiencesPanel({
@@ -130,6 +133,7 @@ export function EmailAudiencesPanel({
   initialEditorOpen = false,
   initialKind = 'list',
   initialFilter,
+  active = true,
 }: EmailAudiencesPanelProps) {
   const t = useTranslations('email.audiences');
   const tCommon = useTranslations('common');
@@ -138,6 +142,12 @@ export function EmailAudiencesPanel({
   const [editorOpen, setEditorOpen] = useState(initialEditorOpen);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active) {
+      setEditorOpen(false);
+      setSelectedId(null);
+    }
+  }, [active]);
 
   const [kind, setKind] = useState<EmailAudienceKind>(initialKind);
   const [name, setName] = useState('');
@@ -574,7 +584,7 @@ export function EmailAudiencesPanel({
                       })}
                     </Badge>
                   )}
-                  <Badge variant="secondary">{t('memberCount', { count: String(aud.memberCount) })}</Badge>
+                  <Badge variant="secondary" className="tabular-nums">{t('memberCount', { count: String(aud.memberCount) })}</Badge>
                 </div>
                 {aud.description && <p className="text-sm text-muted-foreground">{aud.description}</p>}
               </div>
@@ -615,7 +625,7 @@ export function EmailAudiencesPanel({
       )}
 
       <Sheet
-        open={editorOpen}
+        open={active && editorOpen}
         onOpenChange={(open) => {
           setEditorOpen(open);
           if (!open) resetEditor();
@@ -719,14 +729,14 @@ export function EmailAudiencesPanel({
                         <>
                           <Badge
                             variant="outline"
-                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            className={cn('tabular-nums', previewCountQuery.isFetching && 'opacity-60')}
                             data-testid="email-segment-preview-total"
                           >
                             {t('previewTotalBadge', { count: String(previewCountQuery.data.totalMatched) })}
                           </Badge>
                           <Badge
                             variant="secondary"
-                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            className={cn('tabular-nums', previewCountQuery.isFetching && 'opacity-60')}
                             data-testid="email-segment-preview-mailable"
                           >
                             {t('previewMailableBadge', { count: String(previewCountQuery.data.subscribedMailable) })}
@@ -810,9 +820,9 @@ export function EmailAudiencesPanel({
                   </div>
 
                   {/* Contact & CRM rules */}
-                  <div className="space-y-3">
-                    <p className="text-xs font-medium text-muted-foreground">{t('crmRulesTitle')}</p>
-                    <div className="grid gap-3 sm:grid-cols-2">
+                  <DisclosureCard title={t('crmRulesTitle')} defaultOpen keepMounted>
+                    <div className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
                       <Field label={t('filterTopic')} id="email-segment-topic">
                         {(control) => (
                           <NativeSelect
@@ -1024,18 +1034,19 @@ export function EmailAudiencesPanel({
                           )}
                         </Field>
                       )}
+                      </div>
                     </div>
-                  </div>
+                  </DisclosureCard>
 
                   {/* Opt-in email activity rules */}
-                  <div className="space-y-3 border-t border-border pt-3">
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-xs font-medium text-muted-foreground">{t('activityRulesTitle')}</p>
-                      <InfoPopover label={t('activityInfoLabel')} title={t('activityRulesTitle')}>
-                        {t('activityInfo')}
-                      </InfoPopover>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
+                  <DisclosureCard title={t('activityRulesTitle')} keepMounted>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-end">
+                        <InfoPopover label={t('activityInfoLabel')} title={t('activityRulesTitle')}>
+                          {t('activityInfo')}
+                        </InfoPopover>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
                       <Field
                         label={t('filterReceivedWithinDays')}
                         id="email-segment-received-days"
@@ -1096,7 +1107,8 @@ export function EmailAudiencesPanel({
                         />
                       </label>
                     </div>
-                  </div>
+                    </div>
+                  </DisclosureCard>
                 </div>
               )}
 
@@ -1114,7 +1126,7 @@ export function EmailAudiencesPanel({
         </SheetContent>
       </Sheet>
 
-      <Sheet open={selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) selectAudience(null); }}>
+      <Sheet open={active && selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) selectAudience(null); }}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-xl" data-testid="email-audience-detail">
           {detailQuery.isLoading ? (
             <>
@@ -1138,7 +1150,7 @@ export function EmailAudiencesPanel({
             <>
               <SheetHeader>
                 <SheetTitle>{detail.audience.name}</SheetTitle>
-                <SheetDescription>{t('eligibleSummary', { count: String(detail.eligibleCount) })}</SheetDescription>
+                <SheetDescription className="tabular-nums">{t('eligibleSummary', { count: String(detail.eligibleCount) })}</SheetDescription>
               </SheetHeader>
               <SheetBody className="space-y-4">
                 <Field label={t('narrowByTopic')} id="email-audience-preview-topic">

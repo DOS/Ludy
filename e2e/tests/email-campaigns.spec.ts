@@ -83,15 +83,17 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
   );
 
   await page.goto(`/${slug}/email`);
-  await expect(page.getByRole('tab', { name: 'Liên hệ & Đồng ý' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Chiến dịch' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Chuỗi tự động' })).toBeVisible();
 
   await test.step('create a marketing topic and a subscribed contact', async () => {
-    await page.getByRole('tab', { name: 'Chủ đề & Biểu mẫu' }).click();
+    await page.getByTestId('sidebar-engage-email-topics').click();
     await page.getByLabel('Tên chủ đề').fill('Bản tin tháng');
     await page.getByLabel('Mô tả cho trang tùy chọn người nhận').fill('Tin cập nhật sản phẩm định kỳ');
     await page.getByRole('button', { name: 'Tạo chủ đề' }).click();
     await expect(page.getByText('Đã tạo chủ đề mới.')).toBeVisible();
 
+    await page.getByTestId('sidebar-engage-email-audiences').click();
     await page.getByRole('tab', { name: 'Liên hệ & Đồng ý' }).click();
     await page.getByRole('button', { name: '+ Thêm liên hệ' }).click();
     const addContactSheet = page.getByTestId('email-contact-add-sheet');
@@ -127,7 +129,8 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
   });
 
   await test.step('compose campaign with [QC] prefix, submit, approve R2, and send immediately', async () => {
-    await page.getByRole('tab', { name: 'Chiến dịch' }).click();
+    await page.getByTestId('sidebar-engage-email-campaigns').click();
+    await expect(page.getByRole('tab', { name: 'Chiến dịch' })).toBeVisible();
     const guardCard = page.getByTestId('email-marketing-guard-card');
     const clickToggle = guardCard.getByRole('checkbox', { name: /Đếm lượt nhấp liên kết/ });
     await expect(clickToggle).not.toBeChecked();
@@ -155,7 +158,7 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     const campaignDetail = page.getByTestId('email-campaign-detail');
     await expect(campaignDetail).toBeVisible();
     await expect(campaignDetail.getByTestId('email-campaign-analytics')).toBeVisible();
-    await expect(campaignDetail.getByText(/Đang tắt đếm lượt nhấp liên kết/)).toBeVisible();
+    await expect(campaignDetail.getByText(/Đang tắt đếm lượt nhấp và lượt mở/)).toBeVisible();
 
     await campaignDetail.getByRole('button', { name: 'Gửi duyệt' }).click();
     await expect(page.getByText('Đã gửi chiến dịch chờ duyệt')).toBeVisible();

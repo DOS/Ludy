@@ -467,8 +467,9 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     expect(afterHtml).toContain('data-testid="hr-recruiting-followup-dispatch-notice"');
     expect(afterHtml).toContain('Đã xếp hàng 2 nhắc nhở, trùng lặp bỏ qua 1, thiếu kênh 0.');
 
-    const filterBtn = findByTestId(capturedTree, 'hr-recruiting-followup-filter-interview_upcoming')!;
-    (filterBtn.props.onClick as () => void)();
+    const filterGroup = findByTestId(capturedTree, 'hr-recruiting-followup-filters')!;
+    expect(findByTestId(filterGroup, 'hr-recruiting-followup-filter-interview_upcoming')).not.toBeNull();
+    (filterGroup.props.onValueChange as (next: string) => void)('interview_upcoming');
     const filteredHtml = renderToStaticMarkup(
       <QueryClientProvider client={cache.current}>
         <I18nProvider>
@@ -476,6 +477,7 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
         </I18nProvider>
       </QueryClientProvider>,
     );
+    expect(filteredHtml).toContain('role="radiogroup"');
     expect(filteredHtml).toContain('Nguyễn Sắp Phỏng Vấn');
     expect(filteredHtml).not.toContain('Trần Quá Hạn Chấm Phiếu');
   });
@@ -577,8 +579,9 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     expect(initialHtml).toContain('Trần Quá Hạn Chấm Phiếu');
     expect(initialHtml).not.toContain('Nguyễn Sắp Phỏng Vấn');
 
-    const upcomingFilterBtn = findByTestId(capturedTree, 'hr-recruiting-followup-filter-interview_upcoming')!;
-    (upcomingFilterBtn.props.onClick as () => void)();
+    const filterGroup = findByTestId(capturedTree, 'hr-recruiting-followup-filters')!;
+    expect(findByTestId(filterGroup, 'hr-recruiting-followup-filter-interview_upcoming')).not.toBeNull();
+    (filterGroup.props.onValueChange as (next: string) => void)('interview_upcoming');
 
     const filteredHtml = renderToStaticMarkup(
       <QueryClientProvider client={cache.current}>

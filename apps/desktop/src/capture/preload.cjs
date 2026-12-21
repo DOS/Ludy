@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
     ipcRenderer.on('desktop-capture:pill-update', listener);
     return () => ipcRenderer.removeListener('desktop-capture:pill-update', listener);
   },
+  onPillFocusNote: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('desktop-capture:pill-focus-note', listener);
+    return () => ipcRenderer.removeListener('desktop-capture:pill-focus-note', listener);
+  },
 
   onWorkerStart: (cb) => {
     const listener = (_event, payload) => cb(payload);
@@ -87,6 +92,7 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   homeInit: () => ipcRenderer.invoke('desktop:home-init'),
   homeAction: (id) => ipcRenderer.invoke('desktop:home-action', id),
   homeRefreshAgenda: () => ipcRenderer.invoke('desktop:home-refresh-agenda'),
+  homeRefreshRecent: () => ipcRenderer.invoke('desktop:home-refresh-recent'),
   homeRecordEvent: (eventId) => ipcRenderer.invoke('desktop:home-record-event', eventId),
   homeOpenPrepMeeting: (meetingId) => ipcRenderer.invoke('desktop:home-open-prep-meeting', meetingId),
   homeOpenRecentMeeting: (meetingId) => ipcRenderer.invoke('desktop:home-open-recent-meeting', meetingId),

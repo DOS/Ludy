@@ -4,12 +4,22 @@
 // (lib/talk-time.ts) from the transcript lines the page already reads, so there is no model call, no new request and no new audit row, a reader sees the figures of the lines they may read
 // and the figures go when the transcript does. Speaker names are shown as plain text.
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { clock } from './meeting-transcript.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  TALK_TIME_SORTS,
+  copyAnalyticsText,
+  formatTalkTimeSummary,
+  sortTalkTimeSpeakers,
+  type TalkTimeSort,
+} from '../lib/meeting-analytics-workbench.ts';
 import { speakerFigures, wholePercents, type SpeakerFigures } from '../lib/talk-time.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // The same query, with the same cache entry, as the transcript panel: a sensitive read that leaves one audit row, so no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -33,12 +43,31 @@ function rate(value: number | null, locale: string, none: string): string {
   return value === null ? none : new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
 }
 
-export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
+// Keyed by `meetingId` so sort selection and copy feedback reset cleanly when switching meetings.
+function MeetingTalkTimeCard({ figures }: { figures: SpeakerFigures }) {
   const t = useTranslations('meetings.talkTime');
   const locale = useLocale();
-  const figures = useFigures(meetingId);
-  if (!figures) return null;
-  const percents = wholePercents(figures.speakers.map((s) => s.share));
+  const [sortBy, setSortBy] = useState<TalkTimeSort>('talkMs');
+  const copy = useCopyFeedback(copyAnalyticsText);
+
+  const canonicalPercents = wholePercents(figures.speakers.map((s) => s.share));
+  const percentsBySpeaker = new Map(figures.speakers.map((s, i) => [s.speaker, canonicalPercents[i] ?? 0]));
+  const sortedSpeakers = sortTalkTimeSpeakers(figures.speakers, sortBy);
+  const summaryText = formatTalkTimeSummary(sortedSpeakers, {
+    percentsBySpeaker,
+    formatTime: clock,
+    formatRate: (value) => rate(value, locale, t('questionsNone')),
+    labels: {
+      title: t('title'),
+      speakerFallback: t('speakerFallback'),
+      turns: (count) => t('copyTurns', { count }),
+      longest: (time) => t('copyLongest', { time }),
+      questions: (count) => t('copyQuestions', { count }),
+      per10Min: (value) => t('copyPer10Min', { rate: value }),
+      factualNote: t('copyFactualNote'),
+    },
+  });
+
   return (
     <Card data-testid="meeting-talk-time">
       <CardHeader>
@@ -47,7 +76,41 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
         </CardTitle>
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="group" aria-label={t('sortLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="talk-time-sort">
+            {TALK_TIME_SORTS.map((mode) => (
+              <Button
+                key={mode}
+                type="button"
+                size="sm"
+                variant={sortBy === mode ? 'default' : 'outline'}
+                aria-pressed={sortBy === mode}
+                className="max-md:min-h-11"
+                onClick={() => setSortBy(mode)}
+                data-testid={`talk-time-sort-${mode}`}
+              >
+                {t(`sort.${mode}`)}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={summaryText === ''}
+              onClick={() => copy.run(summaryText)}
+              data-testid="talk-time-copy"
+            >
+              {copy.state === 'copied' ? t('copiedSummary') : t('copySummary')}
+            </Button>
+            <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="talk-time-copy-status">
+              {copy.state === 'copied' ? t('copiedSummaryStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+            </span>
+          </div>
+        </div>
         <Table container={{ tabIndex: 0, role: 'region', 'aria-label': t('title'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}>
           <TableHeader>
             <TableRow className="text-muted-foreground">
@@ -75,32 +138,41 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {figures.speakers.map((s, i) => (
-              <TableRow key={s.speaker} data-testid="talk-time-row">
-                <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
-                  {s.speaker}
-                </TableHead>
-                <TableCell className="py-1.5 pr-3">
-                  <div className="flex items-center gap-2">
-                    <div className="h-2 w-24 overflow-hidden rounded bg-muted" aria-hidden="true">
-                      <div className="h-full bg-primary" style={{ width: `${percents[i] ?? 0}%` }} />
+            {sortedSpeakers.map((s) => {
+              const pct = percentsBySpeaker.get(s.speaker) ?? 0;
+              return (
+                <TableRow key={s.speaker} data-testid="talk-time-row">
+                  <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
+                    {s.speaker}
+                  </TableHead>
+                  <TableCell className="py-1.5 pr-3">
+                    <div className="flex items-center gap-2">
+                      <div className="h-2 w-24 overflow-hidden rounded bg-muted" aria-hidden="true">
+                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                      </div>
+                      <span className="tabular-nums">{pct}%</span>
                     </div>
-                    <span className="tabular-nums">{percents[i]}%</span>
-                  </div>
-                </TableCell>
-                <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.seconds)}</TableCell>
-                <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.turns}</TableCell>
-                <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</TableCell>
-                <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.questions}</TableCell>
-                <TableCell className="py-1.5 pr-0 text-right tabular-nums">{rate(s.questionsPer10Min, locale, t('questionsNone'))}</TableCell>
-              </TableRow>
-            ))}
+                  </TableCell>
+                  <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.seconds)}</TableCell>
+                  <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.turns}</TableCell>
+                  <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</TableCell>
+                  <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.questions}</TableCell>
+                  <TableCell className="py-1.5 pr-0 text-right tabular-nums">{rate(s.questionsPer10Min, locale, t('questionsNone'))}</TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
         <p className="mt-2 text-xs text-muted-foreground">{t('questionsNote')}</p>
       </CardContent>
     </Card>
   );
+}
+
+export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
+  const figures = useFigures(meetingId);
+  if (!figures) return null;
+  return <MeetingTalkTimeCard key={meetingId} figures={figures} />;
 }
 
 // The one line under the published summary: the biggest shares by name, "and N others" for the rest.

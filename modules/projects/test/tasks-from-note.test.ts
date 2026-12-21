@@ -2,6 +2,8 @@
 // Contract and definition boundary checks for projects.tasks_from_note commands and queries (#2598).
 import { describe, expect, it } from 'vitest';
 import {
+  kickoffFromNoteConfirm,
+  kickoffFromNoteStatus,
   tasksFromNoteConfirm,
   tasksFromNoteSeats,
   tasksFromNoteStart,
@@ -23,6 +25,12 @@ describe('projects.tasks_from_note module definitions', () => {
     expect(tasksFromNoteSeats.runsWhenOff).toBeUndefined();
     expect(tasksFromNoteStart.runsWhenOff).toBeUndefined();
     expect(tasksFromNoteConfirm.runsWhenOff).toBeUndefined();
+    expect(kickoffFromNoteStatus.access).toEqual(['owner', 'admin', 'member', 'viewer']);
+    expect(kickoffFromNoteConfirm.access).toEqual(['owner', 'admin', 'member']);
+    expect(kickoffFromNoteConfirm.risk).toBe('R1');
+    expect(kickoffFromNoteStatus.runsWhenOff).toBeUndefined();
+    expect(kickoffFromNoteConfirm.runsWhenOff).toBeUndefined();
+    expect(kickoffFromNoteConfirm.writes).toBeUndefined();
   });
 
   it('validates confirmation batch schema boundaries and real calendar dates', () => {

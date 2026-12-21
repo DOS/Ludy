@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GraphError, type Fetch } from '@ludy/channel';
-import { AdPlatformError, MetaAdsConnector, MetaAdsPlatform, META_ADS_SCOPES, adPlatforms, decimalOf, graphHostOnly, isAdPlatformProvider, metaAdsError, platformUserHash } from '../src/index.ts';
+import { AdPlatformError, MetaAdsConnector, MetaAdsPlatform, META_ADS_SCOPES, adPlatforms, decimalOf, graphHostOnly, inspectMetaAdAccountBilling, isAdPlatformProvider, metaAdsError, platformUserHash } from '../src/index.ts';
 
 const SECRET = JSON.stringify({ accessToken: 'EAAB-token-not-in-urls' });
 const NOW = new Date('2026-11-02T08:00:00Z');
@@ -406,5 +406,67 @@ describe('the Meta ad connection', () => {
     const accounts = await new MetaAdsConnector(app, { fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null });
     // Granted only: a declined permission is not held.
     expect(accounts[0]?.scopes).toEqual(['ads_read', 'pages_manage_posts']);
+  });
+
+  it('inspects Meta billing fields during OAuth discovery and flags accounts without a payment method without leaking funding details (#9890)', async () => {
+    expect(inspectMetaAdAccountBilling({ funding_source: '99887766', account_status: 1 })).toEqual({ hasPaymentMethod: true });
+    expect(inspectMetaAdAccountBilling({ funding_source_details: { id: '554433', display_string: 'Visa *4242', type: 1 }, account_status: 1 })).toEqual({ hasPaymentMethod: true });
+    expect(inspectMetaAdAccountBilling({ funding_source: '', funding_source_details: {}, account_status: 1 })).toEqual({
+      hasPaymentMethod: false,
+      billingWarning: 'missing_payment_method',
+    });
+    expect(inspectMetaAdAccountBilling({ funding_source: '0', account_status: 1 })).toEqual({
+      hasPaymentMethod: false,
+      billingWarning: 'missing_payment_method',
+    });
+    expect(inspectMetaAdAccountBilling({ funding_source: '000', account_status: 1 })).toEqual({
+      hasPaymentMethod: false,
+      billingWarning: 'missing_payment_method',
+    });
+    expect(inspectMetaAdAccountBilling({ funding_source: '99887766', account_status: 3 })).toEqual({
+      hasPaymentMethod: true,
+      billingWarning: 'payment_unsettled',
+    });
+    expect(inspectMetaAdAccountBilling({ funding_source: '99887766', account_status: 1, disable_reason: 3 })).toEqual({
+      hasPaymentMethod: true,
+      billingWarning: 'payment_unsettled',
+    });
+    expect(inspectMetaAdAccountBilling({ funding_source: '99887766', account_status: 2, disable_reason: 1 })).toEqual({
+      hasPaymentMethod: true,
+      billingWarning: 'account_disabled',
+    });
+
+    const { fetch, calls } = recorded([
+      { body: { access_token: 'short-token' } },
+      { body: { access_token: 'long-token' } },
+      { body: { data: [{ permission: 'ads_read', status: 'granted' }] } },
+      { body: { id: '4242' } },
+      {
+        body: {
+          data: [
+            { id: 'act_1001', name: 'Funded Shop', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh', funding_source: '77771111', funding_source_details: { id: '77771111', display_string: 'Visa *9999', type: 1 }, account_status: 1, disable_reason: 0 },
+            { id: 'act_1002', name: 'Unfunded Shop', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh', funding_source: '', account_status: 1, disable_reason: 0 },
+            { id: 'act_1003', name: 'Past Due Shop', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh', funding_source: '77772222', account_status: 3, disable_reason: 3 },
+          ],
+        },
+      },
+    ]);
+    const accounts = await new MetaAdsConnector(app, { fetch, now: () => NOW }).exchange({ code: 'the-code', redirectUri, codeVerifier: null });
+    const adAccountsCall = calls.find((c) => c.url.pathname.endsWith('/me/adaccounts'));
+    const fields = adAccountsCall?.url.searchParams.get('fields') ?? '';
+    expect(fields).toContain('funding_source');
+    expect(fields).toContain('funding_source_details');
+    expect(fields).toContain('account_status');
+    expect(fields).toContain('disable_reason');
+
+    expect(accounts.map((a) => [a.externalAccountId, a.hasPaymentMethod, a.billingWarning])).toEqual([
+      ['act_1001', true, undefined],
+      ['act_1002', false, 'missing_payment_method'],
+      ['act_1003', true, 'payment_unsettled'],
+    ]);
+    // Raw funding source IDs and card display strings are never retained on ConnectedAccount.
+    const serialized = JSON.stringify(accounts);
+    expect(serialized).not.toContain('77771111');
+    expect(serialized).not.toContain('Visa *9999');
   });
 });

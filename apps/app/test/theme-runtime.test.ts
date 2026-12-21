@@ -216,4 +216,57 @@ describe('theme-runtime synchronization', () => {
     stop();
     expect(disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps <meta name="color-scheme"> synchronized with light, dark, and system settings', async () => {
+    const meta = { content: 'light dark' };
+    const runtime = await load({ stored: 'system', systemDark: false });
+    vi.stubGlobal('document', {
+      documentElement: root,
+      querySelector: (selector: string) => (selector === 'meta[name="color-scheme"]' ? meta : null),
+    });
+
+    const tab = new EventTarget();
+    const stop = runtime.startThemeSync(tab as unknown as Window);
+    expect(meta.content).toBe('light dark');
+
+    runtime.setThemeSetting('dark');
+    expect(meta.content).toBe('dark');
+    expect(root.style.colorScheme).toBe('dark');
+
+    runtime.setThemeSetting('light');
+    expect(meta.content).toBe('light');
+    expect(root.style.colorScheme).toBe('light');
+
+    runtime.setThemeSetting('system');
+    expect(meta.content).toBe('light dark');
+
+    stop();
+  });
+
+  it('toggles ludy-theme-switching around theme changes without injecting inline style elements', async () => {
+    const runtime = await load({ stored: 'light' });
+    const createElementSpy = vi.fn();
+    const observedDuringReflow: boolean[] = [];
+    vi.stubGlobal('document', {
+      documentElement: root,
+      createElement: createElementSpy,
+    });
+    vi.stubGlobal('window', {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+      getComputedStyle: () => {
+        observedDuringReflow.push(root.classList.contains('ludy-theme-switching'));
+        return { opacity: '1' };
+      },
+    });
+
+    runtime.setThemeSetting('dark');
+    expect(observedDuringReflow).toEqual([true]);
+    expect(root.classList.contains('ludy-theme-switching')).toBe(false);
+    expect(root.classList.contains('dark')).toBe(true);
+    expect(createElementSpy).not.toHaveBeenCalled();
+  });
 });

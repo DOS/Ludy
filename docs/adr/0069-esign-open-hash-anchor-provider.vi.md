@@ -1,6 +1,6 @@
 # 0069. Giao diện nhà cung cấp neo mã băm mở (mã nguồn mở) và bộ kết nối DOS Chain trên Ludy Cloud
 
-- Trạng thái: **Đề xuất** (soạn ngày `2026-12-15` cho Issue [#9036](https://github.com/DOS/Ludy/issues/9036)).
+- Trạng thái: **Đã chấp thuận** (soạn ngày `2026-12-15` cho Issue [#9036](https://github.com/DOS/Ludy/issues/9036); chủ sở hữu duyệt ngày `2026-12-16` cho Issue [#9179](https://github.com/DOS/Ludy/issues/9179)).
 - Ngày: 2026-12-15
 - Người quyết định: Chủ sở hữu (JOY).
 - Tham chiếu: [ADR-0069 (tiếng Anh)](0069-esign-open-hash-anchor-provider.md), [Kế hoạch eSign](../plan/esign.md), [Báo cáo pháp lý eSign Việt Nam](../research/esign-vietnam-legal-2026.md), [ADR-0007](0007-tenancy-and-context.md), [ADR-0013](0013-evidence-storage-and-integrity.md), [ADR-0027](0027-oss-core-and-crove-cloud.md), [ADR-0030](0030-composition-root.md), [scope.md](../product/scope.md).

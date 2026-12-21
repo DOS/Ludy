@@ -166,11 +166,12 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(appOfPath(path)).toBeNull();
   });
 
-  it.each(['/acme/overview', '/acme/notifications', '/acme/personal-data'])('draws the rail and no app or Settings menu on %s, in both languages', (path) => {
+  it.each(['/acme/overview', '/acme/notifications', '/acme/personal-data'])('omits duplicate app list and Settings menu in desktop ShellNav on %s, in both languages (#10087)', (path) => {
     for (const locale of ['vi', 'en'] as const) {
       const html = shell(path, locale);
-      // Desktop rail holds navigation destinations (Overview, installed apps, and bottom-pinned Settings); Bell lives in GlobalTopBar.
-      expect(html).toContain('aria-label="' + (locale === 'vi' ? 'Ứng dụng' : 'Apps') + '"');
+      // Desktop ShellNav does not duplicate the top-level AppRail list or Settings footer (#10087).
+      expect(html).not.toContain('aria-label="' + (locale === 'vi' ? 'Ứng dụng' : 'Apps') + '"');
+      expect(html).not.toContain('data-testid="rail-settings-link"');
       // No app or Settings menu: not the Cộng tác one the shell used to start with, and not any other app's or Settings'.
       expect(html).not.toContain('Việc nhóm');
       expect(html).not.toContain('Team tasks');
@@ -183,13 +184,12 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     }
   });
 
-  it('marks Overview in the rail and Notifications in GlobalTopBar / mobile drawer with aria-current="page"', () => {
-    expect(shell('/acme/overview')).toContain('aria-current="page"');
+  it('marks Notifications in GlobalTopBar and mobile drawer with aria-current="page"', () => {
     expect(topBar('/acme/notifications')).toMatch(/data-testid="topbar-notifications-link"[^>]*aria-current="page"|aria-current="page"[^>]*data-testid="topbar-notifications-link"/);
     expect(shell('/acme/notifications', 'vi', undefined, undefined, { mode: 'drawer' })).toContain('aria-current="page"');
   });
 
-  it('renders the installed Settings sub-pages in the secondary sidebar, highlights rail Settings with aria-current="true", omits topbar-settings-link, and marks only the active sub-page (#4499, #7958)', () => {
+  it('renders the installed Settings sub-pages in the secondary sidebar, highlights drawer rail Settings with aria-current="true", omits topbar-settings-link, and marks only the active sub-page (#4499, #7958, #10087)', () => {
     for (const locale of ['vi', 'en'] as const) {
       const desktopBar = topBar('/acme/settings', locale);
       expect(desktopBar).not.toContain('data-testid="topbar-settings-link"');
@@ -198,7 +198,6 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const settingsLabel = locale === 'vi' ? 'Cài đặt' : 'Settings';
       const orgLabel = locale === 'vi' ? 'Tổ chức' : 'Organization';
       const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
-      expect(drawerHtml).toMatch(new RegExp(`data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
@@ -206,14 +205,15 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       expect(drawerHtml).not.toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"/);
 
       const desktopHtml = shell('/acme/settings', locale);
-      expect(desktopHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
-      expect(desktopHtml).toMatch(new RegExp(`data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
+      // On desktop, Cài đặt lives in AppRail footer rather than duplicated in ShellNav (#10087).
+      expect(desktopHtml).not.toContain('data-testid="rail-settings-link"');
       expect(desktopHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
     }
 
     expect(topBar('/acme/settings/members', 'vi')).not.toContain('data-testid="topbar-settings-link"');
     const membersDesktopHtml = shell('/acme/settings/members', 'vi');
-    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cài đặt<\/span>/s);
+    expect(membersDesktopHtml).not.toContain('data-testid="rail-settings-link"');
+    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
     const onNavigate = vi.fn();
     const membersDrawerHtml = shell('/acme/settings/members', 'vi', undefined, onNavigate, { mode: 'drawer' });
     expect(membersDrawerHtml).toMatch(/href="\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cài đặt<\/span>/s);
@@ -253,7 +253,6 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(html).toContain('>Việc</span>');
     expect(html).toContain('data-testid="sidebar-tasks-team"');
     expect(html).toContain('data-testid="sidebar-tasks-my-work"');
-    expect(html).toMatch(/data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cộng tác<\/span>/s);
   });
 
   it('shows Tài chính\'s own menu, not the last app\'s, on a deep link into it', () => {
@@ -400,12 +399,12 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
     expect(shell('/acme/journal')).not.toContain('data-testid="account-menu-trigger"');
   });
 
-  it('houses org switcher, icon theme toggle, VI/EN locale toggle, support/status links, and sign-out inside AccountPanel', () => {
+  it('houses org switcher, icon theme toggle, VI/EN locale toggle, support/status links, and sign-out inside AccountPanel without the retired /clients link (#11001)', () => {
     const orgs = [
       { orgId: '1', slug: 'acme', name: LONG_NAME },
       { orgId: '2', slug: 'beta', name: 'Beta Co' },
     ];
-    for (const [locale, langLabel, themeLabel, allClients, signOutLabel] of [
+    for (const [locale, langLabel, themeLabel, retiredAllClients, signOutLabel] of [
       ['vi', 'Ngôn ngữ', 'Giao diện', 'Tất cả doanh nghiệp', 'Đăng xuất'],
       ['en', 'Language', 'Theme', 'All companies', 'Sign out'],
     ] as const) {
@@ -414,7 +413,8 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
         <AccountPanel slug="acme" orgs={orgs} email="chu.cong.ty@example.com" onSignOut={() => undefined} />,
       );
       expect(panel).toContain('data-testid="org-menu"');
-      expect(panel).toContain(allClients);
+      expect(panel).not.toContain(retiredAllClients);
+      expect(panel).not.toContain('/clients');
       expect(panel).toContain(`>${langLabel}</span>`);
       expect(panel).toContain(`>${themeLabel}</span>`);
       expect(panel).toContain(`aria-label="${langLabel}"`);
@@ -435,6 +435,7 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
       <AccountPanel slug="acme" orgs={orgs.slice(0, 1)} email="chu.cong.ty@example.com" onSignOut={() => undefined} />,
     );
     expect(singleOrgPanel).not.toContain('Tất cả doanh nghiệp');
+    expect(singleOrgPanel).not.toContain('/clients');
   });
 });
 
@@ -460,7 +461,36 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'financeCosting', 'financeReports', 'journal', 'myWork', 'riskControl', 'salesInvoices', 'settingsSecurity', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors', 'voucherRecovery']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual([
+      'bank',
+      'bankTemplates',
+      'declarations',
+      'documents',
+      'employees',
+      'financeCosting',
+      'financeReports',
+      'hrAttendance',
+      'hrMy',
+      'journal',
+      'messenger',
+      'myWork',
+      'payroll',
+      'quotes',
+      'recruiting',
+      'recurringSalesInvoices',
+      'riskControl',
+      'salesInvoices',
+      'salesOrders',
+      'settingsSecurity',
+      'signSettings',
+      'signTemplates',
+      'signVerify',
+      'staffAdvances',
+      'tasks',
+      'tax',
+      'vendors',
+      'voucherRecovery',
+    ]);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
@@ -476,42 +506,42 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
 describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column sidebar (#4519, #4926, #6924, #7972)', () => {
   it.each(['/acme/overview', '/acme/notifications', '/acme/personal-data'])(
-    'keeps %s desktop sidebar unified at 240px with App Switcher, direct App links, bottom Settings, and global actions in GlobalTopBar',
+    'keeps %s desktop ShellNav free of duplicate flat app list and Settings footer, while GlobalTopBar omits toggle when hasSecondary is false (#10087)',
     (path) => {
       const desktopSidebar = shell(path, 'vi', undefined, undefined, {
         mode: 'sidebar',
         onOpenQuickCapture: () => undefined,
       });
-      // Unified 240px column with App Switcher, direct 1-click App list, bottom-pinned Settings, and no duplicate topbar utilities.
+      // No duplicate App Switcher list, Settings footer, or topbar utilities inside desktop ShellNav.
       expect(desktopSidebar).toContain('md:py-3');
-      expect(desktopSidebar).toContain('data-testid="app-switcher-trigger"');
-      expect(desktopSidebar).toContain('aria-label="Ứng dụng"');
+      expect(desktopSidebar).not.toContain('aria-label="Ứng dụng"');
       expect(desktopSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(desktopSidebar).not.toContain('data-testid="rail-search-btn"');
       expect(desktopSidebar).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(desktopSidebar).not.toContain('data-testid="account-menu-trigger"');
       expect(desktopSidebar).not.toContain('href="/acme/notifications"');
-      expect(desktopSidebar).toContain('data-testid="rail-settings-link"');
+      expect(desktopSidebar).not.toContain('data-testid="rail-settings-link"');
 
-      // Persistent 48px Global Top Bar has Home logo, `[` toggle, Cmd+K search, Vy, +, Notifications, and AccountPopover; no Settings gear.
-      const barVi = topBar(path, 'vi', { hasSecondary: true, onToggleSecondary: () => undefined });
-      expect(barVi).toContain('data-testid="global-top-bar"');
-      expect(barVi).toContain('h-12');
-      expect(barVi).toContain('data-testid="topbar-home-link"');
-      expect(barVi).toContain('data-testid="sidebar-toggle-btn"');
-      expect(barVi).toContain('data-testid="topbar-search-btn"');
-      expect(barVi).toContain(`<span class="truncate">${viMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
-      expect(barVi).toContain('data-slot="tooltip-trigger"');
-      expect(barVi).not.toMatch(/aria-label="[^"]*Ctrl K/);
-      expect(barVi).toContain('data-testid="topbar-vy-btn"');
-      expect(barVi).toContain('data-testid="shell-quick-capture-btn"');
-      expect(barVi).toContain('data-testid="topbar-notifications-link"');
-      expect(barVi).not.toContain('data-testid="topbar-settings-link"');
-      expect(barVi).toContain('data-testid="account-menu-trigger"');
-      expect(barVi).toContain('focus-visible:ring-3');
+      // Persistent 48px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, +, Notifications, and AccountPopover.
+      const barNoSecondary = topBar(path, 'vi', { hasSecondary: false, onToggleSecondary: () => undefined });
+      expect(barNoSecondary).toContain('data-testid="global-top-bar"');
+      expect(barNoSecondary).toContain('h-12');
+      expect(barNoSecondary).toContain('data-testid="topbar-home-link"');
+      expect(barNoSecondary).not.toContain('data-testid="sidebar-toggle-btn"');
+      expect(barNoSecondary).toContain('data-testid="topbar-search-btn"');
+      expect(barNoSecondary).toContain(`<span class="truncate">${viMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
+      expect(barNoSecondary).toContain('data-slot="tooltip-trigger"');
+      expect(barNoSecondary).not.toMatch(/aria-label="[^"]*Ctrl K/);
+      expect(barNoSecondary).toContain('data-testid="topbar-vy-btn"');
+      expect(barNoSecondary).toContain('data-testid="shell-quick-capture-btn"');
+      expect(barNoSecondary).toContain('data-testid="topbar-notifications-link"');
+      expect(barNoSecondary).not.toContain('data-testid="topbar-settings-link"');
+      expect(barNoSecondary).toContain('data-testid="account-menu-trigger"');
+      expect(barNoSecondary).toContain('focus-visible:ring-3');
 
       // Viewer / no quick-create actions omits `+` cleanly without shifting Logo or Bell.
       const barViewerEn = topBar(path, 'en', { hasSecondary: true, onToggleSecondary: () => undefined, quickCreate: [] });
+      expect(barViewerEn).toContain('data-testid="sidebar-toggle-btn"');
       expect(barViewerEn).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(barViewerEn).toContain(`<span class="truncate">${enMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
       expect(barViewerEn).toContain('<span class="sr-only">Account: chu.cong.ty@example.com · </span>');
@@ -527,7 +557,6 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
       });
       expect(expandedSidebar).toContain('md:py-3');
       expect(expandedSidebar).toContain('overflow-y-auto max-md:overflow-y-visible');
-      expect(expandedSidebar).toContain('data-testid="app-switcher-trigger"');
       expect(expandedSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(expandedSidebar).not.toContain('data-testid="account-menu-trigger"');
 
@@ -571,7 +600,6 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
         secondaryCollapsed: true,
         onOpenQuickCapture: () => undefined,
       });
-      expect(drawer).toContain('data-testid="app-switcher-trigger"');
       expect(drawer).toContain(viMessages.palette.open);
       expect(drawer).toContain('data-testid="drawer-quick-capture-btn"');
       expect(drawer).toContain('href="/acme/notifications"');
@@ -591,29 +619,23 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(html).toContain('Tổ chức');
   });
 
-  it('renders unified 240px single-column sidebar (w-60 -> w-0) with App Switcher, bottom Settings, and all 10 TAB_GROUPS submenus (#7972)', () => {
+  it('renders contextual 192px sidebar (w-48 -> w-0) alongside 48px AppRail for 240px total chrome and all 10 TAB_GROUPS submenus (#7972)', () => {
     const journalVi = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
     expect(journalVi).not.toContain('w-16 border-r');
-    expect(journalVi).toContain('data-testid="app-switcher-trigger"');
     expect(journalVi).toContain('Tài chính');
     // Auto-expands Finance Books submenu when on /journal.
     expect(journalVi).toContain('data-testid="sidebar-finance-books-journal"');
     expect(journalVi).toContain('data-testid="sidebar-finance-books-ledger"');
     expect(journalVi).toContain('data-testid="sidebar-finance-books-fixed-assets"');
 
-    // Overview lists Overview + direct 1-click links to installed apps in English.
+    // Overview does not duplicate the top-level app list inside desktop ShellNav (#10087).
     const overviewEn = shell('/acme/overview', 'en', undefined, undefined, { mode: 'sidebar' });
-    expect(overviewEn).toMatch(
-      /<a href="\/acme\/overview"[^>]*aria-current="page"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Overview<\/span>/s,
-    );
-    expect(overviewEn).toContain('Teamwork');
-    expect(overviewEn).toContain('Ludy eSign');
+    expect(overviewEn).not.toContain('aria-label="Apps"');
+    expect(overviewEn).not.toContain('data-testid="rail-settings-link"');
 
-    // Desktop sidebar and mobile drawer include bottom-pinned Settings with >= 44px mobile targets; drawer also includes Bell.
+    // Desktop ShellNav omits duplicate Settings footer (pinned in AppRail); mobile drawer keeps bottom-pinned Settings and Bell with >= 44px targets.
     const settingsDesktopEn = shell('/acme/settings', 'en', undefined, undefined, { mode: 'sidebar' });
-    expect(settingsDesktopEn).toMatch(
-      /<a href="\/acme\/settings" data-testid="rail-settings-link" aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Settings<\/span>/s,
-    );
+    expect(settingsDesktopEn).not.toContain('data-testid="rail-settings-link"');
     const settingsDrawerEn = shell('/acme/settings', 'en', undefined, undefined, { mode: 'drawer' });
     expect(settingsDrawerEn).toContain('Alerts');
     expect(settingsDrawerEn).toMatch(
@@ -639,8 +661,10 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-figures"');
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-campaigns"');
 
-    // Desktop sidebar width in org-layout uses unified 240px (w-60) collapsing cleanly to w-0 (DESIGN.md §3.8).
+    // Desktop sidebar width in org-layout uses 192px (w-48) beside 48px AppRail (240px total), collapsing cleanly to w-0 (DESIGN.md §3.8).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
-    expect(orgLayout).toContain("sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60 border-r border-sidebar-border'");
+    expect(orgLayout).toContain('overflow-hidden');
+    expect(orgLayout).toContain('w-0 border-r-0');
+    expect(orgLayout).toContain('w-48 border-r border-sidebar-border');
   });
 });

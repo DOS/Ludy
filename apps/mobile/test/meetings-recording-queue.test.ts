@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
@@ -7,14 +9,17 @@ import {
   UNREADABLE_OVERWRITE_AFTER_MS,
   failedRecordingDaysLeft,
   FAILED_RECORDING_MAX_AGE_MS,
+  fileKeyOf,
   MAX_RECORDING_QUEUE_ITEMS,
   MAX_RECORDING_SCOPES,
   queueHasRoomForRecording,
+  RecordingQueueUnreadableError,
+  splitUtf8Chunks,
   waitingRecordingCount,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { CONSENT_NOTICE_VERSION } from '../src/screens/meetings/recording-model.ts';
+import { CONSENT_NOTICE_VERSION, MEETING_TITLE_MAX } from '../src/screens/meetings/recording-model.ts';
 import { SERVER, memoryStore } from './helpers.ts';
 
 const SCOPE_A: MeetingRecordingScope = {
@@ -652,6 +657,16 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1', 'rec-2']);
   });
 
+  it('rejects listScopes({ requireReadable }) on a manifest that cannot be read, and still reads it as no accounts without it (#9994)', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    await expect(store.listScopes({ requireReadable: true })).rejects.toBeInstanceOf(RecordingQueueUnreadableError);
+    expect(await store.listScopes()).toEqual([]);
+    expect(kv.data.get('ludy.meetings.recqueue.manifest.v1')).toBe('{broken');
+  });
+
   it('signs one account out of a manifest that cannot be read without forgetting the others', async () => {
     const kv = memoryStore();
     const store = createMeetingRecordingQueueStore(kv);
@@ -795,6 +810,406 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect(reloaded[1]?.projectId).toBeUndefined();
     expect(reloaded[1]?.partyId).toBeUndefined();
     expect(reloaded[1]?.pendingNotes).toEqual([{ elapsedSeconds: 10, text: 'hợp lệ' }]);
+  });
+
+  it('persists summaryTemplate across cold starts and defaults legacy or invalid templates to general', async () => {
+    const kv = memoryStore();
+    const store1 = createMeetingRecordingQueueStore(kv);
+
+    await store1.save(SCOPE_A, [
+      makeRecording(1, { summaryTemplate: 'briefing' }),
+      makeRecording(2, { summaryTemplate: 'customer' }),
+      makeRecording(3, { summaryTemplate: 'supplier' }),
+      makeRecording(4, { summaryTemplate: 'one_on_one' }),
+      makeRecording(5),
+      makeRecording(6, { summaryTemplate: 'invalid' as unknown as QueuedMeetingRecording['summaryTemplate'] }),
+    ]);
+
+    const store2 = createMeetingRecordingQueueStore(kv);
+    const reloaded = await store2.load(SCOPE_A);
+    expect(reloaded.map((item) => item.summaryTemplate)).toEqual([
+      'briefing',
+      'customer',
+      'supplier',
+      'one_on_one',
+      'general',
+      'general',
+    ]);
+  });
+});
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= text.length) return true;
+      const next = text.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+describe('recording queue hardening (#10776)', () => {
+  it('fails closed on non-finite nowMs and non-finite/negative notBefore in expiry helpers', () => {
+    const oldFailed = makeRecording(1, { status: 'failed', updatedAt: NOW - 10 * DAY, createdAt: NOW - 10 * DAY });
+    const badUpdatedAt = makeRecording(2, { status: 'failed', updatedAt: Number.NaN, createdAt: NOW - 10 * DAY });
+    const negativeUpdatedAt = makeRecording(3, { status: 'failed', updatedAt: -1000, createdAt: NOW - 10 * DAY });
+
+    for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(failedRecordingDaysLeft(oldFailed, badNow)).toBeNull();
+      expect(expiredFailedRecordings([oldFailed], badNow)).toEqual([]);
+    }
+    for (const badNotBefore of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      expect(failedRecordingDaysLeft(oldFailed, NOW, badNotBefore)).toBeNull();
+      expect(expiredFailedRecordings([oldFailed], NOW, badNotBefore)).toEqual([]);
+    }
+
+    expect(failedRecordingDaysLeft(badUpdatedAt, NOW)).toBeNull();
+    expect(failedRecordingDaysLeft(negativeUpdatedAt, NOW)).toBeNull();
+    expect(expiredFailedRecordings([badUpdatedAt, negativeUpdatedAt], NOW)).toEqual([]);
+    expect(expiredFailedRecordings(null as unknown as QueuedMeetingRecording[], NOW)).toEqual([]);
+  });
+
+  it('normalizes NFD/NFC Vietnamese filenames and strips unsafe Unicode in fileKeyOf', () => {
+    const nfcName = 'Cuộc-họp-Tiếng-Việt.m4a'.normalize('NFC');
+    const nfdName = 'Cuộc-họp-Tiếng-Việt.m4a'.normalize('NFD');
+    expect(nfdName).not.toBe(nfcName);
+
+    const nfcKey = fileKeyOf(`file:///var/mobile/ExpoAudio/${nfcName}`);
+    const nfdKey = fileKeyOf(`file:///private/var/mobile/ExpoAudio/${nfdName}`);
+    const encodedNfdKey = fileKeyOf(`file:///var/mobile/ExpoAudio/${encodeURIComponent(nfdName)}?v=1#top`);
+
+    expect(nfdKey).toBe(nfcKey);
+    expect(encodedNfdKey).toBe(nfcKey);
+    expect(nfcKey).toBe('cuộc-họp-tiếng-việt.m4a'.normalize('NFC'));
+
+    // Non-string inputs return empty string cleanly.
+    expect(fileKeyOf(null as unknown as string)).toBe('');
+    expect(fileKeyOf(undefined as unknown as string)).toBe('');
+    expect(fileKeyOf(42 as unknown as string)).toBe('');
+
+    // Strips control, bidi, invisible fillers, and lone surrogates.
+    expect(fileKeyOf('file:///var/mobile/hop\u202e\u200b\u3164\u0000\ud800.m4a')).toBe('hop.m4a');
+    // Invisible-only final segment never leaks the parent folder name.
+    expect(fileKeyOf('file:///var/mobile/\u200b\u202e\ud800')).toBe('');
+  });
+
+  it('never splits UTF-16 surrogate pairs in splitUtf8Chunks and validates maxBytes', () => {
+    const encoder = new TextEncoder();
+    const sample = 'a😀b🎙🚀c😀😀dTiếng Việt🚀e';
+
+    for (const limit of [1, 2, 3, 4, 5, 6, 7, 9, 12]) {
+      const chunks = splitUtf8Chunks(sample, limit);
+      expect(chunks.join('')).toBe(sample);
+      const effectiveLimit = Math.max(4, Math.floor(limit));
+      for (const chunk of chunks) {
+        expect(chunk.length).toBeGreaterThan(0);
+        expect(hasLoneSurrogate(chunk)).toBe(false);
+        expect(encoder.encode(chunk).length).toBeLessThanOrEqual(effectiveLimit);
+      }
+    }
+
+    for (const badLimit of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const chunks = splitUtf8Chunks(sample, badLimit);
+      expect(chunks.join('')).toBe(sample);
+      for (const chunk of chunks) {
+        expect(hasLoneSurrogate(chunk)).toBe(false);
+      }
+    }
+  });
+
+  it('round-trips emoji-heavy items across multiple Keychain chunks without splitting surrogate pairs', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const items = Array.from({ length: 6 }, (_, i) =>
+      makeRecording(i + 1, {
+        title: `Họp 🚀 quý ${i + 1} ${'🎙'.repeat(40)}`,
+        filename: `cuoc-hop-${i + 1}-🎙.m4a`,
+      }),
+    );
+
+    expect(await store.save(SCOPE_A, items)).toBe(true);
+    const chunkKeys = [...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.v1.'));
+    expect(chunkKeys.length).toBeGreaterThan(1);
+    for (const key of chunkKeys) {
+      const rawChunk = kv.data.get(key) ?? '';
+      expect(hasLoneSurrogate(rawChunk)).toBe(false);
+    }
+
+    const reloaded = await createMeetingRecordingQueueStore(kv).load(SCOPE_A);
+    expect(reloaded.map((item) => item.title)).toEqual(items.map((item) => item.title));
+  });
+
+  it('rejects fractional sizeBytes <= 1, negative timestamps, invisible titles, traversal filenames, and inherited prototype fields', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+
+    const protoBacked = Object.create({
+      id: 'rec-proto',
+      idempotencyKey: 'idem-proto',
+      title: 'Inherited title',
+      consentConfirmed: true,
+      consentMethod: 'told_at_start',
+      mimeType: 'audio/mp4',
+      sizeBytes: 2048,
+    }) as QueuedMeetingRecording;
+
+    const nfdTitle = 'Họp\n\u202e\u200b\ud800 tuần\tTiếng Việt'.normalize('NFD');
+    const nfdFilename = 'Biên bản\u202e\u0000\ud800.m4a'.normalize('NFD');
+    const boundaryTitle = `${'a'.repeat(MEETING_TITLE_MAX - 1)}🚀`;
+    const boundaryFilename = `${'b'.repeat(199)}🎙`;
+
+    const candidates: QueuedMeetingRecording[] = [
+      protoBacked,
+      [] as unknown as QueuedMeetingRecording,
+      makeRecording(1, { sizeBytes: 0.5 }),
+      makeRecording(2, { sizeBytes: 0.99 }),
+      makeRecording(3, { title: '\u200b\u202e\u3164\ud800   ' }),
+      makeRecording(4, {
+        title: nfdTitle,
+        filename: nfdFilename,
+        sizeBytes: 1024.9,
+        createdAt: -100,
+        updatedAt: -200,
+        nextRetryAt: -50,
+      }),
+      makeRecording(5, {
+        title: boundaryTitle,
+        filename: '../../etc/passwd',
+      }),
+      makeRecording(6, {
+        filename: '..\\..\\secret.m4a',
+      }),
+      makeRecording(7, {
+        filename: 'foo/../bar.m4a',
+      }),
+      makeRecording(8, {
+        filename: '\u200b\u202e\u3164\ud800',
+      }),
+      makeRecording(9, {
+        filename: '/var/mobile/Cuộc họp.m4a'.normalize('NFD'),
+      }),
+      makeRecording(10, {
+        filename: boundaryFilename,
+      }),
+      makeRecording(11, {
+        filename: 'foo/bar/.',
+      }),
+      makeRecording(12, {
+        filename: '. ...',
+      }),
+    ];
+
+    expect(await store.save(SCOPE_A, candidates)).toBe(true);
+    const loaded = await createMeetingRecordingQueueStore(kv).load(SCOPE_A);
+    expect(loaded.map((item) => item.id)).toEqual(['rec-4', 'rec-5', 'rec-6', 'rec-7', 'rec-8', 'rec-9', 'rec-10', 'rec-11', 'rec-12']);
+
+    const item4 = loaded[0] as QueuedMeetingRecording;
+    expect(item4.title).toBe('Họp tuần Tiếng Việt'.normalize('NFC'));
+    expect(item4.filename).toBe('Biên bản.m4a'.normalize('NFC'));
+    expect(item4.sizeBytes).toBe(1024);
+    expect(item4.createdAt).toBe(0);
+    expect(item4.updatedAt).toBe(0);
+    expect(item4.nextRetryAt).toBeNull();
+
+    const item5 = loaded[1] as QueuedMeetingRecording;
+    expect(item5.title.length).toBeLessThanOrEqual(MEETING_TITLE_MAX);
+    expect(hasLoneSurrogate(item5.title)).toBe(false);
+    expect(item5.title).toBe('a'.repeat(MEETING_TITLE_MAX - 1));
+    expect(item5.filename).toBe('ghi-am-cuoc-hop.m4a');
+
+    expect(loaded[2]?.filename).toBe('ghi-am-cuoc-hop.m4a');
+    expect(loaded[3]?.filename).toBe('ghi-am-cuoc-hop.m4a');
+    expect(loaded[4]?.filename).toBe('ghi-am-cuoc-hop.m4a');
+    expect(loaded[5]?.filename).toBe('Cuộc họp.m4a'.normalize('NFC'));
+
+    const item10 = loaded[6] as QueuedMeetingRecording;
+    expect(item10.filename.length).toBeLessThanOrEqual(200);
+    expect(hasLoneSurrogate(item10.filename)).toBe(false);
+    expect(item10.filename).toBe('b'.repeat(199));
+
+    expect(loaded[7]?.filename).toBe('ghi-am-cuoc-hop.m4a');
+    expect(loaded[8]?.filename).toBe('ghi-am-cuoc-hop.m4a');
+  });
+
+  it('rejects array-shaped persisted store payloads and negative metadata timestamps', async () => {
+    const kv = memoryStore();
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '[]');
+    kv.data.set('ludy.meetings.recqueue.orgs.v1', '[]');
+    kv.data.set('ludy.meetings.recqueue.sweep.v1', '[]');
+    const store = createMeetingRecordingQueueStore(kv);
+
+    await expect(store.listScopes({ requireReadable: true })).rejects.toBeInstanceOf(RecordingQueueUnreadableError);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBeNull();
+    expect(await store.sweepState(NOW)).toEqual({ expiryEpoch: NOW, lastSweepAt: null });
+
+    // Negative slot updatedAt in manifest is treated as corrupted/unreadable.
+    kv.data.set(
+      'ludy.meetings.recqueue.manifest.v1',
+      JSON.stringify({
+        v: 1,
+        nextSlotId: 2,
+        slots: [{ slotId: 1, ...SCOPE_A, updatedAt: -1 }],
+      }),
+    );
+    await expect(store.listScopes({ requireReadable: true })).rejects.toBeInstanceOf(RecordingQueueUnreadableError);
+  });
+
+  it('keeps state.unreadable prototype-safe against __proto__ and constructor keys in corrupted Keychain payloads', async () => {
+    const kv = memoryStore();
+    const clock = { t: NOW };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+
+    kv.data.set(
+      'ludy.meetings.recqueue.sweep.v1',
+      '{"expiryEpoch":1764700000000,"lastSweepAt":-5,"unreadableAt":-10,"unreadable":{"__proto__":{"since":1,"at":1},"constructor":{"since":1,"at":1},"prototype":{"since":1,"at":1}}}',
+    );
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+
+    // First save records a fresh unreadable episode for 'manifest' without prototype interference.
+    expect(await store.save(SCOPE_A, [makeRecording(2)])).toBe(false);
+    expect(({} as Record<string, unknown>).since).toBeUndefined();
+
+    const persistedSweep = kv.data.get('ludy.meetings.recqueue.sweep.v1') ?? '';
+    expect(persistedSweep).not.toContain('__proto__');
+    expect(persistedSweep).not.toContain('constructor');
+    expect(persistedSweep).not.toContain('prototype');
+    const parsedSweep = JSON.parse(persistedSweep) as { lastSweepAt: number | null; unreadable: Record<string, unknown> };
+    expect(parsedSweep.lastSweepAt).toBeNull();
+    expect(Object.keys(parsedSweep.unreadable)).toEqual(['manifest']);
+
+    // After the full unreadable overwrite window, rebuild succeeds cleanly.
+    clock.t = NOW + UNREADABLE_OVERWRITE_AFTER_MS + 1000;
+    expect(await store.save(SCOPE_A, [makeRecording(2)])).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-2']);
+  });
+});
+
+describe('recording queue Hermes regex safety and clearScope hardening (#11191)', () => {
+  it('contains zero ES2018 Unicode property escapes, zero regex lookbehinds, and zero em dashes in recording-queue.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'recording-queue.ts'),
+      'utf8',
+    );
+    const forbiddenTokens = [`\\${'p'}{`, `\\${'P'}{`, `(?<${'='}`, `(?<${'!'}`] as const;
+    for (const token of forbiddenTokens) {
+      expect(src, `recording-queue.ts must not contain ${token}`).not.toContain(token);
+    }
+    expect(src).not.toContain('\u2014');
+  });
+
+  it('returns safely without bumping clearEpoch or poisoning concurrent scopes when clearScope receives an invalid scope', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+
+    expect(await store.save(SCOPE_A, [makeRecording(1)])).toBe(true);
+    const epochBefore = store.epoch();
+
+    const invalidScopes: unknown[] = [
+      null,
+      undefined,
+      'invalid',
+      42,
+      [],
+      {},
+      { serverUrl: '', orgId: SCOPE_A.orgId, userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
+      { serverUrl: SCOPE_A.serverUrl, orgId: '', userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
+      { serverUrl: SCOPE_A.serverUrl, orgId: SCOPE_A.orgId, userId: '', orgSlug: SCOPE_A.orgSlug },
+      Object.create(SCOPE_A),
+    ];
+
+    for (const badScope of invalidScopes) {
+      await expect(
+        store.clearScope(badScope as Parameters<typeof store.clearScope>[0]),
+      ).resolves.toBeUndefined();
+      expect(store.epoch(), `epoch unchanged for ${String(badScope)}`).toBe(epochBefore);
+    }
+
+    // Valid concurrent write using the original epoch still succeeds and Scope A remains intact.
+    expect(await store.save(SCOPE_B_ORG, [makeRecording(2)], { expectedEpoch: epochBefore })).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+
+    // Valid (serverUrl, orgId, userId) with empty or non-string orgSlug still wipes the slot (fail-closed on retention) while preserving verified orgs.
+    await store.rememberVerifiedOrgId(SCOPE_A);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: '',
+    });
+    expect(store.epoch()).toBe(epochBefore + 1);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
+    expect(await store.save(SCOPE_A, [makeRecording(3)])).toBe(true);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: 123 as unknown as string,
+    });
+    expect(store.epoch()).toBe(epochBefore + 2);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
+    // Valid scope without optional own orgSlug ignores any prototype-inherited orgSlug and clears its slot cleanly.
+    expect(await store.save(SCOPE_A, [makeRecording(4)])).toBe(true);
+    await store.rememberVerifiedOrgId(SCOPE_B_ORG);
+    const inheritedSlugScope = Object.assign(
+      Object.create({ orgSlug: SCOPE_B_ORG.orgSlug }) as { orgSlug?: string },
+      {
+        serverUrl: SCOPE_A.serverUrl,
+        orgId: SCOPE_A.orgId,
+        userId: SCOPE_A.userId,
+      },
+    );
+    await store.clearScope(inheritedSlugScope);
+    expect(store.epoch()).toBe(epochBefore + 3);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    expect(await store.resolveVerifiedOrgId(SCOPE_B_ORG.serverUrl, SCOPE_B_ORG.orgSlug, SCOPE_B_ORG.userId)).toBe(
+      SCOPE_B_ORG.orgId,
+    );
+  });
+
+  it('strips extended BMP/supplementary Cf controls, variation selectors, and invisible fillers across persisted entries and fileKeyOf', async () => {
+    const noise =
+      '\u00AD\u034F\u0600\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u115F\u1160\u180B\u180E' +
+      '\u200B\u200F\u202A\u202E\u2060\u206F\u2800\u3164\uFE00\uFE0F\uFEFF\uFFA0\uFFF9\uFFFB' +
+      '\u{110BD}\u{110CD}\u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\u{1D173}\u{1D17A}\u{E0000}\u{E007F}\u{E0100}\u{E01EF}';
+
+    expect(fileKeyOf(`file:///var/mobile/${noise}${'Cuộc-họp.m4a'.normalize('NFD')}`)).toBe(
+      'cuộc-họp.m4a'.normalize('NFC'),
+    );
+    expect(fileKeyOf(`file:///var/mobile/${noise}`)).toBe('');
+
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [
+      makeRecording(1, { title: noise }),
+      makeRecording(2, {
+        title: `${noise}${'Họp giao ban'.normalize('NFD')}🎙`,
+        filename: `${noise}${'Biên bản.m4a'.normalize('NFD')}`,
+      }),
+    ]);
+
+    const reloaded = await createMeetingRecordingQueueStore(kv).load(SCOPE_A);
+    expect(reloaded).toHaveLength(1);
+    expect(reloaded[0]?.id).toBe('rec-2');
+    expect(reloaded[0]?.title).toBe('Họp giao ban🎙');
+    expect(reloaded[0]?.title).toBe(reloaded[0]?.title.normalize('NFC'));
+    expect(reloaded[0]?.filename).toBe('Biên bản.m4a');
+    expect(reloaded[0]?.filename).toBe(reloaded[0]?.filename.normalize('NFC'));
   });
 });
 

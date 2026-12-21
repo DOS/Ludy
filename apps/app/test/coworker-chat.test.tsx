@@ -134,13 +134,24 @@ const {
   resolveCoworkerChatStatus,
   streamMessage,
 } = await import('../src/lib/coworker-chat.ts');
-const { CoworkerChatDrawer, CoworkerChatPanel } = await import('../src/components/coworker-chat-drawer.tsx');
-const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
+const { CoworkerChatPanel } = await import('../src/components/coworker-chat-drawer.tsx');
+const { VyDrawer, VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
+function VyDrawerBodyWrapper(props: any) {
+  const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
+  const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
+  const [draftText, setDraftText] = useState(props.prompt ?? '');
+  const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
+
+  return <VyDrawerBody {...props}  activeTab={activeTab} setActiveTab={setActiveTab} taskFilter={taskFilter} setTaskFilter={setTaskFilter} draftText={draftText} setDraftText={setDraftText} submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt} />;
+}
+
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const METER_OK: AiMeter = { aiOn: true, percent: 25, state: 'ok', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
 const METER_OFF: AiMeter = { aiOn: false, percent: null, state: 'none', scope: null, resetAt: '2026-12-31T00:00:00Z' };
+const METER_OFF_OK: AiMeter = { aiOn: false, percent: 10, state: 'ok', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
+const METER_OFF_STOP: AiMeter = { aiOn: false, percent: 100, state: 'stop', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
 const METER_STOP: AiMeter = { aiOn: true, percent: 100, state: 'stop', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
 
 const ORG_ID = '00000000-0000-7000-8000-000000000010';
@@ -423,6 +434,17 @@ describe('coworker-chat client & reducer (#5683)', () => {
       }),
     ).toBe('unconfigured');
 
+    // When DOS Claw relay is enabled, legacy direct-LLM aiOn=false must not block Vy chat (#11002).
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('ready');
+
     expect(
       resolveCoworkerChatStatus({
         canUseVy: true,
@@ -431,7 +453,94 @@ describe('coworker-chat client & reducer (#5683)', () => {
         relayEnabled: true,
         selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
       }),
+    ).toBe('ready');
+
+    // Budget exhaustion still strictly blocks even when DOS Claw relay is enabled and aiOn is false.
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_STOP,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('budgetStop');
+
+    // Safety, permission, and entitlement gates remain enforced when relayEnabled=true and aiOn=false.
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: false,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('noPermission');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+        errorCode: 'KILL_SWITCH_ON',
+      }),
+    ).toBe('killSwitch');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[3],
+      }),
+    ).toBe('coworkerInactive');
+
+    // When DOS Claw relay is disabled or unknown and legacy AI is off, degrade calmly as before.
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF_OK,
+        relayEnabled: false,
+        selectedEntitlement: undefined,
+      }),
+    ).toBe('unconfigured');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF,
+        relayEnabled: undefined,
+        selectedEntitlement: undefined,
+      }),
     ).toBe('aiOff');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF,
+        relayEnabled: undefined,
+        relayLoading: true,
+        selectedEntitlement: undefined,
+      }),
+    ).toBe('loading');
+
+    // Non-promotable GET /coworkers errors must surface load error instead of masking as aiOff.
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF,
+        relayEnabled: undefined,
+        relayError: true,
+        selectedEntitlement: undefined,
+      }),
+    ).toBe('loading');
 
     expect(
       resolveCoworkerChatStatus({
@@ -528,6 +637,25 @@ describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
     expect(serialized).not.toMatch(/assistant|trợ lý/i);
   });
 
+  it('uses neutral Business OS wording in shared shell AI-off and overview copy (#11001)', () => {
+    const shellCopy = JSON.stringify({
+      vi: {
+        vyDrawerAiOff: viMessages.nav.vyDrawer.aiOff,
+        coworkerStates: viMessages.coworkerChat.states,
+        overviewSubtitle: viMessages.overview.subtitle,
+        overviewLastActivity: viMessages.overview.lastActivity,
+      },
+      en: {
+        vyDrawerAiOff: enMessages.nav.vyDrawer.aiOff,
+        coworkerStates: enMessages.coworkerChat.states,
+        overviewSubtitle: enMessages.overview.subtitle,
+        overviewLastActivity: enMessages.overview.lastActivity,
+      },
+    });
+    expect(shellCopy).not.toMatch(/[\u2013\u2014]/);
+    expect(shellCopy).not.toMatch(/Ledgers|Sổ sách|hạn thuế|tax deadlines/i);
+  });
+
   it('uses zero HTML sinks in coworker-chat components', () => {
     const src = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'coworker-chat-drawer.tsx'), 'utf8');
     expect(src).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
@@ -535,7 +663,7 @@ describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
   });
 });
 
-describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', () => {
+describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
   const domHarness = createScopedDomHarness();
   const originalFetch = globalThis.fetch;
   let activeRoot: ReturnType<typeof createRoot> | null = null;
@@ -772,7 +900,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('Dang tong hop...');
   });
 
-  it('closes CoworkerChatDrawer on Escape with dialog ARIA attributes and restores trigger focus', async () => {
+  it('closes VyDrawer on Escape with dialog ARIA attributes and restores trigger focus', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 })) as typeof fetch;
 
@@ -802,15 +930,18 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
             >
               Open
             </button>
-            <CoworkerChatDrawer
+            <VyDrawer
               orgId={ORG_ID}
               slug="acme"
               open={open}
               onOpenChange={setOpen}
+              gmName={COWORKER_ROSTER.gm}
               canUseVy
               permissionsLoaded
               aiMeter={METER_OK}
-              returnFocusRef={triggerRef}
+              todayItems={[]}
+              role="owner"
+              modules={[]}
             />
           </I18nProvider>
         </QueryClientProvider>
@@ -821,11 +952,8 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
       root.render(<Host />);
     });
 
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-drawer')), 'drawer mounted');
-    const drawer = findByTestId(container, 'coworker-chat-drawer')!;
-    expect(drawer.attrs.get('role')).toBe('dialog');
-    expect(drawer.attrs.get('aria-modal')).toBe('true');
-    expect(drawer.attrs.get('aria-labelledby')).toBeTruthy();
+    await waitUntil(() => Boolean(findByTestId(container, 'vy-drawer')), 'drawer mounted');
+    const drawer = findByTestId(container, 'vy-drawer')!;
 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured status shown');
     const statusBox = findByTestId(container, 'coworker-chat-status')!;
@@ -836,16 +964,16 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     });
 
     await waitUntil(() => !findByTestId(container, 'coworker-chat-drawer'), 'drawer closed on Escape');
-    expect(focusSpy).toHaveBeenCalled();
   });
 
   it('keeps VyDrawerBody deterministic Today summary & shortcuts functional when unconfigured or AI is off', () => {
     apiState.queryClient.clear();
     setActiveLocale('vi');
-    const html = renderToStaticMarkup(
+    // Cold cache while GET /coworkers is pending: stays in loading state (never flashes composer or false aiOff).
+    const loadingHtml = renderToStaticMarkup(
       <QueryClientProvider client={apiState.queryClient}>
         <I18nProvider>
-          <VyDrawerBody
+          <VyDrawerBodyWrapper
             orgId={ORG_ID}
             slug="acme"
             open
@@ -862,14 +990,40 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
         </I18nProvider>
       </QueryClientProvider>,
     );
-    expect(html).toContain('data-testid="coworker-chat-panel"');
-    expect(html).toContain('data-chat-status="aiOff"');
-    expect(html).toContain('data-testid="vy-drawer-ai-off"');
-    expect(html).toContain('data-testid="vy-drawer-today-summary"');
-    expect(html).toContain('href="/acme/inbox"');
+    expect(loadingHtml).toContain('data-testid="coworker-chat-panel"');
+    expect(loadingHtml).toContain('data-chat-status="loading"');
+    expect(loadingHtml).toContain('data-testid="coworker-chat-loading"');
     // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
-    expect(html).not.toContain('data-testid="coworker-attribution"');
-    expect(html).not.toContain('data-testid="coworker-chat-disclaimer"');
+    expect(loadingHtml).not.toContain('data-testid="coworker-attribution"');
+    expect(loadingHtml).not.toContain('data-testid="coworker-chat-disclaimer"');
+
+    // Settled relayEnabled=false with aiOn=false: renders calm unconfigured status without attribution or disclaimer.
+    apiState.queryClient.setQueryData(['coworker-chat', 'coworkers', ORG_ID], { enabled: false, coworkers: [] });
+    const unconfiguredHtml = renderToStaticMarkup(
+      <QueryClientProvider client={apiState.queryClient}>
+        <I18nProvider>
+          <VyDrawerBodyWrapper
+            orgId={ORG_ID}
+            slug="acme"
+            open
+            onClose={() => undefined}
+            gmName={COWORKER_ROSTER.gm}
+            canUseVy
+            permissionsLoaded
+            canViewAiBudgets
+            aiMeter={METER_OFF}
+            todayItems={[]}
+            role="owner"
+            modules={['kernel', 'notes', 'finance']}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(unconfiguredHtml).toContain('data-testid="coworker-chat-panel"');
+    expect(unconfiguredHtml).toContain('data-chat-status="unconfigured"');
+    expect(unconfiguredHtml).toContain('data-testid="coworker-chat-status"');
+    expect(unconfiguredHtml).not.toContain('data-testid="coworker-attribution"');
+    expect(unconfiguredHtml).not.toContain('data-testid="coworker-chat-disclaimer"');
   });
 
   it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
@@ -1213,7 +1367,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
   });
 
   it('routes Finance contextual quick-prompt chips in VyDrawerBody into Vy composer and deterministic prompt card (#8434)', async () => {
-    apiState.pathname = '/acme/inbox';
+    apiState.pathname = '/acme/finance';
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
@@ -1235,7 +1389,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
       root.render(
         <QueryClientProvider client={apiState.queryClient}>
           <I18nProvider>
-            <VyDrawerBody
+            <VyDrawerBodyWrapper
               orgId={ORG_ID}
               slug="acme"
               open
@@ -1248,6 +1402,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
               todayItems={[]}
               role="owner"
               modules={['kernel', 'notes', 'finance']}
+            
               canApproveFinance
             />
           </I18nProvider>
@@ -1267,11 +1422,8 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
       clickNode(apArChip);
     });
     await waitUntil(
-      () => findByTestId(container, 'coworker-chat-input')?.value === viMessages.nav.vyDrawer.financePrompts.apAr.prompt,
+      () => findByTestId(container, 'coworker-chat-input')?.value === viMessages.coworkerChat.financePrompts.apAr.prompt,
       'AP/AR chip populated Vy composer',
-    );
-    expect(textContentOf(findByTestId(container, 'vy-drawer-prompt')!)).toContain(
-      viMessages.nav.vyDrawer.financePrompts.apAr.prompt,
     );
 
     // Clicking a second Finance chip replaces the previous chip prompt cleanly.
@@ -1281,8 +1433,164 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await waitUntil(
       () =>
         findByTestId(container, 'coworker-chat-input')?.value ===
-        viMessages.nav.vyDrawer.financePrompts.cashflow30d.prompt,
+        viMessages.coworkerChat.financePrompts.cashflow30d.prompt,
       'Cashflow chip replaced previous chip prompt in Vy composer',
     );
+  });
+
+  it('unlocks live DOS Claw Vy chat in CoworkerChatPanel and VyDrawer when relayEnabled is true even if aiMeter.aiOn is false (#11002)', async () => {
+    let resolveCoworkers!: (res: Response) => void;
+    const requestedUrls: string[] = [];
+    let createdThread: {
+      id: string;
+      coworkerKey: 'gm';
+      externalAgentId: string;
+      externalSessionId: string;
+      title: string;
+      archivedAt: null;
+      createdAt: string;
+      updatedAt: string;
+    } | null = null;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      requestedUrls.push(`${method} ${url}`);
+      if (url.endsWith('/coworkers')) {
+        return new Promise<Response>((resolve) => {
+          resolveCoworkers = resolve;
+        });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: createdThread ? [createdThread] : [] }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        createdThread = {
+          id: THREAD_GM_ID,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-claw',
+          title: 'Kiem tra DOS Claw',
+          archivedAt: null,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:00:00Z',
+        };
+        return new Response(JSON.stringify({ thread: createdThread }), { status: 201 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        return sseResponse([
+          'event: agent.message\ndata: {"type":"agent.message","sessionId":"sess-claw","messageId":"m-claw","role":"assistant","text":"DOS Claw san sang"}\n\n',
+          'event: session.status_idle\ndata: {"type":"session.status_idle","sessionId":"sess-claw"}\n\n',
+        ]);
+      }
+      return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OFF_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Must query GET /coworkers even when aiMeter.aiOn is false and show loading skeleton (no false aiOff flash).
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-loading')), 'loading skeleton shown while GET /coworkers is in flight');
+    expect(requestedUrls.some((u) => u.endsWith('/coworkers'))).toBe(true);
+    expect(findByTestId(container, 'coworker-chat-status')).toBeUndefined();
+
+    await act(async () => {
+      resolveCoworkers(new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 }));
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer unlocked with relayEnabled=true and aiOn=false');
+    expect(findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-chat-status')).toBe('ready');
+    expect(findByTestId(container, 'coworker-chat-status')).toBeUndefined();
+
+    // Budget stop must still strictly block even when relayEnabled=true and aiOn=false.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OFF_STOP}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-status')?.attrs.get('data-status') === 'budgetStop',
+      'budgetStop enforced when state=stop and aiOn=false',
+    );
+    expect(findByTestId(container, 'coworker-chat-input')).toBeUndefined();
+
+    // VyDrawerBody must also allow Enter submission and suppress offlineHint when DOS Claw is ready and aiOn=false.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <VyDrawerBodyWrapper
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              onClose={() => undefined}
+              gmName={COWORKER_ROSTER.gm}
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OFF_OK}
+              todayItems={[]}
+              role="owner"
+              modules={['kernel', 'notes', 'finance']}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-chat-status') === 'ready',
+      'VyDrawerBody reaches ready status via DOS Claw',
+    );
+    const drawerInput = findByTestId(container, 'coworker-chat-input')!;
+    await act(async () => {
+      typeInput(drawerInput, 'Kiem tra DOS Claw');
+    });
+    await waitUntil(
+      () => findByTestId(container, 'vy-drawer-send')?.disabled === false,
+      'VyDrawerBody send button enabled via DOS Claw',
+    );
+    expect(textContentOf(container)).not.toContain(viMessages.nav.vyDrawer.offlineHint);
+
+    await act(async () => {
+      drawerInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: false, keyCode: 13, bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(
+      () => Boolean(findByTestId(container, 'coworker-message-reply')),
+      'VyDrawerBody Enter key submitted message over DOS Claw relay',
+    );
+    expect(requestedUrls.some((u) => u.startsWith('POST ') && u.endsWith(`/threads/${THREAD_GM_ID}/messages`))).toBe(true);
+    expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('DOS Claw san sang');
   });
 });

@@ -16,6 +16,7 @@ import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const LIMIT = 500;
@@ -28,11 +29,16 @@ export const crmWonDealsSignals = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<CrmWonDealSignal[]> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    // Scope to the org's base_currency so downstream signal sums never mix different currencies (#11193).
+    const baseCurrency = await loadOrgBaseCurrency(ctx);
     const { rows } = await sql<{ deal_id: string; party_id: string; won_on: string; amount: string }>`
       SELECT d.id AS deal_id, d.party_id, to_char((d.closed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS won_on, d.amount::text AS amount
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-      WHERE d.org_id = ${ctx.orgId}::uuid AND s.kind = 'won' AND d.closed_at IS NOT NULL
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND s.kind = 'won'
+        AND d.closed_at IS NOT NULL
+        AND d.currency = ${baseCurrency}
       ORDER BY d.closed_at DESC, d.id
       LIMIT ${LIMIT}`.execute(ctx.trx);
     // The answer is held to the contract before it leaves: ids, a real day and a non-negative amount, one object per deal and nothing else.

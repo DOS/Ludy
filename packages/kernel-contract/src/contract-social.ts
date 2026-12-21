@@ -28,9 +28,12 @@ import {
   zSocialPostCreate,
   zSocialPostUpdate,
   zSocialQueue,
+  zSocialSharedQueue,
   zSocialQueueOpenSlots,
   zSocialQueueOpenSlotsInput,
+  SOCIAL_POST_METRICS_MAX,
   zSocialMetricsRow,
+  zSocialPostPerformance,
   zSocialExternalPost,
   zSocialPlanRow,
   zSocialMediaResolve,
@@ -85,6 +88,7 @@ import {
   zSocialReviewLinkLive,
   zSocialReviewReply,
   zSocialReviewReplyInput,
+  zSocialReviewResolveResult,
   zSocialReviewPlanCreate,
   zSocialReviewPlanLink,
   zSocialActivityItem,
@@ -111,6 +115,7 @@ import {
   zSocialSavedViewSave,
 } from './schemas.ts';
 import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
+import { socialListeningContract } from './social-listening.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -129,6 +134,8 @@ export const socialContract = {
           connectionId: zId.optional(),
           // Posts with this label (#639).
           labelId: zId.optional(),
+          // Posts carrying all of these campaign/content labels (#10271, AND semantics, max 5).
+          labelIds: z.array(zId).max(5).optional(),
           // Posts assigned to the viewer (#640) or to a member (#1300).
           assignee: zSocialMemberFilter.optional(),
           // Posts written by the viewer or a member (#1300).
@@ -323,12 +330,32 @@ export const socialContract = {
     suggestHashtags: oc
       .input(z.strictObject({ text: z.string().trim().min(1).max(20_000), connectionId: zId.optional(), language: z.enum(['vi', 'en']), exclude: z.array(z.string().max(100)).max(50) }))
       .output(z.object({ hashtags: z.array(z.string()) })),
+    // Existing org labels Uy suggests for a draft or saved post (#10318), tainted like every AI suggestion and metered
+    // through AI_FEATURES['social.label_suggest']. Never mutates post labels; the user accepts explicitly with one click.
+    suggestLabels: oc
+      .input(
+        z
+          .strictObject({
+            postId: zId.optional(),
+            text: z.string().trim().max(20_000).optional(),
+            title: z.string().trim().max(500).nullable().optional(),
+            excludeIds: z.array(zId).max(10).optional(),
+            language: z.enum(['vi', 'en']).optional(),
+          })
+          .refine((v) => v.postId !== undefined || (v.text ?? '').length > 0 || (v.title ?? '').length > 0, {
+            message: 'postId or non-empty text/title required',
+            path: ['text'],
+          }),
+      )
+      .output(z.object({ suggestions: z.array(z.object({ labelId: zId, reason: z.string().nullable() })).max(3) })),
   },
   // How published posts did (S8): the latest capture of each variant published in the last days days (30 by default).
   metrics: {
     // postId: that post's published channels, whenever they went out.
     // labelId: only posts with that label (#639).
     summary: oc.input(z.object({ days: z.number().int().min(1).max(365).optional(), postId: zId.optional(), labelId: zId.optional() })).output(z.array(zSocialMetricsRow)),
+    // Batched latest metrics and short-link clicks for up to 200 posts (#10272), strictly scoped to org_id and channelScope.
+    forPosts: oc.input(z.strictObject({ postIds: z.array(zId).min(1).max(SOCIAL_POST_METRICS_MAX) })).output(z.array(zSocialPostPerformance)),
     // The window's totals over every published channel (#397), summed by the server, and per channel; previous: the
     // same for the window of the same length just before (#947).
     // includeExternal (#1054): with the posts each channel published outside Ludy (none under a label filter).
@@ -479,9 +506,27 @@ export const socialContract = {
   },
   // Saved sets of channels for the composer (#774): owners and admins save and remove them; everyone reads.
   channelSets: {
-    list: oc.input(z.object({})).output(z.array(z.object({ id: zId, name: z.string(), connectionIds: z.array(zId), updatedAt: z.string() }))),
+    list: oc
+      .input(z.object({}))
+      .output(
+        z.array(
+          z.object({
+            id: zId,
+            name: z.string(),
+            connectionIds: z.array(zId),
+            updatedAt: z.string(),
+            // The set's shared posting queue (#9256), and its channels whose queue follows it.
+            queue: zSocialSharedQueue.nullable().optional(),
+            following: z.array(zId).optional(),
+          }),
+        ),
+      ),
     save: oc.input(z.strictObject({ setId: zId.optional(), name: z.string().trim().min(1).max(80), connectionIds: z.array(zId).min(1).max(20) })).output(z.object({ setId: zId })),
     remove: oc.input(z.strictObject({ setId: zId })).output(z.object({ setId: zId, removed: z.boolean() })),
+    // Sets (or, with null, clears) the shared queue (#9256), owners and admins: members without slots of their own follow it.
+    setQueue: oc
+      .input(z.strictObject({ setId: zId, queue: zSocialSharedQueue.extend({ slots: zSocialSharedQueue.shape.slots.min(1) }).nullable() }))
+      .output(z.object({ setId: zId, following: z.array(zId), own: z.array(zId) })),
   },
   // The posting calendar feed (#862): owners and admins make (replacing the live one) and revoke it; the token is in
   // the create answer only. Everyone sees whether there is one.
@@ -657,6 +702,9 @@ export const socialContract = {
     revoke: oc.input(z.strictObject({ linkId: zId })).output(z.object({ linkId: zId, postId: zId.nullable() })),
     // The team's reply under a client's answer (#1301), members and above; null or empty text clears it.
     reply: oc.input(zSocialReviewReplyInput).output(z.object({ feedbackId: zId, postId: zId, reply: zSocialReviewReply.nullable() })),
+    // Mark a client review feedback comment resolved or reopen it (#9796), editors+ (members and above).
+    resolve: oc.input(z.strictObject({ feedbackId: zId })).output(zSocialReviewResolveResult),
+    reopen: oc.input(z.strictObject({ feedbackId: zId })).output(zSocialReviewResolveResult),
   },
   // The media library (S9): the org's post images, newest first, and the posts that show one. Members tag files and
   // the list filters by one tag, whatever its case (#904); tags lists the org's tags for the filter.
@@ -765,5 +813,12 @@ export const socialContract = {
     // Reordering (#1020), owners and admins: only queued posts that may move trade their slot times.
     shuffle: oc.input(zSocialQueueShuffle).output(zSocialQueueReorder),
     moveToFront: oc.input(zSocialQueueMoveToFront).output(zSocialQueueReorder),
+    // "Dùng lịch theo nhóm" (#9256), owners and admins: the channel follows the shared queue of a set holding it, or
+    // (setId null) keeps its slots as its own.
+    followSet: oc
+      .input(z.strictObject({ connectionId: zId, setId: zId.nullable() }))
+      .output(z.object({ setId: zId.nullable(), queueId: zId, moved: z.array(z.object({ variantId: zId, at: z.string().nullable() })) })),
   },
+  // BYO social listening & review connector (#9894).
+  listening: socialListeningContract,
 };

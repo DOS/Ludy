@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Declarative collapsible sidebar tree backed by a single persisted expand state store (#7771).
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useCallback, useId, useSyncExternalStore, type ReactNode } from 'react';
@@ -153,46 +154,51 @@ export function AppSidebarTree({
   const resolvedListId = listId ?? `${generatedId}-tree`;
   const [storedExpanded, setStoredExpanded] = useSidebarTreeExpanded(treeId, defaultExpanded);
   const isExpanded = controlledExpanded ?? storedExpanded;
-  const handleToggle = () => {
-    const next = !isExpanded;
+  const handleOpenChange = (next: boolean) => {
     if (onExpandedChange) onExpandedChange(next);
     else setStoredExpanded(next);
   };
 
+  if (!collapsible) {
+    return <div className="flex items-center gap-0.5">{trigger}</div>;
+  }
+
   return (
-    <>
+    <Collapsible open={isExpanded} onOpenChange={handleOpenChange} render={<div className="contents" />}>
       <div className="flex items-center gap-0.5">
         {trigger}
-        {collapsible && (
-          <button
-            type="button"
-            aria-expanded={isExpanded}
-            aria-controls={resolvedListId}
-            aria-label={toggleLabel}
-            onClick={handleToggle}
-            data-testid={toggleTestId}
-            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-          >
-            <NavIcon
-              name="chevronRight"
-              className={cn(
-                'size-3.5 transition-transform motion-reduce:transition-none',
-                isExpanded && 'rotate-90',
-                chevronClassName,
-              )}
-            />
-          </button>
-        )}
+        <CollapsibleTrigger
+          aria-expanded={isExpanded}
+          aria-controls={isExpanded && children ? resolvedListId : undefined}
+          aria-label={toggleLabel}
+          data-testid={toggleTestId}
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+        >
+          <NavIcon
+            name="chevronRight"
+            className={cn(
+              'size-3.5 motion-safe:transition-transform motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)',
+              isExpanded && 'rotate-90',
+              chevronClassName,
+            )}
+          />
+        </CollapsibleTrigger>
       </div>
-      {collapsible && isExpanded && children && (
-        <ul
+      {children ? (
+        <CollapsibleContent
           id={resolvedListId}
-          data-testid={listTestId}
-          className={cn('mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2', listClassName)}
+          keepMounted={false}
+          render={(renderProps, state) => (
+            <ul {...renderProps} inert={!state.open ? true : undefined} data-testid={listTestId} />
+          )}
+          className={cn(
+            'mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2',
+            listClassName,
+          )}
         >
           {children}
-        </ul>
-      )}
-    </>
+        </CollapsibleContent>
+      ) : null}
+    </Collapsible>
   );
 }

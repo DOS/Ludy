@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR quarterly OKR contracts: Company -> Department -> Individual alignment, Ludy Cong tac project linkage, and optional Ly check-in draft (#4529, Stage 6D).
 import { z } from 'zod';
-import { zId } from './schemas.ts';
+import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_OKR_SCOPES = ['company', 'department', 'individual'] as const;
 export type HrOkrScope = (typeof HR_OKR_SCOPES)[number];
@@ -35,6 +35,38 @@ export const zHrOkrLinkedTaskView = z.object({
 });
 export type HrOkrLinkedTaskView = z.infer<typeof zHrOkrLinkedTaskView>;
 
+export const HR_OKR_ALIGNED_LINK_SOURCES = ['direct', 'goal'] as const;
+export type HrOkrAlignedLinkSource = (typeof HR_OKR_ALIGNED_LINK_SOURCES)[number];
+
+export const zHrOkrAlignedProject = z.object({
+  projectId: zId,
+  name: z.string(),
+  status: z.enum(['active', 'on_hold', 'done', 'archived']),
+  visibility: z.enum(['org', 'private']),
+  healthStatus: z.enum(['on_track', 'at_risk', 'off_track']).nullable(),
+  sources: z.array(z.enum(HR_OKR_ALIGNED_LINK_SOURCES)).min(1),
+  completedTasks: z.number().int().nonnegative(),
+  totalTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  completionPct: z.number().int().min(0).max(100),
+  targetOn: zLocalDate.nullable(),
+  budgetStatus: z.enum(['none', 'healthy', 'warning_80', 'over_100']),
+  isSlipping: z.boolean(),
+});
+export type HrOkrAlignedProject = z.infer<typeof zHrOkrAlignedProject>;
+
+export const zHrOkrAlignedDeliverySummary = z.object({
+  visibleProjectCount: z.number().int().nonnegative(),
+  slippingProjectCount: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  totalTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  deliveryProgressPct: z.string(),
+});
+export type HrOkrAlignedDeliverySummary = z.infer<typeof zHrOkrAlignedDeliverySummary>;
+
 export const zHrOkrKeyResultView = z.object({
   id: zId,
   objectiveId: zId,
@@ -51,6 +83,8 @@ export const zHrOkrKeyResultView = z.object({
   completedLinkedTasks: z.number().int().nonnegative(),
   totalLinkedTasks: z.number().int().nonnegative(),
   progressPct: z.string(),
+  alignedProjects: z.array(zHrOkrAlignedProject).optional(),
+  alignedDeliverySummary: zHrOkrAlignedDeliverySummary.optional(),
   lastCheckinNote: z.string().nullable(),
   lastCheckinAt: z.string().nullable(),
   lastCheckinBy: zId.nullable(),
@@ -75,6 +109,8 @@ export const zHrOkrObjectiveView = z.object({
   parentObjectiveId: zId.nullable(),
   status: z.enum(HR_OKR_STATUSES),
   progressPct: z.string(),
+  alignedProjects: z.array(zHrOkrAlignedProject).optional(),
+  alignedDeliverySummary: zHrOkrAlignedDeliverySummary.optional(),
   keyResults: z.array(zHrOkrKeyResultView),
   canManage: z.boolean(),
   createdAt: z.string(),

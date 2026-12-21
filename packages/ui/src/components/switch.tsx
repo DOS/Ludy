@@ -14,11 +14,11 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
     >
       <span
         data-slot="switch-track"
-        className="pointer-events-none inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-field-border bg-muted p-0.5 transition-colors group-focus-visible/switch:border-ring group-focus-visible/switch:ring-3 group-focus-visible/switch:ring-ring/50 group-aria-invalid/switch:border-destructive group-aria-invalid/switch:ring-3 group-aria-invalid/switch:ring-destructive/20 group-data-checked/switch:border-primary group-data-checked/switch:bg-primary dark:group-data-unchecked/switch:bg-input/30 dark:group-aria-invalid/switch:border-destructive/50 dark:group-aria-invalid/switch:ring-destructive/40"
+        className="ludy-tactile pointer-events-none inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-field-border bg-muted p-0.5 group-focus-visible/switch:border-ring group-focus-visible/switch:ring-3 group-focus-visible/switch:ring-ring/50 group-focus-visible/switch:outline-2 group-focus-visible/switch:outline-offset-2 group-focus-visible/switch:outline-ring group-aria-invalid/switch:border-destructive group-aria-invalid/switch:ring-3 group-aria-invalid/switch:ring-destructive/20 group-data-checked/switch:border-primary group-data-checked/switch:bg-primary motion-safe:group-active/switch:scale-[0.97] dark:group-data-unchecked/switch:bg-input/30 dark:group-aria-invalid/switch:border-destructive/50 dark:group-aria-invalid/switch:ring-destructive/40"
       >
         <SwitchPrimitive.Thumb
           data-slot="switch-thumb"
-          className="pointer-events-none block size-3.5 rounded-full bg-muted-foreground transition-transform data-checked:translate-x-4 data-checked:bg-primary-foreground"
+          className="ludy-spring-transform pointer-events-none block size-3.5 rounded-full bg-muted-foreground data-checked:translate-x-4 data-checked:bg-primary-foreground"
         />
       </span>
     </SwitchPrimitive.Root>

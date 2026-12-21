@@ -14,8 +14,18 @@ import type {
   TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
 
-export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts'] as const;
+export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts', 'dossier'] as const;
 export type MonthEndHubTab = (typeof MONTH_END_HUB_TABS)[number];
+
+const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** Extracts a valid `YYYY-MM` month from URL query params (e.g. `?month=2026-11`). */
+export function resolveMonthEndHubMonth(searchStr?: string): string | null {
+  const search = searchStr !== undefined ? searchStr : typeof window !== 'undefined' ? window.location.search : '';
+  if (!search) return null;
+  const candidate = new URLSearchParams(search).get('month')?.trim();
+  return candidate && MONTH_PARAM_RE.test(candidate) ? candidate : null;
+}
 
 /** Extracts a valid Month-End Hub tab from a URL hash (e.g. `#receipts` or `receipts`). */
 export function resolveMonthEndHashTab(hashStr?: string): MonthEndHubTab | null {
@@ -185,7 +195,7 @@ export function sortManagerialPnlRows<T extends (ManagerialPnlChannelRow | Manag
   direction: SortDirection,
 ): T[] {
   const dir = direction === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const aRollup = isTrailingRollupRow(a);
     const bRollup = isTrailingRollupRow(b);
     if (aRollup !== bRollup) return aRollup ? 1 : -1;

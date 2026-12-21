@@ -116,7 +116,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   await signUp(page, email);
   const slug = await createOrg(page, 'Công ty MFA');
 
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'security');
   await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
   const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
@@ -146,7 +146,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   const login = await nextTotp(secret, enrolled.step);
   await page.getByLabel('Mã xác thực').fill(login.code);
   await page.getByRole('button', { name: 'Xác nhận' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
   const verified = await storedSession(page);
   expect(verified && claims(verified.access_token).aal).toBe('aal2');
 
@@ -174,7 +174,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   await page.getByLabel('Mật khẩu mới', { exact: true }).fill('e2e-mfa-new-password-89');
   await page.getByLabel('Nhập lại mật khẩu mới').fill('e2e-mfa-new-password-89');
   await page.getByRole('button', { name: 'Lưu mật khẩu' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
 });
 
 test('an expired access token is refreshed, and sign-out revokes the refresh token', async ({ page, request }) => {
@@ -209,7 +209,7 @@ test('managing members asks for two-factor first, then works once it is on', asy
   const owner = newEmail('owner');
   await signUp(page, owner);
   const slug = await createOrg(page, 'Công ty thành viên');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'members');
 
   // Inviting is R3, and the owner has no second factor yet.
@@ -236,7 +236,7 @@ test('managing members asks for two-factor first, then works once it is on', asy
   await signUp(memberPage, member);
   await memberPage.goto(link);
   await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-  await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
 
   // Changing a role is R3 as well; the owner's code is still fresh. Promotion to owner is confirmed inline (#119).
   await page.reload();
@@ -269,7 +269,7 @@ test('managing members asks for two-factor first, then works once it is on', asy
 test('rotating the inbound address asks for two-factor first', async ({ page }) => {
   await signUp(page, newEmail('rotate'));
   await createOrg(page, 'Công ty đổi địa chỉ');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   // The organization tab has no two-factor card, so the step-up prompt carries the enrollment and repeats the rotation.
   const before = (await page.getByText(/@in\.e2e\.test$/).first().textContent())?.trim() ?? '';
   expect(before).toMatch(/@in\.e2e\.test$/);
@@ -291,7 +291,7 @@ test('rotating the inbound address asks for two-factor first', async ({ page }) 
 test('closing the organization asks for two-factor first', async ({ page }) => {
   await signUp(page, newEmail('offboard'));
   const slug = await createOrg(page, 'Công ty đóng cửa');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'data');
 
   // Offboarding is R3 (#212): without a second factor the confirmation turns into the step-up prompt.

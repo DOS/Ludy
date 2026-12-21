@@ -1,14 +1,723 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Analytics V1 Wave 1 Slice 1 shell route placeholder (#9060, docs/plan/analytics-v1.md).
-// Full Overview, Funnels & Retention, Sources, and Saved Views UI ships in subsequent Wave 1 slices.
+// Analytics V1 Wave 1 Slice 2A screen (#9127, docs/plan/analytics-v1.md):
+// Executive Overview KPIs (Finance + Marketing + CRM + daily metric series), Sources + CSV metric import,
+// and progressive-disclosure 4-tab navigation (Overview, Funnels & Retention, Sources, Saved Views).
+// Zero separate coworker chat drawer (Vy-only conversational model, DESIGN.md section 1.1).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
+import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { PageHeader } from '../components/ui.tsx';
+import {
+  ANALYTICS_CSV_MAX_ROWS,
+  ANALYTICS_REFRESH_CADENCES,
+  ANALYTICS_SOURCE_KINDS,
+  ANALYTICS_SOURCE_LAYERS,
+  vietnamToday,
+  type AnalyticsMetricImportCsvResult,
+  type AnalyticsOverviewSeriesView,
+  type AnalyticsRefreshCadence,
+  type AnalyticsSourceKind,
+  type AnalyticsSourceLayer,
+  type AnalyticsSourceStatus,
+  type AnalyticsSourceView,
+} from '@ludy/kernel-contract';
+import { Alert } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+
+export type AnalyticsTab = 'overview' | 'funnels' | 'sources' | 'saved_views';
+export type AnalyticsWindowDays = 7 | 30 | 90;
+
+const WINDOW_OPTIONS: readonly AnalyticsWindowDays[] = [7, 30, 90];
+
+const CURRENCY_METRIC_HINTS = ['revenue', 'spend', 'cost', 'profit', 'cash', 'mrr', 'arr', 'arpu', 'cac', 'ltv', 'gmv', 'amount'];
+
+function isMonetaryMetricKey(metricKey: string): boolean {
+  const lower = metricKey.toLowerCase();
+  return CURRENCY_METRIC_HINTS.some((hint) => lower.includes(hint));
+}
+
+function addUtcDays(isoDate: string, deltaDays: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + deltaDays));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function rangeForWindow(days: AnalyticsWindowDays, today = vietnamToday(new Date())): { from: string; to: string } {
+  return {
+    from: addUtcDays(today, -(days - 1)),
+    to: today,
+  };
+}
+
+function statusBadgeVariant(status: AnalyticsSourceStatus): 'success' | 'warning' | 'destructive' | 'secondary' {
+  switch (status) {
+    case 'active':
+      return 'success';
+    case 'paused':
+      return 'warning';
+    case 'error':
+      return 'destructive';
+    case 'disconnected':
+      return 'secondary';
+  }
+}
+
+export function AnalyticsOverviewPanel({
+  data,
+  windowDays,
+  onWindowDaysChange,
+  metricKeyFilter,
+  onMetricKeyFilterChange,
+  onOpenSources,
+}: {
+  data: AnalyticsOverviewSeriesView;
+  windowDays: AnalyticsWindowDays;
+  onWindowDaysChange: (days: AnalyticsWindowDays) => void;
+  metricKeyFilter: string;
+  onMetricKeyFilterChange: (key: string) => void;
+  onOpenSources: () => void;
+}) {
+  const t = useTranslations('analyticsPage');
+  const f = useFormat();
+  const filterId = useId();
+
+  const filteredSeries = metricKeyFilter
+    ? data.series.filter((point) => point.metricKey === metricKeyFilter)
+    : data.series;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('window.label')}>
+          {WINDOW_OPTIONS.map((days) => (
+            <Button
+              key={days}
+              type="button"
+              size="sm"
+              variant={windowDays === days ? 'default' : 'outline'}
+              aria-pressed={windowDays === days}
+              className="max-md:min-h-11"
+              onClick={() => onWindowDaysChange(days)}
+            >
+              {days === 7 ? t('window.days7') : days === 30 ? t('window.days30') : t('window.days90')}
+            </Button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <span>{t('window.rangeHint', { from: f.date(data.from), to: f.date(data.to) })}</span>
+          <Badge variant="outline">
+            {t('kpi.activeSources', { active: f.number(data.sources.active), total: f.number(data.sources.total) })}
+          </Badge>
+        </div>
+      </div>
+
+      <StatStrip columns={4}>
+        <StatCard
+          label={t('kpi.financeCash')}
+          value={data.finance.available ? f.money(data.finance.cash, data.currencyCode) : t('kpi.moduleOff')}
+          hint={data.finance.available ? t('kpi.financeProfitHint', { amount: f.money(data.finance.profit, data.currencyCode) }) : undefined}
+        />
+        <StatCard
+          label={t('kpi.financeRevenue')}
+          value={data.finance.available ? f.money(data.finance.revenue, data.currencyCode) : t('kpi.moduleOff')}
+        />
+        <StatCard
+          label={t('kpi.marketingSpend')}
+          value={data.marketing.available ? f.money(data.marketing.adSpend, data.currencyCode) : t('kpi.moduleOff')}
+          hint={
+            data.marketing.available
+              ? data.marketing.blendedRoas !== null
+                ? t('kpi.marketingRoas', { roas: data.marketing.blendedRoas })
+                : t('kpi.marketingNoRoas')
+              : undefined
+          }
+        />
+        <StatCard
+          label={t('kpi.crmDeals')}
+          value={
+            data.crm.available
+              ? `${f.number(data.crm.openDealsCount)} / ${f.number(data.crm.wonDealsCount)}`
+              : t('kpi.moduleOff')
+          }
+          hint={
+            data.crm.available
+              ? t('kpi.crmAmountsHint', {
+                  pipeline: f.money(data.crm.pipelineAmount, data.currencyCode),
+                  won: f.money(data.crm.wonAmount, data.currencyCode),
+                })
+              : undefined
+          }
+        />
+      </StatStrip>
+
+      <Card>
+        <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>{t('series.title')}</CardTitle>
+            <CardDescription>{t('series.subtitle')}</CardDescription>
+          </div>
+          {data.metricKeys.length > 0 && (
+            <div className="flex items-center gap-2">
+              <Label htmlFor={filterId} className="text-xs text-muted-foreground">
+                {t('series.filterLabel')}
+              </Label>
+              <NativeSelect
+                id={filterId}
+                value={metricKeyFilter}
+                onChange={(e) => onMetricKeyFilterChange(e.target.value)}
+              >
+                <NativeSelectOption value="">{t('series.allMetrics')}</NativeSelectOption>
+                {data.metricKeys.map((key) => (
+                  <NativeSelectOption key={key} value={key}>
+                    {key}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+        </CardHeader>
+        <CardContent>
+          {filteredSeries.length === 0 ? (
+            <Empty
+              compact
+              title={t('series.emptyTitle')}
+              hint={t('series.emptyHint')}
+              action={
+                <Button type="button" variant="outline" className="max-md:min-h-11" onClick={onOpenSources}>
+                  {t('series.emptyAction')}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('series.date')}</TableHead>
+                    <TableHead scope="col">{t('series.metric')}</TableHead>
+                    <TableHead scope="col" className="text-right">
+                      {t('series.value')}
+                    </TableHead>
+                    <TableHead scope="col">{t('series.currency')}</TableHead>
+                    <TableHead scope="col" className="text-right">
+                      {t('series.samples')}
+                    </TableHead>
+                    <TableHead scope="col" className="text-right">
+                      {t('series.rows')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredSeries.map((point) => (
+                    <TableRow key={`${point.date}-${point.metricKey}-${point.currencyCode}`}>
+                      <TableCell className="tabular-nums">{f.date(point.date)}</TableCell>
+                      <TableCell className="font-medium">{point.metricKey}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {isMonetaryMetricKey(point.metricKey)
+                          ? f.money(point.value, point.currencyCode)
+                          : f.number(point.value)}
+                      </TableCell>
+                      <TableCell>{point.currencyCode}</TableCell>
+                      <TableCell className="text-right tabular-nums">{f.number(point.sampleCount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{f.number(point.rowCount)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export function AnalyticsSourcesPanel({
+  sources,
+  canManage,
+  onCreateSource,
+  isCreating,
+  createError,
+  createdName,
+  onImportCsv,
+  isImporting,
+  importError,
+  importResult,
+}: {
+  sources: AnalyticsSourceView[];
+  canManage: boolean;
+  onCreateSource: (input: {
+    name: string;
+    kind: AnalyticsSourceKind;
+    layer: AnalyticsSourceLayer;
+    refreshCadence: AnalyticsRefreshCadence;
+  }) => void;
+  isCreating: boolean;
+  createError: string | null;
+  createdName: string | null;
+  onImportCsv: (input: { sourceId: string; csv: string; defaultCurrencyCode: string }) => void;
+  isImporting: boolean;
+  importError: string | null;
+  importResult: AnalyticsMetricImportCsvResult | null;
+}) {
+  const t = useTranslations('analyticsPage');
+  const f = useFormat();
+
+  const nameId = useId();
+  const kindId = useId();
+  const layerId = useId();
+  const cadenceId = useId();
+  const csvSourceId = useId();
+  const csvCurrencyId = useId();
+  const csvFileId = useId();
+  const csvTextId = useId();
+
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<AnalyticsSourceKind>('csv');
+  const [layer, setLayer] = useState<AnalyticsSourceLayer>('fallback');
+  const [refreshCadence, setRefreshCadence] = useState<AnalyticsRefreshCadence>('daily');
+
+  const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [defaultCurrencyCode, setDefaultCurrencyCode] = useState('VND');
+  const [csvText, setCsvText] = useState('');
+
+  const effectiveSourceId = selectedSourceId || sources[0]?.id || '';
+
+  function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    onCreateSource({ name: trimmed, kind, layer, refreshCadence });
+    setName('');
+  }
+
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCsvText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function handleImportSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!effectiveSourceId || !csvText.trim()) return;
+    onImportCsv({
+      sourceId: effectiveSourceId,
+      csv: csvText,
+      defaultCurrencyCode: defaultCurrencyCode.trim().toUpperCase() || 'VND',
+    });
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle>{t('sources.internalTitle')}</CardTitle>
+            <CardDescription>{t('sources.internalHint')}</CardDescription>
+          </div>
+          <Badge variant="brand">{t('sources.internalBadge')}</Badge>
+        </CardHeader>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('sources.listTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {sources.length === 0 ? (
+            <Empty compact title={t('sources.listEmptyTitle')} hint={t('sources.listEmptyHint')} />
+          ) : (
+            <ul className="divide-y divide-border">
+              {sources.map((source) => (
+                <li key={source.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-foreground">{source.name}</span>
+                      <Badge variant={statusBadgeVariant(source.status)}>
+                        {t(`sources.statuses.${source.status}`)}
+                      </Badge>
+                      <Badge variant="outline">{t(`sources.kinds.${source.kind}`)}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {t(`sources.layers.${source.layer}`)} · {t(`sources.cadences.${source.refreshCadence}`)} ·{' '}
+                      {source.lastSyncedAt
+                        ? t('sources.lastSynced', { at: f.date(source.lastSyncedAt) })
+                        : t('sources.neverSynced')}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      {!canManage ? (
+        <Alert>
+          <p className="text-sm text-muted-foreground">{t('sources.readOnlyHint')}</p>
+        </Alert>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>{t('sources.createTitle')}</CardTitle>
+              <CardDescription>{t('sources.createHint')}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-4" onSubmit={handleCreateSubmit}>
+                <div className="space-y-1.5">
+                  <Label htmlFor={nameId}>{t('sources.nameLabel')}</Label>
+                  <Input
+                    id={nameId}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t('sources.namePlaceholder')}
+                    maxLength={120}
+                    required
+                    className="max-md:min-h-11"
+                  />
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={kindId}>{t('sources.kindLabel')}</Label>
+                    <NativeSelect
+                      id={kindId}
+                      value={kind}
+                      onChange={(e) => setKind(e.target.value as AnalyticsSourceKind)}
+                    >
+                      {ANALYTICS_SOURCE_KINDS.map((k) => (
+                        <NativeSelectOption key={k} value={k}>
+                          {t(`sources.kinds.${k}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={layerId}>{t('sources.layerLabel')}</Label>
+                    <NativeSelect
+                      id={layerId}
+                      value={layer}
+                      onChange={(e) => setLayer(e.target.value as AnalyticsSourceLayer)}
+                    >
+                      {ANALYTICS_SOURCE_LAYERS.map((l) => (
+                        <NativeSelectOption key={l} value={l}>
+                          {t(`sources.layers.${l}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor={cadenceId}>{t('sources.cadenceLabel')}</Label>
+                  <NativeSelect
+                    id={cadenceId}
+                    value={refreshCadence}
+                    onChange={(e) => setRefreshCadence(e.target.value as AnalyticsRefreshCadence)}
+                  >
+                    {ANALYTICS_REFRESH_CADENCES.map((c) => (
+                      <NativeSelectOption key={c} value={c}>
+                        {t(`sources.cadences.${c}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                {createError && <ErrorText>{createError}</ErrorText>}
+                {createdName && (
+                  <Alert role="status" aria-live="polite">
+                    {t('sources.createdNotice', { name: createdName })}
+                  </Alert>
+                )}
+
+                <Button type="submit" disabled={isCreating || !name.trim()} className="max-md:min-h-11">
+                  {isCreating ? t('sources.creating') : t('sources.createButton')}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>{t('csvImport.title')}</CardTitle>
+              <CardDescription>{t('csvImport.hint', { maxRows: f.number(ANALYTICS_CSV_MAX_ROWS) })}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {sources.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{t('csvImport.noSourceHint')}</p>
+              ) : (
+                <form className="space-y-4" onSubmit={handleImportSubmit}>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor={csvSourceId}>{t('csvImport.sourceLabel')}</Label>
+                      <NativeSelect
+                        id={csvSourceId}
+                        value={effectiveSourceId}
+                        onChange={(e) => setSelectedSourceId(e.target.value)}
+                      >
+                        <NativeSelectOption value="" disabled>
+                          {t('csvImport.sourcePlaceholder')}
+                        </NativeSelectOption>
+                        {sources.map((source) => (
+                          <NativeSelectOption key={source.id} value={source.id}>
+                            {source.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor={csvCurrencyId}>{t('csvImport.currencyLabel')}</Label>
+                      <Input
+                        id={csvCurrencyId}
+                        value={defaultCurrencyCode}
+                        onChange={(e) => setDefaultCurrencyCode(e.target.value.toUpperCase())}
+                        maxLength={3}
+                        className="max-md:min-h-11"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={csvFileId}>{t('csvImport.fileLabel')}</Label>
+                    <Input
+                      id={csvFileId}
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={handleFileChange}
+                      className="max-md:min-h-11"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={csvTextId}>{t('csvImport.pasteLabel')}</Label>
+                    <Textarea
+                      id={csvTextId}
+                      value={csvText}
+                      onChange={(e) => setCsvText(e.target.value)}
+                      placeholder={t('csvImport.pastePlaceholder')}
+                      rows={5}
+                      required
+                    />
+                  </div>
+
+                  {importError && <ErrorText>{importError}</ErrorText>}
+                  {importResult && (
+                    <Alert role="status" aria-live="polite">
+                      {t('csvImport.successSummary', {
+                        processed: f.number(importResult.rowsProcessed),
+                        upserted: f.number(importResult.rowsUpserted),
+                        from: f.date(importResult.dateRange.from),
+                        to: f.date(importResult.dateRange.to),
+                      })}
+                    </Alert>
+                  )}
+
+                  <Button
+                    type="submit"
+                    disabled={isImporting || !effectiveSourceId || !csvText.trim()}
+                    className="max-md:min-h-11"
+                  >
+                    {isImporting ? t('csvImport.importing') : t('csvImport.importButton')}
+                  </Button>
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AnalyticsFunnelsEmpty({ onOpenSources }: { onOpenSources: () => void }) {
+  const t = useTranslations('analyticsPage');
+  return (
+    <Empty
+      title={t('funnels.emptyTitle')}
+      hint={t('funnels.emptyHint')}
+      action={
+        <Button type="button" variant="outline" className="max-md:min-h-11" onClick={onOpenSources}>
+          {t('funnels.emptyAction')}
+        </Button>
+      }
+    />
+  );
+}
+
+export function AnalyticsSavedViewsEmpty({ onOpenOverview }: { onOpenOverview: () => void }) {
+  const t = useTranslations('analyticsPage');
+  return (
+    <Empty
+      title={t('savedViews.emptyTitle')}
+      hint={t('savedViews.emptyHint')}
+      action={
+        <Button type="button" variant="outline" className="max-md:min-h-11" onClick={onOpenOverview}>
+          {t('savedViews.emptyAction')}
+        </Button>
+      }
+    />
+  );
+}
 
 export function AnalyticsPage() {
-  const t = useTranslations('nav');
+  const t = useTranslations('analyticsPage');
+  const { slug } = useParams({ strict: false }) as { slug?: string };
+
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>('overview');
+  const [windowDays, setWindowDays] = useState<AnalyticsWindowDays>(30);
+  const [metricKeyFilter, setMetricKeyFilter] = useState('');
+  const [createdName, setCreatedName] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<AnalyticsMetricImportCsvResult | null>(null);
+
+  const range = rangeForWindow(windowDays);
+
+  const meQuery = useQuery(orpc.me.get.queryOptions());
+  const role = meQuery.data?.orgs.find((o) => o.slug === slug)?.role;
+  const canManage = role === 'owner' || role === 'admin';
+
+  const seriesQuery = useQuery(
+    orpc.analytics.overview.series.queryOptions({
+      input: {
+        from: range.from,
+        to: range.to,
+      },
+    }),
+  );
+
+  const sourcesQuery = useQuery(
+    orpc.analytics.source.list.queryOptions({
+      input: {},
+    }),
+  );
+
+  const createSourceMutation = useMutation({
+    ...orpc.analytics.source.create.mutationOptions(),
+    onSuccess: (created) => {
+      setCreatedName(created.name);
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.source.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.overview.series.key() });
+    },
+  });
+
+  const importCsvMutation = useMutation({
+    ...orpc.analytics.metric.importCsv.mutationOptions(),
+    onSuccess: (result) => {
+      setImportResult(result);
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.overview.series.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.analytics.source.list.key() });
+    },
+  });
+
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-6">
-      <PageHeader title={t('analytics')} />
-    </div>
+    <PageCanvas variant="wide">
+      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+
+      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as AnalyticsTab)}>
+        <TabsList aria-label={t('tabs.label')} className="flex-wrap">
+          <TabsTrigger value="overview">{t('tabs.overview')}</TabsTrigger>
+          <TabsTrigger value="funnels">{t('tabs.funnels')}</TabsTrigger>
+          <TabsTrigger value="sources">{t('tabs.sources')}</TabsTrigger>
+          <TabsTrigger value="saved_views">{t('tabs.savedViews')}</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="mt-4">
+          {seriesQuery.isPending ? (
+            <div className="space-y-4" aria-busy="true" aria-label={t('loading')}>
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <Skeleton className="h-24 rounded-xl" />
+                <Skeleton className="h-24 rounded-xl" />
+                <Skeleton className="h-24 rounded-xl" />
+                <Skeleton className="h-24 rounded-xl" />
+              </div>
+              <Skeleton className="h-56 rounded-xl" />
+            </div>
+          ) : seriesQuery.isError ? (
+            <div className="space-y-3">
+              <ErrorText>{errorMessage(seriesQuery.error)}</ErrorText>
+              <Button type="button" variant="outline" className="max-md:min-h-11" onClick={() => void seriesQuery.refetch()}>
+                {t('retry')}
+              </Button>
+            </div>
+          ) : (
+            <AnalyticsOverviewPanel
+              data={seriesQuery.data}
+              windowDays={windowDays}
+              onWindowDaysChange={setWindowDays}
+              metricKeyFilter={metricKeyFilter}
+              onMetricKeyFilterChange={setMetricKeyFilter}
+              onOpenSources={() => setActiveTab('sources')}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent value="funnels" className="mt-4">
+          <AnalyticsFunnelsEmpty onOpenSources={() => setActiveTab('sources')} />
+        </TabsContent>
+
+        <TabsContent value="sources" className="mt-4">
+          {sourcesQuery.isPending ? (
+            <div className="space-y-4" aria-busy="true" aria-label={t('loading')}>
+              <Skeleton className="h-24 rounded-xl" />
+              <Skeleton className="h-48 rounded-xl" />
+            </div>
+          ) : sourcesQuery.isError ? (
+            <div className="space-y-3">
+              <ErrorText>{errorMessage(sourcesQuery.error)}</ErrorText>
+              <Button type="button" variant="outline" className="max-md:min-h-11" onClick={() => void sourcesQuery.refetch()}>
+                {t('retry')}
+              </Button>
+            </div>
+          ) : (
+            <AnalyticsSourcesPanel
+              sources={sourcesQuery.data.items}
+              canManage={canManage}
+              onCreateSource={(input) => {
+                setCreatedName(null);
+                createSourceMutation.mutate(input);
+              }}
+              isCreating={createSourceMutation.isPending}
+              createError={createSourceMutation.isError ? errorMessage(createSourceMutation.error) : null}
+              createdName={createdName}
+              onImportCsv={(input) => {
+                setImportResult(null);
+                importCsvMutation.mutate(input);
+              }}
+              isImporting={importCsvMutation.isPending}
+              importError={importCsvMutation.isError ? errorMessage(importCsvMutation.error) : null}
+              importResult={importResult}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent value="saved_views" className="mt-4">
+          <AnalyticsSavedViewsEmpty onOpenOverview={() => setActiveTab('overview')} />
+        </TabsContent>
+      </Tabs>
+    </PageCanvas>
   );
 }

@@ -1,0 +1,110 @@
+[
+ {
+  "source": "G\u1ecdi 0912 345 678 ngay",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 0912.345.678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 0912-345-678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 0912345678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi +84 912 345 678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 84.901.234.567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u200b1234567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u200d123\u200c4567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u00a0123\u00a04567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u2009123\u20094567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u00ad1234567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 090\u2028123\u20284567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi \uff10\uff19\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi (090) 1234567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi (090) 123 4567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi (028) 3822 1234",
+  "piece": "382"
+ },
+ {
+  "source": "G\u1ecdi (+84) 901234567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi (84) 901 234 567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi [028] 38221234",
+  "piece": "382"
+ },
+ {
+  "source": "G\u1ecdi 0901\u2013234\u2013567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 0901\u2014234\u2014567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 0901.234.567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi +84.901.234.567",
+  "piece": "234"
+ },
+ {
+  "source": "G\u1ecdi 0912345678\u0111",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 0912/345/678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi 0912:345:678",
+  "piece": "345"
+ },
+ {
+  "source": "G\u1ecdi O9O1 234 567",
+  "piece": "234"
+ }
+]

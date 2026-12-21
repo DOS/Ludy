@@ -76,7 +76,7 @@ describe('contacts persisted tenant-scoped read cache', () => {
       detail: {
         contact: c1,
         openDeals: [makeDeal(c1.id)],
-        stages: [{ id: '00000000-0000-4000-8000-000000000801', name: 'Thương lượng', kind: 'open', position: 3 }],
+        stages: [{ id: '00000000-0000-4000-8000-000000000801', name: 'Thương lượng', kind: 'open', position: 3, winProbability: 0 }],
         lastConversation: {
           id: '00000000-0000-4000-8000-000000000701',
           provider: 'zalo_oa',

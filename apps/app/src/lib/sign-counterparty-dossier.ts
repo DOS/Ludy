@@ -733,7 +733,7 @@ export function buildCounterpartyDossiers(
       }
     }
 
-    const receivables = [...(receivablesByGroup.get(group.counterpartyKey) ?? [])].sort(
+    const receivables = (receivablesByGroup.get(group.counterpartyKey) ?? []).toSorted(
       compareReceivables,
     );
 
@@ -1375,7 +1375,7 @@ function localizedReceivableStatusLabel(
 function prioritizeContractsForPrint(
   contracts: readonly CounterpartyDossierContractRow[],
 ): readonly CounterpartyDossierContractRow[] {
-  return [...contracts].sort((a, b) => {
+  return contracts.toSorted((a, b) => {
     const aLatest = a.isLatestTerms ? 1 : 0;
     const bLatest = b.isLatestTerms ? 1 : 0;
     if (aLatest !== bLatest) return bLatest - aLatest;

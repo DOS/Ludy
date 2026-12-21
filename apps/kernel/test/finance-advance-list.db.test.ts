@@ -79,7 +79,7 @@ suite('finance.advance.list (#6916)', () => {
     return post(o, date, lines.map((l) => ({ account: l.account_code, debit: l.credit, credit: l.debit, party: l.party_id })), { reverses: original });
   }
   const advances = (o: Org, input: Record<string, unknown> = {}, user = o.owner) => rt.query<StaffAdvances>('finance.advance.list', input, { actor: asUser(user), orgId: o.orgId });
-  const summary = (r: StaffAdvances) => r.persons.map((p) => [p.name, p.balance, p.oldestDate, p.daysOpen]);
+  const summary = (r: StaffAdvances) => r.persons.map((p) => [p.name, p.balance, p.oldestDate, p.isOverdue, p.daysOpen]);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -128,18 +128,18 @@ suite('finance.advance.list (#6916)', () => {
     await advance(o, an, day(-50), '300');
     await advance(o, binh, day(-30), '1000');
     expect(summary(await advances(o))).toEqual([
-      ['An', '600', day(-100), 100],
-      ['Bình', '1000', day(-30), 30],
+      ['An', '600', day(-100), true, 100],
+      ['Bình', '1000', day(-30), false, 30],
     ]);
     expect((await advances(o)).total).toBe('1600');
     // A later settlement covers the first advance whole, so the oldest open one is the second, with what is left of it.
     await settle(o, an, day(-10), '500');
     expect(summary(await advances(o))).toEqual([
-      ['An', '100', day(-50), 50],
-      ['Bình', '1000', day(-30), 30],
+      ['An', '100', day(-50), true, 50],
+      ['Bình', '1000', day(-30), false, 30],
     ]);
     // Read as of a past day: the later movements are not there yet.
-    expect(summary(await advances(o, { asOf: day(-95) }))).toEqual([['An', '500', day(-100), 5]]);
+    expect(summary(await advances(o, { asOf: day(-95) }))).toEqual([['An', '500', day(-100), false, 5]]);
   });
 
   it('finds the oldest advance a person credits do not cover whole, over all of their lines, however many persons and lines', async () => {
@@ -156,8 +156,8 @@ suite('finance.advance.list (#6916)', () => {
     await settle(o, khoa, day(-35), '100');
     await advance(o, khoa, day(-20), '60');
     expect(summary(await advances(o))).toEqual([
-      ['Hoa', '100', day(-60), 60],
-      ['Khoa', '60', day(-20), 20],
+      ['Hoa', '100', day(-60), true, 60],
+      ['Khoa', '60', day(-20), false, 20],
     ]);
   });
 
@@ -171,7 +171,7 @@ suite('finance.advance.list (#6916)', () => {
     const mistaken = await advance(o, dung, day(-40), '150');
     await reverse(o, mistaken, day(-39));
     // Cao nets to nothing and is not listed; Dũng still holds the first advance, which is the oldest (the mistaken one's mirror credit does not settle it).
-    expect(summary(await advances(o))).toEqual([['Dũng', '100', day(-60), 60]]);
+    expect(summary(await advances(o))).toEqual([['Dũng', '100', day(-60), true, 60]]);
   });
 
   it('counts a party marked as a duplicate under the kept party', async () => {
@@ -181,7 +181,7 @@ suite('finance.advance.list (#6916)', () => {
     await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3', [o.orgId, kept, dup]));
     await advance(o, dup, day(-40), '100');
     await settle(o, kept, day(-30), '40');
-    expect(summary(await advances(o))).toEqual([['Em', '60', day(-40), 40]]);
+    expect(summary(await advances(o))).toEqual([['Em', '60', day(-40), true, 40]]);
   });
 
   it('keeps the balance of lines that name nobody and the persons the company owes as separate figures', async () => {
@@ -203,8 +203,8 @@ suite('finance.advance.list (#6916)', () => {
     await advance(o, giang, day(-10), '900', branch);
     const lines = async () => admin(async (c) => (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_line WHERE org_id = $1', [o.orgId])).rows[0]?.n);
     const before = await lines();
-    expect(summary(await advances(o))).toEqual([['Giang', '100', day(-10), 10]]);
-    expect(summary(await advances(o, { legalEntityId: branch }))).toEqual([['Giang', '900', day(-10), 10]]);
+    expect(summary(await advances(o))).toEqual([['Giang', '100', day(-10), false, 10]]);
+    expect(summary(await advances(o, { legalEntityId: branch }))).toEqual([['Giang', '900', day(-10), false, 10]]);
     expect(await lines()).toBe(before);
   });
 });

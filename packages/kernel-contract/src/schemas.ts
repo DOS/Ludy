@@ -369,11 +369,20 @@ export const zPurchaseProposal = z.object({
 });
 export type PurchaseProposal = z.infer<typeof zPurchaseProposal>;
 
+// Global Mode v1 (#11155): org localization pack, ISO 3166-1 alpha-2 country code, and ISO 4217 base currency.
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export const zLocalizationPack = z.enum(LOCALIZATION_PACKS);
+export type LocalizationPack = z.infer<typeof zLocalizationPack>;
+export const zCountryCode = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 country code');
+
 export const zOrgSummary = z.object({
   orgId: zId,
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode.optional(),
+  localizationPack: zLocalizationPack.optional(),
+  baseCurrency: z.string().optional(),
   // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
   externallySynced: z.boolean().optional(),
 });
@@ -403,6 +412,9 @@ export const zOrgDetail = z.object({
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
   // The org's own tax code (MST), normalized; null until an owner or admin sets it. An e-invoice whose seller has this
   // tax code is a sale (issue #313).
   taxCode: z.string().nullable(),
@@ -584,8 +596,8 @@ export const zChannelConnection = z.object({
 
 // Providers connected through an OAuth dialog (Social plan S6), and the attempt's state: 32 random bytes, base64url.
 export const OAUTH_CHANNEL_PROVIDERS = ['facebook_page', 'instagram', 'zalo_oa', 'threads', 'linkedin', 'youtube', 'tiktok', 'x', 'google_business', 'pinterest', 'linkedin_page'] as const;
-// Social OAuth providers where one user grant can cover multiple pages/locations and requires an explicit picker when > 1 (#9012).
-export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business'] as const;
+// Social and Meta Ads OAuth providers where one user grant can cover multiple pages/accounts and uses an explicit picker (#9012, #9890).
+export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business', 'meta_ads', 'metawrite_ads'] as const;
 export type OAuthMultiAccountProvider = (typeof OAUTH_MULTI_ACCOUNT_PROVIDERS)[number];
 export const zOAuthMultiAccountProvider = z.enum(OAUTH_MULTI_ACCOUNT_PROVIDERS);
 export function isOAuthMultiAccountProvider(provider: string): provider is OAuthMultiAccountProvider {
@@ -610,11 +622,17 @@ export const zOAuthFailedAccount = z.object({
   code: z.string(),
 });
 
+export const OAUTH_CANDIDATE_BILLING_WARNINGS = ['missing_payment_method', 'payment_unsettled', 'account_disabled'] as const;
+export type OAuthCandidateBillingWarning = (typeof OAUTH_CANDIDATE_BILLING_WARNINGS)[number];
+
 export const zOAuthSelectionCandidate = z.object({
   externalAccountId: z.string(),
   displayName: z.string(),
   alreadyConnected: z.boolean(),
+  hasPaymentMethod: z.boolean().optional(),
+  billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
 });
+export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
 export const zOAuthFinishResult = z.discriminatedUnion('status', [
   z.object({
@@ -793,16 +811,17 @@ export type VoucherType = z.infer<typeof zVoucherType>;
 
 export const VOUCHER_MAX_LINES = 20;
 
-// A whole number of VND above zero, at most 15 digits (the money columns hold 16 integer digits).
+// A positive book-currency amount, at most 15 integer digits and up to 4 decimals (numeric(20,4)).
+// Per-currency minor-unit scale (e.g. whole VND) is enforced in handlers via checkAmount(amt, bookCurrency).
 export const zVoucherAmount = z
   .string()
-  .regex(/^\d{1,15}$/, 'whole VND amount')
+  .regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount')
   .refine((v) => /[1-9]/.test(v), 'amount above zero');
 
-// A whole number of VND, at most 15 digits; 0 allowed.
-export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
+// A non-negative book-currency amount, at most 15 integer digits and up to 4 decimals; 0 allowed.
+export const zJournalAmount = z.string().regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount');
 
-// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
+// ISO 4217 minor units matching ludy_kernel.currency (#963, #11155). VND, JPY and KRW have none.
 export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   VND: 0,
   JPY: 0,
@@ -813,10 +832,37 @@ export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   CNY: 2,
   SGD: 2,
   THB: 2,
+  AUD: 2,
+  CAD: 2,
   KWD: 3,
   BHD: 3,
   CLF: 4,
 };
+
+export const zBaseCurrency = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'ISO 4217 currency code')
+  .refine((code) => CURRENCY_MINOR_UNITS[code] !== undefined, 'unsupported currency');
+
+export const zOrgLocaleSetInput = z
+  .object({
+    countryCode: zCountryCode.optional(),
+    localizationPack: zLocalizationPack.optional(),
+  })
+  .refine(
+    (v) => v.countryCode !== undefined || v.localizationPack !== undefined,
+    'at least one locale field is required',
+  );
+export type OrgLocaleSetInput = z.infer<typeof zOrgLocaleSetInput>;
+
+export const zOrgLocaleSetResult = z.object({
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
+});
+export type OrgLocaleSetResult = z.infer<typeof zOrgLocaleSetResult>;
 
 // Positive foreign-currency amount, up to 4 decimals (numeric(20,4)).
 export const zForeignAmount = z
@@ -920,6 +966,25 @@ export const zBankAccountRule = z.object({
 });
 export type BankAccountRule = z.infer<typeof zBankAccountRule>;
 
+// One VND invoice allocation carried on a cash/bank voucher proposal (#9193): names the invoice and whole-dong amount
+// settled by the voucher so approval can re-check open amounts under lock and namedReceiptsByDocument can attribute it.
+export const zVoucherInvoiceAllocation = z.strictObject({
+  documentId: zId,
+  amount: zVoucherAmount,
+});
+export type VoucherInvoiceAllocation = z.infer<typeof zVoucherInvoiceAllocation>;
+
+// Optional net-of-fee bank settlement metadata carried on a bank voucher proposal (#10432, Wave 6B-1):
+// lets finance.voucher.record post a balanced 3-line entry (AR: Dr 112x net + Dr feeAccount = Cr 131 full open;
+// AP: Dr 331 full open + Dr feeAccount = Cr 112x gross) while linking cash_voucher.bank_line_id natively.
+export const zVoucherBankFeeSettlement = z.strictObject({
+  documentId: zId,
+  feeAccount: zAccountCode,
+  feeAmount: zVoucherAmount,
+  invoiceOpenAmount: zVoucherAmount,
+});
+export type VoucherBankFeeSettlement = z.infer<typeof zVoucherBankFeeSettlement>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -931,6 +996,10 @@ export const zCashVoucherProposal = z.object({
   description: z.string().min(1).max(300),
   lines: z.array(zVoucherProposalLine).min(1).max(VOUCHER_MAX_LINES),
   total: zVoucherAmount,
+  // Optional per-invoice VND allocations (e.g. from multi-invoice bank reconciliation, #9193), re-checked at approval.
+  invoiceAllocations: z.array(zVoucherInvoiceAllocation).min(1).max(VOUCHER_MAX_LINES).optional(),
+  // Optional net-of-fee bank settlement split (#10432, Wave 6B-1), re-checked under lock at approval.
+  feeSettlement: zVoucherBankFeeSettlement.optional(),
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
   // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
@@ -946,6 +1015,8 @@ export const zCashVoucherProposal = z.object({
   // The legal entity whose books the voucher is posted in (#1280), resolved when it was asked for. Absent on proposals
   // made before #1280: the entity resolved for the approver.
   legalEntityId: zId.optional(),
+  // The posted ad invoice (#9174): written by prepare, checked at approval.
+  adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -998,6 +1069,8 @@ export const zJournalVoucherProposal = z.object({
   // Deferred fixed-asset end finalized atomically when this disposal voucher is approved (#8506):
   // written only via finance.fixed_asset.end's internal grant, never accepted from manual requests.
   fixedAssetEnd: zFixedAssetEndTag.optional(),
+  // The posted ad invoice (#9174): written by prepare, checked at approval.
+  adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -1086,11 +1159,20 @@ export const zEngageProposalAbout = z.object({
     'noticeType',
     'znsConsent',
     'znsCost',
+    'whatsappNoticeType',
+    'whatsappTemplate',
+    'whatsappTemplatePreview',
+    'whatsappConsent',
+    'whatsappPayment',
+    'whatsappCost',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
     'campaignTopic',
     'campaignAi',
+    'sequenceName',
+    'sequenceState',
+    'sequenceStepCount',
     'zaloBroadcastText',
     'zaloBroadcastImage',
     'zaloBroadcastButton',
@@ -1111,6 +1193,7 @@ export const zEngageProposalAbout = z.object({
     'contactPhoneTrust',
     'threadLinkState',
     'fillEvidence',
+    'suppressionDetector',
   ]),
   value: z.string(),
 });
@@ -1134,6 +1217,56 @@ export const zInboxSupplierPaymentPreview = z.object({
 });
 export type InboxSupplierPaymentPreview = z.infer<typeof zInboxSupplierPaymentPreview>;
 
+// Safe preview for a standalone TK 141 employee advance request proposal (kind finance.advance_request, #10103, Wave 5C-B2).
+export const zInboxAdvanceRequestPreview = z.object({
+  advanceId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  date: zLocalDate,
+  dueDate: zLocalDate.nullable(),
+  amount: zMoney,
+  total: zMoney,
+  currency: zBaseCurrency,
+  payoutAccount: zAccountCode,
+  purpose: z.string().min(1).max(500),
+});
+export type InboxAdvanceRequestPreview = z.infer<typeof zInboxAdvanceRequestPreview>;
+
+export const zInboxExpenseClaimLyFlag = z.object({
+  code: z.enum(['non_cash_vat_risk_5m', 'missing_vat_invoice', 'overdue_advance_141']),
+  severity: z.enum(['warning', 'blocker']),
+  lineNos: z.array(z.number().int().min(1).max(50)).max(50).optional(),
+  count: z.number().int().min(0).optional(),
+  threshold: zMoney.optional(),
+  daysOverdue: z.number().int().min(0).optional(),
+});
+
+// Safe preview for a standalone expense claim / advance settlement proposal (kind finance.expense_claim, #10103, Wave 5C-B2).
+export const zInboxExpenseClaimPreview = z.object({
+  claimId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  kind: z.enum(['advance_settlement', 'direct_reimbursement']),
+  advanceId: zId.nullable(),
+  date: zLocalDate,
+  title: z.string().min(1).max(300),
+  totalNet: zMoney,
+  totalVat: zMoney,
+  totalAmount: zMoney,
+  total: zMoney,
+  deltaAmount: zMoney,
+  deltaMode: z.enum(['none', 'keep_open', 'refund_now', 'payout_now']),
+  payoutAccount: zAccountCode.nullable(),
+  hasVatNonCashRisk: z.boolean(),
+  hasMissingInvoice: z.boolean(),
+  acknowledgeNonCashVatRisk: z.boolean(),
+  lyFlags: z.array(zInboxExpenseClaimLyFlag),
+  lineCount: z.number().int().min(1).max(50),
+});
+export type InboxExpenseClaimPreview = z.infer<typeof zInboxExpenseClaimPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -1145,6 +1278,10 @@ export const zInboxDetail = zInboxItem.extend({
   journalVoucher: zInboxJournalVoucherProposal.nullable(),
   // A supplier payment approval (kind finance.supplier_payment, #3113 S2, #5121); null for any other kind.
   supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
+  // Standalone TK 141 employee advance request (kind finance.advance_request, #10103, Wave 5C-B2); null for any other kind.
+  advanceRequest: zInboxAdvanceRequestPreview.nullable().optional(),
+  // Standalone expense claim / advance settlement (kind finance.expense_claim, #10103, Wave 5C-B2); null for any other kind.
+  expenseClaim: zInboxExpenseClaimPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),
@@ -1213,6 +1350,10 @@ export const zSkippedStatementRow = z.object({
 });
 export type SkippedStatementRow = z.infer<typeof zSkippedStatementRow>;
 
+export const PDF_BANK_CODE_VALUES = ['VCB', 'TCB', 'ACB', 'MB', 'GENERIC'] as const;
+export const zPdfBankCode = z.enum(PDF_BANK_CODE_VALUES);
+export type PdfBankCodeContract = z.infer<typeof zPdfBankCode>;
+
 // What the Inbox shows of a bank statement read from a file (#2142): the bank account its account number is mapped to, the
 // lines it holds (newLines and duplicateLines as checked against the account when it was read, then as stored when a member
 // imported it), its period and its totals. state: staged (waiting for a member), imported, rejected (skipped).
@@ -1237,6 +1378,10 @@ export const zStatementSummary = z.object({
   // lack a date; dated lines are still staged and imported.
   skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).default([]),
   skippedRowCount: z.number().int().nonnegative().default(0),
+  // Detected bank code and running-balance verification metadata for PDF bank statements (#10904, #10905).
+  bankCode: zPdfBankCode.optional(),
+  balanceVerified: z.boolean().optional(),
+  balanceMismatchCount: z.number().int().nonnegative().optional(),
   from: zLocalDate.nullable(),
   to: zLocalDate.nullable(),
   totalIn: zMoney,
@@ -2010,7 +2155,60 @@ const zB09Notes = z.object({
   payables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
   equity: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
 });
+const zDeltaMoneyInline = z.string().regex(/^-?\d{1,17}(\.\d{1,4})?$/, 'decimal delta string');
+export const zStatementLineVarianceInline = z.object({
+  prior: zMoney,
+  deltaVnd: zDeltaMoneyInline,
+  deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
+  direction: z.enum(['up', 'down', 'flat']),
+  material: z.boolean(),
+});
+const zStatementVarianceMapInline = z.record(z.string(), zStatementLineVarianceInline);
+const zStatementTopMoverInline = z.object({
+  statement: z.enum(['b01', 'b02', 'b03']),
+  code: z.string(),
+  label: z.string(),
+  category: z.enum([
+    'revenue',
+    'cogs',
+    'margin',
+    'operating_expense',
+    'financial',
+    'profit',
+    'cash',
+    'receivables',
+    'inventory',
+    'fixed_assets',
+    'payables',
+    'loans',
+    'equity',
+    'cash_flow',
+    'other',
+  ]),
+  total: z.boolean(),
+  current: zMoney,
+  prior: zMoney,
+  deltaVnd: zDeltaMoneyInline,
+  deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
+  direction: z.enum(['up', 'down']),
+  isNew: z.boolean(),
+});
+const zStatementsVarianceInline = z.object({
+  b01StartOfYear: zStatementVarianceMapInline.nullable(),
+  b02LastYear: zStatementVarianceMapInline.nullable(),
+  b02Previous: zStatementVarianceMapInline.nullable(),
+  b03LastYear: zStatementVarianceMapInline.nullable(),
+  topMovers: z.object({
+    b01: z.array(zStatementTopMoverInline),
+    b02: z.array(zStatementTopMoverInline),
+    b02Basis: z.enum(['previous', 'lastYear']).nullable(),
+    b03: z.array(zStatementTopMoverInline),
+    combined: z.array(zStatementTopMoverInline),
+  }),
+});
 export const zFinancialStatements = z.object({
+  legalEntityId: zId.optional(),
+  currency: zBaseCurrency.optional(),
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),
@@ -2023,6 +2221,7 @@ export const zFinancialStatements = z.object({
     lastYear: zComparedPeriod.nullable(),
     previous: zComparedPeriod.nullable(),
   }),
+  variance: zStatementsVarianceInline.optional(),
 });
 
 export const zAccountLedger = z.object({
@@ -2300,6 +2499,12 @@ export const zSocialPostCreate = z.strictObject({
   aiAssisted: z.literal(true).optional(),
   // The idea the post is made from (#701): linked to it, its labels copied, moved to drafted.
   ideaId: zId.optional(),
+  // Optional campaign and content tags attached on creation (#10271).
+  labelIds: z
+    .array(zId)
+    .max(10)
+    .refine((ids) => new Set(ids).size === ids.length, 'labels repeat')
+    .optional(),
 });
 
 export const zSocialPostUpdate = z.strictObject({
@@ -2473,6 +2678,8 @@ export const zSocialVariant = z.object({
   // The platform's own id of the published post, which the conversation core's comment threads are under (#2303).
   externalPostId: z.string().nullable(),
   publishedAt: z.string().nullable(),
+  // Reached the deterministic >=2x channel median threshold (#1132, #10272).
+  outperforming: z.boolean(),
   // Taken down from its platform (#860): when, who asked and why; removal: where an ask on a published channel stands.
   removedAt: z.string().nullable(),
   removedBy: zId.nullable(),
@@ -2713,19 +2920,28 @@ export const zSocialSnippetUpdate = z.strictObject({ snippetId: zId, ...zSnippet
 export const zSocialMemberFilter = z.union([z.literal('me'), zId]);
 // The Social home's tabs a saved view may open (#1300): the post lists, the calendar and the board.
 export const SOCIAL_VIEW_TABS = ['upcoming', 'calendar', 'board', 'review', 'attention', 'drafts', 'done', 'archived'] as const;
+// The Social calendar's view modes (#580, #9891): month grid, full week, and condensed 7-column week.
+export const SOCIAL_CALENDAR_VIEWS = ['month', 'week', 'week-condensed'] as const;
+export type SocialCalendarView = (typeof SOCIAL_CALENDAR_VIEWS)[number];
 // A saved view's filters (#1300), as the Social home's link carries them: the tab, the channel, the label, the text,
-// the list's days, whose posts (assignee, author) and the calendar's month or week. Never the calendar's date: a view
+// the list's days, whose posts (assignee, author) and the calendar's view mode. Never the calendar's date: a view
 // opens on today.
 export const zSocialViewFilters = z.strictObject({
   tab: z.enum(SOCIAL_VIEW_TABS).optional(),
   channel: zId.optional(),
   label: zId.optional(),
+  campaign: zId.optional(),
+  tags: z
+    .array(zId)
+    .max(5)
+    .refine((ids) => new Set(ids).size === ids.length, 'tags repeat')
+    .optional(),
   q: z.string().trim().min(1).max(200).optional(),
   from: zLocalDate.optional(),
   to: zLocalDate.optional(),
   assignee: zSocialMemberFilter.optional(),
   author: zSocialMemberFilter.optional(),
-  view: z.enum(['month', 'week']).optional(),
+  view: z.enum(SOCIAL_CALENDAR_VIEWS).optional(),
 });
 // A saved view of the posts (#1300): the viewer's own (mine) or one shared with the org by another member (ownerId);
 // canChange: the viewer may rename, change or delete it (their own, or a shared one for an owner or admin).
@@ -2977,6 +3193,21 @@ export const zSocialPostDuplicateResult = z.object({
 // Client review links (#589): the team's view of a post's links and what clients said through them.
 // A plan link (#902) the post is in is listed too, with the posts it covers and its own cap of answers per post.
 export const zSocialReviewReply = z.object({ body: z.string(), by: zId, at: z.string() });
+export const zSocialReviewFeedbackPin = z.object({
+  fileId: zId,
+  mime: z.string(),
+  filename: z.string(),
+  x: z.number().nullable(),
+  y: z.number().nullable(),
+  timestampMs: z.number().int().nullable(),
+  current: z.boolean(),
+});
+export const zSocialReviewResolveResult = z.object({
+  feedbackId: zId,
+  postId: zId,
+  resolvedAt: z.string().nullable(),
+  resolvedBy: zId.nullable(),
+});
 export const zSocialReviewLinks = z.object({
   links: z.array(
     z.object({
@@ -3003,6 +3234,11 @@ export const zSocialReviewLinks = z.object({
       createdAt: z.string(),
       // The team's reply the client sees under their answer (#1301), or null; by is the member who wrote it last.
       reply: zSocialReviewReply.nullable(),
+      // Optional media pin dropped by the client on the public review link (#9796), or null.
+      pin: zSocialReviewFeedbackPin.nullable(),
+      // Resolution state written by authenticated org editors+ (#9796).
+      resolvedAt: z.string().nullable(),
+      resolvedBy: zId.nullable(),
     }),
   ),
 });
@@ -3135,6 +3371,41 @@ export const zSocialMetricsRow = z.object({
   clicks: z.number().int().nullable(),
 });
 
+// Maximum posts per batched social.metrics.forPosts read (#10272).
+export const SOCIAL_POST_METRICS_MAX = 200;
+
+export const zSocialPostPerformanceVariant = z.object({
+  variantId: zId,
+  connectionId: zId,
+  provider: z.string(),
+  channelName: z.string(),
+  outperforming: z.boolean(),
+  metrics: z.record(z.string(), z.number()),
+  shortLinkClicks: z.number().int().nullable(),
+  capturedAt: z.string().nullable(),
+});
+
+export const zSocialPostPerformance = z.object({
+  postId: zId,
+  impressions: z.number().int().nullable(),
+  reach: z.number().int().nullable(),
+  views: z.number().int().nullable(),
+  reactions: z.number().int().nullable(),
+  comments: z.number().int().nullable(),
+  shares: z.number().int().nullable(),
+  saves: z.number().int().nullable(),
+  clicks: z.number().int().nullable(),
+  shortLinkClicks: z.number().int().nullable(),
+  engagement: z.number().int().nullable(),
+  engagementRate: zEngagementRate.nullable(),
+  outperforming: z.boolean(),
+  capturedAt: z.string().nullable(),
+  hasMetrics: z.boolean(),
+  variants: z.array(zSocialPostPerformanceVariant),
+});
+export type SocialPostPerformanceVariant = z.infer<typeof zSocialPostPerformanceVariant>;
+export type SocialPostPerformance = z.infer<typeof zSocialPostPerformance>;
+
 // A post a channel published outside Ludy (#1054), brought in for its counts; url is its https page on the platform.
 export const zSocialExternalPost = z.object({
   id: zId,
@@ -3193,6 +3464,12 @@ export const zSocialRateBases = z.object({ reach: zRateSums.optional(), impressi
 const zSocialTotals = z.object({ posts: z.number().int(), metrics: z.record(z.string(), z.number()), clicks: z.number().nullable(), rateBases: zSocialRateBases });
 export const zSocialWindowTotals = zSocialTotals.extend({ channels: z.array(zSocialTotals.extend({ connectionId: zId, provider: z.string() })) });
 
+// A channel set's shared posting queue (#9256): a time zone and weekly slots (1 Monday ... 7 Sunday, minute of the local day).
+export const zSocialSharedQueue = z.object({
+  timeZone: z.string().min(1).max(64),
+  slots: z.array(z.object({ weekday: z.number().int().min(1).max(7), minute: z.number().int().min(0).max(1439) })).max(SOCIAL_QUEUE_SLOTS_MAX),
+});
+
 export const zSocialQueue = z.object({
   connectionId: zId,
   queueId: zId.nullable(),
@@ -3203,6 +3480,8 @@ export const zSocialQueue = z.object({
   // The low-queue warning (#1079): its number of days, and whether the queue is low by it now.
   lowDays: z.number().int().nullable(),
   low: z.boolean(),
+  // The channel set whose shared queue this channel follows (#9256), or null: its own slots.
+  followsSet: z.object({ id: zId, name: z.string() }).nullable().optional(),
 });
 
 // The open slots of a channel's queue in a range of at most 31 days (#1158), each with the label it is kept for (#745);
@@ -3409,7 +3688,7 @@ export const zSocialChannelOptions = z.object({
 });
 
 // In-app notifications (#637): the viewer's newest, how many are unread, and the kinds they turned off.
-export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due'] as const;
+export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
 export const zSocialNotificationKind = z.enum(SOCIAL_NOTIFICATION_KINDS);
 export const zSocialNotifications = z.object({
   items: z.array(

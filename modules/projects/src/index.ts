@@ -11,19 +11,72 @@ import {
   projectTitles,
   projectUnassignedTasks,
 } from './projects.ts';
-import { projectsToday } from './today.ts';
+import {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
+  projectsMobileDailyBriefStatus,
+  projectsToday,
+  type ProjectsMobileDailyBriefStatus,
+} from './today.ts';
+export {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
+  projectsMobileDailyBriefStatus,
+  type ProjectsMobileDailyBriefStatus,
+};
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectsMessengerCardPreview,
+  projectsTaskFromMessengerMessage,
+} from './messenger-bridge.ts';
+import {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
+  projectMessengerThreadActionsQueries,
+  projectsMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
+} from './messenger-thread-actions.ts';
+export {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectMessengerThreadActionsQueries,
+  projectsMessengerCardPreview,
+  projectsMessengerThreadActionsSource,
+  projectsTaskFromMessengerMessage,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
+};
+import {
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import {
+  projectPortfolioProfitabilityQueries,
+  projectsPortfolioMarginAuditInputs,
+  type ProjectPortfolioMarginAuditInputs,
+} from './profitability.ts';
+export { projectsPortfolioMarginAuditInputs, type ProjectPortfolioMarginAuditInputs };
+import {
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  type ProjectOkrRiskBriefInputs,
+} from './okr-alignment.ts';
 export {
+  projectsCashGapBriefInputs,
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
+  type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
+import { kickoffFromNoteConfirm, kickoffFromNoteStatus } from './kickoff-from-note.ts';
 import {
   tasksFromSourceConfirm,
   tasksFromSourceSeats,
@@ -40,6 +93,224 @@ import {
   type ProjectBudgetHealthInputsSource,
 } from './budget-health.ts';
 import {
+  projectExpenseCommands,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseQueries,
+  projectExpenseUpdate,
+} from './expenses.ts';
+import {
+  buildPassthroughLineDescription,
+  buildVoucherDescription,
+  convertExpenseToInvoiceUnitPriceVnd,
+  convertExpenseToWholeVnd,
+  projectExpenseCreatePassthroughInvoiceDraft,
+  projectExpenseFinanceHandoffCommands,
+  projectExpenseFinanceHandoffQueries,
+  projectExpenseLiveFinanceStatus,
+  projectExpensePassthroughHandoff,
+  projectExpenseProposeFinanceVoucher,
+  projectExpenseResetRejectedProposal,
+} from './expense-finance-handoff.ts';
+import {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditQueries,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+} from './expense-cost-audit.ts';
+export {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+};
+import {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+} from './time-billing-audit.ts';
+export {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+};
+import {
+  projectRetainerAdvisorInputs,
+  projectRetainerCommands,
+  projectRetainerQueries,
+  type ProjectRetainerAdvisorInputs,
+} from './retainer.ts';
+import {
+  projectRetainerMonthEndBriefInputs,
+  projectRetainerOpsCommands,
+  projectRetainerOpsQueries,
+  type ProjectRetainerMonthEndBriefInputs,
+} from './retainer-ops.ts';
+export { projectRetainerMonthEndBriefInputs, type ProjectRetainerMonthEndBriefInputs };
+import {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCommands,
+  projectChangeOrderCreate,
+  projectChangeOrderEsignStatus,
+  projectChangeOrderGet,
+  projectChangeOrderLinkEsign,
+  projectChangeOrderList,
+  projectChangeOrderQueries,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderSyncEsign,
+  projectChangeOrderUpdate,
+} from './change-orders.ts';
+export {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCreate,
+  projectChangeOrderEsignStatus,
+  projectChangeOrderGet,
+  projectChangeOrderLinkEsign,
+  projectChangeOrderList,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderSyncEsign,
+  projectChangeOrderUpdate,
+};
+import {
+  projectWorkOrderAccept,
+  projectWorkOrderAttachmentDownloadMeta,
+  projectWorkOrderCancel,
+  projectWorkOrderCommands,
+  projectWorkOrderCreate,
+  projectWorkOrderGet,
+  projectWorkOrderList,
+  projectWorkOrderQueries,
+  projectWorkOrderRequestRevision,
+  projectWorkOrderRevokeLink,
+  projectWorkOrderRotateLink,
+  projectWorkOrderUpdate,
+} from './work-orders.ts';
+export {
+  projectWorkOrderAccept,
+  projectWorkOrderAttachmentDownloadMeta,
+  projectWorkOrderCancel,
+  projectWorkOrderCreate,
+  projectWorkOrderGet,
+  projectWorkOrderList,
+  projectWorkOrderRequestRevision,
+  projectWorkOrderRevokeLink,
+  projectWorkOrderRotateLink,
+  projectWorkOrderUpdate,
+};
+import {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+} from './work-order-audit.ts';
+export {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+};
+import {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+} from './change-order-draft.ts';
+export {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+};
+import {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+} from './esign-handoff-draft.ts';
+export {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+};
+import {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
+} from './portal-notifications.ts';
+export {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
+};
+import {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
+} from './portal-cash-csat-draft.ts';
+export {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
+};
+import {
+  projectHandoverPackApprove,
+  projectHandoverPackCommands,
+  projectHandoverPackEsignStatus,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackLinkEsign,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackQueries,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackSyncEsign,
+  projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
+} from './handover-pack.ts';
+export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
+import {
+  projectSopPlaybookCommands,
+  projectSopPlaybookQueries,
+  sopPlaybookAdvisorInputs,
+  sopPlaybookArchive,
+  sopPlaybookBottlenecks,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
+} from './sop-playbooks.ts';
+export {
+  sopPlaybookAdvisorInputs,
+  sopPlaybookArchive,
+  sopPlaybookBottlenecks,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
+};
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -51,6 +322,52 @@ import {
   projectTemplateCreate,
   projectTemplateList,
 } from './templates.ts';
+import {
+  projectByCrmSource,
+  projectCreateFromCrmQuote,
+  projectCrmKickoffCommands,
+  projectCrmKickoffQueries,
+} from './crm-kickoff.ts';
+import {
+  projectCrmKickoffAdvisorQueries,
+  projectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSourceLine,
+  type ProjectCrmKickoffPlanSourcePlaybook,
+} from './crm-kickoff-advisor.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  projectByParty,
+  projectHandoverEmailEnrollOptions,
+  projectPartySummaryQueries,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
+} from './party-summary.ts';
+import {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+} from './retainer-cash-inflows.ts';
+import {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+} from './client-delivery-brief.ts';
+export {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+};
+export {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+};
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -108,7 +425,14 @@ import {
   projectSavedViewSave,
   projectSavedViewSetShared,
 } from './saved-views.ts';
-import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
+import {
+  projectBulkCommands,
+  projectBulkQueries,
+  projectTaskBulkTriageSource,
+  projectTaskBulkUpdate,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
+} from './bulk.ts';
 import {
   interpolateAutomationCommsMessage,
   projectAutomationCommands,
@@ -133,6 +457,7 @@ import {
   projectGoalQueries,
   projectGoalUnlink,
   projectGoalUpdate,
+  projectTaskGoalAlignment,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
   type ProjectGoalAiCheckinSource,
@@ -145,6 +470,10 @@ import {
   projectMilestoneQueries,
   projectMilestoneUpdate,
 } from './milestones.ts';
+import {
+  projectMilestoneBridgeCommands,
+  projectMilestoneBridgeQueries,
+} from './milestone-billing-bridge.ts';
 import {
   projectIssueTemplateCommands,
   projectIssueTemplateCreate,
@@ -189,6 +518,16 @@ import {
   projectIntakeFormUpdate,
 } from './intake-forms.ts';
 import {
+  newProjectCalendarFeedToken,
+  projectCalendarFeedCommands,
+  projectCalendarFeedGet,
+  projectCalendarFeedQueries,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
+} from './calendar-feed.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
@@ -202,11 +541,15 @@ import {
 } from './time.ts';
 import {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -215,6 +558,7 @@ import {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   projectsWorkloadCommands,
   projectsWorkloadQueries,
@@ -225,11 +569,15 @@ import {
 
 export {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -238,6 +586,7 @@ export {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   type MemberWeekAvailability,
   type ProjectWorkloadRebalanceAssistSource,
@@ -280,6 +629,12 @@ export {
 } from './time.ts';
 export { projectsManifest } from './manifest.ts';
 export { projectsToday } from './today.ts';
+export {
+  projectPortalDocReminderQueries,
+  projectPortalDocRequestReminderSource,
+  type ProjectPortalDocReminderSource,
+  type ProjectPortalDocReminderSourceItem,
+} from './portal-doc-reminder.ts';
 export {
   addLocalDays,
   daysBetweenLocalDates,
@@ -337,6 +692,10 @@ export {
   tasksFromNoteStatus,
 } from './tasks-from-note.ts';
 export {
+  kickoffFromNoteConfirm,
+  kickoffFromNoteStatus,
+} from './kickoff-from-note.ts';
+export {
   formatConversationTaskSource,
   formatMeetingTaskSource,
   readTasksFromSourceData,
@@ -362,6 +721,18 @@ import {
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
 } from './custom-fields.ts';
+import {
+  projectMetaFieldArchive,
+  projectMetaFieldCommands,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldQueries,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
+} from './meta-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
   projectColumnCreate,
@@ -439,16 +810,23 @@ import { roadmapMcpQueries } from './roadmap-mcp.ts';
 import {
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCommands,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageQueries,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
@@ -461,15 +839,22 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
 };
 export {
@@ -515,6 +900,7 @@ import {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -532,6 +918,7 @@ import {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 } from './portal.ts';
 export {
@@ -540,6 +927,7 @@ export {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -556,6 +944,7 @@ export {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 };
 export {
@@ -574,6 +963,14 @@ export {
   projectTaskSetCustomField,
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
+  projectMetaFieldArchive,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
   projectCommsAiDigestSource,
   type ProjectCommsAiDigestSource,
   projectCommsAttachmentCreate,
@@ -612,6 +1009,9 @@ export {
   projectSavedViewSave,
   projectSavedViewSetShared,
   projectTaskBulkUpdate,
+  projectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
   projectMilestoneCreate,
   projectMilestoneDelete,
   projectMilestoneList,
@@ -623,6 +1023,7 @@ export {
   projectGoalList,
   projectGoalUnlink,
   projectGoalUpdate,
+  projectTaskGoalAlignment,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
   type ProjectGoalAiCheckinSource,
@@ -643,13 +1044,83 @@ export {
   projectIntakeFormList,
   projectIntakeFormRevoke,
   projectIntakeFormUpdate,
+  newProjectCalendarFeedToken,
+  projectCalendarFeedGet,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
   buildRetainerMonthWindow,
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
   projectBudgetRetainerRollover,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseUpdate,
+  buildPassthroughLineDescription,
+  buildVoucherDescription,
+  convertExpenseToInvoiceUnitPriceVnd,
+  convertExpenseToWholeVnd,
+  projectExpenseCreatePassthroughInvoiceDraft,
+  projectExpenseLiveFinanceStatus,
+  projectExpensePassthroughHandoff,
+  projectExpenseProposeFinanceVoucher,
+  projectExpenseResetRejectedProposal,
+  projectHandoverPackApprove,
+  projectHandoverPackEsignStatus,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackLinkEsign,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackSyncEsign,
+  projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  projectByCrmSource,
+  projectByParty,
+  projectCreateFromCrmQuote,
+  projectCrmKickoffPlanSource,
+  projectHandoverEmailEnrollOptions,
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
+  type ProjectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSourceLine,
+  type ProjectCrmKickoffPlanSourcePlaybook,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
+export {
+  assertMondayDate,
+  buildContractorPayoutDescription,
+  buildTimesheetInvoiceLineDescription,
+  buildTimesheetWeekDays,
+  computeContractorPayoutGrossVnd,
+  computeEntryLaborCost,
+  computeTimesheetInvoiceLineVnd,
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+  projectTimeBatchApprove,
+  projectTimeBatchSubmit,
+  projectTimeCreateFinanceInvoiceDraft,
+  projectTimeHandoffHrContractorPayout,
+  projectTimeUnmarkFinanceDraft,
+  projectTimeUnmarkHrPayout,
+  projectTimeWeeklyGrid,
+  resolveContractorHourlyRate,
+} from './timesheet-bridge.ts';
+import {
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+} from './timesheet-bridge.ts';
 export {
   projectArchive,
   projectBoard,
@@ -686,6 +1157,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectWeeklyStatusSendMail,
   tasksFromSourceStart,
   tasksFromSourceConfirm,
+  kickoffFromNoteConfirm,
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
@@ -698,11 +1170,13 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCycleCommands,
   ...projectLabelCommands,
   ...projectCustomFieldCommands,
+  ...projectMetaFieldCommands,
   ...projectCommsCommands,
   ...projectSavedViewCommands,
   ...projectBulkCommands,
   ...projectGoalCommands,
   ...projectMilestoneCommands,
+  ...projectMilestoneBridgeCommands,
   ...projectIssueTemplateCommands,
   ...projectSubIssueCommands,
   ...projectTaskAttachmentCommands,
@@ -717,10 +1191,23 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeDelete,
   projectTimeMarkBilled,
   projectTimeUnmarkBilled,
+  ...projectTimesheetBridgeCommands,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectPortalNotificationCommands,
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
+  ...projectCalendarFeedCommands,
+  ...projectExpenseCommands,
+  ...projectExpenseFinanceHandoffCommands,
+  ...projectRetainerCommands,
+  ...projectRetainerOpsCommands,
+  ...projectSopPlaybookCommands,
+  ...projectHandoverPackCommands,
+  ...projectCrmKickoffCommands,
+  ...projectMessengerBridgeCommands,
+  ...projectChangeOrderCommands,
+  ...projectWorkOrderCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -735,13 +1222,19 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsMobileDailyBriefStatus,
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  ...projectPortfolioProfitabilityQueries,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
   tasksFromSourceStatus,
   tasksFromSourceSeats,
+  kickoffFromNoteStatus,
   projectTemplateList,
   projectTaskRecurrenceGet,
   projectDependencyList,
@@ -749,10 +1242,13 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCycleQueries,
   ...projectLabelQueries,
   ...projectCustomFieldQueries,
+  ...projectMetaFieldQueries,
   ...projectCommsQueries,
   ...projectSavedViewQueries,
+  ...projectBulkQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
+  ...projectMilestoneBridgeQueries,
   ...projectIssueTemplateQueries,
   projectIssueTriageSuggestSource,
   ...projectSubIssueQueries,
@@ -765,11 +1261,35 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  ...projectTimesheetBridgeQueries,
+  ...projectTimeBillingAuditQueries,
   projectBudgetRetainerRollover,
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectPortalNotificationQueries,
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
+  ...projectCalendarFeedQueries,
+  ...projectExpenseQueries,
+  ...projectExpenseFinanceHandoffQueries,
+  ...projectExpenseCostAuditQueries,
+  ...projectRetainerQueries,
+  ...projectRetainerOpsQueries,
+  ...projectRetainerCashInflowQueries,
+  ...projectSopPlaybookQueries,
+  ...projectHandoverPackQueries,
+  ...projectCrmKickoffQueries,
+  ...projectCrmKickoffAdvisorQueries,
+  ...projectMessengerBridgeQueries,
+  ...projectMessengerThreadActionsQueries,
+  ...projectPartySummaryQueries,
+  ...projectChangeOrderQueries,
+  ...projectChangeOrderDraftQueries,
+  ...projectEsignHandoffDraftQueries,
+  ...projectClientDeliveryBriefQueries,
+  ...projectPortalCashCsatDraftQueries,
+  ...projectWorkOrderQueries,
+  ...projectWorkOrderAuditQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

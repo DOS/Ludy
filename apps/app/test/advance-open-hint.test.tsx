@@ -45,9 +45,9 @@ const DATA: StaffAdvances = {
   asOf: '2026-12-06',
   legalEntityId: 'le-1',
   persons: [
-    { partyId: 'p-1', name: 'Nguyễn An', balance: '600000', oldestDate: '2026-08-28', daysOpen: 100 },
-    { partyId: 'p-2', name: 'Trần Bình', balance: '1000000', oldestDate: '2026-11-06', daysOpen: 30 },
-    { partyId: 'p-3', name: 'Lê Cúc', balance: '250000', oldestDate: null, daysOpen: null },
+    { partyId: 'p-1', name: 'Nguyễn An', balance: '600000', oldestDate: '2026-08-28', isOverdue: true, daysOpen: 100 },
+    { partyId: 'p-2', name: 'Trần Bình', balance: '1000000', oldestDate: '2026-11-06', isOverdue: false, daysOpen: 30 },
+    { partyId: 'p-3', name: 'Lê Cúc', balance: '250000', oldestDate: null, isOverdue: false, daysOpen: null },
   ],
   total: '1850000',
   unnamed: '0',
@@ -125,8 +125,8 @@ describe('staff advance detection helpers (#6926)', () => {
       ...DATA,
       persons: [
         ...DATA.persons,
-        { partyId: 'p-zero', name: 'Zero', balance: '0', oldestDate: null, daysOpen: null },
-        { partyId: 'p-neg', name: 'Negative', balance: '-100', oldestDate: null, daysOpen: null },
+        { partyId: 'p-zero', name: 'Zero', balance: '0', oldestDate: null, isOverdue: false, daysOpen: null },
+        { partyId: 'p-neg', name: 'Negative', balance: '-100', oldestDate: null, isOverdue: false, daysOpen: null },
       ],
     };
     const matched = findOpenAdvancesForParties(withZero, ['p-2', 'p-missing', 'p-1', 'p-2', 'p-zero', 'p-neg']);

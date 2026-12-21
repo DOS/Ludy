@@ -1,3 +1,4 @@
+import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Orgless HTTP edge helpers for public eSign Slice 1b links (#3324, docs/plan/esign.md).
 // Reads tokens strictly from JSON POST bodies, checks org_app_on + billing entitlements inside orgless
@@ -8,17 +9,25 @@ import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
+import { formatSafeExplorerUrl, verifyMerkleProof, type MerkleProofStep } from '@ludy/sign';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_IMAGE_PNG_BASE64_MAX,
+  SIGN_IMAGE_PNG_MAX_BYTES,
+  SIGN_IMAGE_PNG_MAX_HEIGHT,
+  SIGN_IMAGE_PNG_MAX_WIDTH,
   SIGN_NUMERIC_MAX_LENGTH,
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
+  normalizeSignEmbedOrigin,
   parseSignPricingTableComputed,
+  sanitizePublicPaymentCollection,
   serializeSignPricingTableComputed,
+  validateSignTextFieldValue,
   zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
@@ -37,6 +46,7 @@ import {
   type SignFieldAnswerInput,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignFieldValidation,
   type SignPublicAttachmentUploadResult,
   type SignPublicBranding,
   type SignPublicCommentItem,
@@ -65,8 +75,10 @@ import {
   pngCrc32,
   sanitizeSignUserAgent,
   validPngColorAndDepth,
+  validatePngBase64,
   validatePngScanlines,
   validateSignaturePngBase64,
+  buildAuditCertificateAnchorLines,
 } from '@ludy/mod-sign';
 import { hasVideoTrack, imageSize, sniffVideo } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
@@ -441,6 +453,7 @@ function parsePublicInstallments(
             memoToken: e.paymentCode,
           })
         : null;
+    const paymentCollection = sanitizePublicPaymentCollection(e.paymentCollection);
     items.push({
       seq: e.seq,
       label: e.label,
@@ -453,6 +466,7 @@ function parsePublicInstallments(
       status: e.status,
       paidAt: typeof e.paidAt === 'string' ? e.paidAt : null,
       emvcoPayload,
+      ...(paymentCollection ? { paymentCollection } : {}),
     });
   }
   return items.length > 0 ? items : undefined;
@@ -478,6 +492,23 @@ export async function runSignView(
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, true);
   if (!resolved) return { status: 'not_found' };
+  if (parsed.data.embedOrgSlug !== undefined) {
+    const embedOrgSlug = parsed.data.embedOrgSlug;
+    const embedRow = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ resolved: { orgId?: string; origins?: unknown } | null }>`
+        SELECT ludy_sign.public_embed_frame_ancestors(${embedOrgSlug}::text) AS resolved
+      `.execute(db);
+      return rows[0]?.resolved ?? null;
+    });
+    if (
+      !embedRow?.orgId ||
+      embedRow.orgId !== resolved.orgId ||
+      !Array.isArray(embedRow.origins) ||
+      embedRow.origins.length === 0
+    ) {
+      return { status: 'not_found' };
+    }
+  }
   const view = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ view: SignPublicView | null }>`
       SELECT ludy_sign.public_record_view(
@@ -588,6 +619,9 @@ export async function runSignView(
       ...brandingProp,
       title: view.title,
       maskedEmail: view.maskedEmail,
+      ...(typeof view.maskedPhone === 'string' || view.maskedPhone === null ? { maskedPhone: view.maskedPhone } : {}),
+      ...(typeof view.smsOtpAvailable === 'boolean' ? { smsOtpAvailable: view.smsOtpAvailable } : {}),
+      ...(typeof view.znsOtpAvailable === 'boolean' ? { znsOtpAvailable: view.znsOtpAvailable } : {}),
       ...(inPerson ? { inPerson: true } : {}),
     },
   };
@@ -611,14 +645,21 @@ export async function runSignOtpRequest(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
-  if (!resolved) return { status: 'not_found' };
+  if (!resolved || resolved.passcodeRequired) return { status: 'not_found' };
   type SqlOtpRequestRow =
     | ({ status: 'ok' } & SignPublicOtpRequestResult)
     | SqlErrorPayload
     | null;
+  const channel = parsed.data.channel ?? 'email';
   const res = await runtime.orgless(async (db) => {
+    if (channel === 'email') {
+      const { rows } = await sql<{ result: SqlOtpRequestRow }>`
+        SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    }
     const { rows } = await sql<{ result: SqlOtpRequestRow }>`
-      SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS result
+      SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}, ${channel}) AS result
     `.execute(db);
     return rows[0]?.result ?? null;
   });
@@ -630,6 +671,8 @@ export async function runSignOtpRequest(
       sent: res.sent,
       expiresInMinutes: res.expiresInMinutes,
       maskedEmail: res.maskedEmail,
+      ...(res.channel ? { channel: res.channel } : { channel }),
+      ...(res.maskedPhone !== undefined ? { maskedPhone: res.maskedPhone } : {}),
     },
   };
 }
@@ -656,7 +699,7 @@ export async function runSignOtpVerify(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
-  if (!resolved) return { status: 'not_found' };
+  if (!resolved || resolved.passcodeRequired) return { status: 'not_found' };
 
   const parsed = zSignPublicOtpVerifyInput.safeParse(body);
   if (!parsed.success) {
@@ -814,11 +857,7 @@ export async function runSignSubmit(
     );
   }
 
-  const cleanFields = parsed.data.fields.map((field) => {
-    if (field.signaturePngBase64 === undefined) return field;
-    const validated = validateSignaturePngBase64(field.signaturePngBase64);
-    return { ...field, signaturePngBase64: validated.base64 };
-  });
+  const rawFields = parsed.data.fields;
 
   interface SubmitContextField {
     id: string;
@@ -830,6 +869,7 @@ export async function runSignSubmit(
     options?: unknown;
     condition: SignFieldCondition | null;
     formula: SignFieldFormula | null;
+    validation?: SignFieldValidation | null;
     hasAttachment: boolean;
   }
 
@@ -900,11 +940,38 @@ export async function runSignSubmit(
   ):
     | {
         ok: true;
-        fieldsToSend: typeof cleanFields;
+        fieldsToSend: typeof rawFields;
         serverEval: ServerEvalPayload | null;
       }
     | { ok: false; message: string } => {
-    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
+    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id.toLowerCase(), f]));
+    const seenFieldIds = new Set<string>();
+    for (const field of rawFields) {
+      const normId = field.fieldId.toLowerCase();
+      if (seenFieldIds.has(normId)) {
+        throw new DomainError('SIGN_DUPLICATE_FIELD', 422, 'Duplicate submission for the same field');
+      }
+      seenFieldIds.add(normId);
+      if (!ctxFieldById.has(normId)) {
+        throw new DomainError('SIGN_INVALID_FIELD', 422, 'Submitted field is not assigned to this signer');
+      }
+    }
+    const cleanFields = rawFields.map((field) => {
+      const normId = field.fieldId.toLowerCase();
+      const normalizedField = normId === field.fieldId ? field : { ...field, fieldId: normId };
+      if (normalizedField.signaturePngBase64 === undefined) return normalizedField;
+      const meta = ctxFieldById.get(normId);
+      const validated =
+        meta?.fieldType === 'image'
+          ? validatePngBase64(normalizedField.signaturePngBase64, {
+              maxBytes: SIGN_IMAGE_PNG_MAX_BYTES,
+              maxBase64Chars: SIGN_IMAGE_PNG_BASE64_MAX,
+              maxWidth: SIGN_IMAGE_PNG_MAX_WIDTH,
+              maxHeight: SIGN_IMAGE_PNG_MAX_HEIGHT,
+            })
+          : validateSignaturePngBase64(normalizedField.signaturePngBase64);
+      return { ...normalizedField, signaturePngBase64: validated.base64 };
+    });
     const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
 
     // Validate all submitted number fields upfront before evaluating any formulas or conditions.
@@ -981,6 +1048,19 @@ export async function runSignSubmit(
           ? { computedPricingTables: serializedPricingTables }
           : {}),
       };
+    }
+
+    // Authoritative server-side text validation on visible text fields (skipping hidden conditional fields).
+    for (const f of submitCtx.fields) {
+      if (hiddenSet.has(f.id)) continue;
+      if (f.fieldType !== 'text' || !f.validation) continue;
+      const sub = submittedById.get(f.id);
+      const effectiveText =
+        sub && sub.valueText !== undefined ? sub.valueText : (f.valueText ?? '');
+      const check = validateSignTextFieldValue(effectiveText, f.validation);
+      if (!check.ok) {
+        return { ok: false, message: `Field ${f.id}: ${check.message}` };
+      }
     }
 
     if (submitCtx.formulaDeposit) {
@@ -1115,7 +1195,7 @@ export async function runSignSubmit(
   }
 
   const executeSqlSubmit = async (
-    fieldsToSend: typeof cleanFields,
+    fieldsToSend: typeof rawFields,
     serverEval: ServerEvalPayload | null,
   ): Promise<SqlSubmitRow> =>
     runtime.orgless(async (db) => {
@@ -1347,6 +1427,17 @@ export async function runSignVerify(
         completedAt: string;
         signerCount: number;
         sealedSha256: string;
+        anchorReceipt?: {
+          providerId: string;
+          providerKind: 'none' | 'opentimestamps' | 'rfc3161_tsa' | 'evm_json_rpc' | 'custom';
+          status: 'pending' | 'anchored' | 'failed' | 'skipped';
+          txId: string | null;
+          blockRef: string | null;
+          merkleRoot: string;
+          merkleProof?: MerkleProofStep[] | null;
+          anchoredAt: string | null;
+          explorerUrlTemplate: string | null;
+        } | null;
       } | null;
     }>`
       SELECT ludy_sign.public_verify_certificate(${parsed.data.certificateCode}, ${parsed.data.fileSha256}) AS verified
@@ -1355,12 +1446,45 @@ export async function runSignVerify(
   });
   if (!verified) return null;
   if (!(await isEntitled(billing, verified.orgId))) return null;
+  const rawAnchor = verified.anchorReceipt;
+  const isSimulated = rawAnchor ? isSimulatedSandboxAnchorReceipt({ providerId: rawAnchor.providerId, txId: rawAnchor.txId }) : false;
+  const proofValid =
+    rawAnchor !== null &&
+    rawAnchor !== undefined &&
+    rawAnchor.providerKind !== 'none' &&
+    rawAnchor.status === 'anchored' &&
+    !isSimulated &&
+    verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot);
+  const anchorReceipt =
+    rawAnchor && proofValid
+      ? {
+          providerId: rawAnchor.providerId,
+          providerKind: rawAnchor.providerKind,
+          status: rawAnchor.status,
+          txId: rawAnchor.txId ?? null,
+          blockRef: rawAnchor.blockRef ?? null,
+          merkleRoot: rawAnchor.merkleRoot,
+          anchoredAt: rawAnchor.anchoredAt ?? null,
+          explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
+          anchorLines: rawAnchor.status === 'anchored' && rawAnchor.providerKind !== 'none' ? buildAuditCertificateAnchorLines({
+            status: rawAnchor.status,
+            providerId: rawAnchor.providerId,
+            providerKind: rawAnchor.providerKind as any,
+            txId: rawAnchor.txId ?? null,
+            blockRef: rawAnchor.blockRef ?? null,
+            merkleRoot: rawAnchor.merkleRoot,
+            anchoredAtIso: rawAnchor.anchoredAt ?? null,
+            explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
+          }) : undefined,
+        }
+      : undefined;
   return {
     matched: true,
     envelopeStatus: verified.envelopeStatus,
     completedAt: verified.completedAt,
     signerCount: verified.signerCount,
     sealedSha256: verified.sealedSha256,
+    ...(anchorReceipt ? { anchorReceipt } : {}),
   };
 }
 
@@ -2130,6 +2254,7 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     obj.dueDays <= SIGN_DEPOSIT_DUE_DAYS_MAX
       ? obj.dueDays
       : null;
+  const paymentCollection = sanitizePublicPaymentCollection(obj.paymentCollection);
   return {
     amount,
     currency: 'VND',
@@ -2146,6 +2271,7 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     signerNoticeNote: typeof obj.signerNoticeNote === 'string' ? obj.signerNoticeNote : null,
     signerProofFilename: typeof obj.signerProofFilename === 'string' ? obj.signerProofFilename : null,
     signerProofSha256: typeof obj.signerProofSha256 === 'string' ? obj.signerProofSha256 : null,
+    ...(paymentCollection ? { paymentCollection } : {}),
   };
 }
 
@@ -2585,4 +2711,42 @@ export async function runSignComment(
     status: 'ok',
     result: { comment: res.comment },
   };
+}
+
+const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Resolves validated HTTPS CSP frame-ancestors for /-/sign?embed=1&org=<orgSlug> (#9930).
+ * Returns null (keeping frame-ancestors 'none') unless sign is installed, org_app_on('sign'),
+ * billing is entitled to sign, embed_enabled = true, and >= 1 strict HTTPS origin is configured.
+ */
+export async function resolveSignEmbedFrameAncestors(
+  runtime: Runtime,
+  billing: SignBilling,
+  rawOrgSlug: string | undefined,
+): Promise<string[] | null> {
+  if (!runtime.installed('sign') || !rawOrgSlug) return null;
+  const slug = rawOrgSlug.trim().toLowerCase();
+  if (!SIGN_EMBED_ORG_SLUG_RE.test(slug)) return null;
+
+  type SqlEmbedRow = { orgId?: string; origins?: unknown };
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ resolved: SqlEmbedRow | null }>`
+      SELECT ludy_sign.public_embed_frame_ancestors(${slug}::text) AS resolved
+    `.execute(db);
+    return rows[0]?.resolved ?? null;
+  });
+
+  if (!row?.orgId || !Array.isArray(row.origins)) return null;
+  if (!(await isEntitled(billing, row.orgId))) return null;
+
+  const origins = [
+    ...new Set(
+      row.origins
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => normalizeSignEmbedOrigin(item))
+        .filter((item): item is string => item !== null),
+    ),
+  ];
+  return origins.length > 0 ? origins : null;
 }

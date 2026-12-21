@@ -24,6 +24,7 @@ import { installedModules } from '../lib/org-modules.ts';
 import { proposalSource } from '../lib/proposed-by.ts';
 import { documentNumber, matchesDocument } from '../lib/search.ts';
 import { InvoiceCorrections } from '../components/invoice-corrections.tsx';
+import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 
 type PurchaseDocument = z.infer<typeof zPurchaseDocument>;
 
@@ -610,7 +611,7 @@ export function DocumentsPage() {
               <Empty title={t('noMatch')} compact />
             </div>
           ) : (
-            <div ref={tableRef} data-testid="documents-list" className="[&>div]:rounded-none [&>div]:border-0">
+            <div ref={tableRef} data-testid="documents-list" className="ludy-cv-section [&>div]:rounded-none [&>div]:border-0">
               <DataTable
                 stacked
                 numeric={[4, 5, 6]}
@@ -718,6 +719,7 @@ export function DocumentsPage() {
                   </Button>
                 </>
               ) : null}
+              <VoucherPrintSheet id={activeDoc.id} label={t('peek.printVoucher')} />
               {fileMeta?.proposalId ? (
                 <Link
                   to="/$slug/inbox/$id"

@@ -16,6 +16,7 @@ import { PAYROLL_PAYMENT_COMMAND, PAYROLL_PAYMENT_KINDS, PAYROLL_REGIMES, VOUCHE
 import { money, payrollPaymentReason } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
+import { orgLocale } from './book-currency.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { payrollCashCheck } from './domain/anomaly.ts';
 import { VOUCHER_SOURCE, voucherTitle } from './domain/cash-voucher.ts';
@@ -66,11 +67,12 @@ export const preparePayrollPayment = defineCommand({
   writes: [],
   handler: async (ctx, input) => {
     await checkPayable(ctx, input.runId, input.paymentKind);
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
     // A payment of the net pay in cash while some net pay is 5 million or more: an anomaly flag (id `anomaly...`), so the proposal is approved one by one, never in bulk.
-    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge) : null;
+    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, localizationPack) : null;
     const draft = await buildVoucherProposal(ctx, input.request, flag ? [flag] : []);
     const payload = zPayrollPaymentProposal.parse({ ...draft.payload, payroll: { runId: input.runId, kind: input.paymentKind, month: input.month, regime: input.regime } });
-    return { kind: VOUCHER_KIND, command: PAYROLL_PAYMENT_COMMAND, title: voucherTitle(payload), payload };
+    return { kind: VOUCHER_KIND, command: PAYROLL_PAYMENT_COMMAND, title: voucherTitle(payload, bookCurrency), payload };
   },
 });
 
@@ -113,7 +115,8 @@ export const recordPayrollPayment = defineCommand({
     }
     // The cash flag, rebuilt: a cash payment of the net pay while a net pay is 5 million or more carries exactly the flag the preparer raises, and no payment carries any other of its kind. A proposal row
     // written some other way without the flag, or with a changed one, is refused, so it cannot slip into a bulk approval (the flag keeps a proposal out of it).
-    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge) : null;
+    const { localizationPack } = await orgLocale(ctx);
+    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, localizationPack) : null;
     const haveFlags = (payload.checks ?? []).filter((c) => c.id === 'anomaly_cash' || c.code?.startsWith('anomaly_cash.'));
     const sameFlag = wantFlag
       ? haveFlags.length === 1 && haveFlags[0]?.id === wantFlag.id && haveFlags[0].status === wantFlag.status && haveFlags[0].code === wantFlag.code && haveFlags[0].params?.count === wantFlag.params?.count

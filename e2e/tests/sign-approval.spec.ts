@@ -156,7 +156,7 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
   const inviteLinks: string[] = [];
 
   await test.step('invite 2 internal approvers to the organization', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
@@ -187,12 +187,12 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
       await signInNewUser(approver1Page, approver1Email);
       await approver1Page.goto(inviteLinks[0]!);
       await approver1Page.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(approver1Page).toHaveURL(new RegExp(`/${slug}/overview$`));
+      await expect(approver1Page).toHaveURL(new RegExp(`/${slug}/vy$`));
 
       await signInNewUser(approver2Page, approver2Email);
       await approver2Page.goto(inviteLinks[1]!);
       await approver2Page.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(approver2Page).toHaveURL(new RegExp(`/${slug}/overview$`));
+      await expect(approver2Page).toHaveURL(new RegExp(`/${slug}/vy$`));
     });
 
     await test.step('(a) OPC 0-approver direct send has zero extra friction', async () => {

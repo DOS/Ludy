@@ -94,8 +94,13 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
 
 // Whether the depreciation of `month` ('YYYY-MM-01') is open: some asset has an amount above zero for it (as the depreciation voucher itself reads it) and no depreciation line. `posted` holds
 // "<asset id>|<YYYY-MM-01>" for every line of the month. The same rule as year-end's openAssetMonths, for one month.
-export function depreciationOpen(assets: ReadonlyArray<ScheduledAsset & { id: string }>, posted: ReadonlySet<string>, month: string): boolean {
-  return assets.some((asset) => !money(monthAmount(asset, month)).isZero() && !posted.has(`${asset.id}|${month}`));
+export function depreciationOpen(
+  assets: ReadonlyArray<ScheduledAsset & { id: string }>,
+  posted: ReadonlySet<string>,
+  month: string,
+  bookCurrency = 'VND',
+): boolean {
+  return assets.some((asset) => !money(monthAmount(asset, month, bookCurrency)).isZero() && !posted.has(`${asset.id}|${month}`));
 }
 
 /** The keys of the open items, in the fixed order. */

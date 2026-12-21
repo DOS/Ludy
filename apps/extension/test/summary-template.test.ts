@@ -316,7 +316,7 @@ describe('extension message parsing, API client & capture-run forwarding (#8979)
     const createBodies: Array<Record<string, unknown>> = [];
     const client = createClient('https://api.ludy.vn', 'crx_tok', async (_url, init) => {
       createBodies.push((JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> }).json);
-      return new Response(JSON.stringify({ json: { meetingId: 'mtg-api' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ json: { meetingId: '99999999-9999-4999-8999-999999999999' } }), { status: 200, headers: { 'content-type': 'application/json' } });
     });
 
     await client.createMeeting({
@@ -521,8 +521,6 @@ describe('extension popup template picker & storage persistence (#8979)', () => 
       expect(select.children.some((c) => typeof c !== 'string' && c.attributes.value === 'customer' && (c as unknown as { selected?: boolean }).selected === true)).toBe(true);
 
       select.selectOption('one_on_one');
-      ui.getById('method')!.selectOption('in_call_chat');
-      ui.getById('agreed')!.setChecked(true);
       ui.getById('start')!.click();
 
       await vi.waitFor(() => {
@@ -530,6 +528,8 @@ describe('extension popup template picker & storage persistence (#8979)', () => 
       });
       expect(ui.sentMessages[0]).toMatchObject({
         type: 'start',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
         summaryTemplate: 'one_on_one',
       });
       await vi.waitFor(() => {
@@ -551,8 +551,6 @@ describe('extension popup template picker & storage persistence (#8979)', () => 
       expect(select.children.some((c) => typeof c !== 'string' && c.attributes.value === 'general' && (c as unknown as { selected?: boolean }).selected === true)).toBe(true);
 
       select.selectOption('briefing');
-      ui.getById('method')!.selectOption('in_call_chat');
-      ui.getById('agreed')!.setChecked(true);
       ui.getById('start')!.click();
 
       await vi.waitFor(() => {

@@ -44,6 +44,14 @@ export const ANALYTICS_BIGQUERY_MAX_ROWS = 1_000;
 export const ANALYTICS_BIGQUERY_MAX_SQL_BYTES = 16_384;
 export const ANALYTICS_BIGQUERY_MAX_PARAMETERS = 50;
 
+// Wave 1 Slice 2A bounds (#9127): bounded CSV metric import and daily rollup series window.
+export const ANALYTICS_CSV_MAX_ROWS = 500;
+export const ANALYTICS_CSV_MAX_CHARS = 256_000;
+export const ANALYTICS_SERIES_MAX_DAYS = 366;
+
+const zIsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const zCurrencyCode = z.string().regex(/^[A-Z]{3}$/);
+
 export const zAnalyticsSourceListInput = z.strictObject({
   kind: z.enum(ANALYTICS_SOURCE_KINDS).optional(),
   layer: z.enum(ANALYTICS_SOURCE_LAYERS).optional(),
@@ -66,55 +74,131 @@ export const zAnalyticsOverviewGetInput = z.strictObject({
 });
 export type AnalyticsOverviewGetInput = z.infer<typeof zAnalyticsOverviewGetInput>;
 
-export interface AnalyticsSourceView {
-  id: string;
-  kind: AnalyticsSourceKind;
-  layer: AnalyticsSourceLayer;
-  name: string;
-  status: AnalyticsSourceStatus;
-  refreshCadence: AnalyticsRefreshCadence;
-  configJson: Record<string, unknown>;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  createdBy: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export const zAnalyticsMetricImportCsvInput = z.strictObject({
+  sourceId: zId,
+  csv: z.string().min(1).max(ANALYTICS_CSV_MAX_CHARS),
+  defaultCurrencyCode: zCurrencyCode.optional(),
+});
+export type AnalyticsMetricImportCsvInput = z.infer<typeof zAnalyticsMetricImportCsvInput>;
 
-export interface AnalyticsSourceListView {
-  items: AnalyticsSourceView[];
-}
+export const zAnalyticsOverviewSeriesInput = z.strictObject({
+  from: zIsoDate.optional(),
+  to: zIsoDate.optional(),
+  sourceId: zId.optional(),
+  metricKey: z.string().trim().min(1).max(120).optional(),
+});
+export type AnalyticsOverviewSeriesInput = z.infer<typeof zAnalyticsOverviewSeriesInput>;
 
-export interface AnalyticsOverviewView {
-  month: string;
-  currencyCode: string;
-  sources: {
-    total: number;
-    active: number;
-  };
-  finance: {
-    available: boolean;
-    revenue: string;
-    expenses: string;
-    profit: string;
-    cash: string;
-  };
-  crm: {
-    available: boolean;
-    openDealsCount: number;
-    wonDealsCount: number;
-    pipelineAmount: string;
-    wonAmount: string;
-  };
-  marketing: {
-    available: boolean;
-    adAccountsCount: number;
-    adSpend: string;
-  };
-  alerts: {
-    unacknowledgedCount: number;
-  };
-}
+export const zAnalyticsSourceView = z.object({
+  id: z.string(),
+  kind: z.enum(ANALYTICS_SOURCE_KINDS),
+  layer: z.enum(ANALYTICS_SOURCE_LAYERS),
+  name: z.string(),
+  status: z.enum(ANALYTICS_SOURCE_STATUSES),
+  refreshCadence: z.enum(ANALYTICS_REFRESH_CADENCES),
+  configJson: z.record(z.string(), z.unknown()),
+  lastSyncedAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  createdBy: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AnalyticsSourceView = z.infer<typeof zAnalyticsSourceView>;
+
+export const zAnalyticsSourceListView = z.object({
+  items: z.array(zAnalyticsSourceView),
+});
+export type AnalyticsSourceListView = z.infer<typeof zAnalyticsSourceListView>;
+
+export const zAnalyticsOverviewView = z.object({
+  month: z.string(),
+  currencyCode: z.string(),
+  sources: z.object({
+    total: z.number().int(),
+    active: z.number().int(),
+  }),
+  finance: z.object({
+    available: z.boolean(),
+    revenue: z.string(),
+    expenses: z.string(),
+    profit: z.string(),
+    cash: z.string(),
+  }),
+  crm: z.object({
+    available: z.boolean(),
+    openDealsCount: z.number().int(),
+    wonDealsCount: z.number().int(),
+    pipelineAmount: z.string(),
+    wonAmount: z.string(),
+  }),
+  marketing: z.object({
+    available: z.boolean(),
+    adAccountsCount: z.number().int(),
+    adSpend: z.string(),
+  }),
+  alerts: z.object({
+    unacknowledgedCount: z.number().int(),
+  }),
+});
+export type AnalyticsOverviewView = z.infer<typeof zAnalyticsOverviewView>;
+
+export const zAnalyticsMetricImportCsvResult = z.object({
+  sourceId: z.string(),
+  rowsProcessed: z.number().int(),
+  rowsUpserted: z.number().int(),
+  metricKeys: z.array(z.string()),
+  dateRange: z.object({
+    from: z.string(),
+    to: z.string(),
+  }),
+});
+export type AnalyticsMetricImportCsvResult = z.infer<typeof zAnalyticsMetricImportCsvResult>;
+
+export const zAnalyticsDailyMetricPoint = z.object({
+  date: z.string(),
+  metricKey: z.string(),
+  currencyCode: z.string(),
+  value: z.string(),
+  sampleCount: z.number().int(),
+  rowCount: z.number().int(),
+});
+export type AnalyticsDailyMetricPoint = z.infer<typeof zAnalyticsDailyMetricPoint>;
+
+export const zAnalyticsOverviewSeriesView = z.object({
+  from: z.string(),
+  to: z.string(),
+  currencyCode: z.string(),
+  sources: z.object({
+    total: z.number().int(),
+    active: z.number().int(),
+  }),
+  finance: z.object({
+    available: z.boolean(),
+    revenue: z.string(),
+    expenses: z.string(),
+    profit: z.string(),
+    cash: z.string(),
+  }),
+  crm: z.object({
+    available: z.boolean(),
+    openDealsCount: z.number().int(),
+    wonDealsCount: z.number().int(),
+    pipelineAmount: z.string(),
+    wonAmount: z.string(),
+  }),
+  marketing: z.object({
+    available: z.boolean(),
+    adAccountsCount: z.number().int(),
+    adSpend: z.string(),
+    blendedRoas: z.string().nullable(),
+  }),
+  alerts: z.object({
+    unacknowledgedCount: z.number().int(),
+  }),
+  metricKeys: z.array(z.string()),
+  series: z.array(zAnalyticsDailyMetricPoint),
+});
+export type AnalyticsOverviewSeriesView = z.infer<typeof zAnalyticsOverviewSeriesView>;
 
 export const zAnalyticsSourceId = zId;
 
@@ -144,13 +228,52 @@ export const zAnalyticsBigQueryBudgetSetRpcInput = zAnalyticsBigQueryBudgetSetIn
 });
 export type AnalyticsBigQueryBudgetSetRpcInput = z.infer<typeof zAnalyticsBigQueryBudgetSetRpcInput>;
 
+export const zAnalyticsBigQueryColumn = z.strictObject({
+  name: z.string(),
+  type: z.string(),
+});
+export type AnalyticsBigQueryColumn = z.infer<typeof zAnalyticsBigQueryColumn>;
+
+export const zAnalyticsBigQueryReserveInput = z.strictObject({
+  connectionId: zId,
+  sql: z.string().min(1).max(ANALYTICS_BIGQUERY_MAX_SQL_BYTES),
+  maxBytesBilled: z.number().int().min(1).max(ANALYTICS_HARD_MAX_BYTES_PER_QUERY).optional(),
+  usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  requestHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+});
+export type AnalyticsBigQueryReserveInput = z.infer<typeof zAnalyticsBigQueryReserveInput>;
+
+export const zAnalyticsBigQueryReleaseInput = z.strictObject({
+  connectionId: zId,
+  usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reservedBytes: z.number().int().min(0).optional(),
+  jobId: z.string().trim().min(1).max(200).optional(),
+  reservationKey: z.string().trim().min(1).max(128).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+});
+export type AnalyticsBigQueryReleaseInput = z.infer<typeof zAnalyticsBigQueryReleaseInput>;
+
 export const zAnalyticsBigQueryQueryCommandInput = z.strictObject({
   connectionId: zId,
   sql: z.string().min(1).max(ANALYTICS_BIGQUERY_MAX_SQL_BYTES),
   bytesBilled: z.number().int().min(0),
+  reservedBytes: z.number().int().min(0).optional(),
   rowCount: z.number().int().min(0).max(ANALYTICS_BIGQUERY_MAX_ROWS).optional(),
   jobId: z.string().trim().min(1).max(200).optional(),
   usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  reservationKey: z.string().trim().min(1).max(128).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  requestHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  resultPayload: z
+    .strictObject({
+      columns: z.array(zAnalyticsBigQueryColumn),
+      rows: z.array(z.record(z.string(), z.unknown())),
+      totalRows: z.number().int().min(0),
+      cacheHit: z.boolean(),
+    })
+    .optional(),
+  overbilledMessage: z.string().min(1).max(500).optional(),
 });
 export type AnalyticsBigQueryQueryCommandInput = z.infer<typeof zAnalyticsBigQueryQueryCommandInput>;
 
@@ -195,12 +318,6 @@ export const zAnalyticsBigQueryQueryRecordView = z.strictObject({
   remainingBytesToday: z.number().int().min(0),
 });
 export type AnalyticsBigQueryQueryRecordView = z.infer<typeof zAnalyticsBigQueryQueryRecordView>;
-
-export const zAnalyticsBigQueryColumn = z.strictObject({
-  name: z.string(),
-  type: z.string(),
-});
-export type AnalyticsBigQueryColumn = z.infer<typeof zAnalyticsBigQueryColumn>;
 
 export const zAnalyticsBigQueryQueryResultView = z.strictObject({
   connectionId: zId,

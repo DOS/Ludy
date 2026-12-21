@@ -17,7 +17,7 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { LOCALIZATION_PACKS, MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
@@ -267,12 +267,15 @@ export const mcpCoworkerNames = defineQuery({
 
 export const zMcpAbout = z.strictObject({
   orgName: z.string(),
+  countryCode: z.string(),
+  localizationPack: z.enum(LOCALIZATION_PACKS),
+  baseCurrency: z.string(),
   clientName: z.string(),
   scopes: z.array(z.enum(MCP_SCOPE_IDS)),
 });
 export type McpAbout = z.infer<typeof zMcpAbout>;
 
-// `ludy_about`: who the client is connected to and as what. The org's name is the one thing it reads; nothing of the books, the people or the
+// `ludy_about`: who the client is connected to and as what. The org's name and locale context are the one thing it reads; nothing of the books, the people or the
 // notes. It proves the connection end to end (token, grant, per-request check, audit) before a tool reads business data.
 export const mcpAbout = defineQuery({
   name: 'kernel.mcp.about',
@@ -282,10 +285,22 @@ export const mcpAbout = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<McpAbout> => {
     if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
-    const { rows } = await sql<{ name: string }>`SELECT name FROM ludy_kernel.tenant WHERE org_id = ludy_kernel.ctx_org_id()`.execute(ctx.trx);
-    const name = rows[0]?.name;
-    if (name === undefined) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tổ chức');
-    return { orgName: name, clientName: ctx.actor.mcp.clientName, scopes: ctx.actor.mcp.scopes.filter((s): s is (typeof MCP_SCOPE_IDS)[number] => (MCP_SCOPE_IDS as readonly string[]).includes(s)) };
+    const { rows } = await sql<{
+      name: string;
+      country_code: string;
+      localization_pack: (typeof LOCALIZATION_PACKS)[number];
+      base_currency: string;
+    }>`SELECT name, country_code, localization_pack, base_currency FROM ludy_kernel.tenant WHERE org_id = ludy_kernel.ctx_org_id()`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tổ chức');
+    return {
+      orgName: row.name,
+      countryCode: row.country_code,
+      localizationPack: row.localization_pack,
+      baseCurrency: row.base_currency,
+      clientName: ctx.actor.mcp.clientName,
+      scopes: ctx.actor.mcp.scopes.filter((s): s is (typeof MCP_SCOPE_IDS)[number] => (MCP_SCOPE_IDS as readonly string[]).includes(s)),
+    };
   },
 });
 

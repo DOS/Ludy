@@ -29,6 +29,7 @@ export interface PeriodicAssetTotals {
 
 export interface BuildPeriodicChecklistInput {
   month: string;
+  bookCurrency?: string | undefined;
   fixedAssets?: readonly PeriodicAssetInput[] | undefined;
   assetTotals?: PeriodicAssetTotals | undefined;
   postedAssetIds?: ReadonlySet<string> | undefined;
@@ -92,6 +93,7 @@ export function buildPeriodicChecklist(input: BuildPeriodicChecklistInput): Buil
           ...(asset.broughtForwardMonths !== undefined ? { broughtForwardMonths: asset.broughtForwardMonths } : {}),
         },
         monthStart,
+        input.bookCurrency ?? 'VND',
       );
       const dec = money(amount);
       if (dec.isZero()) continue;

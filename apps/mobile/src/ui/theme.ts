@@ -55,6 +55,7 @@ export const styles = StyleSheet.create({
   button: { minHeight: 48, borderRadius: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
   secondaryButton: {
     minHeight: 48,
+    minWidth: 48,
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 18,

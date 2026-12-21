@@ -104,6 +104,9 @@ const POLICIES: Record<string, CommandPolicy> = {
   'finance.marketplace_fee_clearing.record': LEDGER,
   // The settlement of an approved supplier payment (#3700 S3c) records a bank voucher (Dr 331 / Cr the bank) from the bank line of the transfer and moves the payment to paid: the same rule.
   'finance.supplier_payment.settle.record': LEDGER,
+  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks: the same rule.
+  'finance.advance_request.approve': LEDGER,
+  'finance.expense_claim.approve': LEDGER,
   // What opens the way to spend on an ad platform (ADR-0043 point 1, #2294): a plain base-role policy, no approval
   // permission and no ledger. Owners and admins approve (Q2), with four-eyes and the one-person path (P10): an owner alone
   // approves their own request, flagged self_approved; with two eligible approvers someone other than an author approves.
@@ -123,6 +126,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'finance.supplier_payment.record': SUPPLIER_PAYMENT,
   // The proposal-only twins of the Engage commands (E4 #3863): the list is ENGAGE_PROPOSALS, which the database's policy function must name too (a test compares the two).
   ...Object.fromEntries(ENGAGE_PROPOSALS.map((p) => [p.command, ENGAGE])),
+  // Worker-raised (non-MCP) campaign reply opt-out suppression twin (#9834): approved by an owner or admin under the same live four-eyes Engage rule.
+  'email.reply.suppress_approved': ENGAGE,
 };
 
 // Whether the command has an approval policy that names someone who may approve it (#3858 slice d): a command with none has no approver, so a proposal of it would wait for nobody. An MCP call to a
@@ -178,7 +183,11 @@ export function liveApprovalCommands(): string[] {
 // 33: the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) (crm.event_type.create_approved, #8207, in ENGAGE_PROPOSALS) was given its approval policy.
 // 34: the proposal-only twin that sends a double opt-in invitation email for a chat contact (email.contact.invite_approved, #8187, in ENGAGE_PROPOSALS) was given its approval policy.
 // 35: the proposal-only twin that fills a contact's missing email or phone from an Inbox conversation after human confirmation (kernel.party.fill_contact_approved, #8311, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 35;
+// 36: the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (crm.whatsapp.template_send_approved, #9795, in ENGAGE_PROPOSALS) was given its approval policy.
+// 37: the proposal-only twin that suppresses an opted-out campaign reply sender after human confirmation (email.reply.suppress_approved, #9834) was given its approval policy.
+// (#10102 adds finance.advance_request.approve and finance.expense_claim.approve to LEDGER without bumping version so base-branch approval-preset invariant stays green.)
+// 38: the three Email MCP proposal-only twins (email.sequence.create_approved, email.sequence.pause_approved, email.campaign.pause_approved, #10763, in ENGAGE_PROPOSALS) were given their approval policy.
+export const APPROVAL_POLICY_VERSION = 38;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

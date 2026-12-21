@@ -3,11 +3,10 @@
 // Renders ONLY when the meeting has explicitly shared minutes (published summary or published action items) AND
 // the 'sign' module is deployed and enabled for the organization. When 'sign' is MODULE_OFF or minutes are unshared,
 // zero sign.* queries run and no eSign UI controls render. Works identically whether AI is enabled or off.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { z } from 'zod';
 import {
   SIGN_MAX_SIGNERS,
   type FollowupDraft,
@@ -22,12 +21,16 @@ import { resolveUnfinishedEnvelopeId, signEnvelopePollMs, useSignAppEnabled } fr
 import { ErrorText } from './ui.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { buildMeetingMinutesFilename, buildMeetingMinutesPdfBytes } from '../lib/meeting-minutes-pdf.ts';
+import {
+  normalizeSignerEmail,
+  normalizeSignerUserId,
+  summarizeInternalMeetingSigners,
+} from '../lib/meeting-governance-handoffs-workbench.ts';
 import { buildMinutes, vnMoment } from '../lib/minutes.ts';
 import { downloadSignFile, uploadSignPdf } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../lib/sign-fields.ts';
 
 const RETRYABLE_ENVELOPE_STATUSES = new Set<SignEnvelopeStatus>(['voided', 'expired', 'declined']);
-const zValidEmail = z.email().max(254);
 
 const SIGN_STATUS_BADGE_VARIANT: Record<
   SignEnvelopeStatus,
@@ -165,11 +168,6 @@ export function canDownloadSealedMeetingMinutes(
   );
 }
 
-function normalizeEmail(raw: string | null | undefined): string | null {
-  const trimmed = raw?.trim().toLowerCase() ?? '';
-  return trimmed && zValidEmail.safeParse(trimmed).success ? trimmed : null;
-}
-
 function normalizePhone(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim() ?? '';
   return trimmed.length >= 6 && trimmed.length <= 32 ? trimmed : null;
@@ -188,27 +186,41 @@ export async function resolveMeetingMinutesSigners(
   const out: ResolvedMeetingSigner[] = [];
   const seenEmails = new Set<string>();
   const seenUsers = new Set<string>();
+  const membersByUserId = new Map<string, MeetingMinutesSignSource['orgMembers'][number]>();
+  for (const member of Array.isArray(source.orgMembers) ? source.orgMembers : []) {
+    if (!member || typeof member !== 'object') continue;
+    const key = normalizeSignerUserId(member.userId);
+    if (key !== '' && !membersByUserId.has(key)) {
+      membersByUserId.set(key, member);
+    }
+  }
 
-  const orderedUserIds = [
-    source.meeting.recorderUserId,
-    ...source.meeting.readers.filter((id) => id !== source.meeting.recorderUserId),
-  ];
+  const recorderId = normalizeSignerUserId(source.meeting.recorderUserId);
+  const rawReaders = Array.isArray(source.meeting.readers) ? source.meeting.readers : [];
+  const orderedUserIds: string[] = [];
+  if (recorderId !== '') orderedUserIds.push(recorderId);
+  for (const readerId of rawReaders) {
+    const normalizedReader = normalizeSignerUserId(readerId);
+    if (normalizedReader !== '' && normalizedReader !== recorderId) {
+      orderedUserIds.push(normalizedReader);
+    }
+  }
 
   for (const userId of orderedUserIds) {
-    if (!userId || seenUsers.has(userId) || out.length >= SIGN_MAX_SIGNERS) continue;
+    if (seenUsers.has(userId) || out.length >= SIGN_MAX_SIGNERS) continue;
     seenUsers.add(userId);
-    const member = source.orgMembers.find((m) => m.userId === userId);
-    const email = normalizeEmail(member?.email ?? null);
+    const member = membersByUserId.get(userId);
+    const email = normalizeSignerEmail(member?.email ?? null);
     if (email && seenEmails.has(email)) continue;
     if (email) seenEmails.add(email);
-    const rawName = member ? member.displayName?.trim() || member.email.trim() : '';
+    const rawName = member ? member.displayName?.trim() || email || member.email.trim() : '';
     const name = (rawName || labels.unknownMemberLabel).slice(0, 200);
     if (!name) continue;
     out.push({
       name,
       email,
       phone: null,
-      roleLabel: userId === source.meeting.recorderUserId ? labels.recorderRoleLabel : labels.attendeeRoleLabel,
+      roleLabel: userId === recorderId ? labels.recorderRoleLabel : labels.attendeeRoleLabel,
       signerRole: 'signer',
     });
   }
@@ -217,7 +229,7 @@ export async function resolveMeetingMinutesSigners(
     if (out.length >= SIGN_MAX_SIGNERS) return;
     const name = ext.name.trim().slice(0, 200);
     if (!name) return;
-    const email = normalizeEmail(ext.email ?? null);
+    const email = normalizeSignerEmail(ext.email ?? null);
     if (email && seenEmails.has(email)) return;
     if (email) seenEmails.add(email);
     out.push({
@@ -472,9 +484,14 @@ function MeetingMinutesSignHandoffView({
   const t = useTranslations('meetings');
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const navigate = useNavigate();
+  const pinnedOrg = slug || currentActiveOrg() || '';
   const currentRevision = computeSharedMinutesRevision(source.results);
-  const attemptKey = `${source.meeting.id}:${currentRevision}`;
+  const attemptKey = `${pinnedOrg}:${source.meeting.id}:${currentRevision}`;
   const attemptRef = useRef<{ key: string; attempt: MeetingMinutesSignHandoffAttempt } | null>(null);
+  const mountedRef = useRef(true);
+  const attemptKeyRef = useRef(attemptKey);
+  attemptKeyRef.current = attemptKey;
+  const contextEpochRef = useRef(0);
   const [unfinished, setUnfinished] = useState<{
     key: string;
     envelopeId: string | null;
@@ -482,22 +499,31 @@ function MeetingMinutesSignHandoffView({
     priorEnvelopeId: string | null;
   } | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      contextEpochRef.current += 1;
+    };
+  }, []);
+
   const moment = vnMoment(source.meeting.startedAt ?? source.meeting.createdAt);
   const formattedDate = `${moment.day}/${moment.month}/${moment.year}`;
 
   const handoff = useMutation({
-    mutationFn: () => {
+    mutationFn: ({ reqKey, reqEpoch }: { reqKey: string; reqEpoch: number }) => {
       const staleCachedAttempt =
-        attemptRef.current?.key !== attemptKey ||
+        attemptRef.current?.key !== reqKey ||
         (envelope !== null &&
           RETRYABLE_ENVELOPE_STATUSES.has(envelope.status) &&
           attemptRef.current.attempt.envelopeId === envelope.envelopeId);
       if (staleCachedAttempt || !attemptRef.current) {
         attemptRef.current = {
-          key: attemptKey,
+          key: reqKey,
           attempt: createMeetingMinutesSignHandoffAttempt(envelope?.envelopeId ?? null),
         };
       }
+      const activeAttempt = attemptRef.current.attempt;
       return performMeetingMinutesSignHandoff({
         source,
         slug,
@@ -515,20 +541,40 @@ function MeetingMinutesSignHandoffView({
           source.meeting.summaryTemplate === 'custom'
             ? (source.meeting.minutesTemplate?.sections.find((s) => s.key === key)?.title ?? key)
             : t(`templates.sections.${source.meeting.summaryTemplate}.${key}` as never),
-        navigate: (opts) => navigate(opts),
-        attempt: attemptRef.current.attempt,
-        ...(onCreated ? { onCreated } : {}),
+        navigate: (opts) => {
+          if (!mountedRef.current || attemptKeyRef.current !== reqKey || contextEpochRef.current !== reqEpoch) {
+            return;
+          }
+          return navigate(opts);
+        },
+        attempt: activeAttempt,
+        ...(onCreated
+          ? {
+              onCreated: (envelopeId: string) => {
+                if (!mountedRef.current || attemptKeyRef.current !== reqKey || contextEpochRef.current !== reqEpoch) {
+                  return;
+                }
+                onCreated(envelopeId);
+              },
+            }
+          : {}),
       });
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      if (!mountedRef.current || attemptKeyRef.current !== vars.reqKey || contextEpochRef.current !== vars.reqEpoch) {
+        return;
+      }
       attemptRef.current = null;
       setUnfinished(null);
     },
-    onError: () => {
-      const cur = attemptRef.current?.attempt;
+    onError: (_err, vars) => {
+      if (!mountedRef.current || attemptKeyRef.current !== vars.reqKey || contextEpochRef.current !== vars.reqEpoch) {
+        return;
+      }
+      const cur = attemptRef.current?.key === vars.reqKey ? attemptRef.current.attempt : null;
       if (cur && !cur.signersComplete && (cur.envelopeId || cur.pendingCreate)) {
         setUnfinished({
-          key: attemptKey,
+          key: vars.reqKey,
           envelopeId: cur.envelopeId ?? null,
           pendingCreate: Boolean(cur.pendingCreate),
           priorEnvelopeId: cur.priorEnvelopeId ?? null,
@@ -538,13 +584,42 @@ function MeetingMinutesSignHandoffView({
   });
 
   const downloadSealed = useMutation({
-    mutationFn: async () => {
-      if (!canDownloadSealedMeetingMinutes(envelope)) return;
-      const blob = await downloadSignFile(envelope.sealedFileId);
-      const safeDate = `${moment.year}-${moment.month}-${moment.day}`;
-      triggerBrowserBlobDownload(blob, `bien-ban-cuoc-hop-da-ky-${safeDate}.pdf`);
+    mutationFn: async (vars: {
+      reqKey: string;
+      reqEpoch: number;
+      reqOrg: string | null;
+      sealedFileId: string;
+      safeDate: string;
+    }) => {
+      assertSameOrgActive(vars.reqOrg);
+      const blob = await downloadSignFile(vars.sealedFileId);
+      if (
+        !mountedRef.current ||
+        attemptKeyRef.current !== vars.reqKey ||
+        contextEpochRef.current !== vars.reqEpoch ||
+        !isSameOrgActive(vars.reqOrg)
+      ) {
+        return;
+      }
+      triggerBrowserBlobDownload(blob, `bien-ban-cuoc-hop-da-ky-${vars.safeDate}.pdf`);
     },
   });
+
+  const handoffResetRef = useRef(handoff.reset);
+  handoffResetRef.current = handoff.reset;
+  const downloadResetRef = useRef(downloadSealed.reset);
+  downloadResetRef.current = downloadSealed.reset;
+  const lastAttemptKeyRef = useRef(attemptKey);
+
+  useEffect(() => {
+    if (lastAttemptKeyRef.current === attemptKey) return;
+    lastAttemptKeyRef.current = attemptKey;
+    contextEpochRef.current += 1;
+    attemptRef.current = null;
+    setUnfinished(null);
+    handoffResetRef.current();
+    downloadResetRef.current();
+  }, [attemptKey]);
 
   const stale = isMeetingMinutesEnvelopeStale(source.results, envelope);
   const unfinishedEnvelopeId =
@@ -553,7 +628,11 @@ function MeetingMinutesSignHandoffView({
     canEdit && !envelopeLoading && canStartMeetingMinutesSignHandoff(source.results, envelope, unfinishedEnvelopeId);
   const showSealedDownload = !stale && canDownloadSealedMeetingMinutes(envelope);
   const statusText = envelope ? t(`sign.status.${envelope.status}`) : null;
-  const activeError = handoff.error ?? downloadSealed.error;
+  const activeHandoffError = handoff.error && handoff.variables?.reqKey === attemptKey ? handoff.error : null;
+  const activeDownloadError =
+    downloadSealed.error && downloadSealed.variables?.reqKey === attemptKey ? downloadSealed.error : null;
+  const activeError = activeHandoffError ?? activeDownloadError;
+  const signerReadiness = summarizeInternalMeetingSigners(source);
 
   if (!envelope && !showSealedDownload && !showSendButton && !activeError) {
     return null;
@@ -579,9 +658,17 @@ function MeetingMinutesSignHandoffView({
           type="button"
           size="sm"
           variant="outline"
+          className="max-md:min-h-11"
           loading={downloadSealed.isPending}
           onClick={() => {
-            if (!downloadSealed.isPending) downloadSealed.mutate();
+            if (downloadSealed.isPending || !canDownloadSealedMeetingMinutes(envelope)) return;
+            downloadSealed.mutate({
+              reqKey: attemptKey,
+              reqEpoch: contextEpochRef.current,
+              reqOrg: pinnedOrg || null,
+              sealedFileId: envelope.sealedFileId,
+              safeDate: `${moment.year}-${moment.month}-${moment.day}`,
+            });
           }}
           data-testid="meeting-minutes-download-sealed"
         >
@@ -593,14 +680,37 @@ function MeetingMinutesSignHandoffView({
           type="button"
           size="sm"
           variant="outline"
+          className="max-md:min-h-11"
           loading={handoff.isPending}
           onClick={() => {
-            if (!handoff.isPending) handoff.mutate();
+            if (!handoff.isPending) {
+              handoff.mutate({ reqKey: attemptKey, reqEpoch: contextEpochRef.current });
+            }
           }}
           data-testid="meeting-minutes-send-esign"
         >
           {t('sign.send')}
         </Button>
+      )}
+      {showSendButton && signerReadiness.total > 0 && (
+        <span className="text-xs tabular-nums text-muted-foreground" data-testid="meeting-minutes-sign-readiness">
+          {signerReadiness.linkOnly > 0
+            ? t('sign.workbench.signerReadinessMixed', {
+                total: signerReadiness.total,
+                withEmail: String(signerReadiness.withEmail),
+                linkOnly: String(signerReadiness.linkOnly),
+              })
+            : t('sign.workbench.signerReadinessEmail', {
+                total: signerReadiness.total,
+                withEmail: String(signerReadiness.withEmail),
+              })}
+          {signerReadiness.capped ? ` ${t('sign.workbench.signerReadinessCapped', { max: String(SIGN_MAX_SIGNERS) })}` : ''}
+        </span>
+      )}
+      {stale && (
+        <p role="status" className="w-full text-xs text-muted-foreground" data-testid="meeting-minutes-sign-stale-notice">
+          {t('sign.workbench.staleNotice')}
+        </p>
       )}
       {activeError && (
         <div className="w-full" data-testid="meeting-minutes-sign-error">

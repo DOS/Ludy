@@ -5,18 +5,36 @@
 // Renders strictly through React nodes under Trusted Types.
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale, LocalizationPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Field } from './ui.tsx';
 import { isTrustedEmailPreviewUrl } from '../lib/api.ts';
+import { resolveEmailDefaultPack, resolveEmailDefaultSiteUrl } from '../lib/email-defaults.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+
+const STABLE_ITEM_IDS = new WeakMap<object, string>();
+let stableItemSeq = 0;
+
+function getStableId(item: object): string {
+  const existing = STABLE_ITEM_IDS.get(item);
+  if (existing) return existing;
+  stableItemSeq += 1;
+  const id = `eblk-${stableItemSeq}`;
+  STABLE_ITEM_IDS.set(item, id);
+  return id;
+}
+
+function preserveStableId(prev: object, next: object): void {
+  STABLE_ITEM_IDS.set(next, getStableId(prev));
+}
 
 export type EmailBlockType = EmailBlock['type'];
 
@@ -46,40 +64,60 @@ const SAMPLE_PREVIEW_VALUES: Record<EmailTemplateLocale, Readonly<Record<string,
     invoice_number: 'HD-2026-0142',
     amount_due: '12.500.000 VND',
     due_date: '30/12/2026',
-    unsubscribe_url: 'https://ludy.vn/email/unsubscribe',
-    preferences_url: 'https://ludy.vn/email/preferences',
   },
   en: {
-    org_name: 'Minh Phat Co.',
+    org_name: 'Acme Co.',
     brand_name: 'Ludy',
-    recipient_name: 'Minh Anh',
+    recipient_name: 'Alex Morgan',
     recipient_email: 'customer@example.test',
     topic_name: 'Customer Newsletter',
-    inviter: 'Lan Nguyen',
+    inviter: 'Alex Morgan',
     role_label: 'admin',
-    customer_name: 'Minh Phat Co.',
-    guest_name: 'Binh Tran',
+    customer_name: 'Acme Co.',
+    guest_name: 'Jordan Lee',
     sender_name: 'Support Team',
     period_label: '12/2026',
     invoice_number: 'INV-2026-0142',
-    amount_due: '12,500,000 VND',
+    amount_due: '$1,250',
     due_date: '2026-12-30',
-    unsubscribe_url: 'https://ludy.vn/email/unsubscribe',
-    preferences_url: 'https://ludy.vn/email/preferences',
   },
 };
 
-export function makeDefaultEmailBlock(type: EmailBlockType, locale: EmailTemplateLocale = 'vi'): EmailBlock {
+function samplePreviewValuesFor(
+  locale: EmailTemplateLocale,
+  localizationPack?: LocalizationPack,
+): Readonly<Record<string, string>> {
+  const baseUrl = resolveEmailDefaultSiteUrl({
+    localizationPack: localizationPack ?? (locale === 'en' ? 'global' : undefined),
+  });
+  return {
+    ...SAMPLE_PREVIEW_VALUES[locale],
+    app_url: baseUrl,
+    unsubscribe_url: `${baseUrl}/email/unsubscribe`,
+    preferences_url: `${baseUrl}/email/preferences`,
+  };
+}
+
+export function makeDefaultEmailBlock(
+  type: EmailBlockType,
+  locale: EmailTemplateLocale = 'vi',
+  options?: { localizationPack?: LocalizationPack | undefined; defaultUrl?: string | undefined },
+): EmailBlock {
   const isEn = locale === 'en';
+  const baseUrl =
+    options?.defaultUrl?.trim() ||
+    resolveEmailDefaultSiteUrl({
+      localizationPack: options?.localizationPack ?? (isEn ? 'global' : undefined),
+    });
   switch (type) {
     case 'heading':
       return { type: 'heading', level: 2, text: isEn ? 'New section heading' : 'Tiêu đề mới' };
     case 'text':
       return { type: 'text', text: isEn ? 'Write your message here.' : 'Nội dung đoạn văn mới.', tone: 'normal' };
     case 'button':
-      return { type: 'button', label: isEn ? 'Learn more' : 'Xem chi tiết', url: 'https://ludy.vn' };
+      return { type: 'button', label: isEn ? 'Learn more' : 'Xem chi tiết', url: baseUrl };
     case 'image':
-      return { type: 'image', url: 'https://ludy.vn/logo.png', alt: isEn ? 'Brand banner' : 'Hình minh họa', width: 520 };
+      return { type: 'image', url: `${baseUrl}/logo.png`, alt: isEn ? 'Brand banner' : 'Hình minh họa', width: 520 };
     case 'divider':
       return { type: 'divider' };
     case 'columns':
@@ -97,7 +135,7 @@ export function makeDefaultEmailBlock(type: EmailBlockType, locale: EmailTemplat
         title: isEn ? 'Featured offer' : 'Ưu đãi nổi bật',
         body: isEn ? 'Share key details for your subscribers.' : 'Thông tin nổi bật dành cho khách hàng.',
         buttonLabel: isEn ? 'View details' : 'Xem thêm',
-        buttonUrl: 'https://ludy.vn',
+        buttonUrl: baseUrl,
       };
     case 'footer':
       return { type: 'footer', text: isEn ? 'Reply to this email if you need support.' : 'Phản hồi email này nếu bạn cần hỗ trợ.' };
@@ -152,8 +190,12 @@ export function insertMergeToken(
   return `${current}${separator}${token}`;
 }
 
-export function resolvePreviewCopy(value: string, locale: EmailTemplateLocale): string {
-  const samples = SAMPLE_PREVIEW_VALUES[locale];
+export function resolvePreviewCopy(
+  value: string,
+  locale: EmailTemplateLocale,
+  localizationPack?: LocalizationPack,
+): string {
+  const samples = samplePreviewValuesFor(locale, localizationPack);
   return value.replace(/\{\{([a-z0-9_]+)\}\}/g, (match, key: string) => samples[key] ?? match);
 }
 
@@ -230,6 +272,7 @@ export function EmailSafeBlockPreview({
   blocks,
   viewport,
   aiDrafted = false,
+  localizationPack,
 }: {
   kind: EmailTemplateKind;
   locale: EmailTemplateLocale;
@@ -238,10 +281,12 @@ export function EmailSafeBlockPreview({
   blocks: readonly EmailBlock[];
   viewport: PreviewViewport;
   aiDrafted?: boolean | undefined;
+  localizationPack?: LocalizationPack | undefined;
 }) {
   const t = useTranslations('email.templates');
-  const resolvedSubject = resolvePreviewCopy(subject, locale).trim();
-  const resolvedPreheader = resolvePreviewCopy(preheader, locale).trim();
+  const effectivePack = resolveEmailDefaultPack(localizationPack);
+  const resolvedSubject = resolvePreviewCopy(subject, locale, effectivePack).trim();
+  const resolvedPreheader = resolvePreviewCopy(preheader, locale, effectivePack).trim();
   const frameWidthClass = viewport === 'mobile' ? 'max-w-[375px]' : 'max-w-[600px]';
 
   return (
@@ -268,31 +313,32 @@ export function EmailSafeBlockPreview({
           {blocks.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t('previewEmpty')}</p>
           ) : (
-            blocks.map((block, index) => {
+            blocks.map((block) => {
+              const pvKey = getStableId(block);
               switch (block.type) {
                 case 'heading': {
-                  const text = resolvePreviewCopy(block.text, locale);
+                  const text = resolvePreviewCopy(block.text, locale, effectivePack);
                   const sizeClass =
                     block.level === 1 ? 'text-xl font-bold' : block.level === 2 ? 'text-lg font-semibold' : 'text-base font-semibold';
                   return (
-                    <p key={`pv-${index}`} className={`${sizeClass} text-balance leading-snug text-foreground`}>
+                    <p key={pvKey} className={`${sizeClass} text-balance leading-snug text-foreground`}>
                       {text}
                     </p>
                   );
                 }
                 case 'text': {
-                  const text = resolvePreviewCopy(block.text, locale);
+                  const text = resolvePreviewCopy(block.text, locale, effectivePack);
                   const toneClass = block.tone === 'muted' ? 'text-xs text-muted-foreground' : 'text-sm text-foreground';
                   return (
-                    <div key={`pv-${index}`} className={`space-y-2 whitespace-pre-line break-words text-pretty leading-relaxed ${toneClass}`}>
+                    <div key={pvKey} className={`space-y-2 whitespace-pre-line break-words text-pretty leading-relaxed ${toneClass}`}>
                       {text}
                     </div>
                   );
                 }
                 case 'button': {
-                  const label = resolvePreviewCopy(block.label, locale);
+                  const label = resolvePreviewCopy(block.label, locale, effectivePack);
                   return (
-                    <div key={`pv-${index}`} className="py-1">
+                    <div key={pvKey} className="py-1">
                       <span className="inline-flex min-h-10 items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
                         {label}
                       </span>
@@ -300,12 +346,12 @@ export function EmailSafeBlockPreview({
                   );
                 }
                 case 'image': {
-                  const resolvedUrl = resolvePreviewCopy(block.url, locale);
-                  const alt = resolvePreviewCopy(block.alt, locale) || t('blockTypes.image');
+                  const resolvedUrl = resolvePreviewCopy(block.url, locale, effectivePack);
+                  const alt = resolvePreviewCopy(block.alt, locale, effectivePack) || t('blockTypes.image');
                   if (aiDrafted || !isSafePreviewHttpsUrl(resolvedUrl)) {
                     return (
                       <div
-                        key={`pv-${index}`}
+                        key={pvKey}
                         className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-center text-xs text-muted-foreground"
                       >
                         {t('previewImageBlocked', { alt })}
@@ -313,14 +359,14 @@ export function EmailSafeBlockPreview({
                     );
                   }
                   return (
-                    <div key={`pv-${index}`} className="rounded-md border border-border bg-muted/20 p-2 text-center">
+                    <div key={pvKey} className="rounded-md border border-border bg-muted/20 p-2 text-center">
                       <p className="text-xs font-medium text-foreground">{alt}</p>
                       <p className="truncate text-xs text-muted-foreground">{resolvedUrl}</p>
                     </div>
                   );
                 }
                 case 'divider':
-                  return <hr key={`pv-${index}`} className="border-t border-border" />;
+                  return <hr key={pvKey} className="border-t border-border" />;
                 case 'columns': {
                   const gridClass =
                     viewport === 'mobile'
@@ -329,14 +375,14 @@ export function EmailSafeBlockPreview({
                         ? 'grid-cols-3'
                         : 'grid-cols-2';
                   return (
-                    <div key={`pv-${index}`} className={`grid gap-3 rounded-md border border-border bg-muted/30 p-3 ${gridClass}`}>
-                      {block.columns.map((col, colIdx) => (
-                        <div key={`pv-col-${colIdx}`} className="space-y-1">
+                    <div key={pvKey} className={`grid gap-3 rounded-md border border-border bg-muted/30 p-3 ${gridClass}`}>
+                      {block.columns.map((col) => (
+                        <div key={getStableId(col)} className="space-y-1">
                           {col.heading && (
-                            <p className="text-xs font-semibold text-foreground">{resolvePreviewCopy(col.heading, locale)}</p>
+                            <p className="text-xs font-semibold text-foreground">{resolvePreviewCopy(col.heading, locale, effectivePack)}</p>
                           )}
                           <p className="whitespace-pre-line break-words text-xs leading-relaxed text-muted-foreground">
-                            {resolvePreviewCopy(col.text, locale)}
+                            {resolvePreviewCopy(col.text, locale, effectivePack)}
                           </p>
                         </div>
                       ))}
@@ -344,12 +390,12 @@ export function EmailSafeBlockPreview({
                   );
                 }
                 case 'promo': {
-                  const badge = block.badge ? resolvePreviewCopy(block.badge, locale) : '';
-                  const title = resolvePreviewCopy(block.title, locale);
-                  const body = resolvePreviewCopy(block.body, locale);
-                  const btnLabel = block.buttonLabel ? resolvePreviewCopy(block.buttonLabel, locale) : '';
+                  const badge = block.badge ? resolvePreviewCopy(block.badge, locale, effectivePack) : '';
+                  const title = resolvePreviewCopy(block.title, locale, effectivePack);
+                  const body = resolvePreviewCopy(block.body, locale, effectivePack);
+                  const btnLabel = block.buttonLabel ? resolvePreviewCopy(block.buttonLabel, locale, effectivePack) : '';
                   return (
-                    <div key={`pv-${index}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-4">
+                    <div key={pvKey} className="space-y-2 rounded-lg border border-border bg-muted/40 p-4">
                       {badge && <Badge variant="secondary">{badge}</Badge>}
                       <p className="text-base font-semibold text-foreground">{title}</p>
                       <p className="whitespace-pre-line break-words text-sm leading-relaxed text-muted-foreground">{body}</p>
@@ -365,8 +411,8 @@ export function EmailSafeBlockPreview({
                 }
                 case 'footer':
                   return (
-                    <p key={`pv-${index}`} className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-                      {resolvePreviewCopy(block.text, locale)}
+                    <p key={pvKey} className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
+                      {resolvePreviewCopy(block.text, locale, effectivePack)}
                     </p>
                   );
               }
@@ -376,7 +422,14 @@ export function EmailSafeBlockPreview({
           {kind === 'campaign' && (
             <div className="space-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
               <p>
-                {SAMPLE_PREVIEW_VALUES[locale].org_name} · {locale === 'vi' ? 'Việt Nam' : 'Vietnam'}
+                {SAMPLE_PREVIEW_VALUES[locale].org_name} ·{' '}
+                {effectivePack === 'global'
+                  ? locale === 'vi'
+                    ? 'Quốc tế'
+                    : 'International'
+                  : locale === 'vi'
+                    ? 'Việt Nam'
+                    : 'Vietnam'}
               </p>
               <p>{t('previewFooterReason')}</p>
               <p className="text-primary underline">Hủy đăng ký / Unsubscribe · Tùy chọn nhận thư / Email preferences</p>
@@ -391,6 +444,7 @@ export function EmailSafeBlockPreview({
 export interface EmailBlockComposerProps {
   kind: EmailTemplateKind;
   locale: EmailTemplateLocale;
+  localizationPack?: LocalizationPack | undefined;
   subject: string;
   preheader: string;
   blocks: EmailBlock[];
@@ -409,6 +463,7 @@ export interface EmailBlockComposerProps {
 export function EmailBlockComposer({
   kind,
   locale,
+  localizationPack,
   subject,
   preheader,
   blocks,
@@ -506,16 +561,19 @@ export function EmailBlockComposer({
           ...block,
           columns: block.columns.map((c, idx) => {
             if (idx !== target.colIndex) return c;
-            if (target.field === 'colHeading') {
-              return { ...c, heading: insertMergeToken(c.heading ?? '', field, start, end) };
-            }
-            return { ...c, text: insertMergeToken(c.text, field, start, end) };
+            const nextCol =
+              target.field === 'colHeading'
+                ? { ...c, heading: insertMergeToken(c.heading ?? '', field, start, end) }
+                : { ...c, text: insertMergeToken(c.text, field, start, end) };
+            preserveStableId(c, nextCol);
+            return nextCol;
           }),
         };
       }
     }
 
     if (updated) {
+      preserveStableId(block, updated);
       onBlocksChange(blocks.map((b, idx) => (idx === target.index ? updated : b)));
       activeSelectionRef.current = { start: null, end: null };
       return;
@@ -571,6 +629,8 @@ export function EmailBlockComposer({
   };
 
   const updateBlock = (index: number, next: EmailBlock) => {
+    const prev = blocks[index];
+    if (prev) preserveStableId(prev, next);
     onBlocksChange(blocks.map((b, i) => (i === index ? next : b)));
   };
 
@@ -659,7 +719,7 @@ export function EmailBlockComposer({
                 data-testid={`add-block-${blockType}`}
                 onClick={() => {
                   if (blocks.length >= MAX_COMPOSER_BLOCKS) return;
-                  onBlocksChange([...blocks, makeDefaultEmailBlock(blockType, locale)]);
+                  onBlocksChange([...blocks, makeDefaultEmailBlock(blockType, locale, { localizationPack })]);
                 }}
               >
                 {`+ ${t(`blockTypes.${blockType}`)}`}
@@ -670,11 +730,12 @@ export function EmailBlockComposer({
 
         <div className="space-y-3" data-testid="email-block-list">
           {blocks.map((block, index) => {
-            const idPrefix = `email-block-${index}`;
+            const blockId = getStableId(block);
+            const idPrefix = `email-block-${blockId}`;
             const isDropTarget = dropIndex === index && dragIndex !== null && dragIndex !== index;
             return (
               <div
-                key={`block-row-${index}`}
+                key={blockId}
                 className={`space-y-3 rounded-lg border p-3.5 transition-colors has-[button[data-drag-handle]:focus-visible]:ring-2 has-[button[data-drag-handle]:focus-visible]:ring-ring/50 ${
                   isDropTarget ? 'border-primary bg-primary/5' : 'border-border bg-card'
                 }`}
@@ -700,7 +761,7 @@ export function EmailBlockComposer({
                       onDragEnd={handleDragEnd}
                       onKeyDown={(e) => handleDragHandleKeyDown(index, e)}
                     >
-                      <span aria-hidden="true">::</span>
+                      <ProjectIcon name="grip" />
                     </Button>
                     <Badge variant="outline">{t(`blockTypes.${block.type}`)}</Badge>
                   </div>
@@ -1024,7 +1085,7 @@ export function EmailBlockComposer({
                     </div>
                     <div className={`grid gap-3 ${block.columns.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                       {block.columns.map((col, colIdx) => (
-                        <div key={`col-${colIdx}`} className="space-y-2 rounded border border-border p-2">
+                        <div key={getStableId(col)} className="space-y-2 rounded border border-border p-2">
                           <Field label={t('blockColumnHeading', { index: String(colIdx + 1) })} id={`${idPrefix}-col-${colIdx}-heading`}>
                             {(control) => (
                               <Input
@@ -1037,7 +1098,12 @@ export function EmailBlockComposer({
                                   trackFocus({ kind: 'block', index, field: 'colHeading', colIndex: colIdx }, e.currentTarget);
                                   updateBlock(index, {
                                     ...block,
-                                    columns: block.columns.map((c, j) => (j === colIdx ? { ...c, heading: e.target.value || undefined } : c)),
+                                    columns: block.columns.map((c, j) => {
+                                      if (j !== colIdx) return c;
+                                      const nextCol = { ...c, heading: e.target.value || undefined };
+                                      preserveStableId(c, nextCol);
+                                      return nextCol;
+                                    }),
                                   });
                                 }}
                               />
@@ -1055,7 +1121,12 @@ export function EmailBlockComposer({
                                   trackFocus({ kind: 'block', index, field: 'colText', colIndex: colIdx }, e.currentTarget);
                                   updateBlock(index, {
                                     ...block,
-                                    columns: block.columns.map((c, j) => (j === colIdx ? { ...c, text: e.target.value } : c)),
+                                    columns: block.columns.map((c, j) => {
+                                      if (j !== colIdx) return c;
+                                      const nextCol = { ...c, text: e.target.value };
+                                      preserveStableId(c, nextCol);
+                                      return nextCol;
+                                    }),
                                   });
                                 }}
                               />
@@ -1159,6 +1230,7 @@ export function EmailBlockComposer({
           <EmailSafeBlockPreview
             kind={kind}
             locale={locale}
+            localizationPack={localizationPack}
             subject={subject}
             preheader={preheader}
             blocks={blocks}

@@ -142,7 +142,7 @@ export function OwnerTaxBriefCardContent({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" data-testid="owner-tax-brief-risk-level">
+          <Badge variant="ghost" data-testid="owner-tax-brief-risk-level">
             {requiresR3 ? t('riskLevelR3') : t('riskLevelR2')}
           </Badge>
           {isOwner && (
@@ -344,7 +344,7 @@ export function OwnerTaxBriefCardContent({
               {!periodArchive && (
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   className="min-h-11"
                   disabled={archiveBuildPending || isPeriodUnlocked !== false}
@@ -359,7 +359,7 @@ export function OwnerTaxBriefCardContent({
                 <>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     className="min-h-11"
                     disabled={archiveDownloadPending}
@@ -374,7 +374,7 @@ export function OwnerTaxBriefCardContent({
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     className="min-h-11"
                     disabled={archiveVerifyPending}
@@ -460,10 +460,11 @@ export function OwnerTaxBriefCard({
   });
 
   const confirmMutation = useMutation({
-    mutationFn: (ledgerFingerprint: string) =>
+    mutationFn: ({ ledgerFingerprint, briefSha256 }: { ledgerFingerprint: string; briefSha256: string }) =>
       client.financeMonthEnd.confirmTaxBrief({
         ...briefInput,
         ledgerFingerprint,
+        briefSha256,
       }),
     onSuccess: () => {
       setStaleNotice(false);
@@ -566,10 +567,10 @@ export function OwnerTaxBriefCard({
       showStepUp={showStepUp}
       onConfirm={() => {
         setStaleNotice(false);
-        confirmMutation.mutate(brief.ledgerFingerprint);
+        confirmMutation.mutate({ ledgerFingerprint: brief.ledgerFingerprint, briefSha256: brief.briefSha256 });
       }}
       onStepUpVerified={() => {
-        confirmMutation.mutate(brief.ledgerFingerprint);
+        confirmMutation.mutate({ ledgerFingerprint: brief.ledgerFingerprint, briefSha256: brief.briefSha256 });
       }}
       onStepUpCancel={() => confirmMutation.reset()}
       archiveBuildPending={buildArchiveMutation.isPending}

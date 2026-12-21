@@ -8,6 +8,7 @@ import {
   SIGN_NUMERIC_MAX_LENGTH,
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  buildDefaultSignPricingTableSelection,
   evaluateSignFieldLogic,
   extractSignConditionReferences,
   extractSignFormulaReferences,
@@ -211,6 +212,7 @@ export interface DryRunPreviewCopy {
   readonly missingBadge: string;
   readonly conditionalBadge: string;
   readonly formulaBadge: string;
+  readonly prefilledBadge: string;
   readonly signSampleToggleOff: string;
   readonly signSampleToggleOn: string;
   readonly stampSampleToggleOff: string;
@@ -277,6 +279,7 @@ const PREVIEW_COPY_VI: DryRunPreviewCopy = {
   missingBadge: 'Chưa hoàn tất',
   conditionalBadge: 'Có điều kiện',
   formulaBadge: 'Tự tính Decimal',
+  prefilledBadge: 'Đã điền sẵn',
   signSampleToggleOff: 'Chạm để ký thử',
   signSampleToggleOn: 'Đã ký thử (bấm để bỏ)',
   stampSampleToggleOff: 'Chạm để đóng dấu thử',
@@ -339,6 +342,7 @@ const PREVIEW_COPY_VI: DryRunPreviewCopy = {
     radio: 'Lựa chọn một',
     attachment: 'Tệp đính kèm',
     pricing_table: 'Bảng giá tùy chọn',
+    image: 'Ảnh chèn',
   },
 };
 
@@ -377,6 +381,7 @@ const PREVIEW_COPY_EN: DryRunPreviewCopy = {
   missingBadge: 'Incomplete',
   conditionalBadge: 'Conditional',
   formulaBadge: 'Decimal formula',
+  prefilledBadge: 'Pre-filled',
   signSampleToggleOff: 'Tap to place sample signature',
   signSampleToggleOn: 'Sample signature placed (click to clear)',
   stampSampleToggleOff: 'Tap to place sample stamp',
@@ -439,6 +444,7 @@ const PREVIEW_COPY_EN: DryRunPreviewCopy = {
     radio: 'Single choice',
     attachment: 'Attachment',
     pricing_table: 'Pricing table',
+    image: 'Image',
   },
 };
 
@@ -496,16 +502,12 @@ export function buildInitialDryRunSamples(fields: readonly DryRunFieldInput[]): 
       const cfgParsed = zSignPricingTableConfig.safeParse(field.options);
       if (cfgParsed.success) {
         const cfg = cfgParsed.data;
-        const defaultPkg = cfg.packages.find((p) => p.defaultSelected) ?? (field.required ? cfg.packages[0] : undefined);
-        if (defaultPkg) {
-          const addons: Record<string, number> = {};
-          for (const addon of cfg.addons) {
-            if ((addon.defaultQty ?? 0) > 0) {
-              addons[addon.id] = addon.defaultQty!;
-            }
-          }
+        const defaultSelection = buildDefaultSignPricingTableSelection(cfg, {
+          fallbackToFirstPackage: field.required,
+        });
+        if (defaultSelection) {
           initial[field.id] = {
-            valueText: JSON.stringify({ packageId: defaultPkg.id, addons }),
+            valueText: JSON.stringify(defaultSelection),
           };
         }
       }
@@ -575,6 +577,7 @@ function isSimulatedFieldFilled(
   switch (field.fieldType) {
     case 'signature':
     case 'stamp':
+    case 'image':
       return sample?.signed === true;
     case 'initials':
       return sample?.signed === true || Boolean((sample?.valueText ?? field.valueText ?? '').trim());
@@ -861,7 +864,7 @@ export function simulateDryRunForRole(input: {
       ? []
       : input.fields.filter((f) => f.signerId === activeRole.id);
 
-  const sortedRoleFields = [...roleFieldsRaw].sort((a, b) => {
+  const sortedRoleFields = roleFieldsRaw.toSorted((a, b) => {
     const docA = resolveDocMeta(a, input.documents, input.fallbackTitle);
     const docB = resolveDocMeta(b, input.documents, input.fallbackTitle);
     if (docA.docIndex !== docB.docIndex) return docA.docIndex - docB.docIndex;

@@ -78,6 +78,7 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
       partyName: source.partyName,
       messages: source.messages,
       earlier: source.earlier,
+      ...(source.presets && source.presets.length > 0 ? { presets: source.presets } : {}),
       ...(minutes.length > 0 ? { minutes } : {}),
     };
     asked = true;

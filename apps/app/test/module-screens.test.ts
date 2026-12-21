@@ -91,6 +91,8 @@ describe('module screens against the router (#1652)', () => {
     expect(routes).toEqual([
       '/',
       '/-/b/$org/$type',
+      '/-/balance-confirm',
+      '/-/doc-upload',
       '/-/extension/connect',
       '/-/intake',
       '/-/intake/$token',
@@ -111,12 +113,16 @@ describe('module screens against the router (#1652)', () => {
       '/-/sign/d',
       '/-/sign/p/$orgSlug',
       '/-/sign/verify',
+      '/-/wiki',
+      '/-/wiki/$token',
+      '/-/work-order',
       '/calendar/oauth/$provider/callback',
       '/careers/$orgSlug',
       '/channels/oauth/$provider/callback',
       '/clients',
       '/connect',
       '/connect/done',
+      '/kiosk',
       '/login',
       '/marketplace/oauth/$provider/callback',
       '/meetings/oauth/$provider/callback',
@@ -137,14 +143,19 @@ describe('module screens against the router (#1652)', () => {
       '/-/review': 'social',
       '/-/report': 'social',
       '/-/b/$org/$type': 'crm',
+      '/-/balance-confirm': 'finance',
+      '/-/doc-upload': 'finance',
       '/-/quote': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
       '/-/intake/$token': 'projects',
       '/-/note': 'notes',
       '/-/note/$token': 'notes',
+      '/-/wiki': 'notes',
+      '/-/wiki/$token': 'notes',
       '/-/portal': 'projects',
       '/-/portal/$token': 'projects',
+      '/-/work-order': 'projects',
       '/-/interview': 'hr',
       '/careers/$orgSlug': 'hr',
       '/login': 'kernel',
@@ -238,7 +249,9 @@ describe('module screens against the router (#1652)', () => {
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
-      // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
+      // Messenger promoted to top-level App Rail item (#10087).
+      ['messenger', [['messenger', ['messenger']]]],
+      // Lean nav F4 (#4794): Việc, Dự án, Ghi chú, Cuộc họp.
       ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
       [
         'finance',
@@ -279,7 +292,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'companies', 'myWork',
     ]);
   });
 
@@ -430,18 +443,18 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
-      expect(await landing(path), path).toBe('/acme/overview');
+      expect(await landing(path), path).toBe('/acme/vy');
     }
     // The kernel's screens open whatever the modules, but a tab of Settings that serves one app (the sales tab, crm) opens where that app runs.
     const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
     for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(MOVED_SETTINGS.get(path) ?? path);
     // The router matches without regard to case, and so does the guard.
-    for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/overview');
+    for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/vy');
     session.modules = ['kernel'];
-    for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/overview');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics'];
+    for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/vy');
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
@@ -469,16 +482,16 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
       expect(appOfPath(path), path).toBe('crm');
     }
     expect(await landingWithSearch('/acme/deals?tab=next')).toBe('/acme/deals?tab=next');
-    // With the crm module off the old addresses go to the overview, as the screens do.
+    // With the crm module off the old addresses go to the Vy home (#10889), as the screens do.
     session.modules = ['kernel', 'social'];
-    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/acme/overview');
+    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/acme/vy');
     // The reports screen opens where any of its modules runs, and nowhere else.
     for (const modules of [['kernel', 'crm'], ['kernel', 'social'], ['kernel', 'ads']]) {
       session.modules = modules;
       expect(await landing('/acme/reports'), modules.join()).toBe('/acme/reports');
     }
     session.modules = ['kernel', 'finance', 'notes'];
-    expect(await landing('/acme/reports')).toBe('/acme/overview');
+    expect(await landing('/acme/reports')).toBe('/acme/vy');
   });
 });
 
@@ -510,8 +523,9 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     expect(await answer('/channels/oauth/x/callback')).toEqual({ path: '/channels/oauth/x/callback', notFound: true });
     // The kernel's own screens open whatever the modules.
     session.modules = ['kernel'];
+    expect(outsideInstalled(session.modules, '/onboarding')).toBe(true);
+    expect(await answer('/onboarding')).toEqual({ path: '/onboarding', notFound: false });
     expect(outsideInstalled(session.modules, '/clients')).toBe(true);
-    expect(await answer('/clients')).toEqual({ path: '/clients', notFound: false });
   });
 
   it('shows the not-found page at the root outside an org, and inside the org frame for a mistyped org address', async () => {
@@ -530,11 +544,11 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/careers/$orgSlug']);
-      session.modules = ['kernel', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
+      session.modules = ['kernel', 'finance', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');
@@ -552,6 +566,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   const SETTINGS_BUDGET = 8;
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
+    messenger: ['messenger'],
     teamwork: ['tasks', 'projects', 'notes', 'meetings'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     crm: ['socialInbox', 'contacts', 'deals'],

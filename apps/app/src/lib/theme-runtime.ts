@@ -39,14 +39,28 @@ function apply(): void {
   if (typeof document === 'undefined') return;
   const dark = resolveTheme(current, systemQuery()?.matches ?? false) === 'dark';
   const nextScheme = dark ? 'dark' : 'light';
+  const nextMetaContent = current === 'system' ? 'light dark' : nextScheme;
   const root = document.documentElement;
-  if (root.classList?.contains?.('dark') === dark && root.style?.colorScheme === nextScheme) return;
+  const meta = document.querySelector?.<HTMLMetaElement>('meta[name="color-scheme"]') ?? null;
+  if (
+    root.classList?.contains?.('dark') === dark &&
+    root.style?.colorScheme === nextScheme &&
+    (!meta || meta.content === nextMetaContent)
+  ) {
+    return;
+  }
   applying = true;
+  root.classList?.toggle?.('ludy-theme-switching', true);
   try {
     root.classList?.toggle?.('dark', dark);
     if (root.style) root.style.colorScheme = nextScheme;
-    activeObserver?.takeRecords?.();
+    if (meta) meta.content = nextMetaContent;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      void window.getComputedStyle(root).opacity;
+    }
   } finally {
+    root.classList?.toggle?.('ludy-theme-switching', false);
+    activeObserver?.takeRecords?.();
     applying = false;
   }
 }
