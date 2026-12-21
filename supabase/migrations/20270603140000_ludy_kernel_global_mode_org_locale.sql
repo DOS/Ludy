@@ -46,7 +46,8 @@ BEGIN
   IF NEW.country_code IS NOT DISTINCT FROM OLD.country_code
      AND NEW.localization_pack IS NOT DISTINCT FROM OLD.localization_pack
      AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency
-     AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
+     AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+     AND NEW.apps_off IS NOT DISTINCT FROM OLD.apps_off THEN
     RETURN NEW;
   END IF;
 
@@ -85,6 +86,13 @@ BEGIN
       DETAIL = 'Vietnam localization pack requires base_currency to be VND';
   END IF;
 
+  IF 'finance' = ANY (OLD.apps_off)
+     AND NOT ('finance' = ANY (NEW.apps_off))
+     AND NEW.base_currency IS DISTINCT FROM 'VND' THEN
+    RAISE EXCEPTION 'FINANCE_REQUIRES_VND' USING ERRCODE = '22023',
+      DETAIL = 'Vietnam Finance cannot be enabled on an organization whose base_currency is not VND';
+  END IF;
+
   IF NEW.base_currency IS DISTINCT FROM OLD.base_currency THEN
     -- Base currency is immutable after the org-creation transaction commits, preventing any race with
     -- concurrent ledger posting or silent re-denomination of drafts, vouchers, and journal balances.
@@ -106,7 +114,7 @@ REVOKE ALL ON FUNCTION ludy_kernel.tenant_locale_guard()
 
 DROP TRIGGER IF EXISTS tenant_locale_guard ON ludy_kernel.tenant;
 CREATE TRIGGER tenant_locale_guard
-  BEFORE UPDATE OF country_code, localization_pack, base_currency, created_at ON ludy_kernel.tenant
+  BEFORE UPDATE OF country_code, localization_pack, base_currency, created_at, apps_off ON ludy_kernel.tenant
   FOR EACH ROW EXECUTE FUNCTION ludy_kernel.tenant_locale_guard();
 ALTER TABLE ludy_kernel.tenant ENABLE ALWAYS TRIGGER tenant_locale_guard;
 
