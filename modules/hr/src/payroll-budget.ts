@@ -2007,7 +2007,7 @@ export async function computeBudgetForecastSnapshot(
   try {
     return await computeBudgetForecastSnapshotInner(ctx, options);
   } catch (error) {
-    if (error instanceof PayrollRefusedError) {
+    if (error instanceof PayrollRefusedError && error.code === 'no_rule_in_force') {
       throw budgetRuleUnavailable();
     }
     throw error;
@@ -2319,6 +2319,7 @@ async function computeBudgetForecastSnapshotInner(
           .select([
             'pl.run_id',
             'pl.employee_id',
+            'pl.kind',
             'pl.gross',
             'pl.employer_cost',
             'pl.status',
@@ -2328,7 +2329,6 @@ async function computeBudgetForecastSnapshotInner(
           .where('pl.org_id', '=', ctx.orgId)
           .where('pl.legal_entity_id', '=', legalEntityId)
           .where('pl.run_id', 'in', runIds)
-          .where('pl.status', '!=', 'refused')
           .execute()
       : Promise.resolve([]),
   ]);
@@ -3119,10 +3119,17 @@ async function computeBudgetForecastSnapshotInner(
 
     let total = ZERO;
     let matchedAny = false;
+    let hasRefusedPayLine = false;
+    let hasCalculatedPayLine = false;
     for (const run of chosenRuns) {
       for (const line of linesByRun.get(run.id) ?? []) {
         if (filter?.departmentId && line.department_id !== filter.departmentId) continue;
         if (filter?.workLocationId && line.home_location_id !== filter.workLocationId) continue;
+        if (line.status === 'refused') {
+          if (line.kind === 'pay') hasRefusedPayLine = true;
+          continue;
+        }
+        if (line.kind === 'pay') hasCalculatedPayLine = true;
         const amt = employerBurdenIncluded ? line.employer_cost ?? line.gross : line.gross;
         if (amt !== null) {
           total = total.plus(money(amt));
@@ -3130,8 +3137,13 @@ async function computeBudgetForecastSnapshotInner(
         }
       }
     }
+    // An incomplete draft run (with refused pay lines or no calculated pay line in scope) falls back to active run-rate.
+    if (status === 'draft' && (hasRefusedPayLine || !hasCalculatedPayLine)) {
+      return { totalVnd: null, status: 'none' };
+    }
     if (!matchedAny) return { totalVnd: null, status: 'none' };
-    return { totalVnd: dongStr(total), status };
+    const clamped = total.isNegative() ? ZERO : total;
+    return { totalVnd: dongStr(clamped), status };
   };
 
   // Build scope variance helper for org, department, and branch scopes.
@@ -3835,7 +3847,9 @@ export const budgetSimulateHire = defineQuery({
         cashReserveVnd: nonNegativeReserveForRunway,
       });
     } catch (error) {
-      if (error instanceof PayrollRefusedError) throw budgetRuleUnavailable();
+      if (error instanceof PayrollRefusedError && error.code === 'no_rule_in_force') {
+        throw budgetRuleUnavailable();
+      }
       throw error;
     }
 
@@ -3890,9 +3904,6 @@ export const budgetAdvisoryCheck = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<HrBudgetAdvisoryCheckResult> => {
     userOf(ctx.actor);
-    let legalEntityId = await resolveEntity(ctx, input.legalEntityId);
-    await assertLegalEntityAllowed(ctx, legalEntityId);
-
     let month = input.month ?? currentVietnamMonth();
     let departmentId = input.departmentId ?? null;
     const workLocationId = input.workLocationId ?? null;
@@ -3918,6 +3929,8 @@ export const budgetAdvisoryCheck = defineQuery({
         }
       | undefined;
 
+    let legalEntityId: string;
+
     if (input.targetKind === 'job_opening' && input.jobOpeningId) {
       openingRow = await ctx.trx
         .selectFrom('ludy_hr.job_opening')
@@ -3941,9 +3954,7 @@ export const budgetAdvisoryCheck = defineQuery({
       await assertLegalEntityAllowed(ctx, legalEntityId);
       if (departmentId === null) departmentId = openingRow.department_id;
       region = normalizeRegion(openingRow.region);
-    }
-
-    if (input.targetKind === 'payroll_run' && input.payrollRunId) {
+    } else if (input.targetKind === 'payroll_run' && input.payrollRunId) {
       runRow = await ctx.trx
         .selectFrom('ludy_hr.payroll_run')
         .select(['id', 'legal_entity_id', 'month', 'status'])
@@ -3956,6 +3967,9 @@ export const budgetAdvisoryCheck = defineQuery({
       legalEntityId = runRow.legal_entity_id;
       await assertLegalEntityAllowed(ctx, legalEntityId);
       month = runRow.month;
+    } else {
+      legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
     }
 
     const fiscalYear = Number(month.slice(0, 4));
@@ -4110,7 +4124,7 @@ export const budgetAdvisoryCheck = defineQuery({
         const amt = effectivePlan.employerBurdenIncluded ? l.employer_cost ?? l.gross : l.gross;
         if (amt !== null) runTotal = runTotal.plus(money(amt));
       }
-      currentCommittedPayroll = runTotal;
+      currentCommittedPayroll = runTotal.isNegative() ? ZERO : runTotal;
     }
 
     const projectedTotal = currentCommittedPayroll.plus(proposedIncrementalCost);

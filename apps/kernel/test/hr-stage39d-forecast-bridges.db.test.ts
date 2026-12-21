@@ -1286,15 +1286,20 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     ).rows[0]!.id;
     const lockedRunId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval, created_by)
-       VALUES ($1, $2, $3, '2026-11', 'approved', 22, $4, now(), '{}'::jsonb, $4)`,
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-11', 'draft', 22, $4)`,
       [o.orgId, lockedRunId, o.legalEntityId, o.owner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
-         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, breakdown, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{"pieceCount":"1200"}'::jsonb, 15000000, 17820000, '{"pay":{"baseWage":"12000000","bonus":"2000000"}}'::jsonb, $6)`,
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, breakdown, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{"pieceCount":"1200"}'::jsonb, 15000000, 1260000, 2580000, 240000, 0, 0, 13740000, 17820000, '{"pay":{"baseWage":"12000000","bonus":"2000000"}}'::jsonb, $6)`,
       [o.orgId, o.legalEntityId, lockedRunId, pieceEmp.employeeId, pieceEmploymentId, o.owner],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [o.orgId, lockedRunId, o.owner],
     );
 
     // 2b. Hourly worker in probation (45,000 VND/h probation -> 7,920,000/mo, NOT 45,000 VND/mo; full 50,000 VND/h -> 8,800,000/mo after 2026-12-31).
@@ -1592,15 +1597,20 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     });
     const octRunId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval, created_by)
-       VALUES ($1, $2, $3, '2026-10', 'approved', 22, $4, now(), '{}'::jsonb, $4)`,
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-10', 'draft', 22, $4)`,
       [flatOrg.orgId, octRunId, flatOrg.legalEntityId, flatOrg.owner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
-         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 20000000, 24700000, $6)`,
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 20000000, 2100000, 4300000, 400000, 0, 0, 17900000, 24700000, $6)`,
       [flatOrg.orgId, flatOrg.legalEntityId, octRunId, flatEmp.employeeId, flatEmpRowId, flatOrg.owner],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [flatOrg.orgId, octRunId, flatOrg.owner],
     );
     const flatForecast = await flatOrg.query<HrBudgetForecastResult>(
       flatOrg.owner,
@@ -1616,5 +1626,146 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(flatForecast.revenueBridge.payrollPctOfRevenue).toBe('24.70');
     expect(flatForecast.revenueBridge.prior3MonthAvgPayrollPct).toBe('24.70');
     expect(flatForecast.revenueBridge.ratioSpikePp).toBe('0.00');
+
+    // 10. Negative department adjustment clamps cleanly to 0 (never throws HR_BUDGET_RULE_UNAVAILABLE),
+    //     and an incomplete draft run with refused hourly pay lines falls back to active_run_rate instead of understating cost.
+    const draftOrg = await setupOrg('draft-neg');
+    const clawbackDept = await draftOrg.exec<HrDepartmentWritten>(draftOrg.owner, 'hr.department.add', {
+      name: 'Phong Boi Hoan',
+      code: 'CLAW',
+      payFunction: 'admin',
+    });
+    const exitedEmp = await draftOrg.exec<HrWritten>(draftOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: draftOrg.legalEntityId,
+      displayName: 'Nhan Su Da Nghi Clawback',
+      departmentId: clawbackDept.departmentId,
+      employment: {
+        effectiveFrom: '2026-06-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET status = 'ended', ended_on = '2026-10-31' WHERE org_id = $1 AND id = $2`,
+      [draftOrg.orgId, exitedEmp.employeeId],
+    );
+    const salariedEmp = await draftOrg.exec<HrWritten>(draftOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: draftOrg.legalEntityId,
+      displayName: 'Nhan Su Luong Thang',
+      departmentId: draftOrg.deptAId!,
+      employment: {
+        effectiveFrom: '2026-09-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    const hourlyDraftEmp = await draftOrg.exec<HrWritten>(draftOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: draftOrg.legalEntityId,
+      displayName: 'Nhan Su Gio Refused',
+      departmentId: draftOrg.deptAId!,
+      employment: {
+        effectiveFrom: '2026-09-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        payBasis: 'hourly',
+        hourlyRate: '50000',
+        scheduledHoursPerDay: '8',
+      },
+    });
+    // Approved Oct run + approved Nov run with negative adjustment (-2,000,000) in clawbackDept must NOT crash forecast.
+    const octOrigRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-10', 'draft', 22, $4)`,
+      [draftOrg.orgId, octOrigRunId, draftOrg.legalEntityId, draftOrg.owner],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [draftOrg.orgId, octOrigRunId, draftOrg.owner],
+    );
+    const novRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-11', 'draft', 22, $4)`,
+      [draftOrg.orgId, novRunId, draftOrg.legalEntityId, draftOrg.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, legal_entity_id, run_id, employee_id, kind, status, inputs, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, adjusts_run_id, note, created_by)
+       VALUES ($1, $2, $3, $4, 'adjustment', 'calculated', '{}'::jsonb, -2000000, 0, 0, 0, 0, 0, -2000000, -2000000, $5, 'Thu hoi khoan tam ung', $6)`,
+      [draftOrg.orgId, draftOrg.legalEntityId, novRunId, exitedEmp.employeeId, octOrigRunId, draftOrg.owner],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [draftOrg.orgId, novRunId, draftOrg.owner],
+    );
+    const negForecast = await draftOrg.query<HrBudgetForecastResult>(
+      draftOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: draftOrg.legalEntityId,
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    const clawSplit = negForecast.departmentSplits.find((d) => d.scopeId === clawbackDept.departmentId);
+    expect(clawSplit?.actualPayrollVnd).toBe('0');
+
+    // Draft Dec run where salariedEmp is calculated but hourlyDraftEmp is refused -> falls back to active_run_rate (full 28.8M + burden, NOT 20M alone).
+    const decDraftRunId = randomUUID();
+    const salariedRowId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2 LIMIT 1`,
+        [draftOrg.orgId, salariedEmp.employeeId],
+      )
+    ).rows[0]!.id;
+    const hourlyRowId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2 LIMIT 1`,
+        [draftOrg.orgId, hourlyDraftEmp.employeeId],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-12', 'draft', 22, $4)`,
+      [draftOrg.orgId, decDraftRunId, draftOrg.legalEntityId, draftOrg.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, refusal, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 20000000, 2100000, 4300000, 400000, 0, 0, 17900000, 24700000, NULL, $8),
+         ($1, $2, $3, $6, $7, 'pay', 'refused', '{}'::jsonb, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'workedHours is required for hourly payBasis', $8)`,
+      [
+        draftOrg.orgId,
+        draftOrg.legalEntityId,
+        decDraftRunId,
+        salariedEmp.employeeId,
+        salariedRowId,
+        hourlyDraftEmp.employeeId,
+        hourlyRowId,
+        draftOrg.owner,
+      ],
+    );
+    const draftFallbackForecast = await draftOrg.query<HrBudgetForecastResult>(
+      draftOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: draftOrg.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    expect(draftFallbackForecast.currentMonthVariance.actualSource).toBe('active_run_rate');
+    // 20,000,000 + 8,800,000 = 28,800,000 gross -> * 1.235 = 35,568,000 burden-inclusive run-rate!
+    expect(draftFallbackForecast.currentMonthVariance.actualPayrollVnd).toBe('35568000');
   });
 });
