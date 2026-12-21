@@ -9,6 +9,8 @@ import { useMutation } from '@tanstack/react-query';
 import { money } from '@ludy/l10n-vn';
 import {
   PROJECT_WORK_ORDER_AUDIT_BRIEF_PROMPT_MAX,
+  PROJECT_WORK_ORDER_SCOPE_MD_MAX,
+  isCalendarDate,
   type ProjectWorkOrderAuditAiState,
   type ProjectWorkOrderAuditFlagCode,
   type ProjectWorkOrderAuditFlagSeverity,
@@ -31,6 +33,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
+import { isValidWorkOrderAmountInput } from '../../lib/project-work-orders.ts';
 import { formatDecimalMoney } from '../../lib/projects-time.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
@@ -128,6 +131,26 @@ function formatAuditMoney(raw: string, currency: string, locale: 'vi' | 'en'): s
   }
 }
 
+export function formatWorkOrderVyBriefMarkdown(
+  draft: ProjectWorkOrderDraftBriefPayload,
+  labels: { checklist: string; deliverables: string },
+): string {
+  const sections: string[] = [];
+  const scope = draft.scopeMd.trim();
+  if (scope.length > 0) sections.push(scope);
+  if (draft.acceptanceChecklist.length > 0) {
+    sections.push(
+      `### ${labels.checklist}\n${draft.acceptanceChecklist.map((item) => `- [ ] ${item}`).join('\n')}`,
+    );
+  }
+  if (draft.suggestedDeliverables.length > 0) {
+    sections.push(
+      `### ${labels.deliverables}\n${draft.suggestedDeliverables.map((item) => `- ${item}`).join('\n')}`,
+    );
+  }
+  return sections.join('\n\n').slice(0, PROJECT_WORK_ORDER_SCOPE_MD_MAX);
+}
+
 export function WorkOrderVyBriefButton({
   projectId,
   taskId = null,
@@ -222,6 +245,11 @@ export function WorkOrderVyBriefButton({
     }
     setActionError(null);
     setApplied(false);
+    const trimmedAmount = agreedAmount?.trim() ?? '';
+    const validAgreedAmount =
+      trimmedAmount && isValidWorkOrderAmountInput(trimmedAmount) ? trimmedAmount : undefined;
+    const trimmedDueOn = dueOn?.trim() ?? '';
+    const validDueOn = trimmedDueOn && isCalendarDate(trimmedDueOn) ? trimmedDueOn : undefined;
     runDraftBrief.mutate({
       projectId,
       prompt: trimmed.slice(0, PROJECT_WORK_ORDER_AUDIT_BRIEF_PROMPT_MAX),
@@ -229,9 +257,9 @@ export function WorkOrderVyBriefButton({
       ...(milestoneId ? { milestoneId } : {}),
       ...(vendorName && vendorName.trim() ? { vendorName: vendorName.trim() } : {}),
       vendorKind,
-      ...(agreedAmount && agreedAmount.trim() ? { agreedAmount: agreedAmount.trim() } : {}),
+      ...(validAgreedAmount ? { agreedAmount: validAgreedAmount } : {}),
       currency,
-      ...(dueOn ? { dueOn } : {}),
+      ...(validDueOn ? { dueOn: validDueOn } : {}),
       locale,
     });
   };
@@ -245,7 +273,7 @@ export function WorkOrderVyBriefButton({
   const noticeKey = result && result.aiUnavailable ? aiStateNoticeKey(result.aiState) : null;
 
   return (
-    <div className="space-y-3" data-testid="work-order-vy-brief">
+    <div className={open ? 'w-full space-y-3' : 'space-y-3'} data-testid="work-order-vy-brief">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -255,7 +283,12 @@ export function WorkOrderVyBriefButton({
           aria-expanded={open}
           aria-controls={panelId}
           disabled={disabled}
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => {
+            if (!open && prompt.trim() === '' && defaultPrompt.trim() !== '') {
+              setPrompt(defaultPrompt);
+            }
+            setOpen((prev) => !prev);
+          }}
           data-testid="work-order-vy-brief-toggle"
         >
           <ProjectIcon name="sparkles" className="h-4 w-4" aria-hidden="true" />

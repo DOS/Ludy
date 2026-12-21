@@ -2,14 +2,19 @@
 // Frontend SSR & mounted FakeDomNode unit tests for Wave 36A Slice 3 (#11108):
 // Metered @Vy Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor UI.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactElement } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ProjectWorkOrderAuditSubmissionResult,
-  ProjectWorkOrderDraftBriefPayload,
-  ProjectWorkOrderDraftBriefResult,
+import {
+  PROJECT_WORK_ORDER_SCOPE_MD_MAX,
+  type ProjectWorkOrderAuditSubmissionResult,
+  type ProjectWorkOrderDetail,
+  type ProjectWorkOrderDraftBriefPayload,
+  type ProjectWorkOrderDraftBriefResult,
+  type ProjectWorkOrderGetResult,
+  type ProjectWorkOrderItem,
+  type ProjectWorkOrderListResult,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -38,6 +43,132 @@ const state = vi.hoisted(() => ({
   currentOrg: 'org-a' as string | null,
   mutationCalls: [] as Array<{ route: string; input: unknown }>,
   mutationHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    children,
+    ...rest
+  }: {
+    to: string;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+  useNavigate: () => vi.fn(),
+  useParams: () => ({ slug: 'org-a' }),
+}));
+
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? <div>{children}</div> : null,
+  DialogContent: ({
+    children,
+    closeLabel: _closeLabel,
+    ...rest
+  }: {
+    children?: ReactNode;
+    closeLabel?: string;
+    [key: string]: unknown;
+  }) => (
+    <div role="dialog" {...rest}>
+      {children}
+    </div>
+  ),
+  DialogHeader: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  DialogTitle: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <h2 {...rest}>{children}</h2>
+  ),
+  DialogDescription: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <p {...rest}>{children}</p>
+  ),
+  DialogFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  DialogClose: ({
+    children,
+    onClick,
+    render: _render,
+    ...rest
+  }: {
+    children?: ReactNode;
+    onClick?: () => void;
+    render?: unknown;
+    [key: string]: unknown;
+  }) => (
+    <button type="button" onClick={onClick} {...rest}>
+      {children}
+    </button>
+  ),
+  DialogTrigger: ({
+    children,
+    render: _render,
+    ...rest
+  }: {
+    children?: ReactNode;
+    render?: unknown;
+    [key: string]: unknown;
+  }) => <span {...rest}>{children}</span>,
+}));
+
+vi.mock('@ludy/ui/components/checkbox', () => ({
+  Checkbox: ({
+    checked,
+    onCheckedChange,
+    ...rest
+  }: {
+    checked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    [key: string]: unknown;
+  }) => (
+    <input
+      type="checkbox"
+      checked={Boolean(checked)}
+      onChange={(e) => onCheckedChange?.(e.target.checked)}
+      {...rest}
+    />
+  ),
+}));
+
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? <div>{children}</div> : null,
+  SheetContent: ({
+    children,
+    closeLabel: _closeLabel,
+    side: _side,
+    ...rest
+  }: {
+    children?: ReactNode;
+    closeLabel?: string;
+    side?: string;
+    [key: string]: unknown;
+  }) => (
+    <div role="dialog" {...rest}>
+      {children}
+    </div>
+  ),
+  SheetHeader: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetTitle: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <h2 {...rest}>{children}</h2>
+  ),
+  SheetDescription: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <p {...rest}>{children}</p>
+  ),
+  SheetBody: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -102,9 +233,15 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { WorkOrderVyAuditPanel, WorkOrderVyBriefButton } = await import(
-  '../src/components/projects/work-order-vy-audit-panel.tsx'
+const {
+  WorkOrderVyAuditPanel,
+  WorkOrderVyBriefButton,
+  formatWorkOrderVyBriefMarkdown,
+} = await import('../src/components/projects/work-order-vy-audit-panel.tsx');
+const { ProjectWorkOrdersCard } = await import(
+  '../src/components/projects/project-work-orders-card.tsx'
 );
+const { orpc } = await import('../src/lib/api.ts');
 
 const PROJECT_A = '11111111-1111-4111-8111-111111111111';
 const WORK_ORDER_A = '22222222-2222-4222-8222-222222222222';
@@ -406,6 +543,254 @@ describe('Projects Wave 36A Slice 3: @Vy Work Order Brief & Delivery Audit UI (#
         'work-order-vy-audit-risk-badge',
       );
       expect(riskBadge).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await harness.teardownScopedDom();
+    }
+  });
+
+  it('formats Vy brief markdown with checklist and deliverables clamped to scope max and omits invalid form amount/date', async () => {
+    const formatted = formatWorkOrderVyBriefMarkdown(SAMPLE_BRIEF_RESULT.draft, {
+      checklist: 'Tiêu chí nghiệm thu',
+      deliverables: 'Sản phẩm bàn giao đề xuất',
+    });
+    expect(formatted).toContain(SAMPLE_BRIEF_RESULT.draft.scopeMd);
+    expect(formatted).toContain('### Tiêu chí nghiệm thu');
+    expect(formatted).toContain('- [ ] Hoàn thiện giao diện desktop và mobile.');
+    expect(formatted).toContain('### Sản phẩm bàn giao đề xuất');
+    expect(formatted).toContain('- Liên kết Figma');
+
+    const huge = formatWorkOrderVyBriefMarkdown(
+      {
+        title: 'Long',
+        scopeMd: 'a'.repeat(PROJECT_WORK_ORDER_SCOPE_MD_MAX + 500),
+        acceptanceChecklist: ['Check 1'],
+        suggestedDeliverables: ['File 1'],
+      },
+      { checklist: 'Checklist', deliverables: 'Deliverables' },
+    );
+    expect(huge.length).toBeLessThanOrEqual(PROJECT_WORK_ORDER_SCOPE_MD_MAX);
+
+    const harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    state.mutationHandlers.set('projects.workOrders.draftBrief', async () => SAMPLE_BRIEF_RESULT);
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <WorkOrderVyBriefButton
+                projectId={PROJECT_A}
+                agreedAmount="not-a-number"
+                dueOn="2026-13-45"
+                defaultPrompt="Draft with partial form fields"
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const toggleBtn = findByTestId(
+        container as unknown as FakeDomNode,
+        'work-order-vy-brief-toggle',
+      );
+      await act(async () => {
+        toggleBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      const runBtn = findByTestId(container as unknown as FakeDomNode, 'work-order-vy-brief-run');
+      await act(async () => {
+        runBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+
+      expect(state.mutationCalls.length).toBe(1);
+      const sent = state.mutationCalls[0]?.input as Record<string, unknown>;
+      expect(sent.agreedAmount).toBeUndefined();
+      expect(sent.dueOn).toBeUndefined();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await harness.teardownScopedDom();
+    }
+  });
+
+  it('wires WorkOrderVyBriefButton and WorkOrderVyAuditPanel into ProjectWorkOrdersCard dialog and drawer by default', async () => {
+    const WORK_ORDER_NO_SUB = '22222222-2222-4222-8222-222222222223';
+    const submittedOrder: ProjectWorkOrderItem = {
+      id: WORK_ORDER_A,
+      projectId: PROJECT_A,
+      taskId: null,
+      milestoneId: null,
+      vendorKind: 'person',
+      vendorPartyId: null,
+      vendorName: 'Nguyen Minh Anh',
+      vendorContact: 'minhanh@example.com',
+      vendorTaxCode: null,
+      title: 'Landing page UI design',
+      scopeMd: 'Design desktop and mobile landing page.',
+      agreedAmount: '3000000.0000',
+      currency: 'VND',
+      vatRate: 'KCT',
+      dueOn: '2026-12-30',
+      status: 'submitted',
+      acceptedAmount: null,
+      acceptedVatAmount: null,
+      acceptedAt: null,
+      acceptedBy: null,
+      expenseId: null,
+      financeProposalId: null,
+      payableStatus: 'none',
+      hasActiveLink: true,
+      linkExpiresAt: '2027-01-20T00:00:00.000Z',
+      linkRevokedAt: null,
+      latestRoundNo: 1,
+      latestClaimedAmount: '3500000.0000',
+      pitReminderRequired: true,
+      createdBy: null,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+    };
+    const sentOrderNoSub: ProjectWorkOrderItem = {
+      ...submittedOrder,
+      id: WORK_ORDER_NO_SUB,
+      title: 'Empty sent order',
+      status: 'sent',
+      latestRoundNo: 0,
+      latestClaimedAmount: null,
+    };
+    const listData: ProjectWorkOrderListResult = {
+      projectId: PROJECT_A,
+      financeEnabled: false,
+      items: [submittedOrder, sentOrderNoSub],
+      total: 2,
+      summary: {
+        totalCount: 2,
+        openCount: 2,
+        submittedCount: 1,
+        acceptedCount: 0,
+        agreedTotalByCurrency: { VND: '6000000.0000' },
+        acceptedTotalByCurrency: {},
+      },
+    };
+    const detailWithSubmission: ProjectWorkOrderDetail = {
+      ...submittedOrder,
+      submissions: [
+        {
+          id: SUBMISSION_A,
+          workOrderId: WORK_ORDER_A,
+          roundNo: 1,
+          submitterName: 'Nguyen Minh Anh',
+          claimedAmount: '3500000.0000',
+          invoiceRef: null,
+          deliveryNote: 'Delivered screens.',
+          deliverableLinks: [{ url: 'https://figma.com/file/demo', label: 'Figma' }],
+          bankInfo: null,
+          tainted: true,
+          decision: 'pending',
+          decisionNote: null,
+          decidedBy: null,
+          decidedAt: null,
+          createdAt: '2026-12-15T04:00:00.000Z',
+          attachments: [],
+        },
+      ],
+      unattachedAttachments: [],
+      financeProposalLive: null,
+      financeEnabled: false,
+    };
+    const detailNoSubmission: ProjectWorkOrderDetail = {
+      ...sentOrderNoSub,
+      submissions: [],
+      unattachedAttachments: [],
+      financeProposalLive: null,
+      financeEnabled: false,
+    };
+
+    const getWithSubOpts = orpc.projects.workOrders.get.queryOptions({
+      input: { projectId: PROJECT_A, workOrderId: WORK_ORDER_A },
+    });
+    state.client.setQueryData<ProjectWorkOrderGetResult>(getWithSubOpts.queryKey, {
+      workOrder: detailWithSubmission,
+    });
+    const getNoSubOpts = orpc.projects.workOrders.get.queryOptions({
+      input: { projectId: PROJECT_A, workOrderId: WORK_ORDER_NO_SUB },
+    });
+    state.client.setQueryData<ProjectWorkOrderGetResult>(getNoSubOpts.queryKey, {
+      workOrder: detailNoSubmission,
+    });
+
+    const harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+              <ProjectWorkOrdersCard
+                slug="org-a"
+                projectId={PROJECT_A}
+                project={{ id: PROJECT_A, name: 'Website Redesign', status: 'active' }}
+                projectCurrency="VND"
+                canManage={true}
+                tasks={[]}
+                initialListData={listData}
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      // Opening Create Work Order dialog mounts WorkOrderVyBriefButton via scopeActionSlot
+      const addBtn = findByTestId(
+        container as unknown as FakeDomNode,
+        'project-work-order-add-btn',
+      );
+      expect(addBtn).not.toBeNull();
+      await act(async () => {
+        addBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(
+        findByTestId(container as unknown as FakeDomNode, 'work-order-vy-brief-toggle'),
+      ).not.toBeNull();
+
+      // Opening Review Drawer on submitted work order mounts WorkOrderVyAuditPanel via auditPanelSlot
+      const reviewSubmittedBtn = findByTestId(
+        container as unknown as FakeDomNode,
+        `review-work-order-${WORK_ORDER_A}`,
+      );
+      expect(reviewSubmittedBtn).not.toBeNull();
+      await act(async () => {
+        reviewSubmittedBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(
+        findByTestId(container as unknown as FakeDomNode, 'work-order-vy-audit-panel'),
+      ).not.toBeNull();
+
+      // Opening Review Drawer on sent work order with zero submissions hides WorkOrderVyAuditPanel
+      const reviewEmptyBtn = findByTestId(
+        container as unknown as FakeDomNode,
+        `review-work-order-${WORK_ORDER_NO_SUB}`,
+      );
+      expect(reviewEmptyBtn).not.toBeNull();
+      await act(async () => {
+        reviewEmptyBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(
+        findByTestId(container as unknown as FakeDomNode, 'work-order-vy-audit-panel'),
+      ).toBeNull();
+
+      // Zero auto-spend RPC mutations fired during mount/dialog/drawer open
+      expect(state.mutationCalls.length).toBe(0);
     } finally {
       await act(async () => {
         root.unmount();

@@ -59,6 +59,10 @@ import { ErrorText, focusFirstInvalid } from '../ui.tsx';
 export interface ProjectWorkOrderScopeActionContext {
   title: string;
   vendorKind: ProjectWorkOrderVendorKind;
+  vendorName?: string | undefined;
+  taskId?: string | undefined;
+  milestoneId?: string | undefined;
+  dueOn?: string | undefined;
   agreedAmount: string;
   currency: ProjectWorkOrderCurrency;
   scopeMd: string;
@@ -702,6 +706,10 @@ function ProjectWorkOrderFormDialogContent({
                   {scopeActionSlot?.({
                     title: draft.title,
                     vendorKind: draft.vendorKind,
+                    vendorName: draft.vendorName,
+                    taskId: draft.taskId,
+                    milestoneId: draft.milestoneId,
+                    dueOn: draft.dueOn,
                     agreedAmount: draft.agreedAmount,
                     currency: effectiveCurrency,
                     scopeMd: draft.scopeMd,
