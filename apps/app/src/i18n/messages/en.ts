@@ -11535,6 +11535,9 @@ export const en = {
         shortage1381Title: 'Pending inventory shortage on TK 1381',
         shortage1381Body:
           'Account 1381 carries a waiting balance of {amount}. Resolve the stock-count shortage in the ledger before reporting.',
+        glGapTitle: 'GL account 156 differs from stock sub-ledger',
+        glGapBody:
+          'The gap between GL 156 and stock cards is {gap}. Check unassigned invoice goods lines, unclosed stock periods, or manual 156 journal entries.',
         listTruncated: 'Showing top {returned} of {total} affected SKUs.',
         actions: {
           recordPurchase: 'Record purchase',
@@ -11614,6 +11617,7 @@ export const en = {
           negative_2294_anomaly: 'Cannot draft while current TK 2294 balance is abnormally negative.',
         },
         previewTitle: 'Balanced journal entry preview',
+        previewCaption: 'Preview of balanced debit and credit lines for the TK 2294 provision journal voucher',
         direction: {
           top_up: 'Provision top-up (Dr 632 / Cr 2294)',
           reversal: 'Provision reversal (Dr 2294 / Cr 632)',

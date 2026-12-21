@@ -48,7 +48,11 @@ const STOCK_TABS = ['inventory', 'health', 'movements', 'warehouses', 'settings'
 const ITEMS_PAGE_SIZE = 50;
 const ITEMS_SEARCH_PAUSE_MS = 250;
 
-const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
+const refresh = () =>
+  Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.stock.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
+  ]);
 
 interface ItemFormState {
   itemId: string | null;
@@ -997,6 +1001,7 @@ export function StockPage() {
 
         <TabsContent value="health" className="pt-4">
           <InventoryHealthWorkbench
+            key={`health-${entity.legalEntityId ?? 'all'}`}
             slug={slug}
             legalEntityId={entity.legalEntityId}
             ready={entity.ready}

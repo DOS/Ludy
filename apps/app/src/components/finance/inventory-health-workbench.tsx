@@ -194,38 +194,12 @@ export function inventoryHealthFingerprint(data: FinanceInventoryHealthOut): str
   ].join('|');
 }
 
-function fnv1a32(input: string, seed: number): number {
-  let hash = seed >>> 0;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-/** Deterministic RFC-4122 v5-formatted UUID scoped to (legalEntityId, asOf, direction, amount, targetVnd) so retries never duplicate proposals. */
-export function buildProvisionIdempotencyKey(
-  legalEntityId: string | null | undefined,
-  asOf: string,
-  direction: 'top_up' | 'reversal',
-  amount: string,
-  targetVnd: string,
-): string {
-  const seed = `inv-prov-2294:${legalEntityId?.trim() || 'org'}:${asOf.trim()}:${direction}:${amount}:${targetVnd}`;
-  const h1 = fnv1a32(`a:${seed}`, 0x811c9dc5);
-  const h2 = fnv1a32(`b:${seed}`, 0x9e3779b9);
-  const h3 = fnv1a32(`c:${seed}`, 0x85ebca6b);
-  const h4 = fnv1a32(`d:${seed}`, 0xc2b2ae35);
-
-  const p1 = h1.toString(16).padStart(8, '0');
-  const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
-  const p3 = (0x5000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
-  const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
-  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0')).slice(
-    0,
-    12,
-  );
-  return `${p1}-${p2}-${p3}-${p4}-${p5}`;
+function buildEmptySlowDeadCounts(): Record<InventorySlowDeadBucketKey, number> {
+  return {
+    slow_60_89: 0,
+    stagnant_90_179: 0,
+    dead_180_plus: 0,
+  };
 }
 
 /** Normalizes an accountant-entered non-negative whole-VND target provision ("0", "15.000.000", "15,000,000", "15000000"). */
@@ -248,7 +222,6 @@ export interface InventoryProvisionDraftSuccess {
   readonly lines: readonly [JournalVoucherLineRequest, JournalVoucherLineRequest];
   readonly totalDebit: string;
   readonly totalCredit: string;
-  readonly idempotencyKey: string;
   readonly request: JournalVoucherRequest;
 }
 
@@ -370,13 +343,6 @@ export function buildInventoryProvisionDraft(
 
     const totalDebit = sum(lines.map((l) => l.debit)).toFixed(0);
     const totalCredit = sum(lines.map((l) => l.credit)).toFixed(0);
-    const idempotencyKey = buildProvisionIdempotencyKey(
-      params.legalEntityId,
-      params.asOf,
-      direction,
-      amount,
-      normalizedTarget,
-    );
 
     const request: JournalVoucherRequest = {
       date: params.asOf,
@@ -396,7 +362,6 @@ export function buildInventoryProvisionDraft(
       lines,
       totalDebit,
       totalCredit,
-      idempotencyKey,
       request,
     };
   } catch {
@@ -568,6 +533,7 @@ export function InventoryHealthWorkbench({
   const glHeadingId = useId();
   const legalSheetId = useId();
   const provisionSheetId = useId();
+  const previewHeadingId = useId();
   const targetInputId = useId();
   const noteInputId = useId();
 
@@ -581,7 +547,13 @@ export function InventoryHealthWorkbench({
   const [provisionSheetOpen, setProvisionSheetOpen] = useState(false);
   const [targetProvisionInput, setTargetProvisionInput] = useState('');
   const [provisionNote, setProvisionNote] = useState('');
-  const [submittedProposalId, setSubmittedProposalId] = useState<string | null>(null);
+  const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [sheetCreatedProposalId, setSheetCreatedProposalId] = useState<string | null>(null);
+  const [optimisticPendingProposal, setOptimisticPendingProposal] = useState<{
+    id: string;
+    baselineUpdatedAt: number;
+  } | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const activeScope = `${legalEntityId ?? ''}|${selectedPeriod}`;
   const activeScopeRef = useRef(activeScope);
@@ -675,18 +647,33 @@ export function InventoryHealthWorkbench({
     setProvisionSheetOpen(false);
     setTargetProvisionInput('');
     setProvisionNote('');
-    setSubmittedProposalId(null);
+    setSubmitIdempotencyKey(crypto.randomUUID());
+    setSheetCreatedProposalId(null);
+    setOptimisticPendingProposal(null);
+    setSubmitError(null);
     requestResetRef.current();
   }, [legalEntityId, selectedPeriod]);
 
+  // Renew the per-draft idempotency key when locale changes (description/memo text changes with locale).
+  useEffect(() => {
+    setSubmitIdempotencyKey(crypto.randomUUID());
+  }, [locale]);
+
   const canCreateProvision = isAuthorizedForInventoryProvision(role, orgLoaded);
-  const activePendingProposalId = submittedProposalId ?? data?.provisionHint.pendingProposalId ?? null;
+  const optimisticPendingId =
+    optimisticPendingProposal !== null &&
+    workbenchQuery.dataUpdatedAt <= optimisticPendingProposal.baselineUpdatedAt
+      ? optimisticPendingProposal.id
+      : null;
+  const activePendingProposalId =
+    data?.provisionHint.pendingProposalId ?? optimisticPendingId;
   const blockingReasons = useMemo(
     () => (data ? getProvisionBlockingReasons(data, activePendingProposalId) : []),
     [data, activePendingProposalId],
   );
   const canOpenProvisionSheet =
     Boolean(data) &&
+    scopeMatches &&
     canCreateProvision &&
     blockingReasons.length === 0 &&
     activePendingProposalId === null;
@@ -711,34 +698,69 @@ export function InventoryHealthWorkbench({
       ? draftResult
       : null;
 
+  const slowDeadBucketCounts = useMemo(() => {
+    const counts = buildEmptySlowDeadCounts();
+    if (!data) return counts;
+    for (const sku of data.slowDeadSkus) {
+      counts[sku.bucket] += 1;
+    }
+    return counts;
+  }, [data]);
+
   const visibleSlowDeadSkus = useMemo(
     () => (data ? filterSlowDeadSkus(data.slowDeadSkus, agingFilter) : []),
     [data, agingFilter],
   );
 
+  const handleCloseProvisionSheet = () => {
+    setProvisionSheetOpen(false);
+    setSheetCreatedProposalId(null);
+    setSubmitError(null);
+  };
+
   const handleOpenProvisionSheet = (triggerEl: HTMLButtonElement | null) => {
     if (!canOpenProvisionSheet) return;
     setLegalDrawerOpen(false);
     provisionTriggerRef.current = triggerEl;
+    setSheetCreatedProposalId(null);
+    setSubmitError(null);
+    setSubmitIdempotencyKey(crypto.randomUUID());
     requestMutation.reset();
     setProvisionSheetOpen(true);
   };
 
   const handleSubmitProvision = () => {
-    if (!data || !canCreateProvision || !ready || blockingReasons.length > 0 || !validBalancedDraft) {
+    if (
+      !data ||
+      !scopeMatches ||
+      !canCreateProvision ||
+      !ready ||
+      requestMutation.isPending ||
+      blockingReasons.length > 0 ||
+      !validBalancedDraft
+    ) {
       return;
     }
     const submittedScope = activeScopeRef.current;
+    const baselineUpdatedAt = workbenchQuery.dataUpdatedAt;
+    setSubmitError(null);
     requestMutation.mutate(
       {
         command: JOURNAL_VOUCHER_COMMAND,
-        idempotencyKey: validBalancedDraft.idempotencyKey,
+        idempotencyKey: submitIdempotencyKey,
         input: validBalancedDraft.request,
       },
       {
         onSuccess: (res) => {
           if (activeScopeRef.current !== submittedScope) return;
-          setSubmittedProposalId(res.proposalId);
+          setSheetCreatedProposalId(res.proposalId);
+          setOptimisticPendingProposal({ id: res.proposalId, baselineUpdatedAt });
+          setSubmitIdempotencyKey(crypto.randomUUID());
+          setSubmitError(null);
+        },
+        onError: (err) => {
+          if (activeScopeRef.current !== submittedScope) return;
+          setSubmitError(errorMessage(err));
         },
       },
     );
@@ -1123,7 +1145,7 @@ export function InventoryHealthWorkbench({
                             {isSlowBucket && bucket.skuCount > 0 ? (
                               <button
                                 type="button"
-                                className="text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                className="inline-flex min-h-11 items-center rounded-sm py-2 text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 onClick={() => handleSelectSlowDeadFilter(bucketKey, true)}
                               >
                                 {t(`aging.buckets.${bucketKey}`)}
@@ -1220,29 +1242,23 @@ export function InventoryHealthWorkbench({
                     },
                     {
                       key: 'slow_60_89' as const,
-                      count: data.slowDeadSkus.filter((s) => s.bucket === 'slow_60_89').length,
+                      count: slowDeadBucketCounts.slow_60_89,
                       label: t('slowDeadTable.filters.slow_60_89', {
-                        count: String(
-                          data.slowDeadSkus.filter((s) => s.bucket === 'slow_60_89').length,
-                        ),
+                        count: String(slowDeadBucketCounts.slow_60_89),
                       }),
                     },
                     {
                       key: 'stagnant_90_179' as const,
-                      count: data.slowDeadSkus.filter((s) => s.bucket === 'stagnant_90_179').length,
+                      count: slowDeadBucketCounts.stagnant_90_179,
                       label: t('slowDeadTable.filters.stagnant_90_179', {
-                        count: String(
-                          data.slowDeadSkus.filter((s) => s.bucket === 'stagnant_90_179').length,
-                        ),
+                        count: String(slowDeadBucketCounts.stagnant_90_179),
                       }),
                     },
                     {
                       key: 'dead_180_plus' as const,
-                      count: data.slowDeadSkus.filter((s) => s.bucket === 'dead_180_plus').length,
+                      count: slowDeadBucketCounts.dead_180_plus,
                       label: t('slowDeadTable.filters.dead_180_plus', {
-                        count: String(
-                          data.slowDeadSkus.filter((s) => s.bucket === 'dead_180_plus').length,
-                        ),
+                        count: String(slowDeadBucketCounts.dead_180_plus),
                       }),
                     },
                   ] as const
@@ -1589,7 +1605,7 @@ export function InventoryHealthWorkbench({
                   )}
 
                   {/* TK 1381 waiting shortage */}
-                  {!isZeroMoney(data.gl.waitingShortage1381) && (
+                  {data.provisionHint.prerequisites.hasWaitingShortage1381 && (
                     <Alert
                       className="border-warning/40 bg-warning/10 text-foreground"
                       data-testid="inventory-health-shortage-1381-alert"
@@ -1615,6 +1631,40 @@ export function InventoryHealthWorkbench({
                             <NavIcon name="journal" className="size-3.5" />
                             <span>{t('cogs.actions.openJournal')}</span>
                           </Link>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {/* GL 156 vs stock sub-ledger mismatch alert */}
+                  {data.gl.glSubledgerMismatch && (
+                    <Alert
+                      className="border-warning/40 bg-warning/10 text-foreground"
+                      data-testid="inventory-health-cogs-gl-gap-alert"
+                    >
+                      <AlertTitle>{t('cogs.glGapTitle')}</AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
+                        <p>
+                          {t('cogs.glGapBody', {
+                            gap: formatMoney(data.gl.reconciliationGap156, locale, 'VND'),
+                          })}
+                        </p>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <Link
+                            to="/$slug/ledger"
+                            params={{ slug }}
+                            search={{ report: 'generalLedger', account: '156', period: data.period }}
+                            className={ACTION_LINK_CLASS}
+                            data-testid="inventory-health-cogs-open-ledger-156"
+                          >
+                            <NavIcon name="ledger" className="size-3.5" />
+                            <span>{t('gl.actions.openLedger')}</span>
+                          </Link>
+                          {renderStockTabAction(
+                            'inventory',
+                            t('cogs.actions.closeStockPeriod'),
+                            'inventory-health-cogs-gap-close-stock',
+                          )}
                         </div>
                       </AlertDescription>
                     </Alert>
@@ -1743,7 +1793,7 @@ export function InventoryHealthWorkbench({
                       <Link
                         to="/$slug/ledger"
                         params={{ slug }}
-                        search={{ report: 'generalLedger' }}
+                        search={{ report: 'generalLedger', account: '156', period: data.period }}
                         className={ACTION_LINK_CLASS}
                         data-testid="inventory-health-open-ledger-156"
                       >
@@ -1900,7 +1950,7 @@ export function InventoryHealthWorkbench({
           {/* Human-Approved TK 2294 Draft Provision PeekSheet */}
           <PeekSheet
             open={provisionSheetOpen}
-            onClose={() => setProvisionSheetOpen(false)}
+            onClose={handleCloseProvisionSheet}
             peekId="inventory-provision-2294"
             title={t('provision.sheetTitle')}
             description={t('provision.sheetIntro')}
@@ -1910,14 +1960,14 @@ export function InventoryHealthWorkbench({
             }
             data-testid="inventory-health-provision-sheet"
             actions={
-              !submittedProposalId ? (
+              !sheetCreatedProposalId ? (
                 <div className="flex w-full flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
                     variant="ghost"
                     className="min-h-11"
                     disabled={requestMutation.isPending}
-                    onClick={() => setProvisionSheetOpen(false)}
+                    onClick={handleCloseProvisionSheet}
                   >
                     {root('common.cancel')}
                   </Button>
@@ -1927,6 +1977,7 @@ export function InventoryHealthWorkbench({
                     className={WRAP_BUTTON_CLASS}
                     loading={requestMutation.isPending}
                     disabled={
+                      !scopeMatches ||
                       !canCreateProvision ||
                       !ready ||
                       blockingReasons.length > 0 ||
@@ -1945,7 +1996,7 @@ export function InventoryHealthWorkbench({
                     type="button"
                     variant="outline"
                     className="min-h-11"
-                    onClick={() => setProvisionSheetOpen(false)}
+                    onClick={handleCloseProvisionSheet}
                   >
                     {root('common.close')}
                   </Button>
@@ -1954,14 +2005,14 @@ export function InventoryHealthWorkbench({
             }
           >
             <div id={provisionSheetId} className="space-y-4 text-sm">
-              {submittedProposalId ? (
+              {sheetCreatedProposalId ? (
                 <Alert role="status" data-testid="inventory-health-provision-created">
                   <AlertDescription className="space-y-2">
                     <p>{t('provision.proposalCreatedMessage')}</p>
                     <div>
                       <Link
                         to="/$slug/inbox/$id"
-                        params={{ slug, id: submittedProposalId }}
+                        params={{ slug, id: sheetCreatedProposalId }}
                         className="inline-flex min-h-11 items-center font-medium text-link underline"
                         data-testid="inventory-health-created-proposal-link"
                       >
@@ -2004,15 +2055,26 @@ export function InventoryHealthWorkbench({
                       className="min-h-11"
                       placeholder={t('provision.targetInputPlaceholder')}
                       value={targetProvisionInput}
-                      onChange={(e) => setTargetProvisionInput(e.target.value)}
+                      onChange={(e) => {
+                        setTargetProvisionInput(e.target.value);
+                        setSubmitIdempotencyKey(crypto.randomUUID());
+                        setSubmitError(null);
+                      }}
                       aria-invalid={
                         draftResult !== null &&
                         !draftResult.ok &&
                         draftResult.reason !== 'empty'
                       }
+                      aria-describedby={
+                        draftResult !== null && !draftResult.ok && draftResult.reason !== 'empty'
+                          ? `${targetInputId}-hint ${targetInputId}-error`
+                          : `${targetInputId}-hint`
+                      }
                       data-testid="inventory-health-target-provision-input"
                     />
-                    <p className="text-xs text-muted-foreground">{t('provision.targetInputHint')}</p>
+                    <p id={`${targetInputId}-hint`} className="text-xs text-muted-foreground">
+                      {t('provision.targetInputHint')}
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">
@@ -2024,13 +2086,20 @@ export function InventoryHealthWorkbench({
                       className="min-h-11"
                       placeholder={t('provision.noteInputPlaceholder')}
                       value={provisionNote}
-                      onChange={(e) => setProvisionNote(e.target.value)}
+                      onChange={(e) => {
+                        setProvisionNote(e.target.value);
+                        setSubmitIdempotencyKey(crypto.randomUUID());
+                        setSubmitError(null);
+                      }}
                       data-testid="inventory-health-provision-note-input"
                     />
                   </div>
 
                   {draftResult && !draftResult.ok && draftResult.reason !== 'empty' && (
-                    <ErrorText data-testid="inventory-health-draft-error">
+                    <ErrorText
+                      id={`${targetInputId}-error`}
+                      data-testid="inventory-health-draft-error"
+                    >
                       {t(`provision.draftErrors.${draftResult.reason}`)}
                     </ErrorText>
                   )}
@@ -2038,7 +2107,10 @@ export function InventoryHealthWorkbench({
                   {validBalancedDraft && (
                     <div className="space-y-3" data-testid="inventory-health-draft-preview">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="text-xs font-semibold text-muted-foreground">
+                        <h3
+                          id={previewHeadingId}
+                          className="text-xs font-semibold text-muted-foreground"
+                        >
                           {t('provision.previewTitle')}
                         </h3>
                         <Badge
@@ -2059,8 +2131,18 @@ export function InventoryHealthWorkbench({
                         {validBalancedDraft.description}
                       </p>
 
-                      <div className="overflow-x-auto rounded-lg border border-border">
-                        <Table className="text-xs" data-testid="inventory-health-draft-lines">
+                      <div
+                        tabIndex={0}
+                        role="region"
+                        aria-labelledby={previewHeadingId}
+                        className="max-w-full overflow-x-auto rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Table
+                          container={{ className: 'overflow-visible' }}
+                          className="text-xs"
+                          data-testid="inventory-health-draft-lines"
+                        >
+                          <caption className="sr-only">{t('provision.previewCaption')}</caption>
                           <TableHeader className="bg-muted/40">
                             <TableRow>
                               <TableHead scope="col">{t('provision.columns.account')}</TableHead>
@@ -2117,9 +2199,7 @@ export function InventoryHealthWorkbench({
                     </AlertDescription>
                   </Alert>
 
-                  {requestMutation.error && (
-                    <ErrorText>{errorMessage(requestMutation.error)}</ErrorText>
-                  )}
+                  {submitError && <ErrorText>{submitError}</ErrorText>}
                 </>
               )}
             </div>

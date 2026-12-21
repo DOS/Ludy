@@ -11556,6 +11556,9 @@ export const vi = {
         shortage1381Title: 'Có số dư tài sản thiếu chờ xử lý (TK 1381)',
         shortage1381Body:
           'Tài khoản 1381 đang treo số dư {amount}. Cần hoàn tất biên bản kiểm kê và hạch toán xử lý theo chế độ kế toán trước khi chốt báo cáo.',
+        glGapTitle: 'Sổ cái TK 156 đang lệch thẻ kho',
+        glGapBody:
+          'Chênh lệch giữa sổ cái TK 156 và tổng thẻ kho hiện là {gap}. Kiểm tra dòng hóa đơn chưa gán hàng, tháng kho chưa chốt hoặc bút toán tay vào TK 156.',
         listTruncated: 'Đang hiển thị {returned}/{total} mã có mức ảnh hưởng lớn nhất.',
         actions: {
           recordPurchase: 'Nhập mua / Hóa đơn',
@@ -11635,6 +11638,7 @@ export const vi = {
           negative_2294_anomaly: 'Không thể lập dự thảo vì số dư TK 2294 hiện tại đang âm bất thường.',
         },
         previewTitle: 'Xem trước bút toán cân đối',
+        previewCaption: 'Bảng xem trước các dòng Nợ và Có cân đối của phiếu kế toán dự phòng TK 2294',
         direction: {
           top_up: 'Trích lập bổ sung (Nợ 632 / Có 2294)',
           reversal: 'Hoàn nhập dự phòng (Nợ 2294 / Có 632)',

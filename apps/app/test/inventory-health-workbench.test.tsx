@@ -168,7 +168,6 @@ await bootstrapDom.teardownScopedDom();
 const {
   InventoryHealthWorkbench,
   buildInventoryProvisionDraft,
-  buildProvisionIdempotencyKey,
   clampAgingBarPct,
   filterSlowDeadSkus,
   getProvisionBlockingReasons,
@@ -466,9 +465,6 @@ describe('inventory-health-workbench pure helpers (#11098)', () => {
       expect(topUp.description.startsWith('[DPHTK:2026-11-30]')).toBe(true);
       expect(topUp.description).toContain('Biên bản NRV Q4');
       expect(isBalancedProvisionDraft(topUp, '[DPHTK:2026-11-30]')).toBe(true);
-      expect(topUp.idempotencyKey).toBe(
-        buildProvisionIdempotencyKey(ENTITY_ID, '2026-11-30', 'top_up', '15000000', '35000000'),
-      );
     }
 
     // Reversal: existing 20M -> target 0 => Dr 2294 20M / Cr 632 20M
@@ -679,12 +675,41 @@ describe('InventoryHealthWorkbench SSR & i18n compliance (#11098)', () => {
     expect(html).toContain('data-testid="inventory-health-unclosed-periods-alert"');
     expect(html).toContain('2026-09, 2026-10');
     expect(html).toContain('data-testid="inventory-health-shortage-1381-alert"');
+    expect(html).toContain('data-testid="inventory-health-cogs-gl-gap-alert"');
     expect(html).toContain('TK 156 lệch thẻ kho');
+    expect(html).toContain('account=156');
+    expect(html).toContain('period=2026-11');
     expect(html).toContain('data-testid="inventory-health-provision-blocked"');
     expect(html).toContain(`/demo/inbox/${PROPOSAL_ID}`);
     expect(html).toContain('data-testid="inventory-health-block-items_truncated"');
     expect(html).toContain('data-testid="inventory-health-block-period_locked"');
     expect(html).toContain('data-testid="inventory-health-block-negative_stock"');
+
+    // GL-156-only warning renders alert inside COGS card and never shows false shortage alert on negative 1381
+    const glOnlyWarning = sampleWorkbench({
+      gl: {
+        ...sampleWorkbench().gl,
+        waitingShortage1381: '-2000000',
+        subledger156Value: '235000000',
+        reconciliationGap156: '5000000',
+        glSubledgerMismatch: true,
+      },
+      cogsHealth: {
+        ...sampleWorkbench().cogsHealth,
+        status: 'warning',
+      },
+      provisionHint: {
+        ...sampleWorkbench().provisionHint,
+        prerequisites: {
+          ...sampleWorkbench().provisionHint.prerequisites,
+          waitingShortage1381: '-2000000',
+          hasWaitingShortage1381: false,
+        },
+      },
+    });
+    const glOnlyHtml = renderSsr({ workbench: glOnlyWarning, locale: 'vi', role: 'owner' });
+    expect(glOnlyHtml).toContain('data-testid="inventory-health-cogs-gl-gap-alert"');
+    expect(glOnlyHtml).not.toContain('data-testid="inventory-health-shortage-1381-alert"');
   });
 
   it('renders clean OPC zero-state when entity has no items and zero GL 152-156 balance', () => {
@@ -891,6 +916,9 @@ describe('InventoryHealthWorkbench interactive DOM flows (#11098)', () => {
       };
     };
     expect(submitted.command).toBe(JOURNAL_VOUCHER_COMMAND);
+    expect(submitted.idempotencyKey).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
     expect(submitted.input.date).toBe('2026-11-30');
     expect(submitted.input.legalEntityId).toBe(ENTITY_ID);
     expect(submitted.input.description.startsWith('[DPHTK:2026-11-30]')).toBe(true);
