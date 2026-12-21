@@ -41,6 +41,15 @@ const UNHELD: ReadonlyArray<readonly [text: string, facts: ReadonlyArray<{ text:
       { text: 'Open item: Gửi bản ký cuối cho kế toán (not given to anyone yet); done 2 of 2; due 2026-12-10' },
     ],
   ],
+  // the reviewer's own reproducer: the first clause "Bơ: 2 trên 2" has its figures written by the first fact once and by the open item twice, and the follow-on clause "hạn 10/12" belongs to the open item
+  [
+    'Bơ: 2 trên 2, hạn 10/12.',
+    [
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)' },
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 3 of 4; expires: 2026-12-20)' },
+      { text: 'Open item: Gửi bản ký cuối cho kế toán (not given to anyone yet); done 2 of 2; due 2026-12-10' },
+    ],
+  ],
 ];
 
 describe('a sentence that dev dropped stays dropped when a fact holds its figures one to one', () => {
