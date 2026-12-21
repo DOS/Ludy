@@ -533,8 +533,8 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
         `INSERT INTO ludy_finance.journal_line
            (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
          VALUES
-           ($1::uuid, $2::uuid, 1, '3411', 200000000, 0, $3::uuid),
-           ($1::uuid, $2::uuid, 2, '1121', 0, 200000000, $3::uuid)`,
+           ($1::uuid, $2::uuid, 1, '1121', 0, 200000000, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '3411', 200000000, 0, $3::uuid)`,
         [org.orgId, augReversalId, org.entity],
       );
       await revClient.query(
