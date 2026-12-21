@@ -132,14 +132,14 @@ test('a member adds deals, moves them between stages and the board keeps its ord
   await test.step('editing inline on the Deal Detail page saves the deal and reflects on the board', async () => {
     await column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-open').click();
     await expect(page.getByTestId('deal-detail-page')).toBeVisible();
-    await page.getByTestId('deal-detail-edit-btn').click();
-    const form = page.getByTestId('deal-detail-edit-form');
+    await page.getByTestId('deal-inline-title-trigger').click();
+    const form = page.getByTestId('deal-inline-title-form');
     await form.getByLabel('Tên deal').fill('Tư vấn thuế quý');
     await form.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Tư vấn thuế quý', exact: true })).toBeVisible();
     // Put the name back for the steps below.
-    await page.getByTestId('deal-detail-edit-btn').click();
-    const again = page.getByTestId('deal-detail-edit-form');
+    await page.getByTestId('deal-inline-title-trigger').click();
+    const again = page.getByTestId('deal-inline-title-form');
     await again.getByLabel('Tên deal').fill('Tư vấn thuế');
     await again.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Tư vấn thuế', exact: true })).toBeVisible();

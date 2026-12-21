@@ -694,20 +694,34 @@ export const dealTimeline = defineQuery({
     const cursorIdLower = cursor ? cursor.id.toLowerCase() : null;
     const filter = input.filter;
 
-    const wantManualMeetingsCalls = (filter === 'all' || filter === 'meetings_calls') && deal.party_erased_at === null;
-    const wantManualNotes = (filter === 'all' || filter === 'notes') && deal.party_erased_at === null;
-    const wantAiMeetings = (filter === 'all' || filter === 'meetings_calls') && ctx.role !== 'viewer';
-    const wantBookings = (filter === 'all' || filter === 'bookings') && ctx.role !== 'viewer';
-    const wantConversations = filter === 'all' || filter === 'quotes_chats';
-    const wantQuotes = filter === 'all' || filter === 'quotes_chats';
-    const wantSalesOrders = filter === 'all' || filter === 'quotes_chats';
-    const wantDealEvents = filter === 'all';
+    const wantManualMeetings = (filter === 'all' || filter === 'meetings' || filter === 'meetings_calls' || filter === 'tasks') && deal.party_erased_at === null;
+    const wantManualCalls = (filter === 'all' || filter === 'calls' || filter === 'meetings_calls' || filter === 'tasks') && deal.party_erased_at === null;
+    const wantManualNotes = (filter === 'all' || filter === 'notes' || filter === 'tasks') && deal.party_erased_at === null;
+    const onlyTaskActivities = filter === 'tasks';
+    const wantAiMeetings = (filter === 'all' || filter === 'meetings' || filter === 'meetings_calls' || filter === 'tasks') && ctx.role !== 'viewer';
+    const onlyOpenItemAiMeetings = filter === 'tasks';
+    const wantBookings = (filter === 'all' || filter === 'meetings' || filter === 'bookings') && ctx.role !== 'viewer';
+    const conversationKindFilter: 'all' | 'email' | 'non_email' | null =
+      deal.party_erased_at !== null
+        ? null
+        : filter === 'all' || filter === 'quotes_chats'
+          ? 'all'
+          : filter === 'emails'
+            ? 'email'
+            : filter === 'conversations'
+              ? 'non_email'
+              : null;
+    const wantQuotes = filter === 'all' || filter === 'quotes_chats' || filter === 'events';
+    const wantSalesOrders = filter === 'all' || filter === 'quotes_chats' || filter === 'events';
+    const wantDealLifecycleEvents = filter === 'all' || filter === 'events';
+    const wantDealNextStepEvents = filter === 'all' || filter === 'events' || filter === 'tasks';
 
     const collected: CrmDealTimelineItem[] = [];
 
-    if (wantManualMeetingsCalls || wantManualNotes) {
+    if (wantManualMeetings || wantManualCalls || wantManualNotes) {
       const kinds: CrmActivityKind[] = [];
-      if (wantManualMeetingsCalls) kinds.push('meeting', 'call');
+      if (wantManualMeetings) kinds.push('meeting');
+      if (wantManualCalls) kinds.push('call');
       if (wantManualNotes) kinds.push('note');
       let q = ctx.trx
         .selectFrom('ludy_crm.activity_log as a')
@@ -739,6 +753,9 @@ export const dealTimeline = defineQuery({
         .where('p.erased_at', 'is', null)
         .where('a.deleted_at', 'is', null)
         .where('a.kind', 'in', kinds);
+      if (onlyTaskActivities) {
+        q = q.where(sql<boolean>`(a.linked_task_id IS NOT NULL OR (a.next_step_text IS NOT NULL AND a.next_step_text <> ''))`);
+      }
       if (cursorAtUs !== null && cursorIdLower !== null) {
         q = q.where(sql<boolean>`(a.occurred_at, a.id) < (${cursorAtUs}::timestamptz, ${cursorIdLower}::uuid)`);
       }
@@ -759,6 +776,7 @@ export const dealTimeline = defineQuery({
         const res = await ctx.query<MeetingOfTarget[]>('meetings.link.by_target', { kind: 'deal', targetId: deal.id });
         if (res.status === 'ok') {
           const matchingAi = res.value
+            .filter((m) => (!onlyOpenItemAiMeetings ? true : (m.openItems ?? 0) > 0))
             .map((m) => ({ m, at: m.startedAt ? isoUs(m.startedAt) : deal.created_at_iso }))
             .filter(({ m, at }) => isBeforeCursor(at, m.linkId, cursor))
             .sort((a, b) => {
@@ -835,8 +853,14 @@ export const dealTimeline = defineQuery({
       }
     }
 
-    if (wantConversations) {
+    if (conversationKindFilter !== null) {
       const keepId = deal.party_duplicate_of ?? deal.party_id;
+      const convKindSql =
+        conversationKindFilter === 'email'
+          ? sql`AND c.kind = 'email'`
+          : conversationKindFilter === 'non_email'
+            ? sql`AND c.kind <> 'email'`
+            : sql``;
       const convCursorFilter =
         cursorAtUs !== null && cursorIdLower !== null
           ? sql`AND (coalesce(c.last_message_at, c.opened_at), c.id) < (${cursorAtUs}::timestamptz, ${cursorIdLower}::uuid)`
@@ -862,11 +886,14 @@ export const dealTimeline = defineQuery({
           ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.party_id IS NOT NULL
+          ${convKindSql}
           AND EXISTS (
             SELECT 1 FROM ludy_kernel.party p
             LEFT JOIN ludy_kernel.party kp ON kp.org_id = p.org_id AND kp.id = coalesce(p.duplicate_of, p.id)
             LEFT JOIN ludy_kernel.party co ON co.org_id = kp.org_id AND co.id = kp.company_id
             WHERE p.org_id = c.org_id AND p.id = c.party_id
+              AND p.erased_at IS NULL
+              AND kp.erased_at IS NULL
               AND (kp.id = ${keepId}::uuid OR coalesce(co.duplicate_of, co.id) = ${keepId}::uuid)
           )
           AND (c.opened_at >= ${deal.created_at_iso}::timestamptz OR c.last_message_at >= ${deal.created_at_iso}::timestamptz)
@@ -962,7 +989,7 @@ export const dealTimeline = defineQuery({
       }
     }
 
-    if (wantDealEvents) {
+    if (wantDealLifecycleEvents) {
       const createdId = deterministicEventId('deal.created', deal.id);
       if (isBeforeCursor(deal.created_at_iso, createdId, cursor)) {
         collected.push({
@@ -994,7 +1021,9 @@ export const dealTimeline = defineQuery({
           });
         }
       }
+    }
 
+    if (wantDealNextStepEvents) {
       // Fetch raised and resolved step milestones independently so deterministic event ID ties and long histories never truncate older events.
       const raisedRows =
         cursorAtUs === null
