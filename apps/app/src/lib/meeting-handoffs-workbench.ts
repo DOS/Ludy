@@ -102,13 +102,21 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
     // Keep a valid subdivision flag (black flag + tag letters + cancel tag), e.g. England; other tags are stripped.
     if (ch === BLACK_FLAG) {
       let j = i + 1;
-      while (j < chars.length && /^[\u{E0020}-\u{E007E}]$/u.test(chars[j]!)) j += 1;
-      if (j > i + 1 && chars[j] === CANCEL_TAG) {
+      while (j < chars.length && j - i <= 6 && /^[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]$/u.test(chars[j]!)) j += 1;
+      if (j - i - 1 >= 3 && j - i - 1 <= 6 && chars[j] === CANCEL_TAG) {
         out += chars.slice(i, j + 1).join('');
         prevKept = ch;
         i = j;
         continue;
       }
+    }
+    // Variation selectors: keep VS16 only after an emoji or keycap base; strip every other selector.
+    if (/^[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]$/u.test(ch)) {
+      if (ch === '\uFE0F' && (EXTENDED_PICTOGRAPHIC_RE.test(prevKept) || (/^[0-9#*]$/u.test(prevKept) && chars[i + 1] === '\u20E3'))) {
+        out += ch;
+        prevKept = ch;
+      }
+      continue;
     }
     // Keep a zero-width joiner only inside an emoji ZWJ sequence (pictograph [+ modifier/VS16] ZWJ pictograph).
     if (ch === ZWJ) {

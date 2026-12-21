@@ -154,6 +154,10 @@ describe('UUID scrubbing in plain-text formatters (#11379)', () => {
     );
     const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
     expect(sanitizeHandoffInline(`Go ${england}\u{E0041}`)).toBe(`Go ${england}`);
+    const payload = '\u{1F3F4}' + [...'secretpayload'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('') + '\u{E007F}';
+    expect(sanitizeHandoffInline(`x ${payload}`)).toBe('x \u{1F3F4}');
+    expect(sanitizeHandoffInline(`a\uFE0Fb\uFE00 \u2764\uFE0F 1\uFE0F\u20E3`)).toBe('ab \u2764\uFE0F 1\uFE0F\u20E3');
+    expect(formatPortalUpdatePlainText({ title: 'T', bodyMd: `ok ${UUID.slice(0, 8)}\uFE0F${UUID.slice(8)}` })).toBe('T\n\nok');
 
     const tagged = `${UUID.slice(0, 8)}\u{E0000}${UUID.slice(8)}`;
     expect(formatPortalUpdatePlainText({ title: 'T', bodyMd: `ID${UUID}${UUID} [${tagged}] <${UUID}@x.vn> mail ${UUID}+a@x.vn.` })).toBe(
