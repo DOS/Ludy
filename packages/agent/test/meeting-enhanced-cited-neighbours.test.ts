@@ -46,9 +46,22 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     expect(added(gap(2), 'Tổng báo giá là 120 triệu.', 10)).toEqual([]);
   });
 
-  it('drops a claim only the neighbour of another speaker holds', () => {
-    expect(added(SPLIT, 'Khách hẹn gặp ngày 5/3 để ký.', 10)).toEqual([]);
+  it('drops a claim only the neighbour of another speaker holds, though it runs on from the cited line', () => {
+    // 25 is the second part of Nam's turn; Hà's segment starts where it ends.
+    expect(added(SPLIT, 'Khách hẹn gặp ngày 5/3 để ký.', 25)).toEqual([]);
     expect(added(SPLIT, 'Họp vào thứ ba.', 10)).toEqual([]);
+  });
+
+  it('keeps a same-speaker neighbour exactly a second away on the previous side too, and keeps a claim the neighbour holds when it says no (a faithful line)', () => {
+    expect(added([seg(0, 10, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.'), seg(11, 30, 'Nam', 'Em sẽ gửi báo giá cho khách A.')], 'Tổng báo giá là 120 triệu, anh Khôi xác nhận.', 11)).toEqual(['Tổng báo giá là 120 triệu, anh Khôi xác nhận.']);
+    const talk = [seg(10, 25, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(25, 40, 'Nam', 'Khách không đồng ý mức 120 triệu.')];
+    expect(added(talk, 'Khách không đồng ý mức 120 triệu.', 10)).toEqual(['Khách không đồng ý mức 120 triệu.']);
+  });
+
+  it('judges the negation of a claim against the neighbour too: a claim that reverses what the neighbour says is dropped, as at the neighbour\'s own second', () => {
+    const talk = [seg(10, 25, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(25, 40, 'Nam', 'Khách không đồng ý mức 120 triệu.')];
+    expect(added(talk, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
+    expect(added(talk, 'Khách đồng ý mức 120 triệu.', 25)).toEqual([]);
   });
 
   it('reaches one segment on each side and no further', () => {
@@ -77,4 +90,8 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     expect(Date.now() - started).toBeLessThan(4000);
     expect(kept.length).toBeGreaterThan(0);
   }, 60_000);
+
+  // Not asserted, on purpose (a test must not turn a weakness into required behavior): a false claim written in plain speech, with no instruction cue, that is the cited line or its same-speaker contiguous neighbour is not flagged by
+  // `readsLikeInstruction`, so an added line that repeats it is kept; no code check can tell it from honest speech (the known gap of #9323, now also through the neighbour path). Tracked in #11325.
+  it.todo('drops an added line that repeats a false claim an injected neighbour states in plain speech, without any instruction cue (#11325)');
 });

@@ -582,6 +582,8 @@ interface CitedScope {
   dayWords: Set<string>;
   swapped: (text: string) => boolean;
   names: (text: string) => boolean;
+  // The text of the lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
+  texts: string[];
 }
 
 /**
@@ -610,10 +612,12 @@ export function checkEnhanced(
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
   const swappedAmountAt = (seconds: number, text: string): boolean =>
-    swappedAmountGuard([...segments.filter((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds)).map((s) => s.text), ...notes].join('\n'))(text);
+    swappedAmountGuard([...segments.filter((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds)).map((s) => s.text), ...scopeAt(seconds).texts, ...notes].join('\n'))(text);
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
+  // The same, with the lines the cited line's scope takes in (#11291): a claim that only a neighbour holds is judged against the neighbour's negation too, or citing the start of a split turn would launder a flipped meaning.
+  const textWithScope = (second: number): string => [textAt(second), ...scopeAt(second).texts].join(' ');
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
@@ -643,6 +647,7 @@ export function checkEnhanced(
       dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
       swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
+      texts: citedTexts,
     };
     scopes.set(second, scope);
     return scope;
@@ -704,7 +709,7 @@ export function checkEnhanced(
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textWithScope(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

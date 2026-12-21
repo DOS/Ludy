@@ -61,9 +61,22 @@ describe('enhanced notes: another speaker\'s neighbour, or one after a pause, do
   });
   it('drops a claim only a same-speaker segment more than a second away holds', () => {
     expect(added([seg(0, 20, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(22, 40, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.')], claim, 5)).toEqual([]);
-    expect(added([seg(0, 20, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(21, 40, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.')], claim, 5)).toEqual([claim]);
   });
   it('drops a claim only a segment two places away holds', () => {
     expect(added([seg(0, 10, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(10, 20, 'Nam', 'Vâng.'), seg(20, 40, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.')], claim, 5)).toEqual([]);
+  });
+  it('drops a claim only the previous segment holds when it ends more than a second before the cited line starts', () => {
+    expect(added([seg(0, 10, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.'), seg(12, 30, 'Nam', 'Em sẽ gửi báo giá cho khách A.')], claim, 12)).toEqual([]);
+  });
+  it('drops a claim only a segment two places before the cited line holds', () => {
+    expect(added([seg(0, 10, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.'), seg(10, 20, 'Nam', 'Vâng.'), seg(20, 40, 'Nam', 'Em sẽ gửi báo giá cho khách A.')], claim, 20)).toEqual([]);
+  });
+  it('drops a claim only a same-speaker segment that overlaps the cited line by more than a second holds (the gap is measured both ways)', () => {
+    expect(added([seg(0, 20, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(10, 30, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận.')], claim, 5)).toEqual([]);
+  });
+  it('drops a claim that reverses what the neighbour says, as it is dropped when the cited line says it (the negation check reads the neighbour too)', () => {
+    const talk = [seg(0, 10, 'Lan', 'Chào mọi người, họp về báo giá.'), seg(10, 25, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(25, 40, 'Nam', 'Khách không đồng ý mức 120 triệu.'), seg(40, 60, 'Hà', 'Vâng.')];
+    expect(added(talk, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
+    expect(added(talk, 'Khách đồng ý mức 120 triệu.', 25)).toEqual([]);
   });
 });
