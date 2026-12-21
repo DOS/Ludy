@@ -66,22 +66,31 @@ function icuLiteral(brand: string): string {
   return brand.replaceAll("'", "''");
 }
 
-// `{brand}` and the coworkers' names replaced in every message of a catalog, at the type level too: use-intl then sees no
-// `brand` or coworker argument, so callers pass none. "Ludy" stands in for the name in the types; only the arguments
-// matter there.
+// `{brand}`, `{brandSlug}` and the coworkers' names replaced in every message of a catalog, at the type level too:
+// use-intl then sees no `brand`, `brandSlug` or coworker argument, so callers pass none. "Ludy" / "ludy" stand in for
+// the names in the types; only the remaining ICU arguments and rich-text tags matter there.
 type FillSlug<S extends string> = S extends `${infer Head}{brandSlug}${infer Tail}` ? `${Head}ludy${FillSlug<Tail>}` : S;
 type FillBrand<S extends string> = S extends `${infer Head}{brand}${infer Tail}` ? `${Head}Ludy${FillBrand<Tail>}` : S;
-// Each `{name}` of a coworker becomes the name; any other braces (an ICU argument, a plural) are kept as they are.
+// Each `{name}` of a coworker becomes a literal placeholder; any other braces (an ICU argument, a plural) are kept as they are.
 type FillCoworkers<S extends string> = S extends `${infer Head}{${infer Key}}${infer Tail}`
   ? Key extends CoworkerKey
-    ? `${Head}${(typeof COWORKERS)[Key]}${FillCoworkers<Tail>}`
+    ? `${Head}Ludy${FillCoworkers<Tail>}`
     : `${Head}{${Key}}${FillCoworkers<Tail>}`
   : S;
+type HasBrace = `${string}{${string}`;
 type BrandedToken = 'brand' | 'brandSlug' | CoworkerKey;
+type HasBrandedToken = `${string}{${BrandedToken}}${string}`;
+type HasCoworkerToken = `${string}{${CoworkerKey}}${string}`;
+type FillCoworkersIfPresent<S extends string> = S extends HasCoworkerToken ? FillCoworkers<S> : S;
+type FillBranded<S extends string> = S extends HasBrandedToken
+  ? FillCoworkersIfPresent<FillSlug<FillBrand<S>>>
+  : S;
+// Guard with a single `{` check before expanding the 8-way BrandedToken union so plain leaves (~83% of the catalog)
+// avoid unnecessary type instantiations inside use-intl's NamespaceKeys / NestedKeyOf (#11162).
 export type Branded<T> = {
   readonly [K in keyof T]: T[K] extends string
-    ? T[K] extends `${string}{${BrandedToken}}${string}`
-      ? FillCoworkers<FillSlug<FillBrand<T[K]>>>
+    ? T[K] extends HasBrace
+      ? FillBranded<T[K]>
       : T[K]
     : Branded<T[K]>;
 };
