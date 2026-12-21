@@ -48,7 +48,7 @@ import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
-import { canEnterVoucher, normalizeAmount } from '../../lib/vouchers.ts';
+import { canEnterVoucher } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.tsx';
 import { LegalArticleDrawer, LegalCitationBadge } from './legal-article-drawer.tsx';
@@ -94,6 +94,9 @@ const AGING_BAR_CLASS: Record<FourAgingBucketKey, string> = {
 
 const WHOLE_VND_TARGET_RE = /^\d{1,15}$/;
 const POSITIVE_WHOLE_VND_RE = /^[1-9]\d{0,14}$/;
+const SPACE_GROUPED_VND_RE = /^\d{1,3}(?: \d{3})+$/;
+const DOT_GROUPED_VND_RE = /^\d{1,3}(?:\.\d{3})+$/;
+const COMMA_GROUPED_VND_RE = /^\d{1,3}(?:,\d{3})+$/;
 const MAX_PROVISION_DESCRIPTION_LEN = 300;
 const MAX_PROVISION_NOTE_LEN = 160;
 
@@ -202,13 +205,23 @@ function buildEmptySlowDeadCounts(): Record<InventorySlowDeadBucketKey, number> 
   };
 }
 
-/** Normalizes an accountant-entered non-negative whole-VND target provision ("0", "15.000.000", "15,000,000", "15000000"). */
-export function normalizeWholeVndTarget(text: string): string | null {
-  const trimmed = text.trim();
-  if (trimmed === '') return null;
-  const normalized = normalizeAmount(trimmed);
-  if (!WHOLE_VND_TARGET_RE.test(normalized)) return null;
-  return normalized;
+/**
+ * Locale-aware strict parser for non-negative whole-VND target provisions:
+ * - plain digits and space-grouped thousands are accepted in both locales;
+ * - Vietnamese ('vi') accepts dot-grouped thousands (e.g. "15.000.000") and rejects commas;
+ * - English ('en') accepts comma-grouped thousands (e.g. "15,000,000") and rejects dots.
+ * Prevents 1000x misinterpretation of decimal separators ("15,000" in vi or "15.000" in en).
+ */
+export function normalizeWholeVndTarget(text: string, locale: Locale = 'vi'): string | null {
+  const value = text.trim().replace(/\s+/g, ' ');
+  if (value === '') return null;
+  const matchesLocale =
+    WHOLE_VND_TARGET_RE.test(value) ||
+    SPACE_GROUPED_VND_RE.test(value) ||
+    (locale === 'vi' ? DOT_GROUPED_VND_RE.test(value) : COMMA_GROUPED_VND_RE.test(value));
+  if (!matchesLocale) return null;
+  const digits = value.replace(/[ .,]/g, '').replace(/^0+(?=\d)/, '');
+  return WHOLE_VND_TARGET_RE.test(digits) ? digits : null;
 }
 
 export interface InventoryProvisionDraftSuccess {
@@ -261,7 +274,7 @@ export function buildInventoryProvisionDraft(
   if (params.targetProvisionText.trim() === '') {
     return { ok: false, reason: 'empty' };
   }
-  const normalizedTarget = normalizeWholeVndTarget(params.targetProvisionText);
+  const normalizedTarget = normalizeWholeVndTarget(params.targetProvisionText, params.locale);
   if (normalizedTarget === null) {
     return { ok: false, reason: 'invalid_amount' };
   }
@@ -675,6 +688,7 @@ export function InventoryHealthWorkbench({
     Boolean(data) &&
     scopeMatches &&
     canCreateProvision &&
+    !requestMutation.isPending &&
     blockingReasons.length === 0 &&
     activePendingProposalId === null;
 
@@ -698,6 +712,19 @@ export function InventoryHealthWorkbench({
       ? draftResult
       : null;
 
+  // Renew the per-draft idempotency key if background poll refreshes asOf / existing2294Balance while idle.
+  const draftPayloadSignature = validBalancedDraft
+    ? JSON.stringify(validBalancedDraft.request)
+    : '';
+  const prevPayloadSignatureRef = useRef(draftPayloadSignature);
+  useEffect(() => {
+    if (prevPayloadSignatureRef.current === draftPayloadSignature) return;
+    prevPayloadSignatureRef.current = draftPayloadSignature;
+    if (!requestMutation.isPending) {
+      setSubmitIdempotencyKey(crypto.randomUUID());
+    }
+  }, [draftPayloadSignature, requestMutation.isPending]);
+
   const slowDeadBucketCounts = useMemo(() => {
     const counts = buildEmptySlowDeadCounts();
     if (!data) return counts;
@@ -713,13 +740,14 @@ export function InventoryHealthWorkbench({
   );
 
   const handleCloseProvisionSheet = () => {
+    if (requestMutation.isPending) return;
     setProvisionSheetOpen(false);
     setSheetCreatedProposalId(null);
     setSubmitError(null);
   };
 
   const handleOpenProvisionSheet = (triggerEl: HTMLButtonElement | null) => {
-    if (!canOpenProvisionSheet) return;
+    if (!canOpenProvisionSheet || requestMutation.isPending) return;
     setLegalDrawerOpen(false);
     provisionTriggerRef.current = triggerEl;
     setSheetCreatedProposalId(null);
@@ -2053,6 +2081,7 @@ export function InventoryHealthWorkbench({
                       type="text"
                       inputMode="numeric"
                       className="min-h-11"
+                      disabled={requestMutation.isPending}
                       placeholder={t('provision.targetInputPlaceholder')}
                       value={targetProvisionInput}
                       onChange={(e) => {
@@ -2084,6 +2113,7 @@ export function InventoryHealthWorkbench({
                       type="text"
                       maxLength={MAX_PROVISION_NOTE_LEN}
                       className="min-h-11"
+                      disabled={requestMutation.isPending}
                       placeholder={t('provision.noteInputPlaceholder')}
                       value={provisionNote}
                       onChange={(e) => {

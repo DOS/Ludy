@@ -368,14 +368,10 @@ function renderSsr(opts: {
 }): string {
   state.qc.clear();
   state.aiStatus = opts.aiStatus ?? 'off';
-  state.qc.setQueryData(['financeInventoryHealth', 'workbench'], opts.workbench, {
-    updatedAt: 1000,
-  });
+  state.qc.setQueryData(['financeInventoryHealth', 'workbench'], opts.workbench);
   if (opts.commentary) {
     const fp = opts.commentaryKeyOverride ?? inventoryHealthFingerprint(opts.workbench);
-    state.qc.setQueryData(['financeInventoryHealth', 'commentary', fp], opts.commentary, {
-      updatedAt: 1000,
-    });
+    state.qc.setQueryData(['financeInventoryHealth', 'commentary', fp], opts.commentary);
   }
   const locale = opts.locale ?? 'vi';
   return renderToStaticMarkup(
@@ -434,15 +430,20 @@ describe('inventory-health-workbench pure helpers (#11098)', () => {
     expect(isAuthorizedForInventoryProvision('member', true)).toBe(true);
   });
 
-  it('normalizes non-negative whole-VND targets and builds balanced top-up (632/2294) & reversal (2294/632) drafts', () => {
-    expect(normalizeWholeVndTarget('0')).toBe('0');
-    expect(normalizeWholeVndTarget('35.000.000')).toBe('35000000');
-    expect(normalizeWholeVndTarget('35,000,000')).toBe('35000000');
-    expect(normalizeWholeVndTarget('35 000 000')).toBe('35000000');
-    expect(normalizeWholeVndTarget('-1000')).toBeNull();
-    expect(normalizeWholeVndTarget('12.5')).toBeNull();
-    expect(normalizeWholeVndTarget('abc')).toBeNull();
-    expect(normalizeWholeVndTarget('1000000000000000')).toBeNull();
+  it('normalizes non-negative whole-VND targets strictly per locale and builds balanced top-up (632/2294) & reversal (2294/632) drafts', () => {
+    expect(normalizeWholeVndTarget('0', 'vi')).toBe('0');
+    expect(normalizeWholeVndTarget('35.000.000', 'vi')).toBe('35000000');
+    expect(normalizeWholeVndTarget('35 000 000', 'vi')).toBe('35000000');
+    expect(normalizeWholeVndTarget('15,000', 'vi')).toBeNull();
+    expect(normalizeWholeVndTarget('35,000,000', 'vi')).toBeNull();
+    expect(normalizeWholeVndTarget('35,000,000', 'en')).toBe('35000000');
+    expect(normalizeWholeVndTarget('35 000 000', 'en')).toBe('35000000');
+    expect(normalizeWholeVndTarget('15.000', 'en')).toBeNull();
+    expect(normalizeWholeVndTarget('35.000.000', 'en')).toBeNull();
+    expect(normalizeWholeVndTarget('-1000', 'vi')).toBeNull();
+    expect(normalizeWholeVndTarget('12.5', 'vi')).toBeNull();
+    expect(normalizeWholeVndTarget('abc', 'vi')).toBeNull();
+    expect(normalizeWholeVndTarget('1000000000000000', 'vi')).toBeNull();
 
     // Top-up: existing 20M -> target 35M => Dr 632 15M / Cr 2294 15M
     const topUp = buildInventoryProvisionDraft({
