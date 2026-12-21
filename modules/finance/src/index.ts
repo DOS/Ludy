@@ -118,11 +118,14 @@ import {
   financeTbSupportingPeriodQuery,
   isAllowedTaxDossierOriginalContentType,
   isAllowedTaxDossierOriginalFileSource,
+  normalizeExplanationPeriodYm,
   taxAuditDossierCommands,
   taxAuditDossierQueries,
+  taxFilingPeriodsForMonths,
   withTaxAuditDossierOriginalFiles,
   type TaxAuditDossierOriginalFileCandidate,
   type TaxAuditDossierOriginalFilesMeta,
+  type TaxAuditDossierVerifiedFileMeta,
   type TaxAuditDossierVerifiedOriginalsGrant,
 } from './tax-audit-dossier.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
@@ -683,11 +686,14 @@ export {
   financeTbSupportingPeriodQuery,
   isAllowedTaxDossierOriginalContentType,
   isAllowedTaxDossierOriginalFileSource,
+  normalizeExplanationPeriodYm,
   taxAuditDossierCommands,
   taxAuditDossierQueries,
+  taxFilingPeriodsForMonths,
   withTaxAuditDossierOriginalFiles,
   type TaxAuditDossierOriginalFileCandidate,
   type TaxAuditDossierOriginalFilesMeta,
+  type TaxAuditDossierVerifiedFileMeta,
   type TaxAuditDossierVerifiedOriginalsGrant,
 };
 export {

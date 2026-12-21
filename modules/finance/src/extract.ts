@@ -799,6 +799,7 @@ export async function extractAndPropose(
       ...anomalyChecks(
         { sellerBankAccount: bankAccount, total: inDong ? booked.total : null, lines: inDong ? lines : [], related: invoice.related, signatureStatus },
         lookup.history ?? null,
+        bookCurrency,
       ),
     );
   }

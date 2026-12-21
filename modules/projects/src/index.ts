@@ -238,6 +238,20 @@ export {
   type ProjectEsignHandoffVyDraftSource,
 };
 import {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
+} from './portal-notifications.ts';
+export {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
+};
+import {
   projectPortalCashCsatDraftQueries,
   projectPortalCashCsatVySource,
   type ProjectPortalCashCsatPaymentSource,
@@ -1180,6 +1194,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectTimesheetBridgeCommands,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectPortalNotificationCommands,
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
@@ -1252,6 +1267,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectPortalNotificationQueries,
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,

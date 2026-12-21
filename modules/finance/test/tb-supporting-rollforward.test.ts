@@ -11,8 +11,10 @@ import {
 import {
   TB_TRACKED_ACCOUNTS,
   classifyBalanceChange,
+  classifyTwoSidedBalanceChange,
   computeNormalSideClosingNet,
   evaluateTbSupportingRollForward,
+  isSubstantiveSupportingEvidence,
   previousMonthYm,
   resolveFolderStatusAndGuidance,
 } from '../src/domain/tb-supporting-rollforward.ts';
@@ -346,7 +348,7 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
               reference: 'BC-2026-0001',
               summary: 'Giải ngân vay đợt 1',
               amount: '200000000',
-              status: 'posted',
+              status: 'bank_verified',
               fileId: null,
               filename: null,
             },
@@ -427,5 +429,248 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
     expect(ev?.summary).toHaveLength(512);
     expect(ev?.status).toHaveLength(64);
     expect(ev?.filename).toHaveLength(512);
+  });
+
+  it('refuses to self-certify bare journal_entry, journal_voucher, unverified cash_voucher, or fileless purchase_document (#11232)', () => {
+    expect(
+      isSubstantiveSupportingEvidence({ source: 'journal_entry', fileId: null, status: 'posted' }),
+    ).toBe(false);
+    expect(
+      isSubstantiveSupportingEvidence({ source: 'journal_voucher', fileId: null, status: 'posted' }),
+    ).toBe(false);
+    expect(
+      isSubstantiveSupportingEvidence({ source: 'cash_voucher', fileId: null, status: 'posted' }),
+    ).toBe(false);
+    expect(
+      isSubstantiveSupportingEvidence({
+        source: 'purchase_document',
+        fileId: null,
+        status: 'posted',
+      }),
+    ).toBe(false);
+
+    expect(
+      isSubstantiveSupportingEvidence({
+        source: 'cash_voucher',
+        fileId: null,
+        status: 'bank_verified',
+      }),
+    ).toBe(true);
+    expect(
+      isSubstantiveSupportingEvidence({
+        source: 'purchase_document',
+        fileId: '00000000-0000-4000-8000-0000000000f1',
+        status: 'posted',
+      }),
+    ).toBe(true);
+    expect(
+      isSubstantiveSupportingEvidence({
+        source: 'tax_risk_explanation',
+        fileId: null,
+        status: 'explained',
+      }),
+    ).toBe(true);
+    expect(
+      isSubstantiveSupportingEvidence({
+        source: 'document_request_item',
+        fileId: null,
+        status: 'matched',
+      }),
+    ).toBe(true);
+
+    const out = evaluateTbSupportingRollForward({
+      month: '2026-07',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-07-31',
+      accounts: [
+        {
+          accountCode: '335',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '0',
+          currentCumulativeCredit: '25000000',
+          evidence: [
+            {
+              id: 'je-1',
+              source: 'journal_entry',
+              date: '2026-07-31',
+              periodYm: '2026-07',
+              reference: 'JE-2026-07-31',
+              summary: 'Trich truoc chi phi',
+              amount: '25000000',
+              status: 'posted',
+              fileId: null,
+              filename: null,
+            },
+            {
+              id: 'jv-1',
+              source: 'journal_voucher',
+              date: '2026-07-31',
+              periodYm: '2026-07',
+              reference: 'PKT-001',
+              summary: 'Phieu ke toan trich truoc',
+              amount: '25000000',
+              status: 'posted',
+              fileId: null,
+              filename: null,
+            },
+          ],
+        },
+        {
+          accountCode: '341',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '0',
+          currentCumulativeCredit: '100000000',
+          evidence: [
+            {
+              id: 'cv-unverified',
+              source: 'cash_voucher',
+              date: '2026-07-10',
+              periodYm: '2026-07',
+              reference: 'PT-001',
+              summary: 'Phieu thu tien mat khong co sao ke ngan hang',
+              amount: '100000000',
+              status: 'posted',
+              fileId: null,
+              filename: null,
+            },
+          ],
+        },
+        {
+          accountCode: '244',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '30000000',
+          currentCumulativeCredit: '0',
+          evidence: [
+            {
+              id: 'pd-attached',
+              source: 'purchase_document',
+              date: '2026-07-05',
+              periodYm: '2026-07',
+              reference: '1C26T-001',
+              summary: 'Dat coc van phong',
+              amount: '30000000',
+              status: 'posted',
+              fileId: '00000000-0000-4000-8000-0000000000f2',
+              filename: 'hop-dong-dat-coc.pdf',
+            },
+          ],
+        },
+      ],
+    });
+
+    const byCode = new Map(out.accounts.map((a) => [a.accountCode, a]));
+    expect(byCode.get('335')?.folderStatus).toBe('needs_evidence');
+    expect(byCode.get('335')?.totalEvidenceCount).toBe(0);
+    expect(byCode.get('341')?.folderStatus).toBe('needs_evidence');
+    expect(byCode.get('341')?.totalEvidenceCount).toBe(0);
+    expect(byCode.get('244')?.folderStatus).toBe('complete');
+    expect(byCode.get('244')?.totalEvidenceCount).toBe(1);
+  });
+
+  it('prevents two-sided (luong tinh) offsetting TK 131 & TK 331 balances from netting to no_balance or settled (#11232)', () => {
+    // 0 -> (+100M Dr Customer A, -100M Cr Customer B) => new_balance & needs_evidence
+    expect(
+      classifyTwoSidedBalanceChange({
+        priorGrossDebit: '0',
+        priorGrossCredit: '0',
+        currentGrossDebit: '100000000',
+        currentGrossCredit: '100000000',
+      }),
+    ).toBe('new_balance');
+
+    // (+100M Dr A) -> (+100M Dr A, -100M Cr B) => increased (never settled_zero!)
+    expect(
+      classifyTwoSidedBalanceChange({
+        priorGrossDebit: '100000000',
+        priorGrossCredit: '0',
+        currentGrossDebit: '100000000',
+        currentGrossCredit: '100000000',
+      }),
+    ).toBe('increased');
+
+    // (+100M Dr A, -100M Cr B) -> (0, 0) => settled_zero
+    expect(
+      classifyTwoSidedBalanceChange({
+        priorGrossDebit: '100000000',
+        priorGrossCredit: '100000000',
+        currentGrossDebit: '0',
+        currentGrossCredit: '0',
+      }),
+    ).toBe('settled_zero');
+
+    // Equal aggregate gross (100M -> 100M) with counterparty turnover (partyBalanceChanged = true) => new_balance
+    expect(
+      classifyTwoSidedBalanceChange({
+        priorGrossDebit: '100000000',
+        priorGrossCredit: '0',
+        currentGrossDebit: '100000000',
+        currentGrossCredit: '0',
+        partyBalanceChanged: true,
+      }),
+    ).toBe('new_balance');
+
+    const out = evaluateTbSupportingRollForward({
+      month: '2026-07',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-07-31',
+      accounts: [
+        {
+          // Net is 0, but two offsetting customers owe/prepaid 100M each!
+          accountCode: '131',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '100000000',
+          currentCumulativeCredit: '100000000',
+          twoSided: {
+            priorGrossDebit: '0',
+            priorGrossCredit: '0',
+            currentGrossDebit: '100000000',
+            currentGrossCredit: '100000000',
+            partyBalanceChanged: true,
+          },
+          evidence: [],
+        },
+        {
+          // Prior: Supplier A Cr 100M; Current: Supplier A Cr 100M + Supplier B Dr 100M advance (net 0)
+          accountCode: '331',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '100000000',
+          currentCumulativeDebit: '100000000',
+          currentCumulativeCredit: '100000000',
+          twoSided: {
+            priorGrossDebit: '0',
+            priorGrossCredit: '100000000',
+            currentGrossDebit: '100000000',
+            currentGrossCredit: '100000000',
+            partyBalanceChanged: true,
+          },
+          evidence: [
+            {
+              id: 'bcr-prior',
+              source: 'balance_confirmation_request',
+              date: '2026-06-30',
+              periodYm: '2026-06',
+              reference: 'BCR-331',
+              summary: 'Doi chieu NCC A',
+              amount: '100000000',
+              status: 'confirmed',
+              fileId: null,
+              filename: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const byCode = new Map(out.accounts.map((a) => [a.accountCode, a]));
+    expect(byCode.get('131')?.currentClosingNet).toBe('0');
+    expect(byCode.get('131')?.balanceChange).toBe('new_balance');
+    expect(byCode.get('131')?.folderStatus).toBe('needs_evidence');
+    expect(byCode.get('331')?.currentClosingNet).toBe('0');
+    expect(byCode.get('331')?.balanceChange).toBe('increased');
+    expect(byCode.get('331')?.folderStatus).toBe('needs_new_evidence');
   });
 });

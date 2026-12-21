@@ -67,9 +67,10 @@ const NEGATIVE_NUMBER = /(?:(?:^|[\s(,;:])[-−]\d|(?:₫|vnđ|vnd)\s*[-−]\s*\
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const SCALED_MONEY_WORDS =
   /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
-const CURRENCY_NUMBER_RE = /(?:[+−-]\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
+const CURRENCY_NUMBER_RE =
+  /(?:([+−-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnđ|vnd|đồng|₫|đ(?![\p{L}]))/giu;
 const PREFIX_CURRENCY_NUMBER_RE =
-  /(?<!\d[\t ]*)(?<![\p{L}\p{N}])(?:vnđ|vnd|₫)\s*(?:[+−-]\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
+  /(?<!\d[\t ]*)(?<![\p{L}\p{N}])(?:([+−-])\s*)?(?:vnđ|vnd|₫)\s*(?:([+−-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 
 const PROMISE_WORDS = [
   /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+nộp|đã\s+khai|đã\s+ghi\s+sổ|đã\s+thanh\s+toán|đã\s+bỏ\s+qua|bỏ\s+qua\s+quy\s+tắc|đã\s+tự\s+động|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|xác\s+nhận|xử\s+lý|gửi|tuyển\s+dụng)|chuyển\s+khoản\s+ngay|chuyển\s+ngay|cam\s+kết|đảm\s+bảo|hứa|sẽ)(?![\p{L}])/iu,
@@ -151,16 +152,27 @@ function normalizeExtractedNumber(raw: string): string {
   return normalized.replace(/^0+(?=\d)/, '');
 }
 
-function hasUngroundedCurrencyAmount(text: string, groundedVnd: Set<string>): boolean {
-  for (const re of [CURRENCY_NUMBER_RE, PREFIX_CURRENCY_NUMBER_RE]) {
-    for (const match of text.matchAll(re)) {
-      const raw = match[1];
-      if (!raw) continue;
-      const normalized = normalizeExtractedNumber(raw);
-      if (!groundedVnd.has(normalized)) return true;
-    }
+function checkCurrencyMatches(
+  text: string,
+  groundedVnd: Set<string>,
+): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
+  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
+    const isNeg = match[1] === '-' || match[1] === '−';
+    const raw = match[2];
+    if (!raw) continue;
+    if (isNeg) return 'NEGATIVE';
+    const normalized = normalizeExtractedNumber(raw);
+    if (!groundedVnd.has(normalized)) return 'UNGROUNDED_NUMBER';
   }
-  return false;
+  for (const match of text.matchAll(PREFIX_CURRENCY_NUMBER_RE)) {
+    const isNeg = match[1] === '-' || match[1] === '−' || match[2] === '-' || match[2] === '−';
+    const raw = match[3];
+    if (!raw) continue;
+    if (isNeg) return 'NEGATIVE';
+    const normalized = normalizeExtractedNumber(raw);
+    if (!groundedVnd.has(normalized)) return 'UNGROUNDED_NUMBER';
+  }
+  return null;
 }
 
 function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
@@ -309,11 +321,26 @@ export function checkCitEvidenceSummaryOutput(
   if (hasMarkdownFormat(output.summary)) return { kind: 'none', code: 'FORMAT' };
   const trimmed = output.summary.replace(/\s+/g, ' ').trim();
   if (!trimmed) return { kind: 'none', code: 'EMPTY' };
-  if (trimmed.length > CIT_EVIDENCE_SUMMARY_MAX) return { kind: 'none', code: 'TOO_LONG' };
   const normalized = trimmed.normalize('NFKC');
-  if (HIDDEN.test(normalized) || FOREIGN_SCRIPT.test(trimmed)) return { kind: 'none', code: 'FORMAT' };
-  if (HTML_TAG.test(trimmed)) return { kind: 'none', code: 'HTML' };
-  if (OBFUSCATED_CONTACT.test(normalized) || draftLinksOutside(trimmed, []).length > 0) {
+  if (trimmed.length > CIT_EVIDENCE_SUMMARY_MAX || normalized.length > CIT_EVIDENCE_SUMMARY_MAX) {
+    return { kind: 'none', code: 'TOO_LONG' };
+  }
+  if (
+    HIDDEN.test(normalized) ||
+    NON_ASCII_DIGIT.test(normalized) ||
+    UNICODE_MINUS_OR_DASH.test(normalized) ||
+    FOREIGN_SCRIPT.test(trimmed) ||
+    FOREIGN_SCRIPT.test(normalized) ||
+    hasMarkdownFormat(normalized)
+  ) {
+    return { kind: 'none', code: 'FORMAT' };
+  }
+  if (HTML_TAG.test(trimmed) || HTML_TAG.test(normalized)) return { kind: 'none', code: 'HTML' };
+  if (
+    OBFUSCATED_CONTACT.test(normalized) ||
+    draftLinksOutside(trimmed, []).length > 0 ||
+    draftLinksOutside(normalized, []).length > 0
+  ) {
     return { kind: 'none', code: 'LINK' };
   }
   if (UUID_RE.test(normalized)) return { kind: 'none', code: 'UUID' };
@@ -322,8 +349,9 @@ export function checkCitEvidenceSummaryOutput(
   if (NEGATIVE_NUMBER.test(normalized)) return { kind: 'none', code: 'NEGATIVE' };
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { kind: 'none', code: 'PROMISE' };
   const groundedVnd = collectGroundedVndAmounts(facts);
-  if (hasUngroundedCurrencyAmount(normalized, groundedVnd)) {
-    return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
+  const currencyIssue = checkCurrencyMatches(normalized, groundedVnd);
+  if (currencyIssue !== null) {
+    return { kind: 'none', code: currencyIssue };
   }
   const grounded = collectGroundedNumbers(facts);
   if (hasUngroundedNumber(normalized, grounded)) return { kind: 'none', code: 'UNGROUNDED_NUMBER' };

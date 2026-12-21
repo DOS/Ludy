@@ -149,10 +149,83 @@ export function classifyBalanceChange(
   return 'decreased';
 }
 
+export interface TwoSidedBalanceInput {
+  readonly priorGrossDebit: string;
+  readonly priorGrossCredit: string;
+  readonly currentGrossDebit: string;
+  readonly currentGrossCredit: string;
+  readonly partyBalanceChanged?: boolean;
+}
+
+/**
+ * Classifies balance change for two-sided (luong tinh) party accounts (TK 131 & TK 331)
+ * using per-canonical-party gross debit and credit totals so offsetting counterparties
+ * (e.g. +100M Dr Customer A & -100M Cr Customer B) never collapse to zero.
+ */
+export function classifyTwoSidedBalanceChange(
+  input: TwoSidedBalanceInput,
+): TbSupportingBalanceChangeContract {
+  const priorDr = money(input.priorGrossDebit);
+  const priorCr = money(input.priorGrossCredit);
+  const currDr = money(input.currentGrossDebit);
+  const currCr = money(input.currentGrossCredit);
+  const priorTotal = priorDr.plus(priorCr);
+  const currTotal = currDr.plus(currCr);
+
+  if (priorTotal.isZero() && currTotal.isZero()) return 'unchanged';
+  if (priorTotal.isZero()) return 'new_balance';
+  if (currTotal.isZero()) return 'settled_zero';
+  if (currDr.equals(priorDr) && currCr.equals(priorCr) && !input.partyBalanceChanged) {
+    return 'unchanged';
+  }
+
+  const priorOnlyDr = !priorDr.isZero() && priorCr.isZero();
+  const priorOnlyCr = priorDr.isZero() && !priorCr.isZero();
+  const currOnlyDr = !currDr.isZero() && currCr.isZero();
+  const currOnlyCr = currDr.isZero() && !currCr.isZero();
+  if ((priorOnlyDr && currOnlyCr) || (priorOnlyCr && currOnlyDr)) {
+    return 'new_balance';
+  }
+
+  if (currTotal.greaterThan(priorTotal)) return 'increased';
+  if (currTotal.lessThan(priorTotal)) return 'decreased';
+  // Same aggregate gross exposure, but counterparty composition or side mix changed
+  // (e.g. Customer A settled 100M while Customer B opened a new 100M balance): treat as
+  // new_balance so fresh supporting confirmation is required instead of silent carry-forward.
+  return 'new_balance';
+}
+
+/**
+ * Returns true only when an evidence record represents real supporting documentation rather than
+ * a bare ledger posting self-certifying itself.
+ */
+export function isSubstantiveSupportingEvidence(
+  ev: Pick<TbSupportingEvidenceItemContract, 'source' | 'fileId' | 'status'>,
+): boolean {
+  if (ev.fileId !== null) return true;
+  switch (ev.source) {
+    case 'journal_entry':
+    case 'journal_voucher':
+    case 'purchase_document':
+      return false;
+    case 'cash_voucher':
+      return ev.status === 'bank_verified';
+    case 'balance_confirmation_request':
+    case 'employee_advance':
+    case 'expense_claim':
+    case 'fixed_asset':
+    case 'depreciation_line':
+    case 'document_request_item':
+    case 'tax_risk_explanation':
+      return true;
+  }
+}
+
 export interface FolderStatusGuidanceInput {
   readonly accountCode: TbSupportingAccountCodeContract;
   readonly month: string;
   readonly currentClosingNet: string;
+  readonly hasOpenBalance?: boolean;
   readonly balanceChange: TbSupportingBalanceChangeContract;
   readonly currentPeriodEvidenceCount: number;
   readonly carriedEvidenceCount: number;
@@ -175,11 +248,12 @@ export function resolveFolderStatusAndGuidance(
 ): FolderStatusGuidanceResult {
   const meta = getTrackedAccountMeta(input.accountCode);
   const current = money(input.currentClosingNet);
+  const hasOpenBalance = input.hasOpenBalance ?? !current.isZero();
   const code = meta.accountCode;
   const carriedLabel = input.carriedFromPeriodYm ?? input.originPeriodYm ?? 'kỳ trước';
   const carriedLabelEn = input.carriedFromPeriodYm ?? input.originPeriodYm ?? 'prior period';
 
-  if (current.isZero()) {
+  if (!hasOpenBalance) {
     if (input.balanceChange === 'settled_zero') {
       return {
         folderStatus: 'settled',
@@ -292,6 +366,7 @@ export interface TbSupportingAccountInput {
   readonly priorCumulativeCredit: string;
   readonly currentCumulativeDebit: string;
   readonly currentCumulativeCredit: string;
+  readonly twoSided?: TwoSidedBalanceInput;
   readonly evidence: readonly Omit<TbSupportingEvidenceItemContract, 'carriedForward'>[];
   readonly evidenceTruncated?: boolean;
   readonly lastMovementPeriodYm?: string | null;
@@ -347,13 +422,20 @@ export function evaluateTbSupportingRollForward(params: {
     );
     const delta = money(currentClosingNet).minus(money(priorClosingNet));
     const deltaNet = delta.isZero() ? '0' : delta.toFixed();
-    const balanceChange = classifyBalanceChange(priorClosingNet, currentClosingNet);
+    const hasOpenBalance = raw?.twoSided
+      ? !money(raw.twoSided.currentGrossDebit).plus(money(raw.twoSided.currentGrossCredit)).isZero()
+      : !money(currentClosingNet).isZero();
+    const balanceChange = raw?.twoSided
+      ? classifyTwoSidedBalanceChange(raw.twoSided)
+      : classifyBalanceChange(priorClosingNet, currentClosingNet);
 
-    // Deduplicate by (source, id) and tag carriedForward strictly when periodYm < month.
+    // Filter to real supporting evidence (never self-certify bare ledger postings),
+    // deduplicate by (source, id), and tag carriedForward strictly when periodYm < month.
     const seen = new Set<string>();
     const taggedEvidence: TbSupportingEvidenceItemContract[] = [];
     for (const ev of raw?.evidence ?? []) {
       if (ev.periodYm > params.month) continue;
+      if (!isSubstantiveSupportingEvidence(ev)) continue;
       const key = `${ev.source}:${ev.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -392,6 +474,7 @@ export function evaluateTbSupportingRollForward(params: {
       accountCode: code,
       month: params.month,
       currentClosingNet,
+      hasOpenBalance,
       balanceChange,
       currentPeriodEvidenceCount,
       carriedEvidenceCount,

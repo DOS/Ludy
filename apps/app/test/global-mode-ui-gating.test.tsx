@@ -49,7 +49,8 @@ describe('Global Mode v1 Slice 2 UI gating (#11156)', () => {
       ALL_NAV.filter((item) => !isShellItemHidden(item, vnVisibility)).map((i) => i.to),
     );
 
-    // All VN-only statutory routes are hidden in Global mode.
+    // All VN-only statutory routes (including Vietnam HTKK/CIT month-end hub) are hidden in Global mode.
+    expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/month-end')).toBe(true);
     for (const vnRoute of VN_ONLY_SHELL_ROUTES) {
       expect(globalNavPaths.has(vnRoute)).toBe(false);
     }

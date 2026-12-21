@@ -269,13 +269,14 @@ const PENDING_TABLES = new Set<string>([
   // #10401 Step 0 (#10407) -> Slice 1 (Wave 33B): ludy_projects.project_change_order graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true.
   // #10803 Step 0 (#10807) -> Slice 1 (Wave 35A): ludy_projects.portal_csat_rating graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
-  // #11199 Step 0 -> #11180 (Projects Wave 36B Slice 1): client portal messaging settings, notification queue, and PDPL ZNS consent tables. Land before their migration.
-  'ludy_projects.portal_messaging_settings',
-  'ludy_projects.portal_notification',
-  'ludy_projects.portal_zns_consent',
+  // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #11262 (eSign Wave 37 Step 0 -> 37D, 37C, 37A-2): opt-in BYO PDF document sealing config, privacy-preserving page-by-page signer engagement telemetry, and opt-in external template catalog sources. Land before their tables.
+  'ludy_sign.org_seal_config',
+  'ludy_sign.signer_page_view',
+  'ludy_sign.template_catalog_source',
   // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): ludy_sign.messaging_delivery and ludy_sign.messaging_settings graduated to active RLS checks.
   // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
@@ -565,9 +566,12 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.messaging_delivery', () => 'false'], // Per-org opt-in ZNS/BYO SMS delivery & monthly cap ledger (#10246 Step 0 -> #10247); user or system context only, agent reads none.
   ['ludy_sign.messaging_settings', () => 'false'], // Per-org opt-in ZNS/BYO SMS settings & monthly caps (#10246 Step 0 -> #10247); user or system context only, agent reads none.
+  ['ludy_sign.org_seal_config', () => 'false'], // Per-org opt-in BYO PDF document sealing certificate config (#11262 Wave 37D Step 0); user or system context only, agent reads none.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
+  ['ludy_sign.signer_page_view', () => 'false'], // Privacy-preserving page-by-page signer engagement telemetry (#11262 Wave 37C Step 0); user or system context only, agent reads none.
   ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
+  ['ludy_sign.template_catalog_source', () => 'false'], // Per-org opt-in external template catalog source (#11262 Wave 37A-2 Step 0); user or system context only, agent reads none.
   ['ludy_social.listening_item', () => 'false'], // BYO social listening & review items (#9894); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_social.listening_source', () => 'false'], // BYO social listening & review sources (#9894); read in user and system contexts only, agent contexts read none.
   ['ludy_social.notification', () => 'false'], // Per member.
@@ -10587,6 +10591,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // eSign Wave 37D Slice 106 (#11262 Step 0): per-org opt-in BYO PDF document sealing certificate config (UNIQUE (org_id), disabled by default, PKCS#12 or CSC Cloud HSM API); user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.org_seal_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin with fresh MFA writes it through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        enabled: 'false',
+        mode: 'self_signed',
+        updated_by: o.owner,
+      },
+    }),
+  },
   // eSign Slice 4a (#3817): corporate or title stamp image managed by owners and admins and readable by org members and the system export context.
   'ludy_sign.org_stamp': {
     make: (o) => ({
@@ -10660,6 +10677,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_sign.envelope', values: envelope }],
         row: signSignerRow(o.id, envelope.id),
+      };
+    },
+  },
+  // eSign Wave 37C Slice 105 (#11262 Step 0): privacy-preserving page-by-page signer engagement telemetry bound to an envelope and signer; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.signer_page_view': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          page_number: 1,
+          dwell_ms: 5000,
+          view_count: 1,
+        },
       };
     },
   },
@@ -10740,6 +10779,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // eSign Wave 37A-2 Slice 103 (#11262 Step 0): per-org opt-in open-standard external template catalog source (disabled by default, HTTPS catalog URL); user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.template_catalog_source': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix catalog ${tag()}`,
+        base_url: 'https://catalog.example.test/index.json',
+        enabled: 'false',
+        created_by: o.owner,
+      },
+    }),
   },
   // Definer-only machinery (eSign Slice 2a, #3510): hashed capability tokens (token_sha256) for public self-service template links.
   'ludy_sign.template_direct_link': {

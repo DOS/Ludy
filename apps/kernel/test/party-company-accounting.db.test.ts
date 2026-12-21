@@ -321,6 +321,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_finance.expense_claim.party_id',
       // External subcontractor work orders (#11031, Wave 36A Slice 1) store an optional supplier party reference (person or organization; ON DELETE SET NULL) without reading party.kind in SQL.
       'ludy_projects.project_work_order.vendor_party_id',
+      // Client portal omnichannel notifications and PDPL ZNS consent (#11180, Wave 36B Slice 1) attach consent/delivery state to a client party without reading party.kind in SQL.
+      'ludy_projects.portal_zns_consent.party_id',
+      'ludy_projects.portal_notification.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

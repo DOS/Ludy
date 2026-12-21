@@ -48,6 +48,8 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money, parseTaxCode } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import {
   addCalendarDays,
   advanceRunDate,
@@ -153,11 +155,11 @@ const lockEntitySchedules = (ctx: CommandContext, entity: string) =>
 const lockSchedulePeriod = (ctx: CommandContext, scheduleId: string, billingPeriod: string) =>
   sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.recurring_sales_run:${ctx.orgId}:${scheduleId}:${billingPeriod}`}, 0))`.execute(ctx.trx);
 
-const plain = (value: string): string => money(value).toFixed();
+const plain = (value: string): string => canonical(money(value));
 
 function toScheduleDto(row: ScheduleRow): RecurringSalesInvoice {
   const stored = parseStoredRecurringSalesLines(row.lines);
-  const { computed } = computeRecurringSalesLines(stored);
+  const { computed } = computeRecurringSalesLines(stored, row.currency);
   return zRecurringSalesInvoice.parse({
     id: row.id,
     legalEntityId: row.legal_entity_id,
@@ -214,8 +216,8 @@ function toRunDto(row: RunRow): RecurringSalesInvoiceRun {
   };
 }
 
-function assertValidLines(lines: RecurringSalesInvoiceCreateInput['lines']) {
-  const result = computeRecurringSalesLines(lines);
+function assertValidLines(lines: RecurringSalesInvoiceCreateInput['lines'], currency: string) {
+  const result = computeRecurringSalesLines(lines, currency);
   if (result.error === 'EMPTY') {
     throw new DomainError('RECURRING_SALES_LINES_REQUIRED', 422, 'Lịch hóa đơn định kỳ cần ít nhất một dòng hàng hóa/dịch vụ');
   }
@@ -352,11 +354,11 @@ export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
 
     const schedules = (await ctx.trx
       .selectFrom('ludy_finance.recurring_sales_invoice')
-      .select(['id', 'status', 'next_run_on', 'lines'])
+      .select(['id', 'status', 'next_run_on', 'currency', 'lines'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', entity)
       .limit(RECURRING_SALES_INVOICES_MAX)
-      .execute()) as unknown as Array<Pick<ScheduleRow, 'id' | 'status' | 'next_run_on' | 'lines'>>;
+      .execute()) as unknown as Array<Pick<ScheduleRow, 'id' | 'status' | 'next_run_on' | 'currency' | 'lines'>>;
 
     let activeScheduleCount = 0;
     let pausedScheduleCount = 0;
@@ -376,7 +378,7 @@ export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
         }
         if (s.next_run_on <= horizonEnd) {
           dueWithinHorizonCount += 1;
-          const { computed } = computeRecurringSalesLines(parseStoredRecurringSalesLines(s.lines));
+          const { computed } = computeRecurringSalesLines(parseStoredRecurringSalesLines(s.lines), s.currency);
           dueWithinHorizonTotal = dueWithinHorizonTotal.plus(money(computed.total));
         }
       }
@@ -434,16 +436,17 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
   access: EDITORS,
   handler: async (ctx, input: RecurringSalesInvoiceCreateInput): Promise<RecurringSalesInvoice> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
-    const currency = (input.currency ?? 'VND').trim().toUpperCase();
-    if (currency !== 'VND') {
-      throw new DomainError('UNSUPPORTED_CURRENCY', 422, 'Hóa đơn bán hàng định kỳ hiện chỉ hỗ trợ tiền tệ VND', { currency });
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = (input.currency ?? bookCurrency).trim().toUpperCase();
+    if (currency !== bookCurrency) {
+      throw new DomainError('UNSUPPORTED_CURRENCY', 422, `Hóa đơn bán hàng định kỳ chỉ hỗ trợ đồng tiền hạch toán ${bookCurrency}`, { currency, bookCurrency });
     }
     const endDate = input.endDate ?? null;
     if (endDate !== null && endDate < input.startDate) {
       throw new DomainError('RECURRING_SALES_DATE_RANGE', 422, 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu');
     }
 
-    const { normalized, computed } = assertValidLines(input.lines);
+    const { normalized, computed } = assertValidLines(input.lines, currency);
     const buyer = normalizeBuyer(input.buyer);
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     await assertReferences(ctx, entity, buyer.buyer_party_id, input.seriesId ?? null);
@@ -478,7 +481,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
         next_run_on: nextRunOn,
         last_run_on: null,
         series_id: input.seriesId ?? null,
-        currency: input.currency ?? 'VND',
+        currency,
         ...buyer,
         lines: JSON.stringify(normalized),
         note: blank(input.note),
@@ -517,16 +520,17 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
   target: (input) => ({ type: 'finance.recurring_sales_invoice', id: input.id }),
   handler: async (ctx, input: RecurringSalesInvoiceUpdateInput): Promise<RecurringSalesInvoice> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
-    const currency = (input.currency ?? 'VND').trim().toUpperCase();
-    if (currency !== 'VND') {
-      throw new DomainError('UNSUPPORTED_CURRENCY', 422, 'Hóa đơn bán hàng định kỳ hiện chỉ hỗ trợ tiền tệ VND', { currency });
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = (input.currency ?? bookCurrency).trim().toUpperCase();
+    if (currency !== bookCurrency) {
+      throw new DomainError('UNSUPPORTED_CURRENCY', 422, `Hóa đơn bán hàng định kỳ chỉ hỗ trợ đồng tiền hạch toán ${bookCurrency}`, { currency, bookCurrency });
     }
     const endDate = input.endDate ?? null;
     if (endDate !== null && endDate < input.startDate) {
       throw new DomainError('RECURRING_SALES_DATE_RANGE', 422, 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu');
     }
 
-    const { normalized, computed } = assertValidLines(input.lines);
+    const { normalized, computed } = assertValidLines(input.lines, currency);
     const buyer = normalizeBuyer(input.buyer);
 
     const before = (await ctx.trx
@@ -577,7 +581,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
         end_date: endDate,
         next_run_on: nextRunOn,
         series_id: input.seriesId ?? null,
-        currency: input.currency ?? 'VND',
+        currency,
         ...buyer,
         lines: JSON.stringify(normalized),
         note: blank(input.note),
@@ -896,12 +900,12 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
     }
 
     const storedLines = parseStoredRecurringSalesLines(schedule.lines);
-    const computedResult = computeRecurringSalesLines(storedLines);
+    const computedResult = computeRecurringSalesLines(storedLines, schedule.currency);
     if (computedResult.error !== null) {
       if (triggerKind === 'scheduled') {
         return recordFailedScheduledRun(ctx, schedule, billingPeriod, runDate, `LINES_${computedResult.error}`);
       }
-      assertValidLines(storedLines);
+      assertValidLines(storedLines, schedule.currency);
     }
 
     let resolvedSeriesId = schedule.series_id;

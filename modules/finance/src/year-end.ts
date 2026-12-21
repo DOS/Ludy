@@ -8,7 +8,10 @@ import { sql } from 'kysely';
 import { fiscalYearMonths, zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, type YearEnd } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
+import { minorUnits } from './domain/money.ts';
 import { RETURN_OBLIGATION, buildYearEnd, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
 import { carryResultLines } from './domain/year-closing.ts';
 import { isResultCarried, retainedEarningsBalance } from './carry-result.ts';
@@ -53,6 +56,8 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number,
 
 // The asset months of the fiscal year not depreciated, through the last month that has ended; null when the entity has no fixed asset or prepaid cost that starts by the year's end.
 async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, today: string, fiscalYearEndMonth: number): Promise<number | null> {
+  const bookCurrency = await orgBookCurrency(ctx);
+  const minorFactor = new Decimal(10).pow(minorUnits(bookCurrency)).toFixed(0);
   const from = yearStart(year, fiscalYearEndMonth);
   const to = yearLast(year, fiscalYearEndMonth);
   const endedMonths: string[] = [];
@@ -103,14 +108,14 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
             CASE
               WHEN month_calc.month_index < f.months - 1
               THEN pg_catalog.div(
-                f.cost - f.brought_forward_amount,
+                (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                 NULLIF(f.months - f.brought_forward_months, 0)::numeric
-              )
+              ) / ${minorFactor}::numeric
               ELSE (f.cost - f.brought_forward_amount)
-                - pg_catalog.div(
-                  f.cost - f.brought_forward_amount,
+                - (pg_catalog.div(
+                  (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                   NULLIF(f.months - f.brought_forward_months, 0)::numeric
-                )
+                ) / ${minorFactor}::numeric)
                 * (f.months - f.brought_forward_months - 1)
             END
           ) > 0

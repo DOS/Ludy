@@ -191,5 +191,32 @@ describe('tax-dossier-readiness coworker (#11096)', () => {
         summary: 'Cần rà soát kỳ 2026-07 \u2014 thiếu 3 tài khoản.',
       }),
     ).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    // NFKC fullwidth markdown, HTML, URL, U+FE58 small em dash, and length expansion (Audit R13-1 #10)
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: '＊＊Cần rà soát＊＊ 3 tài khoản kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát ＜b＞3＜/b＞ tài khoản kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'HTML' });
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát tại ｈｔｔｐｓ：／／evil.example kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'LINK' });
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát kỳ 2026-07 \uFE58 thiếu 3 tài khoản.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: `Cần rà soát ${'\u337F'.repeat(120)}`,
+      }),
+    ).toEqual({ kind: 'none', code: 'TOO_LONG' });
   });
 });

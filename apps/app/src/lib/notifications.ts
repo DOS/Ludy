@@ -19,8 +19,16 @@ export const NOTIFICATION_KINDS = {
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
   ads: ['kernel.channel_expired'],
   // A project weekly status mailed to members (#2609), a member notice fired by a project automation rule (#7592),
-  // async project comms mentions/replies (Wave 15G, #7718), and subcontractor work-order submissions (#11125).
-  projects: ['projects.weekly_status', 'projects.automation_alert', 'projects.comms_mention', 'projects.comms_reply', 'projects.work_order_submitted'],
+  // async project comms mentions/replies (Wave 15G, #7718), subcontractor work-order submissions (#11125),
+  // and overdue client-portal approval reminders queued for human review (#11180).
+  projects: [
+    'projects.weekly_status',
+    'projects.automation_alert',
+    'projects.comms_mention',
+    'projects.comms_reply',
+    'projects.work_order_submitted',
+    'projects.portal_reminder_pending',
+  ],
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
@@ -274,8 +282,9 @@ export function notificationTarget(item: {
       }
       return { to: 'projects' };
     }
-    // Public subcontractor work-order submission (#11125) opens its project where managers review and decide.
-    case 'projects.work_order_submitted': {
+    // Public subcontractor work-order submission (#11125) and overdue portal reminder queue (#11180) open the project.
+    case 'projects.work_order_submitted':
+    case 'projects.portal_reminder_pending': {
       const projectId = item.detail.projectId || item.subjectId || null;
       return projectId ? { to: 'project', id: projectId } : { to: 'projects' };
     }
