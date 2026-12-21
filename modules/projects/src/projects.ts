@@ -355,7 +355,7 @@ export const projectUpdate = defineCommand({
       }
     }
     if (nextBudgetCurrency !== row.budget_currency) {
-      const [existingExpense, existingCostTimeEntry] = await Promise.all([
+      const [existingExpense, existingCostTimeEntry, existingWorkOrder] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')
           .select('id')
@@ -371,12 +371,20 @@ export const projectUpdate = defineCommand({
           .where('cost_rate', 'is not', null)
           .limit(1)
           .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_work_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .where('status', '!=', 'cancelled')
+          .limit(1)
+          .executeTakeFirst(),
       ]);
-      if (existingExpense || existingCostTimeEntry) {
+      if (existingExpense || existingCostTimeEntry || existingWorkOrder) {
         throw new DomainError(
           'PROJECT_EXPENSE_CURRENCY_MISMATCH',
           409,
-          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí hoặc đơn giá vốn theo giờ',
+          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí, đơn giá vốn theo giờ hoặc lệnh giao việc đang hiệu lực',
         );
       }
     }

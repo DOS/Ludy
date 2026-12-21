@@ -466,6 +466,19 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
     if (!existing) {
       throw new DomainError('PROJECT_EXPENSE_NOT_FOUND', 404, 'Không tìm thấy khoản chi phí này');
     }
+    const linkedWorkOrder = await ctx.trx
+      .selectFrom('ludy_projects.project_work_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedWorkOrder) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_WORK_ORDER',
+        409,
+        'Khoản chi phí này gắn với lệnh giao việc đã nghiệm thu (bao gồm cấu trúc thuế GTGT công nợ riêng) nên không thể gửi đề xuất chi phí thông thường',
+      );
+    }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_ALREADY_PROPOSED',
@@ -664,6 +677,19 @@ export const projectExpenseResetRejectedProposal = defineCommand({
     const existing = await fetchExpenseRowById(ctx.trx, ctx.orgId, project.id, input.expenseId, true);
     if (!existing) {
       throw new DomainError('PROJECT_EXPENSE_NOT_FOUND', 404, 'Không tìm thấy khoản chi phí này');
+    }
+    const linkedWorkOrder = await ctx.trx
+      .selectFrom('ludy_projects.project_work_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedWorkOrder) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_WORK_ORDER',
+        409,
+        'Khoản chi phí này gắn với lệnh giao việc đã nghiệm thu nên không thể đặt lại đề xuất chi phí thông thường',
+      );
     }
     if (existing.voucher_handoff_status === 'none' || existing.finance_voucher_proposal_id === null) {
       throw new DomainError(

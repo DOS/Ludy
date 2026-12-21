@@ -1056,24 +1056,10 @@ export const projectWorkOrderRotateLink = defineCommand({
     const nextStatus: ProjectWorkOrderStatus =
       existing.status === 'draft' ? 'sent' : (existing.status as ProjectWorkOrderStatus);
 
-    // Ensure the active link issuer is a valid, non-disabled member with project access so rotating
-    // a link after the original creator left or was disabled yields a working magic link.
-    let nextCreatedBy = existing.created_by;
-    if (nextCreatedBy === null) {
-      nextCreatedBy = userId;
-    } else if (nextCreatedBy !== userId) {
-      const { rows: activeCreator } = await sql<{ ok: number }>`
-        SELECT 1 AS ok
-        FROM ludy_kernel.tenant_member tm
-        JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
-        WHERE tm.org_id = ${ctx.orgId}::uuid
-          AND tm.user_id = ${nextCreatedBy}::uuid
-        LIMIT 1
-      `.execute(ctx.trx);
-      if (activeCreator.length === 0) {
-        nextCreatedBy = userId;
-      }
-    }
+    // Always bind the rotated link to the rotating manager (verified active and authorized on this
+    // project via assertCanManage) so rotating after the original creator left, was disabled, or
+    // lost private-project membership always yields a live magic link without touching control-plane tables.
+    const nextCreatedBy = userId;
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_work_order')
@@ -1227,9 +1213,9 @@ export const projectWorkOrderCancel = defineCommand({
       projectId: project.id,
       workOrderId: workOrder.id,
       from: existing.status,
-      reason: input.reason
-        ? auditValue(PROJECT_WORK_ORDER_SUBMISSION, 'decision_note', input.reason)
-        : null,
+      ...(input.reason
+        ? { reason: auditValue(PROJECT_WORK_ORDER_SUBMISSION, 'decision_note', input.reason) }
+        : {}),
     });
     await ctx.emit('projects.work_order.cancelled', {
       projectId: project.id,
@@ -1682,7 +1668,7 @@ export const projectWorkOrderAccept = defineCommand({
       projectId: project.id,
       workOrderId: workOrder.id,
       expenseId: insertedExpense.id,
-      netAmount: netDecimal.toFixed(4),
+      acceptedNetAmount: netDecimal.toFixed(4),
       vatAmount: vatDecimal.toFixed(4),
       grossTotal: grossDecimal.toFixed(4),
       currency,

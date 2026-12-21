@@ -5776,7 +5776,7 @@ export function createHttpApp(deps: HttpDeps) {
       '/api/projects/work-order/submit',
       portalEdgeGuard(workOrderSubmitLimit),
       workOrderPreBodyTokenGuard(workOrderTokenSubmitLimit),
-      portalBodyLimit(16384),
+      portalBodyLimit(65536),
       async (c) => {
         try {
           const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';

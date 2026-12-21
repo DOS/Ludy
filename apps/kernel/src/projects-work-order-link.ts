@@ -56,6 +56,25 @@ export type WorkOrderRateLimiterFn = (tokenHash: string) => RateLimitDecision;
 const ALLOWED_ATTACHMENT_MIMES = new Set<string>(PROJECT_WORK_ORDER_ATTACHMENT_MIME_TYPES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function throwWorkOrderSqlError(
+  code: string | undefined,
+  httpStatus: number | undefined,
+  fallbackMessage: string,
+): never {
+  switch (code) {
+    case 'WORK_ORDER_NOT_SUBMITTABLE':
+      throw new DomainError('WORK_ORDER_NOT_SUBMITTABLE', 409, fallbackMessage);
+    case 'WORK_ORDER_ATTACHMENT_LIMIT':
+      throw new DomainError('WORK_ORDER_ATTACHMENT_LIMIT', 422, fallbackMessage);
+    case 'WORK_ORDER_ATTACHMENT_INVALID':
+      throw new DomainError('WORK_ORDER_ATTACHMENT_INVALID', 422, fallbackMessage);
+    case 'WORK_ORDER_MAX_ROUNDS':
+      throw new DomainError('WORK_ORDER_MAX_ROUNDS', 422, fallbackMessage);
+    default:
+      throw new DomainError('VALIDATION', httpStatus === 409 ? 409 : 422, fallbackMessage);
+  }
+}
+
 function resolvePublicToken(headerToken: string | undefined, bodyToken: string | undefined): string | null {
   const h = headerToken?.trim() ?? '';
   const b = bodyToken?.trim() ?? '';
@@ -210,12 +229,11 @@ export async function workOrderPublicAttachmentUpload(
 
   if (!preflight) return { status: 'not_found' };
   if (preflight.status === 'error') {
-    const code = preflight.code ?? 'VALIDATION';
-    const message = preflight.message ?? 'Không thể tải tệp đính kèm lên';
-    if (preflight.httpStatus === 409 || code === 'WORK_ORDER_NOT_SUBMITTABLE') {
-      return { status: 'conflict', code, message };
-    }
-    return { status: 'validation_error', code, message };
+    throwWorkOrderSqlError(
+      preflight.code,
+      preflight.httpStatus,
+      preflight.message ?? 'Không thể tải tệp đính kèm lên',
+    );
   }
 
   if (input.tooManyFiles) {
@@ -286,12 +304,11 @@ export async function workOrderPublicAttachmentUpload(
       );
     });
     if (!recorded) return { status: 'not_found' };
-    const code = recorded.code ?? 'VALIDATION';
-    const message = recorded.message ?? 'Không thể lưu tệp đính kèm';
-    if (recorded.httpStatus === 409 || code === 'WORK_ORDER_NOT_SUBMITTABLE') {
-      return { status: 'conflict', code, message };
-    }
-    return { status: 'validation_error', code, message };
+    throwWorkOrderSqlError(
+      recorded.code,
+      recorded.httpStatus,
+      recorded.message ?? 'Không thể lưu tệp đính kèm',
+    );
   }
 
   const parsed = zProjectWorkOrderPublicAttachmentResult.safeParse({
@@ -369,12 +386,7 @@ export async function workOrderPublicSubmit(
 
   if (!res) return { status: 'not_found' };
   if (res.status === 'error') {
-    const code = res.code ?? 'VALIDATION';
-    const message = res.message ?? 'Không thể gửi bàn giao';
-    if (res.httpStatus === 409 || code === 'WORK_ORDER_NOT_SUBMITTABLE') {
-      return { status: 'conflict', code, message };
-    }
-    return { status: 'validation_error', code, message };
+    throwWorkOrderSqlError(res.code, res.httpStatus, res.message ?? 'Không thể gửi bàn giao');
   }
 
   const parsedResult = zProjectWorkOrderPublicSubmitResult.safeParse(res);
