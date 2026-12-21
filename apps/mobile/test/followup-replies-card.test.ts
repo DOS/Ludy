@@ -125,6 +125,10 @@ const runtimeHarness = vi.hoisted(() => {
 });
 
 const queryHarness = vi.hoisted(() => ({
+  queryClient: {
+    cancelQueries: vi.fn(async () => undefined),
+    removeQueries: vi.fn(),
+  },
   registeredReplies: null as RegisteredQuery | null,
   registeredReplyStatus: null as RegisteredQuery | null,
   repliesState: {
@@ -224,6 +228,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
+    useQueryClient: () => queryHarness.queryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -577,6 +582,9 @@ function createCardDriver() {
 }
 
 function resetHarness() {
+  queryHarness.queryClient.cancelQueries.mockReset();
+  queryHarness.queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryHarness.queryClient.removeQueries.mockReset();
   queryHarness.registeredReplies = null;
   queryHarness.registeredReplyStatus = null;
   queryHarness.repliesState = {
@@ -732,22 +740,18 @@ describe('FollowupRepliesCard (#10204)', () => {
     driver.flushDirty();
     expect(findBodyTexts(driver.tree())).not.toContain(quoteText);
 
-    // 7) Verify userId === null only matches bound === null, not bound === USER_1
+    // 7) Verify userId === null fails closed even when bound === null (#11367)
     runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
     runtimeHarness.boundUserId = null;
+    actionsMock.runMeetingFollowupReplyCheck.mockClear();
     driver.render(makeProps({ userId: null }));
-    actionsMock.runMeetingFollowupReplyCheck.mockResolvedValueOnce({
-      ok: true,
-      value: answer,
-    });
-    pressElement(findButtonByLabel(driver.tree(), t('meetings.detail.followupReplies.vyAsk')));
-    await driver.settle();
-    expect(findBodyTexts(driver.tree())).toContain(quoteText);
-
-    runtimeHarness.boundUserId = USER_1;
-    runtimeHarness.emitSessionChange();
-    driver.flushDirty();
-    expect(findBodyTexts(driver.tree())).not.toContain(quoteText);
+    expect(driver.tree()).toBeNull();
+    expect(queryHarness.registeredReplies?.enabled).toBe(false);
+    expect(queryHarness.registeredReplyStatus?.enabled).toBe(false);
+    await expect(
+      queryHarness.registeredReplies?.queryFn({ signal: new AbortController().signal }),
+    ).rejects.toThrow('stale-session');
+    expect(actionsMock.runMeetingFollowupReplyCheck).not.toHaveBeenCalled();
   });
 
   it('discards late runMeetingFollowupReplyCheck responses and wipes state on accessRevoked, !eligible, !aiEnabled, and isReadOnly transitions within the same epoch', async () => {
