@@ -173,6 +173,33 @@ describe('invalidateHint', () => {
     }
   });
 
+  it('document, journal_entry, file, extraction, and proposal: invalidate financeMonthEnd.citEvidenceChecklist only, never citEvidenceSummary (#11095)', async () => {
+    const cases: ReadonlyArray<{ type: 'document' | 'journal_entry' | 'file' | 'extraction' | 'proposal'; id: string }> = [
+      { type: 'document', id: DOC },
+      { type: 'journal_entry', id: ENTRY },
+      { type: 'file', id: FILE },
+      { type: 'extraction', id: FILE },
+      { type: 'proposal', id: P1 },
+    ];
+    for (const { type, id } of cases) {
+      const qc = new QueryClient();
+      const checklistKey = orpc.financeMonthEnd.citEvidenceChecklist.queryKey({ input: { month: '2026-09' } });
+      const summaryKey = [
+        ...orpc.financeMonthEnd.citEvidenceSummary.queryKey({ input: { month: '2026-09', lang: 'vi' } }),
+        'digest-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      qc.setQueryData(checklistKey, {});
+      qc.setQueryData(summaryKey, {});
+      qc.setQueryData(meKey, {});
+
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(checklistKey)?.isInvalidated, `${type} citEvidenceChecklist`).toBe(true);
+      expect(qc.getQueryState(summaryKey)?.isInvalidated, `${type} citEvidenceSummary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
   it('journal_entry and proposal: invalidate fixedAssets.capitalizationGuard base queries only, never includeAi: true (#11045)', async () => {
     for (const type of ['journal_entry', 'proposal'] as const) {
       const qc = new QueryClient();
