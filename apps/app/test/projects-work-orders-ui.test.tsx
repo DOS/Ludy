@@ -525,27 +525,13 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
       const headers = new Headers(init?.headers);
       expect(headers.get(WORK_ORDER_TOKEN_HEADER)).toBe(VALID_TOKEN);
       if (url.endsWith('/api/projects/work-order/view')) {
-        if (url.endsWith(`/api/projects/work-order/attachments/${ATTACHMENT_ID}`)) {
-        expect(init?.method).toBe('DELETE');
-        return new Response(JSON.stringify({ ok: true, id: ATTACHMENT_ID }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      return new Response(JSON.stringify(makePublicView()), {
+        return new Response(JSON.stringify(makePublicView()), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
       }
       if (url.endsWith('/api/projects/work-order/attachment')) {
-        if (url.endsWith(`/api/projects/work-order/attachments/${ATTACHMENT_ID}`)) {
-        expect(init?.method).toBe('DELETE');
-        return new Response(JSON.stringify({ ok: true, id: ATTACHMENT_ID }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      return new Response(
+        return new Response(
           JSON.stringify({
             attachment: {
               id: ATTACHMENT_ID,

@@ -3,7 +3,7 @@
 // Token is read strictly from window.location.hash (never query string or localStorage) and sent only in
 // the x-work-order-token header with Referrer-Policy: no-referrer. Zero raw HTML, strict https:// link validation,
 // <= 10 MiB / max 5 file upload, and noindex meta.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PROJECT_WORK_ORDER_DELIVERY_NOTE_MAX,
   PROJECT_WORK_ORDER_INVOICE_REF_MAX,
@@ -13,6 +13,7 @@ import {
   vietnamToday,
   type ProjectWorkOrderBankInfo,
   type ProjectWorkOrderDeliverableLink,
+  type ProjectWorkOrderPublicAttachmentResult,
   type ProjectWorkOrderPublicSubmitResult,
   type ProjectWorkOrderPublicViewResult,
 } from '@ludy/kernel-contract';
@@ -49,6 +50,7 @@ import {
   uploadPublicWorkOrderAttachment,
   validateWorkOrderAttachmentFile,
   workOrderTokenOfHash,
+  type PublicWorkOrderViewResult,
 } from '../lib/project-work-orders.ts';
 import { formatDecimalMoney } from '../lib/projects-time.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
@@ -79,12 +81,16 @@ export function PublicWorkOrderView({
   token = '',
   onRetry,
   onInvalidLink,
+  onAttachmentUploaded,
+  onAttachmentDeleted,
   initialSubmittedResult = null,
 }: {
   state: PublicWorkOrderState;
   token?: string | undefined;
   onRetry?: (() => void) | undefined;
   onInvalidLink?: (() => void) | undefined;
+  onAttachmentUploaded?: ((attachment: ProjectWorkOrderPublicAttachmentResult['attachment']) => void) | undefined;
+  onAttachmentDeleted?: ((attachmentId: string) => void) | undefined;
   initialSubmittedResult?: ProjectWorkOrderPublicSubmitResult | null | undefined;
 }) {
   const t = useTranslations('projects.workOrders.public');
@@ -132,6 +138,8 @@ export function PublicWorkOrderView({
     useState<ProjectWorkOrderPublicSubmitResult | null>(initialSubmittedResult);
 
   const viewIdentity = wo ? `${token}:${wo.id}:${wo.status}:${view?.submissions.length ?? 0}` : token;
+  const viewIdentityRef = useRef(viewIdentity);
+  viewIdentityRef.current = viewIdentity;
 
   useEffect(() => {
     if (!view || !wo) return;
@@ -217,8 +225,10 @@ export function PublicWorkOrderView({
       }
 
       setUploadingFileName(file.name);
+      const startedIdentity = viewIdentityRef.current;
       try {
         const res = await uploadPublicWorkOrderAttachment(token, file);
+        if (viewIdentityRef.current !== startedIdentity) return;
         if (res.kind === 'ok') {
           currentServerCount += 1;
           setServerPendingUploads((prev) => prev + 1);
@@ -230,6 +240,7 @@ export function PublicWorkOrderView({
               sizeBytes: res.attachment.sizeBytes,
             },
           ]);
+          onAttachmentUploaded?.(res.attachment);
         } else if (res.kind === 'invalidLink') {
           setUploadError(t('invalid'));
           onInvalidLink?.();
@@ -244,10 +255,13 @@ export function PublicWorkOrderView({
           break;
         }
       } catch (err) {
+        if (viewIdentityRef.current !== startedIdentity) return;
         setUploadError(publicErrorMessage(err, t('uploadGenericError')));
         break;
       } finally {
-        setUploadingFileName(null);
+        if (viewIdentityRef.current === startedIdentity) {
+          setUploadingFileName(null);
+        }
       }
     }
   };
@@ -256,13 +270,16 @@ export function PublicWorkOrderView({
     if (!token.trim() || deletingAttachmentId !== null || uploadingFileName !== null || submitting) {
       return;
     }
+    const startedIdentity = viewIdentityRef.current;
     setUploadError(null);
     setDeletingAttachmentId(att.id);
     try {
       const res = await deletePublicWorkOrderAttachment(token, att.id);
+      if (viewIdentityRef.current !== startedIdentity) return;
       if (res.kind === 'ok' || res.kind === 'notFound') {
         setAttachments((prev) => prev.filter((item) => item.id !== att.id));
         setServerPendingUploads((prev) => Math.max(0, prev - 1));
+        onAttachmentDeleted?.(att.id);
       } else if (res.kind === 'invalidLink') {
         setUploadError(t('invalid'));
         onInvalidLink?.();
@@ -274,9 +291,12 @@ export function PublicWorkOrderView({
         );
       }
     } catch (err) {
+      if (viewIdentityRef.current !== startedIdentity) return;
       setUploadError(publicErrorMessage(err, t('deleteAttachmentError')));
     } finally {
-      setDeletingAttachmentId(null);
+      if (viewIdentityRef.current === startedIdentity) {
+        setDeletingAttachmentId(null);
+      }
     }
   };
 
@@ -1015,6 +1035,7 @@ export function PublicWorkOrderView({
 
 export function PublicWorkOrderPage({ token }: { token: string }) {
   useEffect(() => addNoindexMeta(document), []);
+  const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: ['projects.workOrders.public.view', token],
@@ -1023,6 +1044,51 @@ export function PublicWorkOrderPage({ token }: { token: string }) {
     retry: false,
     staleTime: 30_000,
   });
+
+  const handleAttachmentUploaded = (
+    attachment: ProjectWorkOrderPublicAttachmentResult['attachment'],
+  ) => {
+    queryClient.setQueryData<PublicWorkOrderViewResult>(
+      ['projects.workOrders.public.view', token],
+      (prev) => {
+        if (!prev || prev.kind !== 'ok') return prev;
+        if (prev.view.attachments.some((item) => item.id === attachment.id)) return prev;
+        return {
+          ...prev,
+          view: {
+            ...prev.view,
+            attachments: [
+              ...prev.view.attachments,
+              {
+                id: attachment.id,
+                submissionId: attachment.submissionId,
+                filename: attachment.filename,
+                contentType: attachment.contentType,
+                sizeBytes: attachment.sizeBytes,
+                createdAt: attachment.createdAt,
+              },
+            ],
+          },
+        };
+      },
+    );
+  };
+
+  const handleAttachmentDeleted = (attachmentId: string) => {
+    queryClient.setQueryData<PublicWorkOrderViewResult>(
+      ['projects.workOrders.public.view', token],
+      (prev) => {
+        if (!prev || prev.kind !== 'ok') return prev;
+        return {
+          ...prev,
+          view: {
+            ...prev.view,
+            attachments: prev.view.attachments.filter((item) => item.id !== attachmentId),
+          },
+        };
+      },
+    );
+  };
 
   let state: PublicWorkOrderState;
   if (token.trim().length === 0) {
@@ -1046,6 +1112,8 @@ export function PublicWorkOrderPage({ token }: { token: string }) {
       token={token}
       onRetry={() => void query.refetch()}
       onInvalidLink={() => void query.refetch()}
+      onAttachmentUploaded={handleAttachmentUploaded}
+      onAttachmentDeleted={handleAttachmentDeleted}
     />
   );
 }
