@@ -346,7 +346,8 @@ describe('pdf-bank-statement-parser', () => {
     expect(res.accountNumber).toBe('0011000002');
     expect(res.openingBalance).toBe('10000000');
     expect(res.closingBalance).toBe('12000000');
-    expect(res.balanceVerified).toBe(true);
+    // A skipped malformed dated row must invalidate balanceVerified.
+    expect(res.balanceVerified).toBe(false);
     expect(res.rows).toHaveLength(1);
     expect(res.skippedRowCount).toBe(1);
     expect(res.rows[0]?.description).not.toContain('Dong loi ca no va co');
@@ -401,6 +402,120 @@ describe('pdf-bank-statement-parser', () => {
         reference: '5201.12345',
       });
     }
+  });
+
+  it('keeps dated transactions containing header words and supports non-leading delimited dateCol (#11043)', () => {
+    const headerWordsInDesc = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'So CT | Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      'FT260001 | 01/09/2026 | 0 | 500.000 | 10.500.000 | Ngay doi soat so tien va so du tai khoan',
+      'FT260002 | 02/09/2026 | 100.000 | 0 | 10.400.000 | Chuyen so du cuoi ky ve quy',
+      'So du cuoi ky: 10.400.000',
+    ].join('\n');
+
+    const res = parseBankStatementText(headerWordsInDesc);
+    expect(res.recognized).toBe(true);
+    expect(res.rows).toHaveLength(2);
+    expect(res.skippedRowCount).toBe(0);
+    expect(res.balanceVerified).toBe(true);
+    expect(res.rows[0]?.description).toContain('Ngay doi soat so tien va so du');
+    expect(res.rows[1]?.description).toContain('Chuyen so du cuoi ky');
+
+    // A malformed row whose date is in a non-leading delimited dateCol must be skipped (not merged into prior description).
+    const malformedNonLeading = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'So CT | Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      'FT260001 | 01/09/2026 | 0 | 500.000 | 10.500.000 | Giao dich hop le',
+      'FT260002 | 02/09/2026 | 100.000 | 100.000 | 10.500.000 | Dong loi khong duoc ghep vao mo ta truoc',
+    ].join('\n');
+    const malRes = parseBankStatementText(malformedNonLeading);
+    expect(malRes.rows).toHaveLength(1);
+    expect(malRes.skippedRowCount).toBe(1);
+    expect(malRes.balanceVerified).toBe(false);
+    expect(malRes.rows[0]?.description).not.toContain('Dong loi');
+  });
+
+  it('accepts 1-2 digit positive VND interest amounts and small labeled balances (#11043)', () => {
+    const trailingInterest = [
+      'TECHCOMBANK',
+      'ACCOUNT STATEMENT',
+      'Account Number: 19011122233300',
+      'Opening Balance: 10,000,000',
+      'Transaction Date  Details  Ref No  Debit  Credit  Balance',
+      '30/09/2026 TRA LAI TIEN GUI KHONG KY HAN FT26273000001 0 45 10,000,045',
+      '30/09/2026 TRA LAI BO SUNG FT26273000002 0 8 10,000,053',
+      'Closing Balance: 10,000,053',
+    ].join('\n');
+    const trailingRes = parseBankStatementText(trailingInterest);
+    expect(trailingRes.recognized).toBe(true);
+    expect(trailingRes.rows).toHaveLength(2);
+    expect(trailingRes.rows[0]).toMatchObject({ credit: '45', debit: '', balance: '10000045' });
+    expect(trailingRes.rows[1]).toMatchObject({ credit: '8', debit: '', balance: '10000053' });
+    expect(trailingRes.balanceVerified).toBe(true);
+
+    const leadingSmallAccount = [
+      'MB BANK',
+      'BANG KE GIAO DICH TAI KHOAN',
+      'STK: 00001112223334',
+      'So du dau ky: 50 VND',
+      'STT Ngay GD So but toan Ghi no Ghi co So du Noi dung',
+      '1 30/09/2026 09:00:00 FT2627300001 - 35 85 TRA LAI TIEN GUI',
+      'So du cuoi ky: 85 VND',
+    ].join('\n');
+    const leadingRes = parseBankStatementText(leadingSmallAccount);
+    expect(leadingRes.recognized).toBe(true);
+    expect(leadingRes.openingBalance).toBe('50');
+    expect(leadingRes.closingBalance).toBe('85');
+    expect(leadingRes.rows).toHaveLength(1);
+    expect(leadingRes.rows[0]).toMatchObject({ credit: '35', debit: '', balance: '85' });
+    expect(leadingRes.balanceVerified).toBe(true);
+  });
+
+  it('gates balanceVerified strictly on non-truncated, zero skipped rows, non-null balances, and full transition coverage (#11043)', () => {
+    // 1. Single row without openingBalance cannot verify debit/credit even if closingBalance matches row balance.
+    const singleNoOpening = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien',
+      'So du cuoi ky: 12.000.000',
+    ].join('\n');
+    const singleRes = parseBankStatementText(singleNoOpening);
+    expect(singleRes.recognized).toBe(true);
+    expect(singleRes.rows).toHaveLength(1);
+    expect(singleRes.balanceMismatchCount).toBe(0);
+    expect(singleRes.balanceVerified).toBe(false);
+
+    // 2. Missing balance on any row invalidates balanceVerified even when other transitions match.
+    const missingBalRow = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien 1',
+      '02/09/2026 | 5201.00002 | 0 | 1.000.000 | - | Thu tien thieu so du',
+      '03/09/2026 | 5201.00003 | 0 | 500.000 | 13.500.000 | Thu tien 3',
+      'So du cuoi ky: 13.500.000',
+    ].join('\n');
+    const missingBalRes = parseBankStatementText(missingBalRow);
+    expect(missingBalRes.rows).toHaveLength(3);
+    expect(missingBalRes.rows[1]?.balance).toBeNull();
+    expect(missingBalRes.balanceVerified).toBe(false);
+
+    // 3. Truncated input invalidates balanceVerified even when parsed prefix transitions balance.
+    const truncatedStmt = `${VCB_STATEMENT_TEXT}\n${' '.repeat(PDF_BANK_STATEMENT_MAX_TEXT_CHARS + 50)}`;
+    const truncRes = parseBankStatementText(truncatedStmt);
+    expect(truncRes.recognized).toBe(true);
+    expect(truncRes.truncated).toBe(true);
+    expect(truncRes.balanceVerified).toBe(false);
   });
 });
 

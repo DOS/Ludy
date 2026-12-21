@@ -48,8 +48,11 @@ export interface LegalCitation {
   readonly amendedFrom?: string | null;
   readonly amendedById?: LegalCitationId | null;
   readonly predecessorId?: LegalCitationId | null;
+  readonly preAmendmentTitleVi?: string | null;
+  readonly preAmendmentTitleEn?: string | null;
   readonly preAmendmentSummaryVi?: string | null;
   readonly preAmendmentSummaryEn?: string | null;
+  readonly preAmendmentOfficialSourceLabel?: string | null;
 }
 
 export interface ResolvedLegalCitation {
@@ -275,10 +278,13 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     supersededById: null,
     amendedFrom: '2022-10-30',
     amendedById: null,
+    preAmendmentTitleVi: 'Tạm nộp thuế TNDN 3 quý đầu năm tối thiểu 75% và nghĩa vụ kê khai thuế',
+    preAmendmentTitleEn: '75% 3-quarter provisional CIT rule and tax filing obligations (Decree 126/2020 Art. 8)',
     preAmendmentSummaryVi:
       'Quy định ban đầu trước 30/10/2022: tổng số thuế TNDN tạm nộp của 03 quý đầu năm không được thấp hơn 75% số thuế TNDN phải nộp theo quyết toán năm (chậm nhất ngày 30/10).',
     preAmendmentSummaryEn:
       'Original rule prior to 2022-10-30: cumulative 3-quarter provisional CIT paid by Oct 30 must be at least 75% of annual CIT payable.',
+    preAmendmentOfficialSourceLabel: 'Chính phủ - Nghị định số 126/2020/NĐ-CP',
     amendedNoteVi:
       'Sửa đổi ngưỡng tạm nộp 4 quý tối thiểu 80% bởi Nghị định 91/2022/NĐ-CP từ 30/10/2022.',
     amendedNoteEn:
@@ -377,13 +383,35 @@ function resolveSuccessorActive(start: LegalCitation, asOfDate: string): LegalCi
   return null;
 }
 
+function applyPreAmendmentView(citation: LegalCitation, asOfDate: string): LegalCitation {
+  if (
+    citation.amendedFrom !== undefined &&
+    citation.amendedFrom !== null &&
+    asOfDate < citation.amendedFrom
+  ) {
+    return {
+      ...citation,
+      ...(citation.preAmendmentTitleVi ? { titleVi: citation.preAmendmentTitleVi } : {}),
+      ...(citation.preAmendmentTitleEn ? { titleEn: citation.preAmendmentTitleEn } : {}),
+      ...(citation.preAmendmentSummaryVi ? { summaryVi: citation.preAmendmentSummaryVi } : {}),
+      ...(citation.preAmendmentSummaryEn ? { summaryEn: citation.preAmendmentSummaryEn } : {}),
+      ...(citation.preAmendmentOfficialSourceLabel
+        ? { officialSourceLabel: citation.preAmendmentOfficialSourceLabel }
+        : {}),
+      amendedNoteVi: null,
+      amendedNoteEn: null,
+    };
+  }
+  return citation;
+}
+
 function resolvePredecessorActive(start: LegalCitation, asOfDate: string): LegalCitation | null {
   const visited = new Set<LegalCitationId>([start.id]);
   let currentId: LegalCitationId | null = start.predecessorId ?? null;
   while (currentId !== null && !visited.has(currentId)) {
     visited.add(currentId);
     const candidate = LEGAL_CITATION_REGISTRY[currentId];
-    if (isInEffectOn(candidate, asOfDate)) return candidate;
+    if (isInEffectOn(candidate, asOfDate)) return applyPreAmendmentView(candidate, asOfDate);
     currentId = candidate.predecessorId ?? null;
   }
   return null;
@@ -428,20 +456,7 @@ export function resolveLegalCitation(id: string, asOfDate: string): ResolvedLega
     };
   }
 
-  const effectiveCitation: LegalCitation =
-    citation.amendedFrom !== undefined &&
-    citation.amendedFrom !== null &&
-    asOfDate < citation.amendedFrom &&
-    citation.preAmendmentSummaryVi &&
-    citation.preAmendmentSummaryEn
-      ? {
-          ...citation,
-          summaryVi: citation.preAmendmentSummaryVi,
-          summaryEn: citation.preAmendmentSummaryEn,
-          amendedNoteVi: null,
-          amendedNoteEn: null,
-        }
-      : citation;
+  const effectiveCitation = applyPreAmendmentView(citation, asOfDate);
 
   return {
     citation: effectiveCitation,

@@ -700,12 +700,9 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     (node) => !hasDescendantInTags(node, GNT_ITEM_CONTAINER_TAGS),
   );
   const items: GntSubcodeItem[] = [];
+  let truncated = false;
 
   for (const container of containerNodes) {
-    if (items.length >= GNT_MAX_ITEMS) {
-      warnings.push(`Item count exceeded maximum limit of ${GNT_MAX_ITEMS}`);
-      break;
-    }
     const rawSubcode = findFirstText(container, ['tieuMuc', 'maNDKT', 'maTieuMuc', 'ndkt', 'subcode']);
     const rawItemAmount = findFirstText(container, ['soTien', 'soTienVND', 'soTienNop', 'soTienNT', 'amount']);
     if (!rawSubcode && !rawItemAmount) continue;
@@ -718,6 +715,12 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     const itemAmountVal = rawItemAmount ? parseGntAmount(rawItemAmount) : null;
     if (!subcodeDigits || !itemAmountVal || itemAmountVal.isZero()) {
       continue;
+    }
+
+    if (items.length >= GNT_MAX_ITEMS) {
+      truncated = true;
+      warnings.push(`Item count exceeded maximum limit of ${GNT_MAX_ITEMS}`);
+      break;
     }
 
     const info = lookupGntSubcode(subcodeDigits);
@@ -811,7 +814,7 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     paymentDate,
     amount: totalAmount,
     subcode: primary?.subcode ?? null,
-    hasMismatch: hasAmountMismatch,
+    hasMismatch: hasAmountMismatch || truncated,
   });
 
   return {
@@ -875,14 +878,17 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     return buildEmptyGntResult('pdf_text', ['PDF text is empty or too short']);
   }
 
+  let truncated = false;
   let boundedText = rawText;
   if (boundedText.length > GNT_MAX_TEXT_CHARS) {
+    truncated = true;
     boundedText = boundedText.slice(0, GNT_MAX_TEXT_CHARS);
     warnings.push(`Input text exceeded ${GNT_MAX_TEXT_CHARS} characters and was truncated`);
   }
 
   const rawLines = boundedText.split(/\r?\n/);
   if (rawLines.length > GNT_MAX_LINES) {
+    truncated = true;
     warnings.push(`Input exceeded ${GNT_MAX_LINES} lines and was truncated`);
   }
   const lines = rawLines
@@ -957,8 +963,6 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
   const LABELED_SUBCODE_RE = /(?:Tiểu\s*mục|Tieu\s*muc|Mã\s*NDKT|Ma\s*NDKT|\bNDKT\b)\s*[:#-]?\s*(\d{4})\b/i;
 
   for (const line of lines) {
-    if (items.length >= GNT_MAX_ITEMS) break;
-
     const labeledMatch = LABELED_SUBCODE_RE.exec(line);
     // Only accept an unlabeled subcode when it occupies a standalone table cell (pipe/tab delimited)
     // so incidental 4-digit numbers in free-text descriptions never create phantom items.
@@ -1028,6 +1032,11 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     const chapterCode = chapterMatch?.[1] ?? null;
 
     if (itemAmount) {
+      if (items.length >= GNT_MAX_ITEMS) {
+        truncated = true;
+        warnings.push(`Item count exceeded maximum limit of ${GNT_MAX_ITEMS}`);
+        break;
+      }
       const info = lookupGntSubcode(subcode);
       if (info.taxType === 'other') {
         warnings.push(`Unrecognized budget subcode "${subcode}"; verify tax type manually`);
@@ -1136,7 +1145,7 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     paymentDate,
     amount: totalAmount,
     subcode: primary?.subcode ?? null,
-    hasMismatch: hasAmountMismatch,
+    hasMismatch: hasAmountMismatch || truncated,
   });
 
   return {

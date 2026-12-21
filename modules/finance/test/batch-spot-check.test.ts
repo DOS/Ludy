@@ -98,7 +98,7 @@ function createFakeTrx(onQuery: (compiled: CompiledQuery) => unknown[]): {
   return { trx: db as unknown as Transaction<Database>, queries };
 }
 
-function makeApproveFixture(itemIds: string[]) {
+function makeApproveFixture(itemIds: string[], opts: { conflictOnItemId?: string } = {}) {
   const audits: Array<Record<string, unknown>> = [];
   const rows = itemIds.map((id, idx) =>
     makeCleanItemRow(id, idx % 2 === 0 ? 'tier1_deterministic' : 'tier1_5_memory'),
@@ -110,6 +110,15 @@ function makeApproveFixture(itemIds: string[]) {
     }
     if (text.includes('from "ludy_finance"."intake_item"') && text.includes('order by')) {
       return rows;
+    }
+    if (text.includes('update "ludy_finance"."intake_item"')) {
+      const targetId = compiled.parameters.find((p) => typeof p === 'string' && itemIds.includes(p)) as
+        | string
+        | undefined;
+      if (opts.conflictOnItemId && targetId === opts.conflictOnItemId) {
+        return [];
+      }
+      return [{ id: targetId ?? itemIds[0] ?? 'updated' }];
     }
     if (text.includes('from "ludy_finance"."intake_item"') && text.includes('limit')) {
       return [];
@@ -395,5 +404,40 @@ describe('finance.intake.approve_batch spot-check enforcement and audit trail (#
       ).toHaveLength(0);
       expect(audits, tc.label).toHaveLength(0);
     }
+  });
+
+  it('locks batch and candidate rows FOR UPDATE and guards updates with status + target_kind returning id, throwing 409 on concurrent mutation (#11043)', async () => {
+    const ids = makeItemIds(3);
+    const { ctx, queries } = makeApproveFixture(ids);
+    const parsed = approveIntakeBatch.input.parse({
+      batchId: BATCH_ID,
+      itemIds: ids,
+    });
+    await approveIntakeBatch.handler(ctx, parsed);
+
+    const batchSelect = queries.find((q) => q.sql.toLowerCase().includes('from "ludy_finance"."intake_batch"'));
+    expect(batchSelect?.sql.toLowerCase()).toContain('for update');
+
+    const candidateSelect = queries.find(
+      (q) => q.sql.toLowerCase().includes('from "ludy_finance"."intake_item"') && q.sql.toLowerCase().includes('order by'),
+    );
+    expect(candidateSelect?.sql.toLowerCase()).toContain('for update of "i"');
+
+    const itemUpdates = queries.filter((q) => q.sql.toLowerCase().includes('update "ludy_finance"."intake_item"'));
+    expect(itemUpdates).toHaveLength(3);
+    for (const u of itemUpdates) {
+      const sqlLower = u.sql.toLowerCase();
+      expect(sqlLower).toContain('"status" =');
+      expect(sqlLower).toContain('"target_kind" =');
+      expect(sqlLower).toContain('returning "id"');
+    }
+
+    // Concurrent status/target_kind mutation causing 0 updated rows must fail closed with HTTP 409.
+    const conflictFixture = makeApproveFixture(ids, { conflictOnItemId: ids[1] });
+    await expect(approveIntakeBatch.handler(conflictFixture.ctx, parsed)).rejects.toMatchObject({
+      code: 'INTAKE_ITEM_CONCURRENT_CHANGE',
+      status: 409,
+    });
+    expect(conflictFixture.audits).toHaveLength(0);
   });
 });

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import {
+  GNT_MAX_ITEMS,
+  GNT_MAX_LINES,
   GNT_MAX_XML_BYTES,
   lookupGntSubcode,
   normalizeGntTaxPeriod,
@@ -209,6 +211,43 @@ describe('gnt-receipt-parser XML', () => {
     expect(longRes.items).toHaveLength(0);
     expect(longRes.warnings.some((w) => w.includes('exceeds 20 digits'))).toBe(true);
   });
+
+  it('downgrades confidence when XML item count exceeds GNT_MAX_ITEMS while keeping exact cap at high (#11043)', () => {
+    const exactItems = Array.from({ length: GNT_MAX_ITEMS }, () => ({
+      subcode: '1701',
+      taxPeriod: '09/2026',
+      amount: '10000',
+    }));
+    const exactRes = parseGntReceiptXml(
+      buildGntXml({
+        receiptNumber: 'GNT-EXACT-100',
+        paymentDate: '2026-10-20',
+        mst: '0100000001',
+        taxpayerName: 'CONG TY TNHH ALPHA',
+        treasuryName: 'KBNN Ha Noi',
+        bankName: 'Vietcombank',
+        items: exactItems,
+      }),
+    );
+    expect(exactRes.items).toHaveLength(GNT_MAX_ITEMS);
+    expect(exactRes.confidence).toBe('high');
+    expect(exactRes.warnings).toEqual([]);
+
+    const overflowRes = parseGntReceiptXml(
+      buildGntXml({
+        receiptNumber: 'GNT-OVER-101',
+        paymentDate: '2026-10-20',
+        mst: '0100000001',
+        taxpayerName: 'CONG TY TNHH ALPHA',
+        treasuryName: 'KBNN Ha Noi',
+        bankName: 'Vietcombank',
+        items: [...exactItems, { subcode: '1701', taxPeriod: '09/2026', amount: '10000' }],
+      }),
+    );
+    expect(overflowRes.items).toHaveLength(GNT_MAX_ITEMS);
+    expect(overflowRes.warnings.some((w) => w.includes(`maximum limit of ${GNT_MAX_ITEMS}`))).toBe(true);
+    expect(overflowRes.confidence).toBe('medium');
+  });
 });
 
 describe('gnt-receipt-parser PDF text', () => {
@@ -324,6 +363,41 @@ describe('gnt-receipt-parser PDF text', () => {
     expect(smallAndBranch.items[0]).toMatchObject({ subcode: '1701', amount: '5000' });
     expect(smallAndBranch.items[1]).toMatchObject({ subcode: '1001', amount: '6000' });
     expect(smallAndBranch.amount).toBe('11000');
+  });
+
+  it('pushes truncation warning and downgrades confidence on PDF item-cap or line-cap truncation (#11043)', () => {
+    const header = [
+      'GIAY NOP TIEN VAO NGAN SACH NHA NUOC',
+      'Mau so: C1-02/NS',
+      'So chung tu: GNT-PDF-CAP',
+      'Ngay nop: 20/10/2026',
+      'MST: 0100000001',
+    ];
+    const hundredRows = Array.from({ length: GNT_MAX_ITEMS }, () => '1701 | 09/2026 | 10.000');
+
+    // Exactly GNT_MAX_ITEMS followed by footer total line must remain high confidence without false truncation.
+    const exactPdf = parseGntReceiptPdfText([...header, ...hundredRows, 'Tong cong: 1.000.000 VND'].join('\n'));
+    expect(exactPdf.items).toHaveLength(GNT_MAX_ITEMS);
+    expect(exactPdf.confidence).toBe('high');
+    expect(exactPdf.warnings).toEqual([]);
+
+    // 101st item (even without a Tong cong line) must emit truncation warning and never report high confidence.
+    const overflowPdf = parseGntReceiptPdfText([...header, ...hundredRows, '1701 | 09/2026 | 10.000'].join('\n'));
+    expect(overflowPdf.items).toHaveLength(GNT_MAX_ITEMS);
+    expect(overflowPdf.warnings.some((w) => w.includes(`maximum limit of ${GNT_MAX_ITEMS}`))).toBe(true);
+    expect(overflowPdf.confidence).toBe('medium');
+
+    // Line-count truncation must also downgrade confidence below high.
+    const overLinesPdf = parseGntReceiptPdfText(
+      [
+        ...header,
+        '1701 | 09/2026 | 500.000',
+        'Tong cong: 500.000 VND',
+        ...Array.from({ length: GNT_MAX_LINES }, () => 'Ghi chu phu'),
+      ].join('\n'),
+    );
+    expect(overLinesPdf.warnings.some((w) => w.includes(`exceeded ${GNT_MAX_LINES} lines`))).toBe(true);
+    expect(overLinesPdf.confidence).toBe('medium');
   });
 });
 

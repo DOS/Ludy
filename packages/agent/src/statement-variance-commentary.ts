@@ -80,6 +80,8 @@ const EN_HEDGE =
   /(?<![\p{L}])(?:suggest|suggested|consider|may|should|review|recommend|recommended|prioritize|verify|please\s+(?:review|verify)|worth)(?![\p{L}])/iu;
 
 const CURRENCY_NUMBER_RE = /(?<![A-Za-z0-9])(-)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
+const PREFIX_CURRENCY_NUMBER_RE =
+  /(?<![\p{L}\p{N}])(-)?(?:vnđ|vnd|₫)\s*(-)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 const PERCENT_NUMBER_RE = /(?<![A-Za-z0-9])(-)?(\d+(?:[.,]\d+)?)\s*%/gu;
 const MOVER_CITATION_RE = /\b(b0[123])\s+(?:mã|code)\s+([0-9a-zA-Z]+)\b/giu;
 const SAYS_UP_RE = /(?<![\p{L}])(?:tăng|up|rose|rise|increased?|higher|grew)(?![\p{L}])/iu;
@@ -343,15 +345,21 @@ function normalizeExtractedNumber(raw: string): string {
   return normalized.replace(/^0+(?=\d)/, '');
 }
 
+function* iterCurrencyMatches(text: string): Generator<{ isNeg: boolean; raw: string }> {
+  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
+    if (match[2]) yield { isNeg: match[1] === '-', raw: match[2] };
+  }
+  for (const match of text.matchAll(PREFIX_CURRENCY_NUMBER_RE)) {
+    if (match[3]) yield { isNeg: match[1] === '-' || match[2] === '-', raw: match[3] };
+  }
+}
+
 function hasUngroundedNumber(
   text: string,
   grounded: GroundedSets,
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
-  // 1. Every currency amount must match an actual mover deltaVnd (never a year or line code).
-  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
-    const isNeg = match[1] === '-';
-    const raw = match[2];
-    if (!raw) continue;
+  // 1. Every currency amount (suffix or prefix) must match an actual mover deltaVnd (never a year or line code).
+  for (const { isNeg, raw } of iterCurrencyMatches(text)) {
     const normalized = normalizeExtractedNumber(raw);
     if (isNeg) {
       if (!grounded.allVndNegative.has(normalized)) return 'NEGATIVE';
@@ -409,10 +417,7 @@ function checkHighlightMoverAlignment(
   // For a single-mover highlight, enforce exact binding of VND, percent, and direction to that mover.
   if (profiles.length === 1) {
     const profile = profiles[0]!;
-    for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
-      const isNeg = match[1] === '-';
-      const raw = match[2];
-      if (!raw) continue;
+    for (const { isNeg, raw } of iterCurrencyMatches(text)) {
       const normalized = normalizeExtractedNumber(raw);
       if (isNeg) {
         if (!profile.vndNegative.has(normalized)) return 'NEGATIVE';

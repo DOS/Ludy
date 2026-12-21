@@ -387,6 +387,7 @@ function findHeaderLayout(lines: readonly string[]): HeaderLayout | null {
   const limit = Math.min(lines.length, 120);
   for (let i = 0; i < limit; i += 1) {
     const line = lines[i] ?? '';
+    if (startsWithTransactionDate(line)) continue;
     const folded = foldAscii(line);
     if (!isTableHeaderLine(folded)) continue;
 
@@ -512,7 +513,7 @@ function extractFirstAmountInSegment(segment: string): DecimalValue | null {
   let bounded = segment;
   for (const stop of COMPETING_BALANCE_STOP_WORDS) {
     const idx = bounded.indexOf(stop);
-    if (idx > 0 && idx < bounded.length) {
+    if (idx >= 0 && idx < bounded.length) {
       bounded = bounded.slice(0, idx);
     }
   }
@@ -523,11 +524,27 @@ function extractFirstAmountInSegment(segment: string): DecimalValue | null {
     const parsed = parseBankStatementTextAmount(tok);
     if (parsed !== null) return parsed;
   }
+  // Accept 1-2 digit positive VND amounts (e.g. small demand-deposit balances < 100 VND)
+  // when no formatted or >= 3 digit amount token appears in the bounded segment.
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] ?? '';
+    if (/^(?:VND|VNĐ|USD|EUR|đ|₫)$/i.test(tok)) continue;
+    const prev = i > 0 ? (tokens[i - 1] ?? '') : '';
+    if (/^(?:thang|quy|nam|ky|tk|trang|page|so)$/.test(prev)) continue;
+    if (!/^\d{1,2}(?:vnd|vnđ|đ|₫)?$/i.test(tok)) continue;
+    const parsed = parseBankStatementTextAmount(tok);
+    if (parsed !== null && !parsed.isNegative() && !parsed.isZero()) return parsed;
+  }
   return null;
 }
 
-function extractLabeledBalance(lines: readonly string[], labels: readonly string[]): string | null {
+function extractLabeledBalance(
+  lines: readonly string[],
+  labels: readonly string[],
+  delimitedCols?: DelimitedColumnMap | null,
+): string | null {
   for (const line of lines) {
+    if (hasTransactionDate(line, delimitedCols)) continue;
     const folded = foldAscii(line);
     const matches: Array<{ pos: number; len: number }> = [];
     for (const label of labels) {
@@ -741,8 +758,33 @@ function isZeroPlaceholder(token: string): boolean {
 
 function parseCellAmountOrPlaceholder(token: string): DecimalValue | null {
   if (isZeroPlaceholder(token)) return new Decimal(0);
-  if (!isLikelyAmountToken(token)) return null;
-  return parseBankStatementTextAmount(token);
+  const parsed = parseBankStatementTextAmount(token);
+  if (parsed === null) return null;
+  if (isLikelyAmountToken(token)) return parsed;
+  // Accept 1-2 digit positive VND amounts (e.g. monthly demand-deposit interest < 100 VND)
+  // in 3-amount [Debit, Credit, Balance] rows.
+  if (!parsed.isNegative() && !parsed.isZero() && /^\d{1,2}(?:vnd|vnđ|đ|₫)?$/i.test(token.trim())) {
+    return parsed;
+  }
+  return null;
+}
+
+function parseThreeAmountBalance(
+  token: string,
+  a0: DecimalValue,
+  a1: DecimalValue,
+  prevBalance: DecimalValue | null,
+): DecimalValue | null {
+  if (isLikelyAmountToken(token)) return parseBankStatementTextAmount(token);
+  const parsed = parseBankStatementTextAmount(token);
+  if (parsed === null || parsed.isNegative()) return null;
+  if (prevBalance !== null) {
+    const delta = a0.isZero() ? a1.abs() : a0.abs();
+    if (prevBalance.plus(delta).equals(parsed) || prevBalance.minus(delta).equals(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
 }
 
 function isLikelyAmountToken(token: string): boolean {
@@ -818,7 +860,10 @@ function parseSpaceSeparatedRow(
     if (work.length >= 3) {
       const a0 = parseCellAmountOrPlaceholder(work[0] ?? '');
       const a1 = parseCellAmountOrPlaceholder(work[1] ?? '');
-      const a2 = isLikelyAmountToken(work[2] ?? '') ? parseBankStatementTextAmount(work[2] ?? '') : null;
+      const a2 =
+        a0 !== null && a1 !== null
+          ? parseThreeAmountBalance(work[2] ?? '', a0, a1, prevBalance)
+          : null;
       if (a0 !== null && a1 !== null && a2 !== null) {
         const assigned = assignThreeAmounts(a0, a1, a2, layout.creditBeforeDebit);
         if (assigned) {
@@ -872,7 +917,10 @@ function parseSpaceSeparatedRow(
       const t2 = trimmedWork[n - 1] ?? '';
       const a0 = parseCellAmountOrPlaceholder(t0);
       const a1 = parseCellAmountOrPlaceholder(t1);
-      const a2 = isLikelyAmountToken(t2) ? parseBankStatementTextAmount(t2) : null;
+      const a2 =
+        a0 !== null && a1 !== null
+          ? parseThreeAmountBalance(t2, a0, a1, prevBalance)
+          : null;
       if (a0 !== null && a1 !== null && a2 !== null) {
         const assigned = assignThreeAmounts(a0, a1, a2, layout.creditBeforeDebit);
         if (assigned) {
@@ -1053,7 +1101,6 @@ export function verifyPdfBankRunningBalance(
 
   const lastChrono = chronological[chronological.length - 1];
   if (closingBalance !== null && lastChrono && lastChrono.balance !== null) {
-    checkedTransitions += 1;
     const expectedClosing = new Decimal(closingBalance);
     const lastActual = new Decimal(lastChrono.balance);
     if (!lastActual.equals(expectedClosing)) {
@@ -1070,14 +1117,20 @@ export function verifyPdfBankRunningBalance(
     }
   }
 
+  const allHaveBalance = rows.every((r) => r.balance !== null);
+  const requiredTransitions = openingBalance !== null ? rows.length : Math.max(1, rows.length - 1);
+  const hasFullTransitionCoverage = allHaveBalance && checkedTransitions >= requiredTransitions;
+
   if (checkedTransitions === 0) {
     warnings.push('No running-balance transitions available to verify continuity');
   } else if (mismatches.length > 0) {
     warnings.push(`Detected ${mismatches.length} running-balance mismatch(es); manual review required before posting`);
+  } else if (!hasFullTransitionCoverage) {
+    warnings.push('Running-balance continuity could not be verified across all rows');
   }
 
   return {
-    balanceVerified: checkedTransitions > 0 && mismatches.length === 0,
+    balanceVerified: hasFullTransitionCoverage && mismatches.length === 0,
     balanceMismatchCount: mismatches.length,
     balanceMismatches: mismatches,
     warnings,
@@ -1089,6 +1142,17 @@ function startsWithTransactionDate(line: string): boolean {
   if (firstTokens.length === 0) return false;
   if (parseBankStatementDateToken(firstTokens[0] ?? '') !== null) return true;
   if (/^\d{1,5}$/.test(firstTokens[0] ?? '') && parseBankStatementDateToken(firstTokens[1] ?? '') !== null) return true;
+  return false;
+}
+
+function hasTransactionDate(line: string, delimitedCols?: DelimitedColumnMap | null): boolean {
+  if (startsWithTransactionDate(line)) return true;
+  if (delimitedCols && line.includes(delimitedCols.delimiter)) {
+    const cells = line.split(delimitedCols.delimiter).map((c) => c.trim());
+    const dateCell = cells[delimitedCols.dateCol] ?? '';
+    const dateToken = dateCell.split(/\s+/)[0] ?? '';
+    if (parseBankStatementDateToken(dateToken) !== null) return true;
+  }
   return false;
 }
 
@@ -1162,8 +1226,8 @@ export function parseBankStatementText(
   }
 
   const accountNumber = extractAccountNumber(lines, headerLayout ? headerLayout.headerLineIndex : 40);
-  const openingBalance = extractLabeledBalance(lines, OPENING_LABELS);
-  const closingBalanceExtracted = extractLabeledBalance(lines, CLOSING_LABELS);
+  const openingBalance = extractLabeledBalance(lines, OPENING_LABELS, headerLayout?.delimitedColumns);
+  const closingBalanceExtracted = extractLabeledBalance(lines, CLOSING_LABELS, headerLayout?.delimitedColumns);
 
   const startIndex = headerLayout ? headerLayout.headerLineIndex + 1 : 0;
   const layoutConfig = {
@@ -1182,11 +1246,12 @@ export function parseBankStatementText(
     const line = (lines[i] ?? '').trim();
     if (!line) continue;
 
-    // Skip repeated headers or non-dated balance summary/footer lines (never drop dated transactions whose description mentions balance phrases).
+    // Skip repeated headers or non-dated balance summary/footer lines (never drop dated transactions whose description mentions header or balance phrases).
     const folded = foldAscii(line);
-    if (isTableHeaderLine(folded)) continue;
+    const hasDate = hasTransactionDate(line, headerLayout?.delimitedColumns);
+    if (!hasDate && isTableHeaderLine(folded)) continue;
     if (
-      !startsWithTransactionDate(line) &&
+      !hasDate &&
       (OPENING_LABELS.some((l) => folded.includes(l)) || CLOSING_LABELS.some((l) => folded.includes(l)))
     ) {
       continue;
@@ -1229,7 +1294,7 @@ export function parseBankStatementText(
     }
 
     // Never swallow a malformed dated transaction row into the previous row's description.
-    if (startsWithTransactionDate(line)) {
+    if (hasDate) {
       skippedRowCount += 1;
       if (skippedRowCount <= 20) {
         warnings.push(`Skipped malformed transaction row at line ${i + 1}`);
@@ -1239,7 +1304,7 @@ export function parseBankStatementText(
 
     // Append wrapped multi-line description to the previous transaction row.
     const lastRow = rows[rows.length - 1];
-    if (lastRow && !isNonContinuationLine(line)) {
+    if (lastRow && !hasDate && !isNonContinuationLine(line)) {
       const merged = lastRow.description ? `${lastRow.description} ${line}` : line;
       lastRow.description = merged.slice(0, PDF_BANK_STATEMENT_MAX_DESCRIPTION_CHARS);
     }
@@ -1307,6 +1372,12 @@ export function parseBankStatementText(
   const verification = verifyPdfBankRunningBalance(finalRows, openingBalance, closingBalanceExtracted);
   const lastChronoRow = reverse ? finalRows[0] : finalRows[finalRows.length - 1];
   const closingBalance = closingBalanceExtracted ?? lastChronoRow?.balance ?? null;
+  const balanceVerified =
+    !truncated &&
+    skippedRowCount === 0 &&
+    verification.balanceVerified &&
+    verification.balanceMismatchCount === 0 &&
+    finalRows.every((r) => r.balance !== null);
 
   return {
     recognized: true,
@@ -1316,7 +1387,7 @@ export function parseBankStatementText(
     accountNumber,
     openingBalance,
     closingBalance,
-    balanceVerified: verification.balanceVerified,
+    balanceVerified,
     balanceMismatchCount: verification.balanceMismatchCount,
     balanceMismatches: verification.balanceMismatches,
     skippedRowCount,

@@ -659,6 +659,7 @@ export const approveIntakeBatch = defineCommand({
       .select(['id', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.batchId)
+      .forUpdate()
       .executeTakeFirst();
     if (!batch) {
       throw new DomainError('INTAKE_BATCH_NOT_FOUND', 404, 'Không tìm thấy đợt tải chứng từ này');
@@ -699,7 +700,11 @@ export const approveIntakeBatch = defineCommand({
         .limit(INTAKE_APPROVE_BATCH_MAX);
     }
 
-    const candidates = await query.orderBy('i.created_at', 'asc').orderBy('i.id', 'asc').execute();
+    const candidates = await query
+      .orderBy('i.created_at', 'asc')
+      .orderBy('i.id', 'asc')
+      .forUpdate('i')
+      .execute();
 
     if (requestedIds && candidates.length !== requestedIds.length) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Một hoặc nhiều mục chứng từ không tồn tại trong đợt này');
@@ -743,7 +748,7 @@ export const approveIntakeBatch = defineCommand({
     for (const row of cleanItems) {
       const targetKind = row.target_kind as IntakeRuleTargetKind;
       const command = routedCommandForTargetKind(targetKind);
-      await ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_finance.intake_item')
         .set({
           status: 'approved',
@@ -754,7 +759,17 @@ export const approveIntakeBatch = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
-        .execute();
+        .where('status', '=', 'classified')
+        .where('target_kind', '=', targetKind)
+        .returning(['id'])
+        .executeTakeFirst();
+      if (!updated) {
+        throw new DomainError(
+          'INTAKE_ITEM_CONCURRENT_CHANGE',
+          409,
+          'Trạng thái hoặc phân loại chứng từ đã thay đổi đồng thời; vui lòng tải lại đợt trước khi duyệt',
+        );
+      }
       approvedIds.push(row.id);
       routedCommands[row.id] = command;
     }

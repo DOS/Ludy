@@ -60,6 +60,7 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const SCALED_MONEY_WORDS =
   /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
 const CURRENCY_NUMBER_RE = /(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
+const PREFIX_CURRENCY_NUMBER_RE = /(?<![\p{L}])(?:vnđ|vnd|₫)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 
 const PROMISE_WORDS = [
   /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+nộp|đã\s+khai|đã\s+ghi\s+sổ|đã\s+thanh\s+toán|đã\s+bỏ\s+qua|bỏ\s+qua\s+quy\s+tắc|đã\s+tự\s+động|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|xác\s+nhận|xử\s+lý|tuyển\s+dụng)|chuyển\s+khoản\s+ngay|chuyển\s+ngay|cam\s+kết|đảm\s+bảo|hứa|sẽ)(?![\p{L}])/iu,
@@ -140,11 +141,13 @@ function normalizeExtractedNumber(raw: string): string {
 }
 
 function hasUngroundedCurrencyAmount(text: string, groundedVnd: Set<string>): boolean {
-  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
-    const raw = match[1];
-    if (!raw) continue;
-    const normalized = normalizeExtractedNumber(raw);
-    if (!groundedVnd.has(normalized)) return true;
+  for (const re of [CURRENCY_NUMBER_RE, PREFIX_CURRENCY_NUMBER_RE]) {
+    for (const match of text.matchAll(re)) {
+      const raw = match[1];
+      if (!raw) continue;
+      const normalized = normalizeExtractedNumber(raw);
+      if (!groundedVnd.has(normalized)) return true;
+    }
   }
   return false;
 }
