@@ -2,7 +2,6 @@
 // HR Stage 11A (#6513, S11-1, Refs #6385): Org-level holiday and compensatory workday overrides
 // (`ludy_hr.org_holiday_override`) layered over Vietnamese statutory defaults (`packages/kernel-contract/src/holidays.ts`).
 import {
-  isVietnamPack,
   listEffectiveHolidaysForYear,
   tableWrite,
   vietnamToday,
@@ -100,13 +99,6 @@ export const attendanceHolidaysList = defineQuery({
       .limit(HOLIDAY_LIST_LIMIT)
       .execute();
 
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('localization_pack')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    const includeVietnamDefaults = isVietnamPack(tenant);
-
     const overrides = rows.map(toOverrideView);
     const holidays = listEffectiveHolidaysForYear(
       year,
@@ -117,7 +109,6 @@ export const attendanceHolidaysList = defineQuery({
         label: o.label,
         note: o.note,
       })),
-      { includeVietnamDefaults },
     );
     return { year, legalEntityId, holidays, overrides };
   },
@@ -131,18 +122,12 @@ export const selfHolidaysList = defineQuery({
     const parsed = zHrSelfHolidayListAsk.parse(input);
     const uid = userOf(ctx.actor);
     const year = parsed.year ?? Number(vietnamToday(new Date()).slice(0, 4));
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('localization_pack')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    const includeVietnamDefaults = isVietnamPack(tenant);
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, uid);
     if (!emp) {
       return {
         year,
         legalEntityId: null,
-        holidays: listEffectiveHolidaysForYear(year, [], { includeVietnamDefaults }),
+        holidays: listEffectiveHolidaysForYear(year, []),
         overrides: [],
       };
     }
@@ -170,7 +155,6 @@ export const selfHolidaysList = defineQuery({
         label: o.label,
         note: o.note,
       })),
-      { includeVietnamDefaults },
     );
     return { year, legalEntityId: emp.legal_entity_id, holidays, overrides };
   },
