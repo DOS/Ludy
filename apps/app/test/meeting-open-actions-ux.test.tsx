@@ -925,11 +925,12 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (toggleBtn) clickNode(toggleBtn);
       await flushAsync();
     });
-    const titleInput = container.querySelector(`#open-action-title-${idForm}`);
+    const formCardById = () => container.querySelector(`[data-open-action-id="${idForm}"]`);
+    const titleInput = formCardById()?.querySelector('[data-testid="open-action-accept-title"]');
     expect(titleInput).not.toBeNull();
     await act(async () => {
       if (titleInput) setInputValue(titleInput, 'Tiêu đề đã chỉnh tay');
-      const seatSelect = container.querySelector(`#open-action-seat-${idForm}`);
+      const seatSelect = formCardById()?.querySelector('[data-testid="open-action-accept-seat"]');
       if (seatSelect) {
         for (const opt of seatSelect.querySelectorAll('option')) {
           opt.selected = opt.value === SEAT_NAM.id;
@@ -938,7 +939,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       }
       await flushAsync();
     });
-    const formEl = container.querySelector(`#open-action-accept-form-${idForm}`);
+    const formEl = formCardById()?.querySelector('[data-testid="open-action-accept-form"]');
     await act(async () => {
       formEl?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushAsync();
@@ -951,7 +952,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       catalog('vi').meetings.series.status.todo,
     );
     expect(cardsDuringFormFlight[1]?.querySelector('[data-testid="open-action-owner"]')?.textContent).toBe('Anh Nam');
-    expect(container.querySelector(`#open-action-accept-form-${idForm}`)).toBeNull();
+    expect(formCardById()?.querySelector('[data-testid="open-action-accept-form"]')).toBeNull();
     expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
 
     // Reject -> rolled back to unassigned, form reopened with inline error, toast surfaced, and user's edited title preserved.
@@ -961,8 +962,8 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     });
 
     expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
-    expect(container.querySelector(`#open-action-accept-form-${idForm}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-title-${idForm}`)?.value).toBe('Tiêu đề đã chỉnh tay');
+    expect(formCardById()?.querySelector('[data-testid="open-action-accept-form"]')).not.toBeNull();
+    expect(formCardById()?.querySelector('[data-testid="open-action-accept-title"]')?.value).toBe('Tiêu đề đã chỉnh tay');
     const secondCard = container.querySelectorAll('[data-testid="open-action-card"]')[1];
     expect(secondCard?.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('ACCEPT_FAILED');
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ACCEPT_FAILED' });
@@ -1554,7 +1555,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, 'initial all view');
 
     // Switch to `unassigned` view.
-    const ownerSelect = container.querySelector('#open-actions-owner');
+    const ownerSelect = container.querySelector('[data-testid="open-actions-owner-select"]');
     expect(ownerSelect).not.toBeNull();
     await act(async () => {
       if (ownerSelect) {
@@ -1573,12 +1574,13 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (toggleBtn) clickNode(toggleBtn);
       await flushAsync();
     });
+    const un1Card = () => container.querySelector(`[data-open-action-id="${idUn1}"]`);
     await waitUntil(
-      () => (container.querySelector(`#open-action-seat-${idUn1}`)?.querySelectorAll('option').length ?? 0) >= 3,
+      () => (un1Card()?.querySelector('[data-testid="open-action-accept-seat"]')?.querySelectorAll('option').length ?? 0) >= 3,
       'chart seats loaded',
     );
     await act(async () => {
-      const seatSelect = container.querySelector(`#open-action-seat-${idUn1}`);
+      const seatSelect = un1Card()?.querySelector('[data-testid="open-action-accept-seat"]');
       if (seatSelect) {
         for (const opt of seatSelect.querySelectorAll('option')) {
           opt.selected = opt.value === SEAT_NAM.id;
@@ -1588,7 +1590,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
     await act(async () => {
-      container.querySelector(`#open-action-accept-form-${idUn1}`)?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      un1Card()?.querySelector('[data-testid="open-action-accept-form"]')?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushAsync();
     });
 
@@ -1645,8 +1647,9 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (mine2Toggle) clickNode(mine2Toggle);
       await flushAsync();
     });
+    const mine2Card = () => container.querySelector(`[data-open-action-id="${idMine2}"]`);
     await act(async () => {
-      const seatSelect = container.querySelector(`#open-action-seat-${idMine2}`);
+      const seatSelect = mine2Card()?.querySelector('[data-testid="open-action-accept-seat"]');
       if (seatSelect) {
         for (const opt of seatSelect.querySelectorAll('option')) {
           opt.selected = opt.value === SEAT_NAM.id;
@@ -1656,7 +1659,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
     await act(async () => {
-      container.querySelector(`#open-action-accept-form-${idMine2}`)?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      mine2Card()?.querySelector('[data-testid="open-action-accept-form"]')?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushAsync();
     });
     expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idMine1]);
@@ -1706,7 +1709,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     state.acceptHandler = async (payload) => ({ itemId: String(payload.itemId), taskId: `task-${String(payload.itemId)}` });
     const mineBulkContainer = await mountOpenActions('en');
     await waitUntil(() => mineBulkContainer.querySelectorAll('[data-testid="open-action-card"]').length === 4, 'initial all for mine bulk');
-    const mineBulkSelect = mineBulkContainer.querySelector('#open-actions-owner');
+    const mineBulkSelect = mineBulkContainer.querySelector('[data-testid="open-actions-owner-select"]');
     await act(async () => {
       if (mineBulkSelect) {
         for (const opt of mineBulkSelect.querySelectorAll('option')) {

@@ -523,10 +523,10 @@ describe('Meetings M4 CTA hierarchy, header actions, Ask Vy full width, and alig
     expect(filtersRow?.className).toContain('items-end');
 
     // Assignee, Overdue only, and Group by all live together in the same filter row.
-    expect(filtersRow?.querySelector('#open-actions-owner') !== null).toBe(true);
-    expect(filtersRow?.querySelector('#open-actions-overdue') !== null).toBe(true);
+    expect(filtersRow?.querySelector('[data-testid="open-actions-owner-select"]') !== null).toBe(true);
+    expect(filtersRow?.querySelector('[data-testid="open-actions-overdue-checkbox"]') !== null).toBe(true);
     expect(filtersRow?.querySelector('[data-testid="open-actions-view-controls"]') !== null).toBe(true);
-    expect(filtersRow?.querySelector('#open-actions-group-by') !== null).toBe(true);
+    expect(filtersRow?.querySelector('[data-testid="open-actions-group-select"]') !== null).toBe(true);
 
     // Inline Search submit button uses outline styling instead of competing solid purple.
     const searchSubmit = form?.querySelector('button[type="submit"]');
