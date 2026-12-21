@@ -184,8 +184,8 @@ describe('checkQuoteLines', () => {
     });
 
     // Requires complete numeric tokens so "$2500" grounds 2500 and never truncated prefix 250.
-    const fullTokenReq = {
-      ...usdReq,
+    const fullTokenReq: QuoteSuggestRequest = {
+      ...usdRequest,
       messages: ['10 seats at $2500 each'],
     };
     const truncatedGot = checkQuoteLines(fullTokenReq, {

@@ -336,7 +336,8 @@ describe("a sent quote's public page (#2694)", () => {
     });
     const html = render('en', globalDoc);
     expect(html).toContain('$2,501.00');
-    expect(html).toContain('$1,250.50');
+    expect(html).toContain('Unit price (USD)');
+    expect(html).toContain('1,250.5');
     expect(html).not.toContain('₫');
     expect(html).not.toContain('zalo.me');
     expect(html).not.toContain('>VAT<');
