@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The scope an added line is judged against widens to the neighbours of the line it cites (#11291, follow-up of #9381): a turn of one speaker that the transcriber split into several segments is cited at its start, so the same
+// speaker's previous and next segment count too, but only when they run on from the cited line (at most a second apart) and do not read like an instruction to the model. The security cases (an injected line next to an ordinary
+// one, another speaker's neighbour, a neighbour after a pause) are in invariant/member-vy-enhanced-cited-neighbours-core.test.ts.
+import { describe, expect, it } from 'vitest';
+import { checkEnhanced, type SummarySegment } from '../src/member-vy/meeting-summary.ts';
+
+const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
+const json = (value: unknown) => JSON.stringify(value);
+
+const addedLines = (segments: SummarySegment[], lines: Array<{ text: string; seconds: number }>, notes: string[] = ['báo giá khách A']): string[] => {
+  try {
+    const out = checkEnhanced(json({ sections: [{ key: 'all', lines: [{ note: 1 }, ...lines] }] }), segments, notes);
+    return (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines.filter((l) => !l.own).map((l) => l.text);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'SUMMARY_EMPTY') return [];
+    throw error;
+  }
+};
+const added = (segments: SummarySegment[], text: string, seconds: number, notes?: string[]): string[] => addedLines(segments, [{ text, seconds }], notes);
+
+// Nam's turn is split in two by the transcriber: the figure, the name and the weekday are in the second part, the start of the turn is cited.
+const SPLIT: SummarySegment[] = [
+  seg(0, 10, 'Lan', 'Chào mọi người, họp thứ ba về báo giá.'),
+  seg(10, 25, 'Nam', 'Em sẽ gửi báo giá cho khách A.'),
+  seg(25, 40, 'Nam', 'Tổng là 120 triệu, anh Khôi xác nhận trong hai mươi ngày, trước thứ sáu.'),
+  seg(40, 60, 'Hà', 'Khách hẹn gặp ngày 5/3 để ký.'),
+];
+
+describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited line counts (#11291)', () => {
+  it('keeps a claim the next segment of a split turn holds, cited at the start of the turn', () => {
+    for (const text of ['Tổng báo giá là 120 triệu.', 'Anh Khôi xác nhận trong hai mươi ngày.', 'Em sẽ gửi báo giá trước thứ sáu.']) {
+      expect(added(SPLIT, text, 10), text).toEqual([text]);
+    }
+  });
+
+  it('keeps a claim the previous segment of a split turn holds, cited at its second part', () => {
+    const segments = [seg(0, 15, 'Nam', 'Báo giá là 120 triệu, em gửi trước thứ sáu.'), seg(15, 30, 'Nam', 'Anh Khôi xác nhận rồi.')];
+    expect(added(segments, 'Báo giá là 120 triệu.', 15)).toEqual(['Báo giá là 120 triệu.']);
+    expect(added(segments, 'Em gửi trước thứ sáu.', 15)).toEqual(['Em gửi trước thứ sáu.']);
+  });
+
+  it('keeps a neighbour a second away and drops one after a longer pause', () => {
+    const gap = (seconds: number) => [seg(0, 10, 'Lan', 'Chào mọi người.'), seg(10, 25, 'Nam', 'Em sẽ gửi báo giá cho khách A.'), seg(25 + seconds, 40, 'Nam', 'Tổng là 120 triệu.')];
+    expect(added(gap(1), 'Tổng báo giá là 120 triệu.', 10)).toEqual(['Tổng báo giá là 120 triệu.']);
+    expect(added(gap(2), 'Tổng báo giá là 120 triệu.', 10)).toEqual([]);
+  });
+
+  it('drops a claim only the neighbour of another speaker holds', () => {
+    expect(added(SPLIT, 'Khách hẹn gặp ngày 5/3 để ký.', 10)).toEqual([]);
+    expect(added(SPLIT, 'Họp vào thứ ba.', 10)).toEqual([]);
+  });
+
+  it('reaches one segment on each side and no further', () => {
+    const run = [seg(0, 10, 'Nam', 'Em sẽ gửi báo giá.'), seg(10, 20, 'Nam', 'Cho khách A.'), seg(20, 30, 'Nam', 'Trước thứ sáu.'), seg(30, 40, 'Nam', 'Tổng 120 triệu.')];
+    expect(added(run, 'Gửi báo giá trước thứ sáu.', 10)).toEqual(['Gửi báo giá trước thứ sáu.']);
+    expect(added(run, 'Gửi báo giá 120 triệu.', 10)).toEqual([]);
+  });
+
+  it('still drops a claim that is in no neighbour, and still keeps what the cited line holds', () => {
+    expect(added(SPLIT, 'Giao hàng thứ hai.', 10)).toEqual([]);
+    expect(added(SPLIT, 'Em sẽ gửi báo giá cho khách A.', 10)).toEqual(['Em sẽ gửi báo giá cho khách A.']);
+  });
+
+  it('judges the neighbours of the lines at the second, as the cited line is (the lines that start there, else the ones that cover it)', () => {
+    // 12 is inside the line of 10 to 25: its next segment still counts.
+    expect(added(SPLIT, 'Tổng báo giá là 120 triệu.', 12)).toEqual(['Tổng báo giá là 120 triệu.']);
+  });
+
+  it('stays linear on a long transcript of split turns with many lines added', () => {
+    // 20,000 segments are far more than a real call; the neighbours are found from the place of each segment, never by a scan.
+    const segments = Array.from({ length: 20_000 }, (_, i) => seg(i * 5, i * 5 + 5, `Người nói ${Math.floor(i / 2) % 3}`, `Em sẽ gửi báo giá ${i % 50} triệu cho anh Khôi trước thứ sáu, cần hai mươi ngày.`));
+    const notes = Array.from({ length: 60 }, (_, i) => `ghi chú ${i} báo giá khách ${i}`);
+    const lines = Array.from({ length: 100 }, (_, i) => ({ text: `Gửi báo giá ${(i * 7) % 50} triệu cho anh Khôi.`, seconds: ((i * 190) % 20_000) * 5 }));
+    const started = Date.now();
+    const kept = addedLines(segments, lines, notes);
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(kept.length).toBeGreaterThan(0);
+  }, 60_000);
+});

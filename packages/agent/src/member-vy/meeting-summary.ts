@@ -19,7 +19,7 @@ import {
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
-import { citedLinesAt, everyLineEchoes } from './cited-lines.ts';
+import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
@@ -621,19 +621,21 @@ export function checkEnhanced(
   // Whether the transcript itself says a scale or a money word nobody can ground: read once (it was read for every added line).
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // Per-line grounding (#9381): the figures, the numbers written in words, the weekdays and relative dates, the swapped dates and the names of an added line are judged against the lines it cites (the ones that start at its second,
-  // else the ones that cover it) and the recorder's own notes, as the commitments and the open points are, and not against the whole transcript: a line that repeats an injected line, or a claim that an ordinary line elsewhere
+  // else the ones that cover it, and the same speaker's contiguous neighbours of those when they are no instruction, #11291) and the recorder's own notes, as the commitments and the open points are, and not against the whole transcript: a line that repeats an injected line, or a claim that an ordinary line elsewhere
   // supports, is not kept because the model cited a second whose lines are ordinary. It only adds drops: the checks above (against the whole transcript) stay. The labels of the speakers and the glossary stay global (they are
   // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
   const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
   const scopes = new Map<number, CitedScope>();
+  // (#11291) The scope also holds the same speaker's contiguous neighbour of a cited line when it is no instruction (a turn the transcriber split is cited at its start): the place of each segment is read once.
+  const segmentIndex = new Map<SummarySegment, number>(segments.map((s, i) => [s, i]));
   const noteNumberWords = new Set(numberWordsIn(noteText));
   const noteDayWords = new Set(dayWordsIn(noteText));
   const scopeAt = (second: number): CitedScope => {
     const held = scopes.get(second);
     if (held !== undefined) return held;
-    const citedTexts = citedLinesAt(segments, second).map((s) => s.text);
+    const citedTexts = citedScopeLines(segments, second, segmentIndex).map((s) => s.text);
     const citedText = citedTexts.join('\n');
     const scope: CitedScope = {
       numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
