@@ -4,6 +4,7 @@
 // them, and a picker to add one. The pickers search the same list the screens show (search without Vietnamese marks, through the phone
 // key), by kind; the server decides every rule (a person works at one company, never a merged one) and its reason shows here.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONTACT_PAGE_MAX, type Contact, type FilterAst } from '@ludy/kernel-contract';
@@ -14,6 +15,7 @@ import { CompanyAvatar } from './company-avatar.tsx';
 import { ErrorText } from './ui.tsx';
 import { refreshParties } from './party-edit.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 // The most results a picker shows: a person types more to narrow them.
@@ -143,9 +145,10 @@ function CompanySuggestions({ person }: { person: Contact }) {
   );
 }
 
-// A person's company: the name, and (for owners, admins and members) a way to link, change or clear it.
+// A person's company: the name (linked to Company Detail), and (for owners, admins and members) a way to link, change or clear it.
 export function PersonCompany({ person, canEdit }: { person: Contact; canEdit: boolean }) {
   const t = useTranslations('contacts.company');
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const [picking, setPicking] = useState(false);
   const trigger = useFocusBackOnClose(picking);
   const set = useMutation(orpc.parties.setCompany.mutationOptions({ onSuccess: () => { setPicking(false); refreshParties(); } }));
@@ -155,20 +158,26 @@ export function PersonCompany({ person, canEdit }: { person: Contact; canEdit: b
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="text-subtle-foreground">{t('label')}</span>
         {person.company ? (
-          <span className="inline-flex items-center gap-1.5 text-foreground">
+          <Link
+            to="/$slug/companies/$companyId"
+            params={{ slug, companyId: person.company.id }}
+            search={{}}
+            className={`inline-flex items-center gap-1.5 font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
+            data-testid="person-company-link"
+          >
             <CompanyAvatar name={person.company.name} size="xs" />
             <span>{person.company.name}</span>
-          </span>
+          </Link>
         ) : (
           <span className="text-foreground">{t('none')}</span>
         )}
         {canEdit && !picking && (
           <>
-            <Button ref={trigger} type="button" variant="outline" size="sm" onClick={() => setPicking(true)}>
+            <Button ref={trigger} type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => setPicking(true)}>
               {person.company ? t('change') : t('set')}
             </Button>
             {person.company && (
-              <Button type="button" variant="ghost" size="sm" disabled={set.isPending} onClick={() => link(null)}>
+              <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} disabled={set.isPending} onClick={() => link(null)}>
                 {t('clear')}
               </Button>
             )}
@@ -182,9 +191,10 @@ export function PersonCompany({ person, canEdit }: { person: Contact; canEdit: b
   );
 }
 
-// A company's people: who works here, each removable, and a picker to add a person (who leaves their earlier company, a person has one).
+// A company's people: who works here (each linked to Contact Detail and removable), and a picker to add a person (who leaves their earlier company, a person has one).
 export function CompanyPeople({ company, canEdit }: { company: Contact; canEdit: boolean }) {
   const t = useTranslations('contacts.company');
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const [adding, setAdding] = useState(false);
   const trigger = useFocusBackOnClose(adding);
   // Every page of the people who work here, so the one at the 51st place can be unlinked too. The key sits under the contacts' own, so a link anywhere refreshes it.
@@ -201,7 +211,7 @@ export function CompanyPeople({ company, canEdit }: { company: Contact; canEdit:
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium text-muted-foreground">{t('people')}</p>
         {canEdit && !adding && (
-          <Button ref={trigger} type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
+          <Button ref={trigger} type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => setAdding(true)}>
             {t('addPerson')}
           </Button>
         )}
@@ -213,11 +223,22 @@ export function CompanyPeople({ company, canEdit }: { company: Contact; canEdit:
       ) : (
         <ul className="space-y-1 text-sm">
           {items.map((p) => (
-            <li key={p.id} className="flex flex-wrap items-center gap-x-3">
-              <span className="font-medium text-foreground">{p.name}</span>
-              {p.phone && <span className="text-xs text-muted-foreground">{p.phone}</span>}
+            <li key={p.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <Link
+                  to="/$slug/contacts/$contactId"
+                  params={{ slug, contactId: p.id }}
+                  search={{}}
+                  className={`inline-flex items-center font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                  data-testid="company-person-link"
+                >
+                  {p.name}
+                </Link>
+                {p.jobTitle && <span className="text-xs text-muted-foreground">{p.jobTitle}</span>}
+                {p.phone && <span className="text-xs text-muted-foreground">{p.phone}</span>}
+              </div>
               {canEdit && (
-                <Button type="button" variant="ghost" size="sm" disabled={set.isPending} aria-label={t('unlink', { name: p.name })} onClick={() => set.mutate({ partyId: p.id, companyId: null, version: p.version })}>
+                <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} disabled={set.isPending} aria-label={t('unlink', { name: p.name })} onClick={() => set.mutate({ partyId: p.id, companyId: null, version: p.version })}>
                   {t('clear')}
                 </Button>
               )}
@@ -226,7 +247,7 @@ export function CompanyPeople({ company, canEdit }: { company: Contact; canEdit:
         </ul>
       )}
       {people.hasNextPage && (
-        <Button type="button" variant="outline" size="sm" loading={people.isFetchingNextPage} onClick={() => void people.fetchNextPage()}>
+        <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} loading={people.isFetchingNextPage} onClick={() => void people.fetchNextPage()}>
           {t('peopleLoadMore', { shown: items.length, total: company.peopleCount })}
         </Button>
       )}

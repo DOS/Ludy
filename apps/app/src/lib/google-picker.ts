@@ -14,6 +14,13 @@ export const GOOGLE_API_SCRIPT = 'https://apis.google.com/js/api.js';
 export const GOOGLE_POLICY = 'ludy-google';
 // The Drive file types a Meet recording can be: a Meet recording is an MP4.
 export const GOOGLE_PICKER_MIME_TYPES = 'video/mp4';
+// The Drive file types eSign can import through Google Picker (#10245): PDF, Word (.docx), and native Google Docs.
+export const GOOGLE_PICKER_SIGN_DOCUMENT_MIME_TYPES =
+  'application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.google-apps.document';
+
+export interface PickDriveFileOptions {
+  mimeTypes?: string | undefined;
+}
 
 // The policy's only rule: Google's two script URLs, exactly.
 export function googleScriptUrl(input: string): string {
@@ -124,11 +131,11 @@ export const tokenIsDriveFileOnly = (scope: unknown): boolean => {
 let inFlight: Promise<GooglePickResult> | null = null;
 
 /**
- * Opens Google Picker for one recording file and answers the Drive file id the member picked, or that they cancelled, did not grant access, or that Google's scripts failed. The `drive.file` token it needs is requested
+ * Opens Google Picker for one file and answers the Drive file id the member picked, or that they cancelled, did not grant access, or that Google's scripts failed. The `drive.file` token it needs is requested
  * from Google Identity Services here, held in this call's scope only, and dropped (with the Picker) when it returns. One pick at a time: a second call while one is open gets the same answer.
  */
-export function pickDriveFile(config: GooglePickerConfig): Promise<GooglePickResult> {
-  inFlight ??= pick(config)
+export function pickDriveFile(config: GooglePickerConfig, options?: PickDriveFileOptions): Promise<GooglePickResult> {
+  inFlight ??= pick(config, options?.mimeTypes ?? GOOGLE_PICKER_MIME_TYPES)
     .catch((): GooglePickResult => ({ status: 'failed' }))
     .finally(() => {
       inFlight = null;
@@ -136,7 +143,7 @@ export function pickDriveFile(config: GooglePickerConfig): Promise<GooglePickRes
   return inFlight;
 }
 
-async function pick(config: GooglePickerConfig): Promise<GooglePickResult> {
+async function pick(config: GooglePickerConfig, mimeTypes: string): Promise<GooglePickResult> {
   await Promise.all([loadScript(GOOGLE_IDENTITY_SCRIPT, () => googleOf().accounts?.oauth2 !== undefined), loadScript(GOOGLE_API_SCRIPT, () => gapiOf() !== undefined)]);
   await new Promise<void>((resolve, reject) => {
     (gapiOf() as GapiLike).load('picker', {
@@ -166,7 +173,7 @@ async function pick(config: GooglePickerConfig): Promise<GooglePickResult> {
   const picker = googleOf().picker;
   if (!picker) return { status: 'failed' };
   const view = new picker.DocsView(picker.ViewId.DOCS);
-  view.setMimeTypes(GOOGLE_PICKER_MIME_TYPES);
+  view.setMimeTypes(mimeTypes);
   view.setIncludeFolders(true);
   return new Promise<GooglePickResult>((resolve) => {
     let built: { setVisible(visible: boolean): void; dispose?(): void } | null = null;

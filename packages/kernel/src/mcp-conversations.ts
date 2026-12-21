@@ -21,11 +21,14 @@
 // retention purge deletes old messages, so neither leaves anything for a read to find. Row-level security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CONVERSATION_INTENTS, CONVERSATION_KINDS, CONVERSATION_STATUSES, plainLine, plainText, zId } from '@ludy/kernel-contract';
+import { CONVERSATION_INTENTS, CONVERSATION_KINDS, CONVERSATION_STATUSES, SAVED_REPLY_BODY_MAX, SAVED_REPLY_KEYWORD_MAX, SAVED_REPLY_TITLE_MAX, plainLine, plainText, zId, zMcpConversationContextInput } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
+import { replyWords } from './conversations.ts';
+import { DY_BUNDLE_MCP_CONTEXT_LIMIT, computeInboundSourceVersion, computeMcpSourceSnapshotToken, mcpInboundSnapshotWhere } from './dy-bundle-snapshot.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 export const MCP_CONVERSATIONS_DEFAULT = 15;
 export const MCP_CONVERSATIONS_MAX = 30;
 export const MCP_CONVERSATION_MESSAGES_DEFAULT = 30;
@@ -261,4 +264,206 @@ export const mcpConversation = defineQuery({
   },
 });
 
-export const mcpConversationQueries = [mcpConversations, mcpConversation];
+export interface McpConversationContext {
+  conversation: McpConversation;
+  messages: McpMessage[];
+  matchedSavedReplies: Array<{
+    id: string;
+    title: string;
+    body: string;
+    keywords: string[];
+    useCount: number;
+  }>;
+  openDeals: Array<{
+    id: string;
+    title: string;
+    amount: string;
+    currency: string;
+    stageId: string;
+    stageName: string;
+    expectedClose: string | null;
+  }>;
+  sourceSnapshotToken: string;
+  tainted: true;
+}
+
+interface ContextMessageSqlRow {
+  snap_only: boolean;
+  id: string;
+  seq: number;
+  direction: string;
+  author_kind: string;
+  author_identity_id: string | null;
+  body: string;
+  attachments: unknown;
+  sent_at: Date;
+  send_state: string | null;
+  send_error_code: string | null;
+  hidden_at: Date | null;
+  hide_uncertain: boolean;
+  platform_removed_at: Date | null;
+  tainted: boolean;
+}
+
+// `ludy_conversation_context`: composite read joining thread, recent messages, matching saved replies,
+// linked open CRM deals, and a snapshot token in one call to save MCP budget (#9313). Gated to company grants holding `ludy.engage.write`.
+export const mcpConversationContext = defineQuery({
+  name: 'kernel.mcp.conversation_context',
+  input: zMcpConversationContextInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpConversationContext> => {
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
+    const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+
+    const [allMsgRows, savedRows] = await Promise.all([
+      sql<ContextMessageSqlRow>`
+        WITH page_rows AS (
+          SELECT false AS snap_only,
+                 id, seq, direction, author_kind, author_identity_id, body, attachments,
+                 sent_at, send_state, send_error_code, hidden_at, hide_uncertain,
+                 platform_removed_at, tainted
+          FROM ludy_kernel.conversation_message
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND conversation_id = ${input.conversationId}::uuid
+          ORDER BY seq DESC
+          LIMIT ${input.messagesLimit}
+        ),
+        snap_rows AS (
+          SELECT true AS snap_only,
+                 m.id, m.seq, m.direction, m.author_kind, m.author_identity_id, m.body, m.attachments,
+                 m.sent_at, m.send_state, m.send_error_code, m.hidden_at, m.hide_uncertain,
+                 m.platform_removed_at, m.tainted
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.conversation_id = ${input.conversationId}::uuid
+            AND ${mcpInboundSnapshotWhere()}
+          ORDER BY m.seq DESC
+          LIMIT ${DY_BUNDLE_MCP_CONTEXT_LIMIT}
+        )
+        SELECT * FROM page_rows
+        UNION ALL
+        SELECT * FROM snap_rows`.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_kernel.saved_reply')
+        .select(['id', 'title', 'body', 'keywords', 'use_count'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('use_count', 'desc')
+        .orderBy('title')
+        .limit(50)
+        .execute(),
+    ]);
+
+    const foundMsgs = allMsgRows.rows.filter((r) => !r.snap_only).sort((a, b) => a.seq - b.seq);
+    const snapMsgs = allMsgRows.rows
+      .filter((r) => r.snap_only)
+      .sort((a, b) => b.seq - a.seq)
+      .map((r) => ({ id: r.id, body: r.body }));
+    const sourceSnapshotToken = computeMcpSourceSnapshotToken({
+      orgId: ctx.orgId,
+      sourceKind: 'deal_inbound',
+      scopeId: input.conversationId,
+      canonicalVersion: computeInboundSourceVersion(snapMsgs),
+    });
+
+    const authorIds = [...new Set(foundMsgs.map((m) => m.author_identity_id).filter((id): id is string => id !== null))];
+    const names = new Map<string, string | null>();
+    if (authorIds.length > 0) {
+      const authors = await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['id', 'display_name']).where('org_id', '=', ctx.orgId).where('id', 'in', authorIds).execute();
+      for (const a of authors) names.set(a.id, a.display_name);
+    }
+
+    const messages = foundMsgs.map((m): McpMessage => {
+      const removed = m.platform_removed_at !== null;
+      const text = removed ? { text: '', truncated: false } : plainText(m.body, MCP_MESSAGE_CHARS);
+      return {
+        id: m.id,
+        seq: m.seq,
+        direction: m.direction as 'in' | 'out',
+        authorKind: m.author_kind as McpMessage['authorKind'],
+        authorName: m.author_identity_id ? optionalLine(names.get(m.author_identity_id) ?? null, NAME_MAX) : null,
+        body: text.text,
+        bodyTruncated: text.truncated,
+        sentAt: new Date(m.sent_at).toISOString(),
+        sendState: m.send_state,
+        sendErrorCode: optionalLine(m.send_error_code, 100),
+        hidden: m.hidden_at !== null,
+        ...(m.hide_uncertain ? { hideUncertain: true } : {}),
+        removed,
+        images: Array.isArray(m.attachments) ? m.attachments.length : 0,
+        tainted: m.direction === 'in' || m.author_kind === 'contact' || m.tainted,
+      };
+    });
+
+    const latestInbound = [...messages].reverse().find((m) => m.direction === 'in' && !m.removed && m.body !== '');
+    const inboundTokens = new Set(latestInbound ? replyWords(latestInbound.body) : []);
+    const rankedReplies = savedRows
+      .map((r) => {
+        const hay = new Set(replyWords(`${r.title} ${r.keywords.join(' ')}`));
+        const score = [...hay].filter((w) => inboundTokens.has(w)).length;
+        return { row: r, score };
+      })
+      .sort((a, b) => b.score - a.score || b.row.use_count - a.row.use_count)
+      .slice(0, 5)
+      .map(({ row: r }) => ({
+        id: r.id,
+        title: plainLine(r.title, SAVED_REPLY_TITLE_MAX),
+        body: plainText(r.body, SAVED_REPLY_BODY_MAX).text,
+        keywords: r.keywords.map((k) => plainLine(k, SAVED_REPLY_KEYWORD_MAX)).filter((k) => k !== ''),
+        useCount: r.use_count,
+      }));
+
+    let openDeals: McpConversationContext['openDeals'] = [];
+    const crmOn = ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
+    if (crmOn && row.party_id) {
+      const dealsRes = await sql<{
+        id: string;
+        title: string;
+        amount: string;
+        currency: string;
+        stage_id: string;
+        stage_name: string;
+        expected_close: string | null;
+      }>`
+        SELECT d.id,
+               d.title,
+               d.amount::text AS amount,
+               d.currency,
+               s.id AS stage_id,
+               s.name AS stage_name,
+               d.expected_close::text AS expected_close
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+        JOIN ludy_kernel.party dp ON dp.org_id = d.org_id AND dp.id = d.party_id
+        JOIN ludy_kernel.party cp ON cp.org_id = d.org_id AND cp.id = ${row.party_id}::uuid
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.closed_at IS NULL
+          AND s.kind = 'open'
+          AND coalesce(dp.duplicate_of, dp.id) = coalesce(cp.duplicate_of, cp.id)
+        ORDER BY (d.source_conversation_id = ${row.id}::uuid) DESC NULLS LAST, d.updated_at DESC, d.id DESC
+        LIMIT 5`.execute(ctx.trx);
+      openDeals = dealsRes.rows.map((d) => ({
+        id: d.id,
+        title: plainLine(d.title, NAME_MAX),
+        amount: d.amount,
+        currency: d.currency,
+        stageId: d.stage_id,
+        stageName: plainLine(d.stage_name, NAME_MAX),
+        expectedClose: d.expected_close,
+      }));
+    }
+
+    return {
+      conversation: toConversation(row),
+      messages,
+      matchedSavedReplies: rankedReplies,
+      openDeals,
+      sourceSnapshotToken,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpConversationQueries = [mcpConversations, mcpConversation, mcpConversationContext];

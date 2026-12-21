@@ -564,4 +564,238 @@ describe('recording sweep', () => {
       expect(unauthorizedCalls).toBe(1);
     });
   });
+
+  it('aborts retry cleanly when isBusy() turns true during retry backoff and skips onPending() so active recordings are not counted (#9969)', async () => {
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-retry', metaOf({ meetingId: 'mtg-retry' }));
+      await keep(h.store, 'rec-second', metaOf({ meetingId: 'mtg-second' }));
+      let busy = false;
+      const pendingEvents: number[] = [];
+      let uploadAttempts = 0;
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => {
+          uploadAttempts += 1;
+          throw failure(503);
+        },
+        isBusy: () => busy,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => {
+          // A new recording starts while the sweeper is sleeping between retries.
+          busy = true;
+          await keep(h.store, 'rec-active', metaOf({ meetingId: 'mtg-active', state: 'recording' }));
+        },
+      });
+
+      const result = await sweeper.run();
+      expect(uploadAttempts).toBe(1);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 0 });
+      expect(pendingEvents).toEqual([]);
+      expect(await folders(h.root)).toEqual(['rec-active', 'rec-retry', 'rec-second']);
+    });
+  });
+
+  it('aborts retry on sign-out or account switch during backoff and uses refreshed tokens for the same account (#9969)', async () => {
+    // 1. Sign-out during backoff aborts without retrying with a stale session.
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-signout', metaOf({ meetingId: 'mtg-signout' }));
+      let currentSession: SweepSession | null = SESSION;
+      let attempts = 0;
+      const pendingEvents: number[] = [];
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => currentSession,
+        upload: async () => {
+          attempts += 1;
+          throw failure(503);
+        },
+        isBusy: () => false,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => {
+          currentSession = null;
+        },
+      });
+
+      const result = await sweeper.run();
+      expect(attempts).toBe(1);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 1 });
+      expect(pendingEvents).toEqual([1]);
+      expect(await folders(h.root)).toEqual(['rec-signout']);
+    });
+
+    // 2. Account switch during backoff aborts without uploading under another account's or stale session.
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-switch', metaOf({ meetingId: 'mtg-switch' }));
+      let currentSession: SweepSession | null = SESSION;
+      let attempts = 0;
+      const pendingEvents: number[] = [];
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => currentSession,
+        upload: async () => {
+          attempts += 1;
+          throw failure(503);
+        },
+        isBusy: () => false,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => {
+          currentSession = { ...SESSION, userId: 'user-other', token: `crx_${'o'.repeat(43)}` };
+        },
+      });
+
+      const result = await sweeper.run();
+      expect(attempts).toBe(1);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 1 });
+      expect(pendingEvents).toEqual([1]);
+      expect(await folders(h.root)).toEqual(['rec-switch']);
+    });
+
+    // 3. Token refresh for the same account during backoff is picked up on the retry attempt.
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-refresh', metaOf({ meetingId: 'mtg-refresh' }));
+      const initialToken = `crx_${'a'.repeat(43)}`;
+      const refreshedToken = `crx_${'b'.repeat(43)}`;
+      let currentSession: SweepSession | null = { ...SESSION, token: initialToken };
+      const seenTokens: string[] = [];
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => currentSession,
+        upload: async (session) => {
+          seenTokens.push(session.token);
+          if (seenTokens.length === 1) throw failure(503);
+          return { fileId: 'f' };
+        },
+        isBusy: () => false,
+        onPending: (count) => h.pending.push(count),
+        now: () => NOW,
+        sleep: async () => {
+          currentSession = { ...SESSION, token: refreshedToken };
+        },
+      });
+
+      const result = await sweeper.run();
+      expect(seenTokens).toEqual([initialToken, refreshedToken]);
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 0 });
+      expect(await folders(h.root)).toEqual([]);
+    });
+  });
+
+  it('skips onPending() when isBusy() turns true mid-sweep and preserves accumulated uploaded/deleted counts when trailing store.list() fails (#9969)', async () => {
+    // 1. Busy turning true mid-sweep skips onPending() while keeping uploaded count.
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-a', metaOf({ meetingId: 'mtg-a' }));
+      await keep(h.store, 'rec-b', metaOf({ meetingId: 'mtg-b' }));
+      let busy = false;
+      const pendingEvents: number[] = [];
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => {
+          busy = true;
+          await keep(h.store, 'rec-active', metaOf({ meetingId: 'mtg-active', state: 'recording' }));
+          return { fileId: 'f' };
+        },
+        isBusy: () => busy,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+
+      const result = await sweeper.run();
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 0 });
+      expect(pendingEvents).toEqual([]);
+      expect(await folders(h.root)).toHaveLength(2);
+    });
+
+    // 2. Trailing store.list() failure in run() preserves uploaded and deleted counts.
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-ok', metaOf({ meetingId: 'mtg-ok' }));
+      await keep(h.store, 'rec-old', metaOf({ meetingId: 'mtg-old', startedAtMs: NOW - RECORDING_MAX_AGE_MS - 1 }));
+      const origList = h.store.list.bind(h.store);
+      let listCalls = 0;
+      const pendingEvents: number[] = [];
+      h.store.list = async () => {
+        listCalls += 1;
+        if (listCalls === 2) throw new Error('EIO');
+        return origList();
+      };
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => ({ fileId: 'f' }),
+        isBusy: () => false,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+
+      const result = await sweeper.run();
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 1, pending: 0 });
+      expect(pendingEvents).toEqual([]);
+      expect(await folders(h.root)).toEqual([]);
+
+      // Sweeper unlocked cleanly after the error.
+      const next = await sweeper.run();
+      expect(next).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 0 });
+      expect(pendingEvents).toEqual([0]);
+    });
+
+    // 3. Trailing store.list() failure in deleteAll() preserves deleted count, and mid-delete busy skips onPending().
+    await withHarness(async (h) => {
+      await keep(h.store, 'rec-d1', metaOf({ meetingId: 'mtg-d1' }));
+      await keep(h.store, 'rec-d2', metaOf({ meetingId: 'mtg-d2' }));
+      const origList = h.store.list.bind(h.store);
+      let listCalls = 0;
+      const pendingEvents: number[] = [];
+      h.store.list = async () => {
+        listCalls += 1;
+        if (listCalls === 2) throw new Error('EIO');
+        return origList();
+      };
+
+      const sweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => ({ fileId: 'f' }),
+        isBusy: () => false,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+
+      expect(await sweeper.deleteAll()).toEqual({ skipped: false, deleted: 2 });
+      expect(pendingEvents).toEqual([]);
+
+      h.store.list = origList;
+      await keep(h.store, 'rec-d3', metaOf({ meetingId: 'mtg-d3' }));
+      await keep(h.store, 'rec-d4', metaOf({ meetingId: 'mtg-d4' }));
+      let busy = false;
+      const origRemove = h.store.remove.bind(h.store);
+      h.store.remove = async (id) => {
+        await origRemove(id);
+        busy = true;
+      };
+      const busyDeleteSweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => ({ fileId: 'f' }),
+        isBusy: () => busy,
+        onPending: (count) => pendingEvents.push(count),
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+      expect(await busyDeleteSweeper.deleteAll()).toEqual({ skipped: false, deleted: 1 });
+      expect(pendingEvents).toEqual([]);
+    });
+  });
 });

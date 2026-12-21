@@ -199,8 +199,28 @@ describe('HR Stage 6A self-service coworker UI (#4526)', () => {
     );
     expect(citedHtml).toContain('data-testid="hr-my-ly-qa-answer"');
     expect(citedHtml).toContain('data-testid="hr-my-ly-qa-disclaimer"');
-    expect(citedHtml).toContain('HR coworker Ly');
+    expect(citedHtml).toContain('Ask Vy about HR requests and policy');
+    expect(citedHtml).toContain('Vy summary (verify citations below)');
     expect(citedHtml).toContain(`data-testid="hr-my-ly-citation-link-${NOTE_ID}"`);
     expect(citedHtml).toContain(`/acme-corp/notes?note=${NOTE_ID}`);
+  });
+
+  // Vy is the only conversational Q&A and request-drafting face on /hr/my (#1210, #9729); Ly is the hired HR operations coworker.
+  it('presents the /hr/my Q&A and drafting card as Vy, never as a separate Ly chatbot', () => {
+    const serialized = JSON.stringify({ vi: viMessages.hrMy.coworker, en: enMessages.hrMy.coworker });
+    expect(serialized).not.toMatch(/Hỏi Ly|Ask Ly|Cộng sự nhân sự Ly|HR coworker Ly|chatbot/i);
+    expect(viMessages.hrMy.coworker.title).toContain('{gm}');
+    expect(enMessages.hrMy.coworker.title).toContain('{gm}');
+    expect(viMessages.hrMy.coworker.draft.submit).toBe('Tách nháp với {gm}');
+    expect(enMessages.hrMy.coworker.draft.submit).toBe('Draft with {gm}');
+    for (const locale of ['vi', 'en'] as const) {
+      const html = wrap(
+        <HrSelfCoworkerCard linked onApplyLeave={() => undefined} onApplyOvertime={() => undefined} />,
+        locale,
+      );
+      expect(html).toContain('data-testid="hr-my-ly-card"');
+      expect(html).toContain('Vy');
+      expect(html).not.toMatch(/Hỏi Ly|Ask Ly|Cộng sự nhân sự Ly|HR coworker Ly/);
+    }
   });
 });

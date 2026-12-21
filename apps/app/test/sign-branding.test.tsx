@@ -122,6 +122,9 @@ const SAMPLE_BRANDING: SignPublicBranding = {
 const SAMPLE_SETTINGS: SignBrandingSettings = {
   ...SAMPLE_BRANDING,
   defaultEmailGreeting: 'Kinh gui Quy doi tac, vui long xem va ky hop dong.',
+  embedEnabled: false,
+  embedAllowedOrigins: [],
+  apiDirectSendEnabled: false,
   version: 2,
   updatedAt: '2026-12-04T10:00:00.000Z',
 };

@@ -75,6 +75,11 @@ function useLine() {
       // An assigned post's due date a day away, or passed (#1359).
       case 'assignment_due':
         return t(n.detail.stage === 'overdue' ? 'text.assignment_overdue' : 'text.assignment_due_soon', { due: f.dateTime(n.detail.due ?? null) });
+      // Urgent complaint or negative spike from BYO social listening (#9894).
+      case 'listening_urgent':
+        return n.detail.spiked === '1' && n.detail.count
+          ? t('text.listening_urgent_spike', { count: Number(n.detail.count), source: n.detail.source ?? '' })
+          : t('text.listening_urgent', { source: n.detail.source ?? '' });
       // A mail only (#1104); never an item of the list.
       case 'weekly_digest':
         return t('digest');
@@ -154,6 +159,7 @@ export function SocialNotificationsPage() {
     if (target?.to === 'post') void navigate({ to: '/$slug/social/$id', params: { slug, id: target.postId } });
     else if (target?.to === 'channels') void navigate({ to: '/$slug/social/channels', params: { slug } });
     else if (target?.to === 'feeds') void navigate({ to: '/$slug/social/feeds', params: { slug } });
+    else if (target?.to === 'listening') void navigate({ to: '/$slug/social/listening', params: { slug }, search: { sentiment: 'urgent_complaint' } });
     else if (target?.to === 'compose') void navigate({ to: '/$slug/social/new', params: { slug }, search: { channel: target.channelId } });
     else if (target?.to === 'mine') void navigate({ to: '/$slug/social', params: { slug }, search: { assignee: 'me' } });
     else if (target?.to === 'attention') void navigate({ to: '/$slug/social', params: { slug }, search: { tab: 'attention' } });

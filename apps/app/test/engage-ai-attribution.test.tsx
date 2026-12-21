@@ -160,6 +160,7 @@ function seedEmailCampaignList(campaigns: EmailCampaign[]) {
       warmupDailyCap: 200,
       maxDailyCap: 5000,
       monthlySendCap: null,
+      apiDailySendCap: 1000,
       guardPausedAt: null,
       guardPauseReason: null,
       guardResumedAt: null,
@@ -176,6 +177,7 @@ function seedEmailCampaignList(campaigns: EmailCampaign[]) {
       effectiveDailyCap: 200,
       sentThisMonth: 0,
       effectiveMonthlyCap: 10000,
+      apiDailySentToday: 0,
       complaintsSupported: true,
     },
   });

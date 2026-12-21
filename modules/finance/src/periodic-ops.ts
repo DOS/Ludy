@@ -12,7 +12,10 @@ import {
   type FinancePeriodicChecklistInput,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
+import { minorUnits } from './domain/money.ts';
 import { monthBounds } from './domain/month-close.ts';
 import { buildPeriodicChecklist } from './domain/periodic-ops.ts';
 import {
@@ -31,6 +34,8 @@ export const financePeriodicChecklistQuery = defineQuery({
   access: ALL,
   handler: async (ctx, input: FinancePeriodicChecklistInput): Promise<FinancePeriodicChecklist> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const bookCurrency = await orgBookCurrency(ctx);
+    const minorFactor = new Decimal(10).pow(minorUnits(bookCurrency)).toFixed(0);
     const bounds = monthBounds(input.month);
 
     // Exact server-side SQL aggregation over all active fixed assets and prepaid costs for the entity
@@ -64,14 +69,14 @@ export const financePeriodicChecklistQuery = defineQuery({
               CASE
                 WHEN month_calc.month_index < f.months - 1
                 THEN pg_catalog.div(
-                  f.cost - f.brought_forward_amount,
+                  (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                   NULLIF(f.months - f.brought_forward_months, 0)::numeric
-                )
+                ) / ${minorFactor}::numeric
                 ELSE (f.cost - f.brought_forward_amount)
-                  - pg_catalog.div(
-                    f.cost - f.brought_forward_amount,
+                  - (pg_catalog.div(
+                    (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                     NULLIF(f.months - f.brought_forward_months, 0)::numeric
-                  )
+                  ) / ${minorFactor}::numeric)
                   * (f.months - f.brought_forward_months - 1)
               END
             ELSE 0::numeric
@@ -175,6 +180,7 @@ export const financePeriodicChecklistQuery = defineQuery({
 
     const summary = buildPeriodicChecklist({
       month: input.month,
+      bookCurrency,
       assetTotals,
       depreciationPosted: false,
       depreciationPendingProposalId: pendingDep?.id ?? null,

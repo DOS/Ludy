@@ -8,7 +8,8 @@
 //
 // Left out without trying: a post that is not there (or is another org's), one on none of the caller's channels
 // (not_allowed, #1081, said before anything else of it so a limited member learns nothing of a post they cannot see,
-// #1099), one already published (every live channel out), and one the change would not change. A label edit that
+// #1099), one already published for assignments/edits (labels still apply to published posts, matching social.post.set_labels,
+// #10271), and one the change would not change. A label edit that
 // would put more than ten labels on a post leaves that post out too. A label to add that the org does not have refuses
 // the whole command, and so does an assignee who is not a member when some post would get them as a new assignee
 // (keeping one who has since left, to set due dates, is allowed as for a single assignment, #1062): nothing would be
@@ -143,10 +144,6 @@ export const postBulkLabels = defineCommand({
       }
       if (!visible.has(postId)) {
         result.skipped.push({ postId, reason: 'not_allowed' });
-        continue;
-      }
-      if (post.status === 'published') {
-        result.skipped.push({ postId, reason: 'published' });
         continue;
       }
       const have = labelsOf.get(postId) ?? [];

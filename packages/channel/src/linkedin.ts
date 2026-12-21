@@ -15,6 +15,7 @@ import type { MetricName, MetricsInput, MetricsResult, CommentInput, CommentResu
 import { commentResult, EDIT_NOT_SUPPORTED, editResult, removeResult } from './comment.ts';
 import { DUPLICATE_CONTENT, holdsLink } from './text.ts';
 import { linkCardOf, linkCardRefusal, type LinkCard } from './link-card.ts';
+import { closeMediaStream, rangedMediaChunks, type MediaStream } from './media-stream.ts';
 import { coverImageType } from './cover.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 
@@ -99,7 +100,7 @@ export function littleText(text: string): string {
   return text.replace(/[\\|{}@[\]()<>#*_~]/g, (c) => `\\${c}`);
 }
 
-class LinkedInClient {
+export class LinkedInClient {
   private readonly fetch: Fetch;
   private readonly version: string;
 
@@ -157,6 +158,17 @@ function connectorError(error: unknown, codeStep = false): ConnectorError {
   return new ConnectorError('provider', `LinkedIn could not be reached: ${error instanceof Error ? `${error.name}: ${error.message}` : typeof error}`);
 }
 
+/** Looks up the authenticated LinkedIn member's id (`sub`) and display name. */
+export async function discoverLinkedInMember(client: LinkedInClient, token: string): Promise<{ id: string; displayName: string }> {
+  const me = await client.call<{ sub?: unknown; name?: unknown }>('GET', '/v2/userinfo', token).catch((error: unknown) => {
+    throw connectorError(error);
+  });
+  const sub = typeof me.body?.sub === 'string' ? me.body.sub : '';
+  if (!MEMBER_ID.test(sub)) throw new ConnectorError('provider', 'LinkedIn answered without a member id');
+  const name = typeof me.body?.name === 'string' && me.body.name.trim() ? me.body.name.trim() : `LinkedIn ${sub}`;
+  return { id: sub, displayName: name.slice(0, 200) };
+}
+
 export class LinkedInConnector implements OAuthConnector {
   readonly provider = 'linkedin' as const;
   readonly pkce = false;
@@ -182,13 +194,8 @@ export class LinkedInConnector implements OAuthConnector {
 
   async exchange(input: ExchangeInput, now = Date.now()): Promise<ConnectedAccount[]> {
     const { token, granted, expiresAt } = await exchangeCode(this.client, this.app, input, now, LINKEDIN_SCOPES, ['w_member_social']);
-    const me = await this.client.call<{ sub?: unknown; name?: unknown }>('GET', '/v2/userinfo', token).catch((error: unknown) => {
-      throw connectorError(error);
-    });
-    const sub = typeof me.body?.sub === 'string' ? me.body.sub : '';
-    if (!MEMBER_ID.test(sub)) throw new ConnectorError('provider', 'LinkedIn answered without a member id');
-    const name = typeof me.body?.name === 'string' && me.body.name.trim() ? me.body.name.trim() : `LinkedIn ${sub}`;
-    return [{ provider: 'linkedin', externalAccountId: sub, displayName: name.slice(0, 200), scopes: granted, expiresAt, secret: JSON.stringify({ accessToken: token }) }];
+    const { id, displayName } = await discoverLinkedInMember(this.client, token);
+    return [{ provider: 'linkedin', externalAccountId: id, displayName, scopes: granted, expiresAt, secret: JSON.stringify({ accessToken: token }) }];
   }
 }
 
@@ -219,6 +226,45 @@ async function exchangeCode(
 type AclAnswer = { elements?: { role?: unknown; state?: unknown; organization?: unknown; organizationTarget?: unknown }[]; paging?: { links?: { rel?: unknown }[] } };
 type OrganizationsAnswer = { results?: Record<string, { localizedName?: unknown; vanityName?: unknown } | undefined> };
 
+/** Discovers LinkedIn Company Pages where the member holds an approved administrator role (#1077). */
+export async function discoverLinkedInPages(client: LinkedInClient, token: string): Promise<Array<{ id: string; displayName: string }>> {
+  const ids: string[] = [];
+  let start = 0;
+  try {
+    for (let call = 0; call < MAX_PAGES_LISTED / ACL_PAGE_SIZE && start < MAX_PAGES_LISTED; call += 1) {
+      const answer = await client.call<AclAnswer>('GET', `/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&start=${start}&count=${ACL_PAGE_SIZE}`, token);
+      const rows = answer.body?.elements ?? [];
+      for (const row of rows) {
+        if (row.role !== 'ADMINISTRATOR' || row.state !== 'APPROVED') continue;
+        const urn = typeof row.organization === 'string' ? row.organization : typeof row.organizationTarget === 'string' ? row.organizationTarget : '';
+        const id = ORGANIZATION_URN.exec(urn)?.[1];
+        if (id && !ids.includes(id)) ids.push(id);
+      }
+      const next = (answer.body?.paging?.links ?? []).some((l) => l.rel === 'next');
+      start += rows.length;
+      if (rows.length === 0 || (rows.length < ACL_PAGE_SIZE && !next)) break;
+    }
+  } catch (error) {
+    throw connectorError(error);
+  }
+  const names = new Map<string, string>();
+  const batchIds = ids.slice(0, LINKEDIN_PAGES_NAMED);
+  for (let i = 0; i < batchIds.length; i += NAME_BATCH) {
+    const batch = batchIds.slice(i, i + NAME_BATCH);
+    try {
+      const answer = await client.call<OrganizationsAnswer>('GET', `/rest/organizations?ids=List(${batch.join(',')})`, token);
+      for (const id of batch) {
+        const row = answer.body?.results?.[id];
+        const name = typeof row?.localizedName === 'string' && row.localizedName.trim() ? row.localizedName.trim() : typeof row?.vanityName === 'string' && row.vanityName.trim() ? row.vanityName.trim() : null;
+        if (name) names.set(id, name);
+      }
+    } catch {
+      // Fallback names for this batch.
+    }
+  }
+  return ids.map((id) => ({ id, displayName: (names.get(id) ?? `LinkedIn Page ${id}`).slice(0, 200) }));
+}
+
 // Company Pages the member administers (#1077): one account per page, each with the member's token, which posts as any
 // of them. A member who administers no page connects nothing (the connect request says so).
 export class LinkedInPageConnector implements OAuthConnector {
@@ -246,55 +292,9 @@ export class LinkedInPageConnector implements OAuthConnector {
 
   async exchange(input: ExchangeInput, now = Date.now()): Promise<ConnectedAccount[]> {
     const { token, granted, expiresAt } = await exchangeCode(this.client, this.app, input, now, LINKEDIN_PAGE_SCOPES, LINKEDIN_PAGE_SCOPES);
-    const ids = await this.administered(token).catch((error: unknown) => {
-      throw connectorError(error);
-    });
-    const names = await this.names(token, ids.slice(0, LINKEDIN_PAGES_NAMED));
+    const pages = await discoverLinkedInPages(this.client, token);
     const secret = JSON.stringify({ accessToken: token });
-    return ids.map((id) => ({ provider: 'linkedin_page' as const, externalAccountId: id, displayName: (names.get(id) ?? `LinkedIn Page ${id}`).slice(0, 200), scopes: granted, expiresAt, secret }));
-  }
-
-  // The ids of the organizations where the member's administrator role is approved, page by page. LinkedIn's samples
-  // name the organization `organization` in one answer and `organizationTarget` in another, so either is read.
-  private async administered(token: string): Promise<string[]> {
-    const ids: string[] = [];
-    // LinkedIn may answer fewer rows than asked for (its default page is 10), so the next page starts after the rows
-    // that came back, and a short page ends the list only when no next link follows it.
-    let start = 0;
-    for (let call = 0; call < MAX_PAGES_LISTED / ACL_PAGE_SIZE && start < MAX_PAGES_LISTED; call += 1) {
-      const answer = await this.client.call<AclAnswer>('GET', `/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&start=${start}&count=${ACL_PAGE_SIZE}`, token);
-      const rows = answer.body?.elements ?? [];
-      for (const row of rows) {
-        if (row.role !== 'ADMINISTRATOR' || row.state !== 'APPROVED') continue;
-        const urn = typeof row.organization === 'string' ? row.organization : typeof row.organizationTarget === 'string' ? row.organizationTarget : '';
-        const id = ORGANIZATION_URN.exec(urn)?.[1];
-        if (id && !ids.includes(id)) ids.push(id);
-      }
-      const next = (answer.body?.paging?.links ?? []).some((l) => l.rel === 'next');
-      start += rows.length;
-      if (rows.length === 0 || (rows.length < ACL_PAGE_SIZE && !next)) break;
-    }
-    return ids;
-  }
-
-  // Each page's name, from the batch lookup of administered organizations. A lookup that fails leaves the pages under a
-  // fallback name rather than failing the connect: posting does not need the name.
-  private async names(token: string, ids: readonly string[]): Promise<Map<string, string>> {
-    const names = new Map<string, string>();
-    for (let i = 0; i < ids.length; i += NAME_BATCH) {
-      const batch = ids.slice(i, i + NAME_BATCH);
-      try {
-        const answer = await this.client.call<OrganizationsAnswer>('GET', `/rest/organizations?ids=List(${batch.join(',')})`, token);
-        for (const id of batch) {
-          const row = answer.body?.results?.[id];
-          const name = typeof row?.localizedName === 'string' && row.localizedName.trim() ? row.localizedName.trim() : typeof row?.vanityName === 'string' && row.vanityName.trim() ? row.vanityName.trim() : null;
-          if (name) names.set(id, name);
-        }
-      } catch {
-        // Fallback names for this batch.
-      }
-    }
-    return names;
+    return pages.map((page) => ({ provider: 'linkedin_page' as const, externalAccountId: page.id, displayName: page.displayName, scopes: granted, expiresAt, secret }));
   }
 }
 
@@ -569,9 +569,14 @@ class LinkedInPosting {
     if (!video || media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
     // LinkedIn takes MP4 only.
     if (video.mime !== 'video/mp4') return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TYPE' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
@@ -579,13 +584,14 @@ class LinkedInPosting {
     // it nothing is visible yet, so the call stops as transient instead of posting after the job recorded unknown.
     const budgetEnd = Date.now() + this.budgetMs;
     const late = (): PublishResult => ({ kind: 'rejected', error: 'transient', code: 'VIDEO_TOO_SLOW' });
+    const fileSizeBytes = stream ? stream.size : (bytes as Uint8Array).byteLength;
     let urn: string;
     try {
       const init = await this.client.call<{ value?: { video?: unknown; uploadToken?: unknown; uploadInstructions?: { uploadUrl?: unknown; firstByte?: unknown; lastByte?: unknown }[] } }>(
         'POST',
         '/rest/videos?action=initializeUpload',
         token,
-        { initializeUploadRequest: { owner: author, fileSizeBytes: bytes.byteLength, uploadCaptions: false, uploadThumbnail: false } },
+        { initializeUploadRequest: { owner: author, fileSizeBytes, uploadCaptions: false, uploadThumbnail: false } },
       );
       const value = init.body?.value;
       const parts = value?.uploadInstructions ?? [];
@@ -593,20 +599,34 @@ class LinkedInPosting {
       urn = value.video;
       // The parts must cover the file exactly, in order: each starts where the last ended, the last ends at its end.
       let next = 0;
+      const partSizes: number[] = [];
       for (const part of parts) {
         // Numbers as LinkedIn sends them (Number(null) would read 0).
         const first = typeof part.firstByte === 'number' ? part.firstByte : Number.NaN;
         const last = typeof part.lastByte === 'number' ? part.lastByte : Number.NaN;
-        if (typeof part.uploadUrl !== 'string' || first !== next || !Number.isInteger(last) || last < first || last >= bytes.byteLength) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+        if (typeof part.uploadUrl !== 'string' || first !== next || !Number.isInteger(last) || last < first || last >= fileSizeBytes) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+        partSizes.push(last - first + 1);
         next = last + 1;
       }
-      if (next !== bytes.byteLength) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+      if (next !== fileSizeBytes) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
       const etags: string[] = [];
-      for (const part of parts) {
-        if (Date.now() >= budgetEnd) return late();
-        const etag = await this.client.upload(part.uploadUrl as string, token, bytes.slice(Number(part.firstByte), Number(part.lastByte) + 1), 'application/octet-stream');
-        if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
-        etags.push(etag);
+      if (stream) {
+        let index = 0;
+        for await (const slice of rangedMediaChunks(stream.chunks, partSizes)) {
+          if (Date.now() >= budgetEnd) return late();
+          const part = parts[index++] as { uploadUrl: string };
+          const etag = await this.client.upload(part.uploadUrl, token, slice, 'application/octet-stream');
+          if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
+          etags.push(etag);
+        }
+      } else {
+        const buf = bytes as Uint8Array;
+        for (const part of parts) {
+          if (Date.now() >= budgetEnd) return late();
+          const etag = await this.client.upload(part.uploadUrl as string, token, buf.slice(Number(part.firstByte), Number(part.lastByte) + 1), 'application/octet-stream');
+          if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
+          etags.push(etag);
+        }
       }
       await this.client.call('POST', '/rest/videos?action=finalizeUpload', token, {
         finalizeUploadRequest: { video: urn, uploadToken: typeof value.uploadToken === 'string' ? value.uploadToken : '', uploadedPartIds: etags },
@@ -625,6 +645,8 @@ class LinkedInPosting {
       }
     } catch (error) {
       return beforePost(publishResult(error));
+    } finally {
+      await closeMediaStream(stream);
     }
     if (Date.now() >= budgetEnd) return late();
     return this.post(token, author, textOf(input.content), { media: { id: urn } }, visibility);

@@ -2175,6 +2175,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
 
     await act(async () => {
       root.render(wrap('vi', <ProjectDetailView key="cal-org-a" initialView="calendar" />));
+      await flushAsync();
     });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="calendar-unscheduled-toggle"]')!);
@@ -2297,8 +2298,8 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
       await flushAsync();
     });
 
-    // Org B MUST drain & invalidate immediately while Org A is still in flight (refreshProjectQueries runs 4 invalidations).
-    expect(invalidateSpy).toHaveBeenCalledTimes(4);
+    // Org B MUST drain & invalidate immediately while Org A is still in flight (refreshProjectQueries runs 5 invalidations).
+    expect(invalidateSpy).toHaveBeenCalledTimes(5);
     invalidateSpy.mockClear();
 
     // Settling Org A later must not trigger cross-org invalidation or error toasts in Org B.

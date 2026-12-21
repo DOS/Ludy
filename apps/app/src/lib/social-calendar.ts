@@ -1,12 +1,56 @@
 // Day arithmetic of the Social calendar (#580), in the browser's time zone, kept apart from the screen so it can be
 // tested without one.
+import { SOCIAL_CALENDAR_VIEWS, type SocialCalendarView } from '@ludy/kernel-contract';
 import type { client } from './api.ts';
 import { variantStatusKey, type VariantStatus } from './social.ts';
+import { promoteMigratedItem, readLegacyAwareItem, writeMigratedItem, type StorageLike } from './storage-migrate.ts';
 
 export type CalendarPost = Awaited<ReturnType<typeof client.social.posts.list>>[number];
 type Post = CalendarPost;
 type Variant = Post['variants'][number];
-export type View = 'month' | 'week';
+export const CALENDAR_VIEWS = SOCIAL_CALENDAR_VIEWS;
+export type View = SocialCalendarView;
+export const isWeekView = (view: View): boolean => view === 'week' || view === 'week-condensed';
+export type CalendarMedia = Post['media'][number];
+export type ThumbnailDensity = 'none' | 'wide' | 'compact';
+export const THUMBNAIL_COMPACT_THRESHOLD = 4;
+
+// Picks thumbnail density for a calendar day (#9951): hidden in month view or when toggled off; 16:9 preview on light
+// days (<= 3 posts); auto-compacted horizontal square thumbnail on busy days (>= 4 posts).
+export function effectiveThumbnailDensity(view: View, showThumbnails: boolean, dayPostCount: number): ThumbnailDensity {
+  if (!isWeekView(view) || !showThumbnails) return 'none';
+  return dayPostCount >= THUMBNAIL_COMPACT_THRESHOLD ? 'compact' : 'wide';
+}
+
+const THUMBNAILS_KEY_PREFIX = 'ludy.social.calendar.thumbnails.';
+const LEGACY_THUMBNAILS_KEY_PREFIX = 'crove.social.calendar.thumbnails.';
+const thumbnailsKeyOf = (slug: string) => `${THUMBNAILS_KEY_PREFIX}${slug}`;
+const legacyThumbnailsKeyOf = (slug: string) => `${LEGACY_THUMBNAILS_KEY_PREFIX}${slug}`;
+
+// Per-org persisted toggle for Social Calendar post thumbnails (#9951); defaults to true in week views.
+export function calendarThumbnailsShown(slug: string, storage?: StorageLike): boolean {
+  try {
+    const store = storage ?? localStorage;
+    const key = thumbnailsKeyOf(slug);
+    const legacyKey = legacyThumbnailsKeyOf(slug);
+    const entry = readLegacyAwareItem(store, key, legacyKey);
+    if (!entry) return true;
+    const shown = entry.value !== 'off' && entry.value !== 'false' && entry.value !== '0';
+    if (entry.fromLegacy) promoteMigratedItem(store, key, legacyKey, shown ? 'on' : 'off');
+    return shown;
+  } catch {
+    return true;
+  }
+}
+
+export function setCalendarThumbnailsShown(slug: string, shown: boolean, storage?: StorageLike): void {
+  try {
+    const store = storage ?? localStorage;
+    writeMigratedItem(store, thumbnailsKeyOf(slug), legacyThumbnailsKeyOf(slug), shown ? 'on' : 'off');
+  } catch {
+    // A browser that refuses storage writes keeps the in-memory toggle for the current session.
+  }
+}
 export interface CalendarItem {
   post: Post;
   v: Variant;
@@ -42,6 +86,52 @@ export function viewDays(view: View, anchor: Date): Date[] {
 }
 
 export const dayId = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Viewer timezone offset badge (e.g. "GMT+07:00", "GMT-05:00", "GMT+00:00") for the condensed week header (#9891).
+// Defaults to the runtime's local offset on `at` so it always matches the local day/time arithmetic of the calendar.
+export function viewerTimezoneBadge(at: Date = new Date(), timeZone?: string): string {
+  const date = Number.isNaN(at.getTime()) ? new Date() : at;
+  if (timeZone) {
+    try {
+      const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
+        .formatToParts(date)
+        .find((x) => x.type === 'timeZoneName')?.value;
+      if (part === 'GMT' || part === 'UTC') return 'GMT+00:00';
+      const normalized = part?.replace('\u2212', '-');
+      if (normalized && /^GMT[+-]\d{2}:\d{2}$/.test(normalized)) return normalized;
+    } catch {
+      // Unknown timeZone: fall through to local offset.
+    }
+  }
+  const totalMinutes = -date.getTimezoneOffset();
+  const sign = totalMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(totalMinutes);
+  const hours = String(Math.floor(abs / 60)).padStart(2, '0');
+  const minutes = String(abs % 60).padStart(2, '0');
+  return `GMT${sign}${hours}:${minutes}`;
+}
+
+export type CondensedDayEntry<S extends { at: string } = OpenSlot, B extends { at: number } = { at: number }> =
+  | { kind: 'post'; atMs: number; group: CalendarGroup }
+  | { kind: 'slot'; atMs: number; slot: S }
+  | { kind: 'best'; atMs: number; best: B };
+
+const ENTRY_ORDER: Record<CondensedDayEntry['kind'], number> = { post: 0, slot: 1, best: 2 };
+
+// Merges a day's post chips, open queue slots and recommended best-time slots in chronological order for the
+// condensed week view (#9891), breaking equal timestamps deterministically (posts, then open slots, then best times).
+export function condensedDayEntries<S extends { at: string }, B extends { at: number }>(
+  groups: readonly CalendarGroup[],
+  slots: readonly S[],
+  bestSlots: readonly B[],
+): CondensedDayEntry<S, B>[] {
+  const entries: CondensedDayEntry<S, B>[] = [
+    ...groups.map((group) => ({ kind: 'post' as const, atMs: group.at.getTime(), group })),
+    ...slots.map((slot) => ({ kind: 'slot' as const, atMs: Date.parse(slot.at), slot })),
+    ...bestSlots.map((best) => ({ kind: 'best' as const, atMs: best.at, best })),
+  ];
+  return entries.sort((a, b) => a.atMs - b.atMs || ENTRY_ORDER[a.kind] - ENTRY_ORDER[b.kind]);
+}
 
 // The same time of day on another day, for a drop; with an hour (a drop on the week view's hours), at that hour and
 // the same minutes.
@@ -161,6 +251,30 @@ export function calendarGroups(items: readonly CalendarItem[]): CalendarGroup[] 
     } else groups.set(key, { key, post: item.post, at: item.at, items: [item], planned: item.planned });
   }
   return [...groups.values()];
+}
+
+interface GroupLeadMedia {
+  lead: CalendarMedia;
+  count: number;
+}
+
+// Extracts the first media item and total media count for a calendar chip (#9951): checks shown variants first; when
+// every shown channel explicitly overrides media with an empty list (`ownMedia: true` and `media: []`), returns null
+// instead of falling back to the post's shared media; otherwise falls back to `group.post.media`.
+export function groupLeadMedia(group: Pick<CalendarGroup, 'post' | 'items'>): GroupLeadMedia | null {
+  for (const item of group.items) {
+    const variantMedia = item.v.media;
+    if (Array.isArray(variantMedia) && variantMedia.length > 0 && variantMedia[0]) {
+      return { lead: variantMedia[0], count: variantMedia.length };
+    }
+  }
+  if (group.items.length > 0 && group.items.every((item) => item.v.ownMedia === true)) {
+    return null;
+  }
+  const postMedia = group.post.media;
+  if (!Array.isArray(postMedia) || postMedia.length === 0) return null;
+  const lead = postMedia[0];
+  return lead ? { lead, count: postMedia.length } : null;
 }
 
 export function groupsByDay(groups: readonly CalendarGroup[]): Map<string, CalendarGroup[]> {

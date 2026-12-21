@@ -193,11 +193,12 @@ function zaloZnsErrorResult(error: unknown): ZaloZnsSendResult {
 }
 
 export interface ZaloAppConfig {
-  appId: string;
-  appSecret: string;
+  appId?: string | undefined;
+  appSecret?: string | undefined;
+  hubBacked?: boolean | undefined;
   // The article's author when the channel sets none: the product name users see (BRAND_NAME, #1045), "Ludy" when not
   // given.
-  defaultAuthor?: string;
+  defaultAuthor?: string | undefined;
 }
 
 // What the kernel seals for a Zalo OA connection. Both tokens rotate on every refresh.
@@ -206,10 +207,12 @@ export interface ZaloSecret {
   refreshToken: string;
 }
 
-export function zaloSecretOf(secret: string): ZaloSecret | null {
+export function zaloSecretOf(secret: string, allowAccessToken = false): ZaloSecret | null {
   try {
     const s = JSON.parse(secret) as Partial<ZaloSecret>;
-    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken ? { accessToken: s.accessToken, refreshToken: s.refreshToken } : null;
+    if (typeof s.accessToken !== 'string' || !s.accessToken) return null;
+    if (typeof s.refreshToken === 'string' && s.refreshToken) return { accessToken: s.accessToken, refreshToken: s.refreshToken };
+    return allowAccessToken ? { accessToken: s.accessToken, refreshToken: '' } : null;
   } catch {
     return null;
   }
@@ -244,23 +247,29 @@ export interface ZaloTokens {
   expiresAt: Date;
 }
 
-class ZaloClient {
+export class ZaloClient {
   private readonly app: ZaloAppConfig;
   private readonly fetch: Fetch;
 
   constructor(app: ZaloAppConfig, fetchImpl?: Fetch) {
-    if (!/^\d{1,32}$/.test(app.appId)) throw new Error('invalid Zalo app id');
-    if (!app.appSecret) throw new Error('missing Zalo app secret');
+    if (!app.hubBacked) {
+      if (!app.appId || !/^\d{1,32}$/.test(app.appId)) throw new Error('invalid Zalo app id');
+      if (!app.appSecret) throw new Error('missing Zalo app secret');
+    }
     this.app = app;
     this.fetch = allowlistedFetch(ZALO_HOSTS, fetchImpl);
   }
 
   get appId(): string {
+    if (!this.app.appId) throw new Error('missing Zalo app id');
     return this.app.appId;
   }
 
   // The token endpoint, for a code or a refresh token; the app secret travels in the secret_key header.
   async token(form: Record<string, string>, now = Date.now()): Promise<ZaloTokens> {
+    if (!this.app.appId || !this.app.appSecret) {
+      throw new Error('missing Zalo OAuth app credentials');
+    }
     const response = await this.fetch(TOKEN_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', secret_key: this.app.appSecret, accept: 'application/json' },
@@ -320,13 +329,24 @@ interface OaAnswer {
   name?: unknown;
 }
 
+/** Looks up the authenticated Zalo Official Account's id and name. */
+export async function discoverZaloOa(client: ZaloClient, token: string): Promise<{ id: string; displayName: string }> {
+  const oa = await client.api<OaAnswer>('GET', 'oa/getoa', token).catch((error: unknown) => {
+    throw error instanceof ZaloError && error.status < 500 ? new ConnectorError('denied', error.message, String(error.code ?? error.status)) : connectorError(error);
+  });
+  const id = typeof oa?.oa_id === 'string' || typeof oa?.oa_id === 'number' ? String(oa.oa_id) : '';
+  if (!/^\d{1,32}$/.test(id)) throw new ConnectorError('provider', 'Zalo answered without an OA id');
+  const name = typeof oa?.name === 'string' && oa.name.trim() ? oa.name.trim().slice(0, 200) : `Zalo OA ${id}`;
+  return { id, displayName: name };
+}
+
 export class ZaloOaConnector implements OAuthConnector {
   readonly provider = 'zalo_oa' as const;
   readonly pkce = true;
   private readonly client: ZaloClient;
 
   constructor(app: ZaloAppConfig, fetchImpl?: Fetch) {
-    this.client = new ZaloClient(app, fetchImpl);
+    this.client = new ZaloClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   authorizeUrl(input: AuthorizeInput): string {
@@ -345,14 +365,9 @@ export class ZaloOaConnector implements OAuthConnector {
     const tokens = await this.client.token({ code: input.code, grant_type: 'authorization_code', code_verifier: input.codeVerifier }).catch((error: unknown) => {
       throw connectorError(error);
     });
-    const oa = await this.client.api<OaAnswer>('GET', 'oa/getoa', tokens.accessToken).catch((error: unknown) => {
-      throw error instanceof ZaloError && error.status < 500 ? new ConnectorError('denied', error.message, String(error.code ?? error.status)) : connectorError(error);
-    });
-    const id = typeof oa?.oa_id === 'string' || typeof oa?.oa_id === 'number' ? String(oa.oa_id) : '';
-    if (!/^\d{1,32}$/.test(id)) throw new ConnectorError('provider', 'Zalo answered without an OA id');
-    const name = typeof oa?.name === 'string' && oa.name.trim() ? oa.name.trim().slice(0, 200) : `Zalo OA ${id}`;
+    const { id, displayName } = await discoverZaloOa(this.client, tokens.accessToken);
     const secret: ZaloSecret = { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
-    return [{ provider: 'zalo_oa', externalAccountId: id, displayName: name, scopes: ['oa'], expiresAt: tokens.expiresAt, secret: JSON.stringify(secret) }];
+    return [{ provider: 'zalo_oa', externalAccountId: id, displayName, scopes: ['oa'], expiresAt: tokens.expiresAt, secret: JSON.stringify(secret) }];
   }
 }
 
@@ -363,7 +378,7 @@ export class ZaloOaRefresher implements Refresher {
   private readonly client: ZaloClient;
 
   constructor(app: ZaloAppConfig, fetchImpl?: Fetch) {
-    this.client = new ZaloClient(app, fetchImpl);
+    this.client = new ZaloClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   // refused: Zalo turned the refresh token down (invalid, expired or already used): the connection needs reconnecting.
@@ -561,13 +576,15 @@ export async function sendZaloOaCsText(
 export class ZaloConversations implements ConversationAdapter {
   readonly provider = 'zalo_oa' as const;
   private readonly client: ZaloClient;
+  private readonly allowAccessToken: boolean;
 
   constructor(app: ZaloAppConfig, fetchImpl?: Fetch) {
+    this.allowAccessToken = app.hubBacked === true;
     this.client = new ZaloClient(app, fetchImpl);
   }
 
   async reply(input: ConversationReplyInput): Promise<ConversationCallResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'ZALO_NO_TOKEN' };
     // Zalo has no comment API we found: only a private chat is answered here.
     if (input.kind !== 'direct') return { kind: 'rejected', error: 'bad_request', code: 'ZALO_DIRECT_ONLY' };
@@ -618,7 +635,7 @@ export class ZaloConversations implements ConversationAdapter {
   // The name Zalo gives a customer: GET oa/user/detail with the user id in `data` [S, U for the answer's shape]. Display name only: no
   // phone number, address or picture is read into the core.
   async profile(input: ConversationProfileInput): Promise<ConversationProfileResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'failed', retry: false, code: 'ZALO_NO_TOKEN' };
     try {
       const data = await this.client.api<{ display_name?: unknown; user_alias?: unknown } | null>('GET', 'oa/user/detail', s.accessToken, {
@@ -637,7 +654,7 @@ export class ZaloConversations implements ConversationAdapter {
   // answers' shapes]. Reads at most `maxChats` chats, `HISTORY_PAGE` messages a call, and nothing older than `since`. The result says
   // whether it reached back to `since` everywhere: when it did not, the caller records a gap rather than claiming the history is whole.
   async history(input: ConversationHistoryInput): Promise<ConversationHistoryResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'failed', retry: false, code: 'ZALO_NO_TOKEN' };
     const events: InboundConversationEvent[] = [];
     let complete = true;
@@ -764,6 +781,7 @@ export class ZaloOaPublisher implements Publisher {
   // A video's upload and processing take minutes; within the job's stale limit (600 s).
   readonly callTimeoutMs = 420_000;
   private readonly client: ZaloClient;
+  private readonly allowAccessToken: boolean;
   private readonly defaultAuthor: string;
   private readonly processingWaitMs: number;
   private readonly pollMs: number;
@@ -771,6 +789,7 @@ export class ZaloOaPublisher implements Publisher {
   private readonly editWaitMs: number;
 
   constructor(app: ZaloAppConfig, fetchImpl?: Fetch, timing: { processingWaitMs?: number; pollMs?: number; budgetMs?: number; editWaitMs?: number } = {}) {
+    this.allowAccessToken = app.hubBacked === true;
     this.client = new ZaloClient(app, fetchImpl);
     this.conversations = new ZaloConversations(app, fetchImpl);
     this.defaultAuthor = app.defaultAuthor ?? 'Ludy';
@@ -781,7 +800,7 @@ export class ZaloOaPublisher implements Publisher {
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     const media = input.content.media;
     if (media.length === 0) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_REQUIRED' };
@@ -889,13 +908,13 @@ export class ZaloOaPublisher implements Publisher {
   }
 
   async status(input: StatusInput): Promise<PublishResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     return this.verify(s.accessToken, input.externalRef);
   }
 
   async reconcile(input: ReconcileInput): Promise<ReconcileResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     const title = (input.content.title ?? '').trim().slice(0, TITLE_MAX);
     if (!s || !title) return { found: 'unknown' };
     // Zalo lists normal and video articles apart (#1429): a post with a video is looked for among the video articles.
@@ -929,7 +948,7 @@ export class ZaloOaPublisher implements Publisher {
   // holds no article created since then. A refused
   // token is said at once; any other failure after the first page ends that slice with what came before it.
   async listRecentPosts(input: RecentPostsInput): Promise<RecentPostsResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     const since = recentSince(input.since);
     const posts: RecentPost[] = [];
@@ -971,7 +990,7 @@ export class ZaloOaPublisher implements Publisher {
 
   // The OA's followers (#645), from its profile.
   async accountMetrics(input: AccountMetricsInput): Promise<AccountMetricsResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     try {
       const oa = await this.client.api<OaAnswer & { num_follower?: unknown }>('GET', 'oa/getoa', s.accessToken);
@@ -988,7 +1007,7 @@ export class ZaloOaPublisher implements Publisher {
   // Views and shares of an article, when Zalo reports them on its detail. A video article is read through the same
   // article/getdetail (#1429); Zalo's sample answer for one carries no counts, so it may report none.
   async metrics(input: MetricsInput): Promise<MetricsResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!ARTICLE_ID.test(input.externalId)) return { refused: 'gone' };
     try {
@@ -1012,7 +1031,7 @@ export class ZaloOaPublisher implements Publisher {
   // the OA or app themselves is checked with article/getdetail: an id both calls call invalid (-201) counts as removed,
   // an article still there is ZALO_CANNOT_REMOVE (a person removes it on Zalo), anything else stays unclear.
   async remove(input: RemoveInput): Promise<RemoveResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!ARTICLE_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     try {
@@ -1052,7 +1071,7 @@ export class ZaloOaPublisher implements Publisher {
   // (#1429) is refused before any call, as the module refuses it first: its update needs the video_id, which Ludy does
   // not keep.
   async edit(input: EditInput): Promise<EditResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!ARTICLE_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     const { media } = input.content;
@@ -1117,7 +1136,7 @@ export class ZaloOaPublisher implements Publisher {
   // Sends one fixed Zalo-approved ZNS template (#6829 booking reminders, #8178 order notices). Never accepts free-form
   // AI text: only structured server-owned fields bound to the approved template_id, through the host-allowlisted ZaloClient.
   async sendZnsTemplate(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN' };
     if (!ZNS_PHONE_RE.test(input.phone)) return { kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID' };
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.templateId)) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
@@ -1164,7 +1183,7 @@ export class ZaloOaPublisher implements Publisher {
   // Sends one approved Zalo OA follower broadcast via Zalo OA API v3.0 oa/message/promotion [S]/[U] (#8182).
   // Live OA verification is tracked in #236 before Production launch. Never retried blindly because sends cost VND.
   async sendBroadcast(input: ZaloBroadcastSendInput): Promise<ZaloBroadcastSendResult> {
-    const s = zaloSecretOf(input.secret);
+    const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN', sentCount: 0, failedCount: 0 };
     const body = input.body.trim();
     if (body.length === 0 || body.length > ZALO_BROADCAST_BODY_MAX) {

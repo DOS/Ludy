@@ -27,6 +27,79 @@ const testState = vi.hoisted(() => ({
     | ((input: HrSelfPayslipVarianceExplainInput) => Promise<HrSelfPayslipVarianceExplainResult>),
 }));
 
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: ((next: string) => void) | undefined }>({
+    value: '',
+  });
+  return {
+    Tabs: ({
+      value = '',
+      onValueChange,
+      children,
+      ...rest
+    }: {
+      value?: string | undefined;
+      onValueChange?: ((next: string) => void) | undefined;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) =>
+      h(
+        TabsCtx.Provider,
+        { value: { value, onValueChange } },
+        h('div', { 'data-slot': 'tabs', ...rest }, children),
+      ),
+    TabsList: ({
+      children,
+      variant: _variant,
+      activateOnFocus: _activateOnFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      variant?: string;
+      activateOnFocus?: boolean;
+      [k: string]: unknown;
+    }) => h('div', { role: 'tablist', 'data-slot': 'tabs-list', ...rest }, children),
+    TabsTrigger: ({
+      value,
+      children,
+      ...rest
+    }: {
+      value: string;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(TabsCtx);
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': ctx.value === value,
+          'data-slot': 'tabs-trigger',
+          onClick: () => ctx.onValueChange?.(value),
+          ...rest,
+        },
+        children,
+      );
+    },
+    TabsContent: ({
+      value,
+      children,
+      ...rest
+    }: {
+      value: string;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(TabsCtx);
+      return ctx.value === value
+        ? h('div', { role: 'tabpanel', 'data-slot': 'tabs-content', ...rest }, children)
+        : null;
+    },
+  };
+});
+
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'demo-org' }),
   Link: ({ children, to, ...rest }: Record<string, unknown>) => (
@@ -120,6 +193,9 @@ const {
   formatSignedDelta,
   formatSignedPct,
 } = await import('../src/components/hr/HrSelfServiceHubPanel.tsx');
+const { clearArrivalHighlight, scrollAndHighlightTarget } = await import(
+  '../src/components/hr/hr-scroll-arrival.ts'
+);
 const { HrSelfServicePage } = await import('../src/routes/hr-my.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -370,6 +446,8 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     await domHarness.teardownScopedDom();
     testState.queryClient.clear();
   });
@@ -379,10 +457,13 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     expect(formatSignedDelta('3500000.00', fmt)).toMatch(/^\+3\.500\.000/);
     expect(formatSignedDelta('-1200000.00', fmt)).toMatch(/^-1\.200\.000/);
     expect(formatSignedDelta('0.00', fmt)).toMatch(/^0/);
-    expect(formatSignedPct('20.0')).toBe('+20.0%');
-    expect(formatSignedPct('-6.8')).toBe('-6.8%');
-    expect(formatSignedPct('0.0')).toBe('0.0%');
-    expect(formatSignedPct(null)).toBeNull();
+    expect(formatSignedPct('20.0', 'vi')).toBe('+20,0%');
+    expect(formatSignedPct('20.0', 'en')).toBe('+20.0%');
+    expect(formatSignedPct('-6.8', 'vi')).toBe('-6,8%');
+    expect(formatSignedPct('-6.8', 'en')).toBe('-6.8%');
+    expect(formatSignedPct('0.0', 'vi')).toBe('0,0%');
+    expect(formatSignedPct('0.0', 'en')).toBe('0.0%');
+    expect(formatSignedPct(null, 'vi')).toBeNull();
     expect(buildTaxYearOptions(2026)).toEqual([2026, 2025, 2024]);
   });
 
@@ -408,7 +489,7 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     expect(html).toContain('data-testid="hr-self-hub-action-mandatory_documents_missing"');
     expect(html).toContain('data-testid="hr-self-hub-variance"');
     expect(html).toContain('data-testid="hr-self-hub-variance-pct"');
-    expect(html).toContain('+20.0%');
+    expect(html).toContain('+20,0%');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('data-testid="hr-self-hub-variance-toggle"');
     expect(html).toContain('data-testid="hr-self-hub-ly-explain"');
@@ -417,6 +498,7 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     expect(html).toContain('data-testid="hr-self-hub-pit"');
     expect(html).toContain('data-testid="hr-self-hub-tax-year"');
     expect(html).toContain('03TNCN-2026-0042');
+    expect(html).toContain('text-right tabular-nums');
     expect(html).toContain('data-testid="hr-self-hub-profile"');
     expect(html).toContain('data-testid="hr-self-hub-presence-cccd"');
     expect(html).toContain('data-testid="hr-self-hub-presence-mst"');
@@ -424,6 +506,37 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     expect(html).toContain('data-testid="hr-self-hub-presence-bank"');
     expect(html).toContain('min-h-11');
     expect(html).not.toMatch(/[\u2013\u2014]/);
+
+    const enHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={sampleHubData({
+          payslipVariance: {
+            ...sampleHubData().payslipVariance!,
+            netChangePct: '6.8',
+          },
+        })}
+      />,
+      'en',
+    );
+    expect(enHtml).toContain('+6.8%');
+
+    const zeroViHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={sampleHubData({
+          payslipVariance: {
+            ...sampleHubData().payslipVariance!,
+            direction: 'flat',
+            netChangePct: '0.0',
+          },
+        })}
+      />,
+      'vi',
+    );
+    expect(zeroViHtml).toContain('0,0%');
   });
 
   it('renders negative MoM variance, first-month, no-payslips, pending 03/TNCN, AI-off fallback, and unlinked states', () => {
@@ -461,11 +574,21 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
       />,
       'vi',
     );
-    expect(negativeHtml).toContain('-6.8%');
+    expect(negativeHtml).toContain('-6,8%');
     expect(negativeHtml).toContain('data-testid="hr-self-hub-all-clear"');
     expect(negativeHtml).toContain('data-testid="hr-self-hub-ai-status-notice"');
     expect(negativeHtml).toContain('data-testid="hr-self-hub-ly-fallback-banner"');
     expect(negativeHtml).toContain('03/TNCN chưa phát hành');
+
+    const negativeEnHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={negativeData}
+      />,
+      'en',
+    );
+    expect(negativeEnHtml).toContain('-6.8%');
 
     const firstMonthHtml = renderSsr(
       <HrSelfServiceHubPanel
@@ -548,15 +671,20 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     const payHtml = renderSsr(<HrSelfServicePage initialTab="pay" />, 'vi');
     expect(payHtml).toContain('id="hr-my-payslips"');
     expect(payHtml).toContain('id="hr-my-pit"');
+    expect(payHtml).toContain('tabindex="-1"');
 
     const profileHtml = renderSsr(<HrSelfServicePage initialTab="profile" />, 'vi');
     expect(profileHtml).toContain('id="hr-my-onboarding"');
     expect(profileHtml).toContain('id="hr-my-profile-letters"');
     expect(profileHtml).toContain('id="hr-my-documents"');
     expect(profileHtml).toContain('id="hr-my-policies"');
+    expect(profileHtml).toContain('tabindex="-1"');
   });
 
   it('handles 1-click jump callbacks, breakdown toggle, Ly live/fallback/error states, and tax-year switching in mounted DOM', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T00:00:00Z'));
+
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -696,8 +824,329 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
     expect(testState.readHubCalls.some((c) => c.taxYear === 2025)).toBe(true);
   });
 
+  it('keeps tax-year selector mounted across loading/error, syncs loaded data.taxYear without clobbering switches, and guards stale explanations', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T00:00:00Z'));
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    let resolveInitial2026!: (value: HrSelfHubReadResult) => void;
+    let reject2024!: (err: Error) => void;
+    testState.readHubImpl = (input) => {
+      if (input.taxYear === 2026) {
+        return new Promise<HrSelfHubReadResult>((resolve) => {
+          resolveInitial2026 = resolve;
+        });
+      }
+      if (input.taxYear === 2024) {
+        return new Promise<HrSelfHubReadResult>((_resolve, reject) => {
+          reject2024 = reject;
+        });
+      }
+      return Promise.resolve(
+        sampleHubData({
+          taxYear: 2025,
+          pitSummary: {
+            ...sampleHubData().pitSummary!,
+            taxYear: 2025,
+            certificate03Ref: '03TNCN-2025-0099',
+          },
+        }),
+      );
+    };
+    testState.aiStatusImpl = async () => ({ aiStopped: false, aiBudgetSpent: false });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrSelfServiceHubPanel linked onJumpToSection={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Tax-year selector stays mounted during loading skeleton
+    expect(container.querySelector('[data-testid="hr-self-hub-skeleton"]')).not.toBeNull();
+    const initialSelect = container.querySelector('[data-testid="hr-self-hub-tax-year"]') as FakeDomNode;
+    expect(initialSelect).not.toBeNull();
+    expect(initialSelect.value).toBe('2026');
+
+    // Server defaults 2026 -> 2025: selector syncs to 2025
+    await act(async () => {
+      resolveInitial2026(
+        sampleHubData({
+          taxYear: 2025,
+          pitSummary: {
+            ...sampleHubData().pitSummary!,
+            taxYear: 2025,
+            certificate03Ref: '03TNCN-2025-0099',
+          },
+        }),
+      );
+    });
+    await waitUntil(
+      () =>
+        container.textContent.includes('03TNCN-2025-0099') &&
+        (container.querySelector('[data-testid="hr-self-hub-tax-year"]') as FakeDomNode).value ===
+          '2025',
+      'selector synced to loaded data.taxYear 2025',
+    );
+    expect(container.querySelector('[data-testid="hr-self-hub-tax-year"]')).toBe(initialSelect);
+
+    // Switch to 2024 while focused: selector remains mounted, preserves focus, and holds 2024 across loading/error
+    initialSelect.focus();
+    expect(document.activeElement).toBe(initialSelect);
+    await act(async () => {
+      setSelectValue(initialSelect, '2024');
+    });
+    expect(container.querySelector('[data-testid="hr-self-hub-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="hr-self-hub-tax-year"]')).toBe(initialSelect);
+    expect(initialSelect.value).toBe('2024');
+    expect(document.activeElement).toBe(initialSelect);
+
+    await act(async () => {
+      reject2024(new Error('Không thể tải dữ liệu 2024'));
+    });
+    await waitUntil(
+      () => container.textContent.includes('Không thể tải dữ liệu 2024'),
+      '2024 error rendered',
+    );
+    expect(container.querySelector('[data-testid="hr-self-hub-tax-year"]')).toBe(initialSelect);
+    expect(document.activeElement).toBe(initialSelect);
+    expect(initialSelect.value).toBe('2024');
+
+    // Recover from error state by switching tax year to 2026 while preserving focus
+    testState.readHubImpl = async (input) =>
+      sampleHubData({
+        taxYear: input.taxYear ?? 2026,
+        pitSummary: {
+          ...sampleHubData().pitSummary!,
+          taxYear: input.taxYear ?? 2026,
+          certificate03Ref: `03TNCN-${input.taxYear ?? 2026}-0042`,
+        },
+      });
+    await act(async () => {
+      setSelectValue(initialSelect, '2026');
+    });
+    await waitUntil(
+      () => container.textContent.includes('03TNCN-2026-0042'),
+      'recovered to 2026 from error state',
+    );
+    expect(document.activeElement).toBe(initialSelect);
+
+    // Stale explanation response guard: reject mismatched months and mismatched taxYear
+    let resolveExplain!: (value: HrSelfPayslipVarianceExplainResult) => void;
+    testState.explainImpl = () =>
+      new Promise<HrSelfPayslipVarianceExplainResult>((resolve) => {
+        resolveExplain = resolve;
+      });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-self-hub-ly-explain"]')!);
+    });
+    await act(async () => {
+      resolveExplain(
+        sampleExplain({
+          taxYear: 2026,
+          currentMonth: '2026-10',
+          previousMonth: '2026-09',
+        }),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-result"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-stale-notice"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-self-hub-ly-explain"]')!);
+    });
+    await act(async () => {
+      resolveExplain(sampleExplain({ taxYear: 2025 }));
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-result"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-stale-notice"]')).not.toBeNull();
+
+    testState.explainImpl = async () => sampleExplain({ taxYear: 2026 });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-self-hub-ly-explain"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-self-hub-ly-result"]') !== null,
+      'matching explanation stored',
+    );
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-stale-notice"]')).toBeNull();
+
+    // dataOverride taxYear syncs selector even when pinned clock is 2026
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrSelfServiceHubPanel
+              linked
+              onJumpToSection={() => undefined}
+              dataOverride={sampleHubData({ taxYear: 2024 })}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const overrideSelect = container.querySelector(
+      '[data-testid="hr-self-hub-tax-year"]',
+    ) as FakeDomNode;
+    expect(overrideSelect.options.find((o) => o.selected)?.value).toBe('2024');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrSelfServiceHubPanel
+              key="override-fresh"
+              linked
+              onJumpToSection={() => undefined}
+              dataOverride={sampleHubData({ taxYear: 2024 })}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(
+      (container.querySelector('[data-testid="hr-self-hub-tax-year"]') as FakeDomNode).value,
+    ).toBe('2024');
+  });
+
+  it('respects prefers-reduced-motion in scrollAndHighlightTarget and waits for TabsContent mount before moving focus on section jump', async () => {
+    const body = domHarness.installScopedDom();
+    vi.stubGlobal('location', {
+      search: '',
+      hash: '',
+      pathname: '/demo-org/hr/my',
+      origin: 'http://localhost',
+      href: 'http://localhost/demo-org/hr/my',
+    });
+
+    // 1. Direct reduced-motion vs smooth behavior check on scrollAndHighlightTarget
+    const unitNode = new FakeDomNode(1, 'section');
+    const unitScrollSpy = vi.fn();
+    const unitFocusSpy = vi.fn();
+    (
+      unitNode as unknown as {
+        scrollIntoView: (opts?: unknown) => void;
+        focus: (opts?: unknown) => void;
+      }
+    ).scrollIntoView = unitScrollSpy;
+    (unitNode as unknown as { focus: (opts?: unknown) => void }).focus = unitFocusSpy;
+
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    scrollAndHighlightTarget(unitNode as unknown as HTMLElement, { focus: true });
+    expect(unitScrollSpy).toHaveBeenLastCalledWith({ behavior: 'auto', block: 'nearest' });
+    expect(unitFocusSpy).toHaveBeenLastCalledWith({ preventScroll: true });
+    clearArrivalHighlight(unitNode as unknown as HTMLElement);
+
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    scrollAndHighlightTarget(unitNode as unknown as HTMLElement, { focus: true });
+    expect(unitScrollSpy).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'nearest' });
+    clearArrivalHighlight(unitNode as unknown as HTMLElement);
+
+    // 2. Mounted HrSelfServicePage jump waits for target TabsContent mount, scrolls with reduced motion, and focuses target
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+
+    const profile: HrSelfProfile = {
+      linked: true,
+      employeeId: '00000000-0000-7000-8000-000000008940',
+      displayName: 'Nguyễn Thị Lan',
+      legalEntityId: '00000000-0000-7000-8000-000000008941',
+      legalEntityName: 'Công ty TNHH Mẫu',
+      departmentId: null,
+      departmentName: 'Vận hành',
+      departmentManagerName: null,
+      jobTitle: 'Chuyên viên',
+      status: 'active',
+      hireDate: '2025-02-01',
+      endedOn: null,
+      managesDepartmentCount: 0,
+      managedDepartments: [],
+    };
+    testState.queryClient.setQueryData(['hr', 'self', 'profile', 'get', {}], profile);
+    testState.readHubImpl = async () => sampleHubData();
+    testState.aiStatusImpl = async () => ({ aiStopped: false, aiBudgetSpent: false });
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const pageScrollSpy = vi.fn();
+    Object.defineProperty(FakeDomNode.prototype, 'scrollIntoView', {
+      value: pageScrollSpy,
+      configurable: true,
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrSelfServicePage initialTab="overview" />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-self-hub-jump-pit"]') !== null,
+        'hub jump button mounted in overview',
+      );
+      expect(document.getElementById('hr-my-pit')).toBeNull();
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="hr-self-hub-jump-pit"]')!);
+      });
+
+      await waitUntil(
+        () => (document.activeElement as FakeDomNode | null)?.id === 'hr-my-pit',
+        'focus moved to #hr-my-pit after pay TabsContent mounted',
+      );
+
+      const pitTarget = document.getElementById('hr-my-pit') as unknown as FakeDomNode;
+      expect(pitTarget).not.toBeNull();
+      expect(pitTarget.tabIndex).toBe(-1);
+      expect(document.activeElement).toBe(pitTarget);
+      expect(pitTarget.getAttribute('data-arrival-highlight')).toBe('true');
+      expect(pageScrollSpy).toHaveBeenCalledWith({ behavior: 'auto', block: 'nearest' });
+      clearArrivalHighlight(pitTarget as unknown as HTMLElement);
+    } finally {
+      delete (FakeDomNode.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it('maintains full VI/EN i18n parity with zero em/en dashes, zero assistant wording, and placeholder coworker names', () => {
     expect(collectLeafKeys(viMessages.hrMy.hub)).toEqual(collectLeafKeys(enMessages.hrMy.hub));
+    expect(enMessages.hrMy.hub.variance.lyExplainBtn).toBe('Explain payslip variance');
+    expect(viMessages.hrMy.hub.variance.lyExplainBtn).toBe('Giải thích biến động phiếu lương');
+    expect(enMessages.hrMy.hub.variance.lyExplainBtn).not.toMatch(/\bAsk\b|\{finance\}/i);
+    expect(viMessages.hrMy.hub.variance.lyExplainBtn).not.toMatch(/\b(Hỏi|Nhờ)\b|\{finance\}/i);
+    expect(enMessages.hrMy.hub.variance.lyResultHeading).toContain('{finance}');
+    expect(viMessages.hrMy.hub.variance.lyResultHeading).toContain('{finance}');
+    expect(enMessages.hrMy.hub.variance.lyDisclaimer).toContain('{finance}');
+    expect(viMessages.hrMy.hub.variance.lyDisclaimer).toContain('{finance}');
 
     const values = [
       ...collectLeafValues(viMessages.hrMy.hub),

@@ -2,34 +2,42 @@
 // line by line before anything is stored (new, already there, needs a look, unreadable), then read the account's lines
 // per month. Each line shows its voucher (stage 2a): none yet, a báo Có or báo Nợ waiting for approval, or the posted
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type {
-  BankAccountBalanceCheck,
-  BankCashTransferCandidate,
-  BankImportPreview,
-  BankImportResult,
-  BankInternalTransferCandidate,
-  BankLine,
-  BankLineStatus,
-  BankLineVoucher,
-  BankRowError,
-  BankSignDepositCandidate,
-  SkippedStatementRow,
+import {
+  vietnamToday,
+  type BankAccountBalanceCheck,
+  type BankCashTransferCandidate,
+  type BankFeeSettlementCandidate,
+  type BankImportPreview,
+  type BankImportResult,
+  type BankInternalTransferCandidate,
+  type BankLine,
+  type BankLineStatus,
+  type BankLineVoucher,
+  type BankRowError,
+  type BankSignDepositCandidate,
+  type BankStatementParsePdfResult,
+  type DocumentRequestByBankLineRow,
+  type PdfBankCodeContract,
+  type SkippedStatementRow,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { BankFeeSettlementBanner, BankFeeSettlementDialog, formatInvoiceRef } from '../components/bank-fee-settlement-dialog.tsx';
 import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
 import { BankMatchGroups } from '../components/bank-match-groups.tsx';
 import { BankMultiMatchPanel } from '../components/bank-multi-match-panel.tsx';
@@ -37,26 +45,37 @@ import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { BANK_SHORTCUT_ENTRIES, ShortcutLegendDialog } from '../components/finance/spot-check-dialog.tsx';
+import { useKeyboardBatchGrid } from '../components/finance/use-keyboard-batch-grid.ts';
 import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
+import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
+import { DocumentRequestListPanel } from '../components/document-request-list-panel.tsx';
+import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
+import { toast } from '../lib/toast.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
+  MAX_PDF_STATEMENT_BYTES,
   MAX_STATEMENT_BYTES,
   STATEMENT_COLUMNS,
   findColumns,
   headerLabels,
+  isPdfStatementFile,
   lastFullMonth,
   readStatementFile,
   readStatementRows,
+  resolveStatementBalanceVerification,
   type StatementColumn,
   type StatementMapping,
 } from '../lib/bank-statement.ts';
@@ -73,12 +92,29 @@ const SIGN_DEPOSIT_LINES_MAX = 50;
 const INTERNAL_TRANSFER_LINES_MAX = 50;
 // Longer staleTime for batched bank line match queries so tab switches and re-renders do not refetch immediately (#8170).
 const BANK_MATCH_STALE_TIME_MS = 60_000;
+const DOCUMENT_REQUEST_CHUNK_SIZE = 500;
 
 type FileState =
   | { status: 'none' }
   | { status: 'reading' }
+  | { status: 'reading_pdf'; name: string }
   | { status: 'read'; name: string; rows: SheetRows }
-  | { status: 'problem'; problem: 'too_large' | 'unreadable' | 'no_columns' | 'too_many' | 'no_lines' };
+  | { status: 'read_pdf'; name: string; pdf: BankStatementParsePdfResult }
+  | {
+      status: 'problem';
+      problem: 'too_large' | 'too_large_pdf' | 'unreadable' | 'pdf_unreadable' | 'no_columns' | 'too_many' | 'no_lines';
+      message?: string;
+    };
+
+export interface BankPdfPreviewMeta {
+  bankCode: PdfBankCodeContract;
+  accountNumberMask: string | null;
+  openingBalance: string | null;
+  closingBalance: string | null;
+  balanceVerified: boolean;
+  balanceMismatchCount: number;
+  warnings: readonly string[];
+}
 
 const STATUS_VARIANT: Record<BankLineStatus, 'success' | 'secondary' | 'warning'> = { new: 'success', duplicate: 'secondary', ambiguous: 'warning', conflict: 'warning' };
 
@@ -88,12 +124,14 @@ export function StatementImportPreview({
   onImport,
   skippedRows = [],
   skippedRowCount = 0,
+  pdfMeta = null,
 }: {
   data: BankImportPreview;
   importing: boolean;
   onImport: () => void;
   skippedRows?: readonly SkippedStatementRow[];
   skippedRowCount?: number;
+  pdfMeta?: BankPdfPreviewMeta | null;
 }) {
   const t = useTranslations('bank');
   const f = useFormat();
@@ -105,8 +143,76 @@ export function StatementImportPreview({
   // rows fill what is left of the cap, in the file's order.
   const shownRows = [...data.rows.filter((r) => r.status === 'conflict'), ...data.rows.filter((r) => r.status !== 'conflict')].slice(0, Math.max(PREVIEW_ROWS, data.counts.conflict));
   const range = { from: data.from ? f.date(data.from) : '', to: data.to ? f.date(data.to) : '' };
+  const verification = resolveStatementBalanceVerification({
+    balanceRowCount: data.rows.filter((r) => r.balance !== null).length,
+    breakCount: data.breaks.length,
+    pdfBalanceVerified: pdfMeta?.balanceVerified,
+    pdfBalanceMismatchCount: pdfMeta?.balanceMismatchCount,
+  });
+  const showVerificationBar = pdfMeta !== null || verification.status !== 'unknown';
   return (
     <div className="space-y-3">
+      {showVerificationBar && (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs"
+          role={verification.status === 'mismatch' ? 'alert' : 'status'}
+          data-testid="bank-import-verification-bar"
+        >
+          {pdfMeta && (
+            <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-detected-badge">
+              {t('pdfBankDetected', { bank: t(`pdfBankNames.${pdfMeta.bankCode}`) })}
+            </Badge>
+          )}
+          {pdfMeta?.accountNumberMask && (
+            <Badge variant="secondary" className="h-auto max-w-full font-mono whitespace-normal text-left leading-snug" data-testid="bank-pdf-account-mask">
+              {t('pdfAccountMask', { mask: pdfMeta.accountNumberMask })}
+            </Badge>
+          )}
+          {verification.status === 'verified' && (
+            <Badge variant="success" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-balance-verification-badge">
+              {t('balanceVerifiedBadge')}
+            </Badge>
+          )}
+          {verification.status === 'mismatch' && (
+            <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-balance-verification-badge">
+              {t('balanceMismatchBadge')}
+            </Badge>
+          )}
+          {pdfMeta?.openingBalance && (
+            <span className="text-muted-foreground tabular-nums" data-testid="bank-pdf-opening-balance">
+              {t('pdfOpeningBalance', { amount: f.money(pdfMeta.openingBalance) })}
+            </span>
+          )}
+          {pdfMeta?.closingBalance && (
+            <span className="text-muted-foreground tabular-nums" data-testid="bank-pdf-closing-balance">
+              {t('pdfClosingBalance', { amount: f.money(pdfMeta.closingBalance) })}
+            </span>
+          )}
+        </div>
+      )}
+      {verification.status === 'mismatch' && pdfMeta && data.breaks.length === 0 && (
+        <Alert className="border-warning/30 bg-warning/10 text-warning" role="alert" data-testid="bank-balance-mismatch-alert">
+          <AlertDescription className="text-warning">
+            {t('balanceMismatchDetail', { count: verification.mismatchCount })}
+          </AlertDescription>
+        </Alert>
+      )}
+      {pdfMeta && pdfMeta.warnings.length > 0 && (
+        <CollapsibleAlertBar
+          tone="warning"
+          count={pdfMeta.warnings.length}
+          title={t('pdfWarningsTitle')}
+          defaultOpen
+          role="note"
+          data-testid="bank-pdf-warnings"
+        >
+          <ul className="list-disc space-y-1 pl-4">
+            {pdfMeta.warnings.map((warning, index) => (
+              <li key={`${index}:${warning}`}>{warning}</li>
+            ))}
+          </ul>
+        </CollapsibleAlertBar>
+      )}
       <p className="text-sm text-foreground">
         {feedSkipped > 0
           ? t('summaryWithFeed', { ...data.counts, duplicate: data.counts.duplicate - feedSkipped, feedSkipped, ...range })
@@ -228,7 +334,15 @@ export function StatementImportedNotice({
   );
 }
 
-function StatementImport({ bankAccount, onImported }: { bankAccount: string; onImported: (result: BankImportResult, to: string | null) => void }) {
+export function StatementImport({
+  bankAccount,
+  slug,
+  onImported,
+}: {
+  bankAccount: string;
+  slug?: string;
+  onImported: (result: BankImportResult, to: string | null) => void;
+}) {
   const t = useTranslations('bank');
   const [file, setFile] = useState<FileState>({ status: 'none' });
   const [mapping, setMapping] = useState<StatementMapping | null>(null);
@@ -242,12 +356,17 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
     () => (file.status === 'read' && mapping ? readStatementRows(file.rows, mapping) : null),
     [file, mapping],
   );
-  const statement = parsed?.rows ?? null;
-  const skippedRows = parsed?.skipped ?? [];
-  const skippedRowCount = parsed?.skippedCount ?? 0;
+  const statement = file.status === 'read_pdf' ? file.pdf.rows : (parsed?.rows ?? null);
+  const skippedRows = file.status === 'read' ? (parsed?.skipped ?? []) : [];
+  const skippedRowCount = file.status === 'read' ? (parsed?.skippedCount ?? 0) : 0;
+  const pdfMeta: BankPdfPreviewMeta | null = file.status === 'read_pdf' ? file.pdf : null;
   // The lines go to the books of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
-  const input = statement && statement.length > 0 && entity.ready ? { bankAccount, filename: file.status === 'read' ? file.name : '', rows: statement, legalEntityId: entity.legalEntityId } : null;
+  const activeFilename = (file.status === 'read' || file.status === 'read_pdf' ? file.name : '').slice(0, 200);
+  const input =
+    statement && statement.length > 0 && entity.ready
+      ? { bankAccount, filename: activeFilename, rows: statement, legalEntityId: entity.legalEntityId }
+      : null;
   const imported = useMutation(
     orpc.bank.import.mutationOptions({
       onSuccess: (result) => {
@@ -267,6 +386,32 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
     setIdempotencyKey(crypto.randomUUID());
     setMapping(null);
     if (!picked) return setFile({ status: 'none' });
+    if (isPdfStatementFile(picked)) {
+      if (picked.size <= 0) return setFile({ status: 'problem', problem: 'no_lines' });
+      if (picked.size > MAX_PDF_STATEMENT_BYTES) return setFile({ status: 'problem', problem: 'too_large_pdf' });
+      setFile({ status: 'reading_pdf', name: picked.name });
+      try {
+        const uploaded = await uploadFiles([picked], 'document', slug);
+        if (current !== pick.current) return;
+        const stored = uploaded.files[0];
+        if (!stored) throw new Error('upload_failed');
+        const pdfResult = await client.bank.parsePdf({
+          fileId: stored.fileId,
+          ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        });
+        if (current !== pick.current) return;
+        if (pdfResult.rows.length === 0) {
+          setFile({ status: 'problem', problem: 'no_lines' });
+          return;
+        }
+        setFile({ status: 'read_pdf', name: picked.name, pdf: pdfResult });
+      } catch (err) {
+        if (current === pick.current) {
+          setFile({ status: 'problem', problem: 'pdf_unreadable', message: errorMessage(err) });
+        }
+      }
+      return;
+    }
     if (picked.size > MAX_STATEMENT_BYTES) return setFile({ status: 'problem', problem: 'too_large' });
     setFile({ status: 'reading' });
     try {
@@ -293,7 +438,7 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
   const data = preview.data;
 
   return (
-    <Card className="mb-6 block space-y-4 p-4">
+    <Card className="mb-6 block space-y-4 p-4" data-testid="bank-statement-import-card">
       <div>
         <h2 className="text-sm font-semibold text-foreground">{t('importTitle')}</h2>
         <p className="text-sm text-muted-foreground">{t('importHint')}</p>
@@ -316,39 +461,54 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
           type="file"
           hidden
           aria-label={t('file')}
-          accept=".xlsx,.csv,text/csv"
+          accept=".xlsx,.csv,.pdf,text/csv,application/pdf"
+          data-testid="bank-statement-file-input"
           onChange={(e) => {
             void choose(e.target.files?.[0]);
             e.target.value = '';
           }}
         />
         <p className="text-sm text-foreground">{t('dropHere')}</p>
-        <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
+        <Button
+          type="button"
+          variant="outline"
+          loading={file.status === 'reading' || file.status === 'reading_pdf'}
+          className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+          onClick={() => inputRef.current?.click()}
+          data-testid="bank-statement-pick-button"
+        >
           {t('pickFile')}
         </Button>
-        <p className="text-xs text-subtle-foreground" aria-live="polite">
-          {file.status === 'read' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
+        <p className="max-w-full break-words text-xs text-subtle-foreground" aria-live="polite" data-testid="bank-statement-file-hint">
+          {file.status === 'read' || file.status === 'read_pdf' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
         </p>
       </div>
       {file.status === 'reading' && <Spinner />}
-      {file.status === 'problem' && <ErrorText>{t(`problems.${file.problem}`)}</ErrorText>}
-      {file.status === 'read' && mapping && (
+      {file.status === 'reading_pdf' && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="bank-pdf-reading">
+          {t('pdfReading')}
+        </p>
+      )}
+      {file.status === 'problem' && <ErrorText>{file.message || t(`problems.${file.problem}`)}</ErrorText>}
+      {((file.status === 'read' && mapping) || file.status === 'read_pdf') && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-3">
-            {STATEMENT_COLUMNS.map((field) => (
-              <label key={field} className="text-xs">
-                <span className="text-subtle-foreground">{t(`columns.${field}`)}</span>
-                <NativeSelect aria-label={t(`columns.${field}`)} className="mt-1 w-44" value={mapping.columns[field] ?? ''} onChange={(e) => setColumn(field, e.target.value)}>
-                  <NativeSelectOption value="">{t('noColumn')}</NativeSelectOption>
-                  {headerLabels(file.rows, mapping.headerRow).map((h) => (
-                    <NativeSelectOption key={h.col} value={h.col}>
-                      {h.label}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </label>
-            ))}
-          </div>
+          {file.status === 'read' && mapping && (
+            <div className="flex flex-wrap gap-3">
+              {STATEMENT_COLUMNS.map((field) => (
+                <label key={field} className="text-xs">
+                  <span className="text-subtle-foreground">{t(`columns.${field}`)}</span>
+                  <NativeSelect aria-label={t(`columns.${field}`)} className="mt-1 w-44" value={mapping.columns[field] ?? ''} onChange={(e) => setColumn(field, e.target.value)}>
+                    <NativeSelectOption value="">{t('noColumn')}</NativeSelectOption>
+                    {headerLabels(file.rows, mapping.headerRow).map((h) => (
+                      <NativeSelectOption key={h.col} value={h.col}>
+                        {h.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </label>
+              ))}
+            </div>
+          )}
           {statement && statement.length === 0 && (
             <>
               <Notice>{t('problems.no_lines')}</Notice>
@@ -364,6 +524,7 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
               onImport={() => input && imported.mutate({ ...input, idempotencyKey })}
               skippedRows={skippedRows}
               skippedRowCount={skippedRowCount}
+              pdfMeta={pdfMeta}
             />
           )}
           {imported.error && <ErrorText>{errorMessage(imported.error)}</ErrorText>}
@@ -649,9 +810,11 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
 
 export function BankPage() {
   const t = useTranslations('bank');
+  const tShortcuts = useTranslations('financeIntake.shortcuts');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const search: { account?: string; month?: string } = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
   const org = useQuery(orpc.org.get.queryOptions());
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   // The org's bank accounts: TT133 accounts under 112 and its sub-accounts rolling up to one (the 112 group itself
@@ -735,7 +898,10 @@ export function BankPage() {
     : [];
   const openLineSet = new Set(openLineIds);
   // Open lines a multi-invoice match may take (#9176): the panel offers the other ones of the same direction.
-  const openBankLines = canImport ? (lines.data?.lines ?? []).filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open') : [];
+  const openBankLines = useMemo(
+    () => (canImport ? (lines.data?.lines ?? []).filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open') : []),
+    [canImport, lines.data?.lines],
+  );
   const internalTransferMatches = useQuery({
     ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
     enabled: openLineIds.length > 0,
@@ -744,6 +910,60 @@ export function BankPage() {
   const internalTransferByLine = new Map(
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
+  const feeSettlementCandidates = useQuery({
+    ...orpc.bank.feeSettlementCandidates.queryOptions({
+      input: {
+        bankAccount: account ?? '1121',
+        period: month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const feeCandidatesByLine = useMemo(() => {
+    const map = new Map<string, BankFeeSettlementCandidate[]>();
+    for (const candidate of feeSettlementCandidates.data?.candidates ?? []) {
+      const list = map.get(candidate.bankLineId);
+      if (list) list.push(candidate);
+      else map.set(candidate.bankLineId, [candidate]);
+    }
+    return map;
+  }, [feeSettlementCandidates.data?.candidates]);
+  const financeAi = useAiAvailability('finance', { enabled: canImport });
+  const financeAiOn = financeAi.status === 'ready';
+
+  const documentRequestChunks = useMemo(() => {
+    if (!canImport || openBankLines.length === 0) return [];
+    const chunks: string[][] = [];
+    for (let i = 0; i < openBankLines.length; i += DOCUMENT_REQUEST_CHUNK_SIZE) {
+      chunks.push(openBankLines.slice(i, i + DOCUMENT_REQUEST_CHUNK_SIZE).map((l) => l.id));
+    }
+    return chunks;
+  }, [canImport, openBankLines]);
+
+  const documentRequestQueries = useQueries({
+    queries: documentRequestChunks.map((bankLineIds) => ({
+      ...orpc.financeDocumentRequests.byBankLines.queryOptions({
+        input: { bankLineIds },
+      }),
+      enabled: canImport && bankLineIds.length > 0,
+      staleTime: BANK_MATCH_STALE_TIME_MS,
+    })),
+  });
+  const requestsByLine = new Map<string, DocumentRequestByBankLineRow>();
+  for (const query of documentRequestQueries) {
+    for (const r of query.data ?? []) {
+      const existing = requestsByLine.get(r.bank_line_id);
+      if (!existing) {
+        requestsByLine.set(r.bank_line_id, r);
+      } else if ((existing.item_status === 'matched' || existing.status === 'completed') && r.item_status !== 'matched' && r.status !== 'completed') {
+        requestsByLine.set(r.bank_line_id, r);
+      }
+    }
+  }
+  const todayYmd = vietnamToday();
+
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
   const [linking, setLinking] = useState<BankLine | null>(null);
@@ -752,6 +972,118 @@ export function BankPage() {
     fromLine: BankLineVoucher;
     counterBankLine?: { id: string; bankAccount: string; date: string };
   } | null>(null);
+  const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
+  const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  const [docRequestsPanelOpen, setDocRequestsPanelOpen] = useState(() => search.docRequests === 'open');
+  const docRequestsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const booksHealth = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({
+      input: {
+        month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready && /^\d{4}-(0[1-9]|1[0-2])$/.test(month),
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const docRequestAlertCount =
+    (booksHealth.data?.receivedPendingReview ?? 0) + (booksHealth.data?.overdueCount ?? 0);
+  useEffect(() => {
+    if (search.docRequests === 'open') setDocRequestsPanelOpen(true);
+  }, [search.docRequests]);
+  const [rotatedLink, setRotatedLink] = useState<{
+    requestId: string;
+    recipientName: string;
+    url: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedRotatedLink, setCopiedRotatedLink] = useState(false);
+  const [confirmRotateRequest, setConfirmRotateRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+  const [confirmRevokeRequest, setConfirmRevokeRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+  const [feeSettlementTarget, setFeeSettlementTarget] = useState<BankFeeSettlementCandidate | null>(null);
+  const [queuedFeeProposal, setQueuedFeeProposal] = useState<{
+    proposalId: string;
+    invoiceRef: string;
+    feeAmount: string;
+    feeAccount: string;
+  } | null>(null);
+  const rotatedLinkBannerRef = useRef<HTMLDivElement>(null);
+  const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const feeTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const rotateLinkMutation = useMutation({
+    mutationFn: async (req: DocumentRequestByBankLineRow) => {
+      const res = await client.financeDocumentRequests.linkRotate({ requestId: req.request_id });
+      return { res, recipientName: req.recipient_name };
+    },
+    onSuccess: ({ res, recipientName }) => {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setRotatedLink({
+        requestId: res.requestId,
+        recipientName,
+        url: documentRequestShareUrl(origin, res.uploadToken),
+        expiresAt: res.linkExpiresAt,
+      });
+      setCopiedRotatedLink(false);
+      setConfirmRotateRequest(null);
+      toast(t('doc_req_link_rotated'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
+    },
+    onError: (err) => {
+      setConfirmRotateRequest(null);
+      toast(`${t('doc_req_link_action_failed')}: ${errorMessage(err)}`, 'error');
+    },
+  });
+
+  const revokeLinkMutation = useMutation({
+    mutationFn: async (req: DocumentRequestByBankLineRow) => {
+      return client.financeDocumentRequests.linkRevoke({ requestId: req.request_id });
+    },
+    onSuccess: (res) => {
+      if (rotatedLink?.requestId === res.requestId) {
+        setRotatedLink(null);
+      }
+      setConfirmRevokeRequest(null);
+      toast(t('doc_req_link_revoked'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
+    },
+    onError: (err) => {
+      setConfirmRevokeRequest(null);
+      toast(`${t('doc_req_link_action_failed')}: ${errorMessage(err)}`, 'error');
+    },
+  });
+
+  const handleCopyRotatedLink = async () => {
+    if (!rotatedLink) return;
+    const ok = await copyText(rotatedLink.url, { clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined });
+    if (ok) {
+      setCopiedRotatedLink(true);
+      setTimeout(() => setCopiedRotatedLink(false), 2000);
+    } else {
+      toast(t('doc_req_copy_failed'), 'error');
+    }
+  };
+  useEffect(() => {
+    setSelectedLineIds(new Set());
+    setRotatedLink(null);
+    setCopiedRotatedLink(false);
+    setConfirmRotateRequest(null);
+    setConfirmRevokeRequest(null);
+    setFeeSettlementTarget(null);
+    setQueuedFeeProposal(null);
+    setDocumentRequestDrawerOpen(false);
+  }, [account, month, entity.legalEntityId]);
+  useEffect(() => {
+    if (rotatedLink) {
+      rotatedLinkBannerRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+    }
+  }, [rotatedLink]);
+  const openBankLineIdSet = useMemo(() => new Set(openBankLines.map((l) => l.id)), [openBankLines]);
+  const activeSelectedCount = useMemo(
+    () => [...selectedLineIds].filter((id) => openBankLineIdSet.has(id)).length,
+    [selectedLineIds, openBankLineIdSet],
+  );
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const matchGroups = useQuery({
@@ -782,6 +1114,54 @@ export function BankPage() {
     () => filterBankLinesByConfidence(statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady),
     [statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady],
   );
+  const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
+  const bankShortcutEntries = useMemo(
+    () =>
+      BANK_SHORTCUT_ENTRIES.filter((entry) => canImport || entry.id !== 'preview').map((entry) =>
+        entry.id === 'preview' ? { ...entry, label: tShortcuts('bankPreviewLabel') } : entry,
+      ),
+    [canImport, tShortcuts],
+  );
+  const handleBankPreviewShortcut = useCallback(
+    (lineId: string) => {
+      if (!canImport) return;
+      const found = visibleBankLines.find((l) => l.id === lineId);
+      if (!found || found.state.status !== 'open') return;
+      setEnteringDeposit(null);
+      setEnteringTransfer(null);
+      setLinking(null);
+      setEntering(found);
+    },
+    [canImport, visibleBankLines],
+  );
+  const {
+    legendOpen: bankLegendOpen,
+    setLegendOpen: setBankLegendOpen,
+    legendTriggerRef: bankLegendTriggerRef,
+    getRowProps: getBankRowProps,
+  } = useKeyboardBatchGrid({
+    rowIds: visibleBankLineIds,
+    onPreview: canImport ? handleBankPreviewShortcut : undefined,
+    onEscape: useCallback(() => {
+      if (entering) {
+        setEntering(null);
+        return true;
+      }
+      if (linking) {
+        setLinking(null);
+        return true;
+      }
+      if (enteringDeposit) {
+        setEnteringDeposit(null);
+        return true;
+      }
+      if (enteringTransfer) {
+        setEnteringTransfer(null);
+        return true;
+      }
+      return false;
+    }, [entering, linking, enteringDeposit, enteringTransfer]),
+  });
   const allBankLines = rawBankLines ?? [];
   const hasLines = allBankLines.length > 0;
   const allLinesMatched = hasLines && allBankLines.every((l) => l.state.status === 'matched');
@@ -799,7 +1179,22 @@ export function BankPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            {entity.legalEntityId && (
+              <Button
+                ref={docRequestsTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                data-testid="bank-open-doc-requests-panel"
+                onClick={() => setDocRequestsPanelOpen(true)}
+              >
+                {docRequestAlertCount > 0
+                  ? t('doc_req_panel_open_with_count', { count: String(docRequestAlertCount) })
+                  : t('doc_req_panel_open')}
+              </Button>
+            )}
             <Link to="/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
               {t('matchedLink')}
             </Link>
@@ -839,7 +1234,12 @@ export function BankPage() {
             data-testid="bank-reconciliation-stepper"
           />
           {canImport && current?.active && (
-            <StatementImport key={`${account}:${entity.legalEntityId ?? ''}`} bankAccount={account} onImported={(_result, to) => to && setMonth(to.slice(0, 7))} />
+            <StatementImport
+              key={`${account}:${entity.legalEntityId ?? ''}`}
+              bankAccount={account}
+              slug={slug}
+              onImported={(_result, to) => to && setMonth(to.slice(0, 7))}
+            />
           )}
           {accountBalanceCheck && <BalanceCheckCard check={accountBalanceCheck} />}
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
@@ -858,8 +1258,25 @@ export function BankPage() {
             />
           )}
           <Card className="overflow-hidden gap-0 py-0">
-            <CardHeader className="border-b py-3">
-              <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
+              <div className="min-w-0">
+                <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+                <p className="hidden text-xs text-subtle-foreground sm:block">
+                  {canImport ? tShortcuts('bankInlineHint') : tShortcuts('bankInlineHintReadOnly')}
+                </p>
+              </div>
+              <Button
+                ref={bankLegendTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 shrink-0"
+                aria-label={tShortcuts('buttonAria')}
+                data-testid="bank-shortcuts-btn"
+                onClick={() => setBankLegendOpen(true)}
+              >
+                {tShortcuts('buttonLabel')}
+              </Button>
             </CardHeader>
             <FilterBar
               variant="embedded"
@@ -969,13 +1386,122 @@ export function BankPage() {
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
+                {queuedFeeProposal && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
+                    role="status"
+                    data-testid="bank-fee-settlement-queued-banner"
+                  >
+                    <p className="min-w-0 flex-1 text-foreground">
+                      {t('feeSettlement.queuedBannerTitle', {
+                        invoice: queuedFeeProposal.invoiceRef,
+                        feeAmount: f.money(queuedFeeProposal.feeAmount),
+                        feeAccount: queuedFeeProposal.feeAccount,
+                      })}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to="/$slug/inbox/$id"
+                        params={{ slug, id: queuedFeeProposal.proposalId }}
+                        className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                        data-testid="bank-fee-settlement-queued-link"
+                      >
+                        {t('feeSettlement.openApprovalQueue')}
+                      </Link>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={() => setQueuedFeeProposal(null)}
+                      >
+                        {t('done')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {rotatedLink && (
+                  <div
+                    ref={rotatedLinkBannerRef}
+                    className="space-y-2 border-b border-border bg-muted/40 p-4"
+                    data-testid="bank-rotated-link-banner"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground" role="status">
+                          {t('doc_req_rotated_link_title', { recipient: rotatedLink.recipientName })}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {t('upload_link_expires', { date: f.date(vietnamToday(new Date(rotatedLink.expiresAt))) })}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={() => setRotatedLink(null)}
+                      >
+                        {t('done')}
+                      </Button>
+                    </div>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        readOnly
+                        value={rotatedLink.url}
+                        aria-label={t('upload_link_input_label')}
+                        className="min-h-11 font-mono text-xs"
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                      <Button
+                        type="button"
+                        className="min-h-11 shrink-0"
+                        onClick={() => void handleCopyRotatedLink()}
+                      >
+                        {copiedRotatedLink ? t('copied') : t('copy_upload_link')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {canImport &&
+                  (() => {
+                    const visibleOpenIds = visibleBankLines
+                      .filter((l) => l.state.status === 'open' && !isZeroAmount(l.amount))
+                      .map((l) => l.id);
+                    if (visibleOpenIds.length === 0) return null;
+                    const selectableOpenIds = visibleOpenIds.slice(0, 50);
+                    const allVisibleSelected = selectableOpenIds.every((id) => selectedLineIds.has(id));
+                    return (
+                      <div className="flex min-h-11 items-center gap-2 border-b border-border px-4 py-1 text-sm text-muted-foreground">
+                        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+                          <Checkbox
+                            checked={allVisibleSelected}
+                            onCheckedChange={(c) => {
+                              if (c) {
+                                setSelectedLineIds(new Set(selectableOpenIds));
+                              } else {
+                                setSelectedLineIds(new Set());
+                              }
+                            }}
+                            aria-label={t('selectAll')}
+                          />
+                          <span>{t('selectAll')}</span>
+                        </label>
+                      </div>
+                    );
+                  })()}
                 <DataTable
                   stacked
-                  numeric={[3, 4, 5]}
-                  head={[t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]}
+                  numeric={canImport ? [4, 5, 6] : [3, 4, 5]}
+                  head={
+                    canImport
+                      ? ['', t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
+                      : [t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
+                  }
                   foot={
                     <TableRow>
-                      <TableCell className="text-foreground" colSpan={3}>
+                      <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
                         {t('total')}
                       </TableCell>
                       <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
@@ -988,11 +1514,120 @@ export function BankPage() {
                   {visibleBankLines.map((line) => {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
-                <TableRow key={line.id}>
+                <TableRow key={line.id} {...getBankRowProps(line.id)}>
+                  {canImport && (
+                    <TableCell>
+                      {line.state.status === 'open' && !isZeroAmount(line.amount) && (
+                        <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
+                          <Checkbox
+                            checked={selectedLineIds.has(line.id)}
+                            disabled={!selectedLineIds.has(line.id) && activeSelectedCount >= 50}
+                            onCheckedChange={(c) => {
+                              const next = new Set([...selectedLineIds].filter((id) => openBankLineIdSet.has(id)));
+                              if (c) {
+                                if (next.size < 50) next.add(line.id);
+                              } else {
+                                next.delete(line.id);
+                              }
+                              setSelectedLineIds(next);
+                            }}
+                            aria-label={t('selectRowFor', {
+                              date: f.date(line.date),
+                              amount: f.money(line.amount.replace(/^-/, '')),
+                            })}
+                          />
+                        </label>
+                      )}
+                    </TableCell>
+                  )}
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
                   <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
                   <TableCell className="text-foreground">
                     {line.description}
+                    {(() => {
+                      const req = requestsByLine.get(line.id);
+                      if (!req) return null;
+                      const isMatched = req.item_status === 'matched' || req.status === 'completed';
+                      const isReceived = !isMatched && (req.item_status === 'received' || req.receivedCount > 0);
+                      const isOverdue = !isMatched && !isReceived && req.due_date < todayYmd;
+                      const canManageLink = canImport && req.status !== 'completed' && req.status !== 'cancelled';
+                      return (
+                        <>
+                          <Badge
+                            variant={isMatched ? 'success' : isReceived ? 'secondary' : isOverdue ? 'destructive' : 'warning'}
+                            className="ml-2"
+                          >
+                            {isMatched
+                              ? t('doc_req_matched')
+                              : isReceived
+                                ? t('doc_req_received')
+                                : isOverdue
+                                  ? t('doc_req_overdue')
+                                  : t('doc_req_pending')}
+                          </Badge>
+                          {canManageLink && (
+                            <div
+                              className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                              data-testid="bank-line-doc-req-actions"
+                            >
+                              {req.hasActiveLink ? (
+                                <>
+                                  <span className="tabular-nums">
+                                    {t('doc_req_link_quota', {
+                                      uploaded: String(req.uploadCount),
+                                      max: String(req.maxUploads),
+                                    })}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11"
+                                    aria-label={t('doc_req_rotate_link_for', { recipient: req.recipient_name })}
+                                    disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                    onClick={(e) => {
+                                      rotateTriggerRef.current = e.currentTarget;
+                                      setConfirmRotateRequest(req);
+                                    }}
+                                  >
+                                    {t('doc_req_rotate_link')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11 text-destructive"
+                                    aria-label={t('doc_req_revoke_link_for', { recipient: req.recipient_name })}
+                                    disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                    onClick={(e) => {
+                                      revokeTriggerRef.current = e.currentTarget;
+                                      setConfirmRevokeRequest(req);
+                                    }}
+                                  >
+                                    {t('doc_req_revoke_link')}
+                                  </Button>
+                                </>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11"
+                                  aria-label={t('doc_req_generate_link_for', { recipient: req.recipient_name })}
+                                  disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                  onClick={(e) => {
+                                    rotateTriggerRef.current = e.currentTarget;
+                                    setConfirmRotateRequest(req);
+                                  }}
+                                >
+                                  {t('doc_req_generate_link')}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {line.ambiguous && (
                       <Badge variant="warning" className="ml-2">
                         {t('status.ambiguous')}
@@ -1100,6 +1735,17 @@ export function BankPage() {
                       />
                     )}
                     {canImport && line.state.status === 'open' && !isZeroAmount(line.amount) && (
+                      <BankFeeSettlementBanner
+                        candidates={feeSettlementCandidates.isError ? [] : (feeCandidatesByLine.get(line.id) ?? [])}
+                        canMatch={canImport}
+                        aiEnabled={financeAiOn}
+                        onSelect={(candidate, trigger) => {
+                          feeTriggerRef.current = trigger;
+                          setFeeSettlementTarget(candidate);
+                        }}
+                      />
+                    )}
+                    {canImport && line.state.status === 'open' && !isZeroAmount(line.amount) && (
                       <BankMultiMatchPanel slug={slug} line={line} otherLines={openBankLines} />
                     )}
                   </TableCell>
@@ -1134,6 +1780,110 @@ export function BankPage() {
           </Card>
         </>
       )}
+
+      {(() => {
+        const selectedOpenLines = openBankLines.filter((l) => selectedLineIds.has(l.id));
+        if (selectedOpenLines.length === 0) return null;
+        return (
+          <>
+            <StickyActionBar>
+              <Button className="h-auto min-h-11 max-w-full whitespace-normal py-2" onClick={() => setDocumentRequestDrawerOpen(true)}>
+                {t('document_request_action', { count: String(selectedOpenLines.length), max: '50' })}
+              </Button>
+            </StickyActionBar>
+            {documentRequestDrawerOpen && entity.legalEntityId && (
+              <DocumentRequestDrawer
+                bankLines={selectedOpenLines}
+                legalEntityId={entity.legalEntityId}
+                open={documentRequestDrawerOpen}
+                onOpenChange={setDocumentRequestDrawerOpen}
+              />
+            )}
+          </>
+        );
+      })()}
+      {entity.legalEntityId && (
+        <DocumentRequestListPanel
+          key={entity.legalEntityId}
+          slug={slug}
+          legalEntityId={entity.legalEntityId}
+          open={docRequestsPanelOpen}
+          onOpenChange={(next) => {
+            setDocRequestsPanelOpen(next);
+            if (!next && search.docRequests === 'open') {
+              void navigate({
+                to: '/$slug/bank',
+                params: { slug },
+                search: (prev: { account?: string; month?: string; docRequests?: 'open' }) => {
+                  const { docRequests: _omit, ...rest } = prev;
+                  return rest;
+                },
+                replace: true,
+              });
+            }
+          }}
+          canManage={canImport}
+          triggerRef={docRequestsTriggerRef}
+        />
+      )}
+      <ConfirmDialog
+        open={confirmRotateRequest !== null}
+        onOpenChange={(next) => {
+          if (!next) setConfirmRotateRequest(null);
+        }}
+        finalFocus={() => (rotateTriggerRef.current?.isConnected ? rotateTriggerRef.current : true)}
+        title={confirmRotateRequest?.hasActiveLink ? t('doc_req_rotate_confirm_title') : t('doc_req_generate_confirm_title')}
+        description={
+          confirmRotateRequest?.hasActiveLink
+            ? t('doc_req_rotate_confirm_desc', { recipient: confirmRotateRequest.recipient_name })
+            : t('doc_req_generate_confirm_desc', { recipient: confirmRotateRequest?.recipient_name ?? '' })
+        }
+        confirm={confirmRotateRequest?.hasActiveLink ? t('doc_req_rotate_link') : t('doc_req_generate_link')}
+        onConfirm={() => {
+          if (confirmRotateRequest) rotateLinkMutation.mutate(confirmRotateRequest);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRevokeRequest !== null}
+        onOpenChange={(next) => {
+          if (!next) setConfirmRevokeRequest(null);
+        }}
+        finalFocus={() => (revokeTriggerRef.current?.isConnected ? revokeTriggerRef.current : true)}
+        destructive
+        title={t('doc_req_revoke_confirm_title')}
+        description={t('doc_req_revoke_confirm_desc', { recipient: confirmRevokeRequest?.recipient_name ?? '' })}
+        confirm={t('doc_req_revoke_link')}
+        onConfirm={() => {
+          if (confirmRevokeRequest) revokeLinkMutation.mutate(confirmRevokeRequest);
+        }}
+      />
+      <BankFeeSettlementDialog
+        candidate={feeSettlementTarget}
+        accounts={accounts.data ?? []}
+        legalEntityId={entity.legalEntityId}
+        open={feeSettlementTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setFeeSettlementTarget(null);
+        }}
+        finalFocus={() => (feeTriggerRef.current?.isConnected ? feeTriggerRef.current : true)}
+        onSuccess={(result, candidate) => {
+          const invoiceRef = formatInvoiceRef(candidate.invoiceSeries, candidate.invoiceNumber);
+          setQueuedFeeProposal({
+            proposalId: result.proposalId,
+            invoiceRef,
+            feeAmount: result.feeAmount,
+            feeAccount: result.feeAccount,
+          });
+          toast(t('feeSettlement.queuedToast', { invoice: invoiceRef }), 'success');
+        }}
+      />
+      <ShortcutLegendDialog
+        open={bankLegendOpen}
+        onOpenChange={setBankLegendOpen}
+        shortcuts={bankShortcutEntries}
+        finalFocus={() => (bankLegendTriggerRef.current?.isConnected ? bankLegendTriggerRef.current : true)}
+      />
     </PageCanvas>
   );
 }

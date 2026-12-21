@@ -9,6 +9,9 @@ import {
   evaluateProvisionalCit80Pct,
   evaluateTaxRiskAudit,
   hasTk811PenaltyKeyword,
+  parseProvisionalCitTaxYear,
+  provisionalCitPaymentCutoff,
+  sumProvisionalCitPayments3334,
   type TaxRiskAuditFacts,
   type TaxRiskPair7Facts,
 } from '../src/domain/tax-risk-audit.ts';
@@ -474,6 +477,115 @@ describe('Pair 7: 80% Provisional CIT & 0.03%/day late-payment interest (Decree 
         hardBlocker: false,
         count: 1,
         amount: '30000000',
+      },
+    ]);
+  });
+
+  it('parses explicit tax year attribution on 3334 descriptions and ignores bare payment dates (#8688)', () => {
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN Q4/2026')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN Q4 / 2026')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Tam nop thue TNDN quy IV nam 2026')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN năm 2026 (UNC ngày 20/01/2027)')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('TNDN: 2027-01-20 (Q4/2026)')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Nộp thuế TNDN kỳ tính thuế 2026')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Provisional CIT FY2026')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN [cit-provisional:2026]')).toBe(2026);
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN 2026')).toBe(2026);
+
+    // Unattributed or bare payment dates must return null.
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN')).toBeNull();
+    expect(parseProvisionalCitTaxYear('UNC ngày 20/01/2027 tạm nộp thuế TNDN')).toBeNull();
+    expect(parseProvisionalCitTaxYear('Chuyển khoản 20260120 nộp thuế TNDN')).toBeNull();
+    // Ambiguous multiple tax years must return null.
+    expect(parseProvisionalCitTaxYear('Tạm nộp thuế TNDN năm 2025 và năm 2026')).toBeNull();
+  });
+
+  it('separates 3334 payment cutoff from annual estimate cutoff without double-counting across years (#8688)', () => {
+    expect(provisionalCitPaymentCutoff(2026, 12, '2026-12-31')).toBe('2027-01-30');
+    expect(provisionalCitPaymentCutoff(2026, 10, '2026-10-31')).toBe('2026-10-31');
+    expect(provisionalCitPaymentCutoff(2026, 11, '2026-11-30')).toBe('2026-11-30');
+
+    const entries = [
+      { entryDate: '2026-12-10', debit: '50000000', description: 'Tạm nộp thuế TNDN' },
+      // On-time Jan payment explicitly attributed to 2026 -> clears 2026, excluded from 2027.
+      { entryDate: '2027-01-20', debit: '20000000', description: 'Tạm nộp thuế TNDN Q4/2026' },
+      // Boundary date Jan 30 explicitly attributed to 2026 -> clears 2026, excluded from 2027.
+      { entryDate: '2027-01-30', debit: '10000000', description: 'Tạm nộp thuế TNDN năm 2026' },
+      // Unattributed Jan payment -> excluded from 2026, counted in 2027.
+      { entryDate: '2027-01-15', debit: '15000000', description: 'Tạm nộp thuế TNDN' },
+      // Late payment after Jan 30 attributed to 2026 -> excluded from both 2026 (late) and 2027 (prior year).
+      { entryDate: '2027-01-31', debit: '25000000', description: 'Tạm nộp thuế TNDN năm 2026' },
+    ] as const;
+
+    const paid2026 = sumProvisionalCitPayments3334({
+      year: 2026,
+      monthNumber: 12,
+      periodLastDate: '2026-12-31',
+      entries,
+    });
+    expect(paid2026).toBe('80000000');
+
+    const eval2026 = evaluateProvisionalCit80Pct({
+      year: 2026,
+      monthNumber: 12,
+      today: '2027-02-09',
+      estimateYtd: '100000000',
+      provisionalPaid3334: paid2026,
+    });
+    expect(eval2026.shortfall).toBe('0');
+    expect(eval2026.lateInterestEstimate).toBe('0');
+
+    const paid2027 = sumProvisionalCitPayments3334({
+      year: 2027,
+      monthNumber: 12,
+      periodLastDate: '2027-12-31',
+      entries,
+    });
+    expect(paid2027).toBe('15000000');
+  });
+
+  it('marks 80% provisional CIT check unavailable for non-calendar fiscal years while preserving calendar-year check (#8688)', () => {
+    const nonCal = evaluateProvisionalCit80Pct({
+      year: 2026,
+      monthNumber: 12,
+      today: '2027-02-09',
+      estimateYtd: '100000000',
+      provisionalPaid3334: '0',
+      calendarYear: false,
+    });
+    expect(nonCal.applicable).toBe(false);
+    expect(nonCal.shortfall).toBe('0');
+
+    const nonCalReport = evaluateTaxRiskAudit(
+      factsWithPair7({
+        year: 2026,
+        monthNumber: 12,
+        today: '2027-02-09',
+        citEstimateYtd: '100000000',
+        provisionalPaid3334: '0',
+        calendarYear: false,
+      }),
+    );
+    expect(nonCalReport.pairs.find((p) => p.key === 'cit_deductibility_provisional')?.findings).toEqual([]);
+
+    const calReport = evaluateTaxRiskAudit(
+      factsWithPair7({
+        year: 2026,
+        monthNumber: 12,
+        today: '2027-02-09',
+        citEstimateYtd: '100000000',
+        provisionalPaid3334: '0',
+        calendarYear: true,
+      }),
+    );
+    expect(calReport.pairs.find((p) => p.key === 'cit_deductibility_provisional')?.findings).toEqual([
+      {
+        pair: 'cit_deductibility_provisional',
+        code: 'cit_provisional_under_80pct',
+        severity: 'high',
+        hardBlocker: false,
+        count: 1,
+        amount: '80000000',
       },
     ]);
   });

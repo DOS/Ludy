@@ -5,6 +5,7 @@ import {
   BLOB_CHUNK_SIZE,
   CIPHER_CHUNK_FULL_SIZE,
   blobChunkAad,
+  createBlobDecryptor,
   createBlobEncryptor,
   decryptBlobBuffer,
   decryptBlobChunks,
@@ -350,5 +351,86 @@ describe('streaming blob encryptor (#2780)', () => {
     reused.fill(0x62);
     out.push(...encryptor.push(Buffer.alloc(10, 0x63)), ...encryptor.finish());
     expect(decryptBlobBuffer(Buffer.concat(out), DATA_KEY, BLOB_BINDING).toString('latin1')).toBe('a'.repeat(1000) + 'c'.repeat(10));
+  });
+});
+
+describe('createBlobDecryptor (streaming chunked AEAD)', () => {
+  const DATA_KEY = randomBytes(32);
+
+  function decryptStreamed(ciphertext: Buffer, pieceSize: number, key = DATA_KEY, binding = BLOB_BINDING): Buffer {
+    const decryptor = createBlobDecryptor(key, binding);
+    const out: Buffer[] = [];
+    for (let at = 0; at < ciphertext.length; at += pieceSize) {
+      out.push(...decryptor.push(ciphertext.subarray(at, Math.min(ciphertext.length, at + pieceSize))));
+    }
+    out.push(...decryptor.finish());
+    return Buffer.concat(out);
+  }
+
+  it.each([
+    [0, 1],
+    [0, 100],
+    [1, 1],
+    [42, 7],
+    [BLOB_CHUNK_SIZE - 1, 1000],
+    [BLOB_CHUNK_SIZE, 1000],
+    [BLOB_CHUNK_SIZE + 1, 1000],
+    [BLOB_CHUNK_SIZE * 3 + 123, 17_000],
+  ])('decrypts legacy encryptBlobBuffer and createBlobEncryptor outputs for %i bytes in %i-byte pieces', (size, pieceSize) => {
+    const plaintext = randomBytes(size);
+    const legacy = encryptBlobBuffer(plaintext, DATA_KEY, BLOB_BINDING);
+    expect(decryptStreamed(legacy, pieceSize).equals(plaintext)).toBe(true);
+
+    const enc = createBlobEncryptor(DATA_KEY, BLOB_BINDING, size);
+    const ctParts: Buffer[] = [];
+    for (let at = 0; at < size; at += 997) ctParts.push(...enc.push(plaintext.subarray(at, Math.min(size, at + 997))));
+    ctParts.push(...enc.finish());
+    expect(decryptStreamed(Buffer.concat(ctParts), pieceSize).equals(plaintext)).toBe(true);
+  });
+
+  it('rejects tampered bytes, reordered chunks, dropped chunks, truncation, trailing bytes, and cross-org AAD', () => {
+    const plaintext = randomBytes(BLOB_CHUNK_SIZE * 2 + 500);
+    const ct = encryptBlobBuffer(plaintext, DATA_KEY, BLOB_BINDING);
+
+    // Tampered ciphertext byte in chunk 1
+    const tampered = Buffer.from(ct);
+    tampered[5 + CIPHER_CHUNK_FULL_SIZE + 30] = (tampered[5 + CIPHER_CHUNK_FULL_SIZE + 30] ?? 0) ^ 0x01;
+    expect(() => decryptStreamed(tampered, 4096)).toThrow();
+
+    // Swapped chunk 0 and chunk 1 (reordering attack)
+    const c0 = ct.subarray(5, 5 + CIPHER_CHUNK_FULL_SIZE);
+    const c1 = ct.subarray(5 + CIPHER_CHUNK_FULL_SIZE, 5 + 2 * CIPHER_CHUNK_FULL_SIZE);
+    const c2 = ct.subarray(5 + 2 * CIPHER_CHUNK_FULL_SIZE);
+    const reordered = Buffer.concat([ct.subarray(0, 5), c1, c0, c2]);
+    expect(() => decryptStreamed(reordered, 4096)).toThrow();
+
+    // Dropped middle chunk
+    const dropped = Buffer.concat([ct.subarray(0, 5), c0, c2]);
+    expect(() => decryptStreamed(dropped, 4096)).toThrow();
+
+    // Truncated after chunk 1 (isLast flag mismatch)
+    const truncated = Buffer.concat([ct.subarray(0, 5), c0, c1]);
+    expect(() => decryptStreamed(truncated, 4096)).toThrow();
+
+    // Trailing garbage after valid final chunk
+    const trailing = Buffer.concat([ct, Buffer.from([0x00])]);
+    expect(() => decryptStreamed(trailing, 4096)).toThrow();
+
+    // Cross-org / cross-meeting / wrong-key AAD rejection
+    expect(() => decryptStreamed(ct, 4096, DATA_KEY, { ...BLOB_BINDING, orgId: '01a19b3a-2d5f-773b-a8ba-a1345bd79dff' })).toThrow();
+    expect(() => decryptStreamed(ct, 4096, DATA_KEY, { ...BLOB_BINDING, meetingId: '01a19b3a-2d5f-773b-a8ba-a1345bd79dfe' })).toThrow();
+    expect(() => decryptStreamed(ct, 4096, randomBytes(32), BLOB_BINDING)).toThrow();
+  });
+
+  it('refuses calls after finish or abort and rejects invalid header/key', () => {
+    expect(() => createBlobDecryptor(Buffer.alloc(16), BLOB_BINDING)).toThrow(/32 bytes/);
+    const dec = createBlobDecryptor(DATA_KEY, BLOB_BINDING);
+    dec.abort();
+    expect(() => dec.push(Buffer.from([1, 0, 1, 0, 0]))).toThrow(/finished or failed/);
+    expect(() => dec.finish()).toThrow(/finished or failed/);
+
+    const short = createBlobDecryptor(DATA_KEY, BLOB_BINDING);
+    short.push(Buffer.from([1, 0, 0]));
+    expect(() => short.finish()).toThrow(/too short/);
   });
 });

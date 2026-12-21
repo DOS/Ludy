@@ -15,9 +15,29 @@
 import { createPublicKey } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MORNING_KIND, SUMMARY_READY_EVENT, SUMMARY_READY_KIND, TRACKER_ALERT_EVENT, TRACKER_ALERT_KIND, WEEKLY_KIND, WEEKLY_LINK_QUERY, zId } from '@ludy/kernel-contract';
+import {
+  HR_APPROVAL_WAITING_EVENT,
+  HR_APPROVAL_WAITING_KIND,
+  HR_ATTENDANCE_REMINDER_EVENT,
+  HR_ATTENDANCE_REMINDER_KIND,
+  HR_PAYSLIP_PUBLISHED_EVENT,
+  HR_PAYSLIP_PUBLISHED_KIND,
+  HR_SHIFT_PUBLISHED_EVENT,
+  HR_SHIFT_PUBLISHED_KIND,
+  HR_TIMESHEET_PUBLISHED_EVENT,
+  HR_TIMESHEET_PUBLISHED_KIND,
+  MORNING_KIND,
+  SUMMARY_READY_EVENT,
+  SUMMARY_READY_KIND,
+  TRACKER_ALERT_EVENT,
+  TRACKER_ALERT_KIND,
+  WEEKLY_KIND,
+  WEEKLY_LINK_QUERY,
+  zId,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { offAppsOf } from './org-apps.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // The devices one member keeps per org; subscribing one more drops the one used longest ago.
@@ -83,6 +103,8 @@ function requireUser(ctx: Pick<QueryContext, 'actor'>): string {
 export interface PushKind {
   // The outbox event whose dispatch writes this kind, when event-triggered (the worker asks for pushes only after such an event).
   event?: string;
+  // Optional module app gate enforced at push-target read time (for example 'hr' must be installed, not in apps_off, non-viewer, within LE scope).
+  app?: 'hr';
   // Whether this kind names a specific meeting whose read access must still hold when pushing targets (#4589).
   meetingSubject?: boolean;
   line: string;
@@ -97,6 +119,58 @@ export const PUSH_KINDS: ReadonlyMap<string, PushKind> = new Map<string, PushKin
   [MORNING_KIND, { line: 'Hôm nay bạn có sự kiện trong lịch', path: (slug) => `/${slug}/meetings` }],
   // The opt-in weekly notice of the week's meetings (#4967): fixed line only (no title, name or count), opening the "this week" card of the meetings page.
   [WEEKLY_KIND, { line: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', path: (slug) => `/${slug}/meetings${WEEKLY_LINK_QUERY}` }],
+  // Stage 37 S37-1 (#9727): strictly content-free PDPL-safe HR notifications (zero VND amounts, zero employee names/PII).
+  [
+    HR_APPROVAL_WAITING_KIND,
+    {
+      event: HR_APPROVAL_WAITING_EVENT,
+      app: 'hr',
+      line: 'Có đơn nhân sự chờ bạn duyệt',
+      path: (slug) => `/${encodeURIComponent(slug)}/hr/attendance?tab=approvals`,
+    },
+  ],
+  [
+    HR_ATTENDANCE_REMINDER_KIND,
+    {
+      event: HR_ATTENDANCE_REMINDER_EVENT,
+      app: 'hr',
+      line: 'Nhắc chấm công hôm nay',
+      path: (slug) => `/${encodeURIComponent(slug)}/hr/my?tab=checkin`,
+    },
+  ],
+  [
+    HR_TIMESHEET_PUBLISHED_KIND,
+    {
+      event: HR_TIMESHEET_PUBLISHED_EVENT,
+      app: 'hr',
+      line: 'Bảng công đã sẵn sàng để xác nhận',
+      path: (slug, s) =>
+        s.id
+          ? `/${encodeURIComponent(slug)}/hr/my?tab=timesheet&timesheetPeriodId=${encodeURIComponent(s.id)}`
+          : `/${encodeURIComponent(slug)}/hr/my?tab=timesheet`,
+    },
+  ],
+  [
+    HR_SHIFT_PUBLISHED_KIND,
+    {
+      event: HR_SHIFT_PUBLISHED_EVENT,
+      app: 'hr',
+      line: 'Lịch ca làm việc đã được phát hành',
+      path: (slug) => `/${encodeURIComponent(slug)}/hr/my?tab=shifts`,
+    },
+  ],
+  [
+    HR_PAYSLIP_PUBLISHED_KIND,
+    {
+      event: HR_PAYSLIP_PUBLISHED_EVENT,
+      app: 'hr',
+      line: 'Phiếu lương mới đã sẵn sàng',
+      path: (slug, s) =>
+        s.id
+          ? `/${encodeURIComponent(slug)}/hr/my?tab=payslips&runId=${encodeURIComponent(s.id)}`
+          : `/${encodeURIComponent(slug)}/hr/my?tab=payslips`,
+    },
+  ],
 ]);
 
 // The outbox event types whose dispatch can write a pushed kind: the worker runs kernel.push.pending after these only, so no other notify job pays for it.
@@ -237,8 +311,8 @@ export const pushTargets = defineQuery({
   input: z.strictObject({ notificationId: zId }),
   access: 'system',
   handler: async (ctx, input): Promise<PushTargets | null> => {
-    const { rows } = await sql<{ user_id: string; kind: string; subject_type: string | null; subject_id: string | null; read_at: Date | null; fresh: boolean }>`
-      SELECT n.user_id, n.kind, n.subject_type, n.subject_id, n.read_at,
+    const { rows } = await sql<{ user_id: string; kind: string; subject_type: string | null; subject_id: string | null; legal_entity_id: string; read_at: Date | null; fresh: boolean }>`
+      SELECT n.user_id, n.kind, n.subject_type, n.subject_id, n.legal_entity_id, n.read_at,
              n.created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${PUSH_MAX_AGE_HOURS}::int) AS fresh
       FROM ludy_kernel.notification n
       WHERE n.org_id = ${ctx.orgId} AND n.id = ${input.notificationId}`.execute(ctx.trx);
@@ -251,6 +325,33 @@ export const pushTargets = defineQuery({
     if (muted) return null;
     const slug = await pushOrgSlug(ctx, n.user_id);
     if (slug === null) return null;
+    if (kind.app) {
+      if (!ctx.installed(kind.app)) return null;
+      const off = await offAppsOf(ctx.trx, ctx.orgId);
+      if (off.includes(kind.app)) return null;
+      const { rows: eligible } = await sql<{ ok: boolean }>`
+        SELECT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.user_id = ${n.user_id}::uuid
+            AND m.role <> 'viewer'
+            AND (
+              m.role IN ('owner', 'admin')
+              OR NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.role_assignment ra
+                WHERE ra.org_id = m.org_id AND ra.user_id = m.user_id
+              )
+              OR EXISTS (
+                SELECT 1 FROM ludy_kernel.role_assignment ra
+                WHERE ra.org_id = m.org_id
+                  AND ra.user_id = m.user_id
+                  AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = ${n.legal_entity_id}::uuid)
+              )
+            )
+        ) AS ok`.execute(ctx.trx);
+      if (!eligible[0]?.ok) return null;
+    }
     if (kind.meetingSubject) {
       if (n.subject_type !== 'meetings.meeting' || !n.subject_id) return null;
       const { rows: readable } = await sql<{ ok: boolean }>`

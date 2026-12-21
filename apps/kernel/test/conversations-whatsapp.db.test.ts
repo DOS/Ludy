@@ -1112,15 +1112,16 @@ suite('WhatsApp conversations on PostgreSQL (#3131)', () => {
       expect(await fetchOne(o, (a as { id: string }).id, media({ kind: 'failed', retry: false, code: 'WA_MEDIA_GONE' }).adapter)).toBe('dropped');
       expect(await fetchOne(o, (b as { id: string }).id, undefined)).toBe('dropped');
       expect(await fetchOne(o, (c as { id: string }).id, media(new Error('adapter blew up')).adapter)).toBe('retry');
-      expect(await fetchOne(o, (d as { id: string }).id, media({ kind: 'ok', bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') }).adapter)).toBe('dropped');
+      expect(await fetchOne(o, (d as { id: string }).id, media({ kind: 'ok', bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') }).adapter)).toBe('failed');
       expect(await fetchOne(o, (e as { id: string }).id, media({ kind: 'failed', retry: true, code: 'HTTP_503' }).adapter)).toBe('retry');
       const left = await pending(o);
-      expect(left.map((r) => [r.source_ref, r.fetch_attempts])).toEqual([['555000000003', 1], ['555000000005', 1]]);
+      expect(left.filter((r) => r.state === 'pending').map((r) => [r.source_ref, r.fetch_attempts])).toEqual([['555000000003', 1], ['555000000005', 1]]);
+      expect(left.filter((r) => r.state === 'failed')).toEqual([expect.objectContaining({ id: (d as { id: string }).id, state: 'failed', source_ref: null, source_url: null })]);
       // Dropped rows leave their messages with the placeholder; a row tried five times, or older than six days, is deleted with its reference.
       await aged("UPDATE ludy_kernel.conversation_attachment SET fetch_attempts = 5, requested_at = now() - interval '1 hour' WHERE org_id = $1 AND source_ref = '555000000003'", [o.orgId]);
       await aged("UPDATE ludy_kernel.conversation_attachment SET created_at = now() - interval '7 days' WHERE org_id = $1 AND source_ref = '555000000005'", [o.orgId]);
       await dueConversationAttachments(workerDb);
-      expect(await pending(o)).toEqual([]);
+      expect((await pending(o)).filter((r) => r.state === 'pending')).toEqual([]);
       expect((await rows('SELECT 1 FROM ludy_kernel.conversation_message WHERE org_id = $1 AND body = $2', [o.orgId, '[Khách gửi ảnh]'])).length).toBe(5);
     });
 

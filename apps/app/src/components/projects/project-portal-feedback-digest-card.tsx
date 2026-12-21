@@ -3,15 +3,17 @@
 // Standalone @Vy Client Feedback & Revision Digest card for the Client Portal panel.
 // Displays AI vs deterministic AI-off provenance badge, verdict summary chips, grouped revision cards,
 // human-confirmed draft reply prefill (never auto-sends), and human-confirmed revision task creation (never auto-creates).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX,
+  PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX,
   type ProjectPortalFeedbackDigestItem,
   type ProjectPortalFeedbackDigestResult,
   type ProjectPortalFeedbackVerdict,
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -20,12 +22,16 @@ import { Label } from '@ludy/ui/components/label';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
+import {
+  capturePortalOrgEpochContext,
+  invalidateProjectPortalQueries,
+  isSamePortalOrgEpochContext,
+  type PortalOrgEpochContext,
+} from '../../lib/project-portal-admin.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
-
-const REVISION_TASK_TITLE_MAX = 300;
 
 export interface ProjectPortalFeedbackDigestCardProps {
   projectId: string;
@@ -36,7 +42,7 @@ export interface ProjectPortalFeedbackDigestCardProps {
   isArchived?: boolean | undefined;
   hasFeedback: boolean;
   tasks: readonly ProjectTaskCard[];
-  onUseDraftReply: (feedbackId: string, draftReply: string) => void;
+  onUseDraftReply: (feedbackId: string, draftReply: string) => boolean | void;
   onOpenTask?: ((taskId: string) => void) | undefined;
 }
 
@@ -62,20 +68,26 @@ export function ProjectPortalFeedbackDigestCard({
   const tPublic = useTranslations('projects.portal.public');
   const tc = useTranslations('common');
   const { locale } = useLocaleSetting();
+  const queryClient = useQueryClient();
+
+  const selectionKey = `${projectId}:${portalLinkId}`;
+  const activeSelectionRef = useRef(selectionKey);
+  activeSelectionRef.current = selectionKey;
+  const digestRequestSeqRef = useRef(0);
+  const pendingIdempotencyRef = useRef<{
+    feedbackId: string;
+    key: string;
+    lastSubmittedTitle: string | null;
+  } | null>(null);
 
   const [result, setResult] = useState<ProjectPortalFeedbackDigestResult | null>(null);
+  const [pendingDigestSeq, setPendingDigestSeq] = useState<number | null>(null);
+  const [digestError, setDigestError] = useState<unknown>(null);
+  const [createTaskError, setCreateTaskError] = useState<unknown>(null);
   const [confirmingFeedbackId, setConfirmingFeedbackId] = useState<string | null>(null);
   const [draftTaskTitle, setDraftTaskTitle] = useState('');
   const [createdTaskIds, setCreatedTaskIds] = useState<Record<string, string>>({});
   const [creatingFeedbackId, setCreatingFeedbackId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setResult(null);
-    setConfirmingFeedbackId(null);
-    setDraftTaskTitle('');
-    setCreatedTaskIds({});
-    setCreatingFeedbackId(null);
-  }, [portalLinkId]);
 
   const taskById = useMemo(() => {
     const map = new Map<string, ProjectTaskCard>();
@@ -86,36 +98,127 @@ export function ProjectPortalFeedbackDigestCard({
   }, [tasks]);
 
   const digestMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: {
+      projectId: string;
+      portalLinkId: string;
+      locale: 'vi' | 'en';
+      reqSeq: number;
+      reqSelectionKey: string;
+      orgEpochCtx: PortalOrgEpochContext;
+    }) =>
       orpc.projects.portal.feedback.digest.call({
-        projectId,
-        portalLinkId,
-        locale: locale === 'en' ? 'en' : 'vi',
+        projectId: vars.projectId,
+        portalLinkId: vars.portalLinkId,
+        locale: vars.locale,
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, vars) => {
+      if (
+        vars.reqSeq !== digestRequestSeqRef.current ||
+        activeSelectionRef.current !== vars.reqSelectionKey ||
+        !isSamePortalOrgEpochContext(queryClient, vars.orgEpochCtx) ||
+        data?.projectId !== vars.projectId ||
+        data?.portalLinkId !== vars.portalLinkId
+      ) {
+        return;
+      }
       setResult(data);
+      setDigestError(null);
+      setCreateTaskError(null);
       setConfirmingFeedbackId(null);
       setDraftTaskTitle('');
+      pendingIdempotencyRef.current = null;
+    },
+    onError: (err, vars) => {
+      if (
+        vars.reqSeq !== digestRequestSeqRef.current ||
+        activeSelectionRef.current !== vars.reqSelectionKey ||
+        !isSamePortalOrgEpochContext(queryClient, vars.orgEpochCtx)
+      ) {
+        return;
+      }
+      setDigestError(err);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (vars.reqSeq === digestRequestSeqRef.current) {
+        setPendingDigestSeq(null);
+      }
     },
   });
 
   const createTaskMutation = useMutation({
-    mutationFn: (vars: { feedbackId: string; title: string; description: string }) =>
-      orpc.projects.createTask.call({
-        projectId,
+    mutationFn: (vars: {
+      projectId: string;
+      feedbackId: string;
+      title: string;
+      digestSummary?: string | undefined;
+      idempotencyKey: string;
+      reqSelectionKey: string;
+      orgEpochCtx: PortalOrgEpochContext;
+    }) =>
+      orpc.projects.portal.feedback.convertToTask.call({
+        projectId: vars.projectId,
+        feedbackId: vars.feedbackId,
         title: vars.title,
-        description: vars.description,
-        assigneePositionId: null,
-        idempotencyKey: crypto.randomUUID(),
+        fromDigest: true,
+        ...(vars.digestSummary ? { digestSummary: vars.digestSummary } : {}),
+        idempotencyKey: vars.idempotencyKey,
       }),
     onSuccess: async (res, vars) => {
+      if (
+        activeSelectionRef.current !== vars.reqSelectionKey ||
+        !isSamePortalOrgEpochContext(queryClient, vars.orgEpochCtx)
+      ) {
+        return;
+      }
+      pendingIdempotencyRef.current = null;
+      setCreateTaskError(null);
       setCreatedTaskIds((prev) => ({ ...prev, [vars.feedbackId]: res.taskId }));
       setConfirmingFeedbackId(null);
       setDraftTaskTitle('');
       toast(t('feedbackDigestTaskCreatedToast'), 'success');
+      invalidateProjectPortalQueries(
+        queryClient,
+        [
+          orpc.projects.board.key(),
+          orpc.projects.portal.linkList.queryOptions({ input: { projectId: vars.projectId } }).queryKey,
+        ],
+        vars.orgEpochCtx,
+      );
       await refreshProjectQueries();
     },
+    onError: (err, vars) => {
+      if (
+        activeSelectionRef.current !== vars.reqSelectionKey ||
+        !isSamePortalOrgEpochContext(queryClient, vars.orgEpochCtx)
+      ) {
+        return;
+      }
+      setCreateTaskError(err);
+    },
   });
+
+  const resetDigestMutation = digestMutation.reset;
+  const resetCreateTaskMutation = createTaskMutation.reset;
+
+  useEffect(() => {
+    activeSelectionRef.current = selectionKey;
+    digestRequestSeqRef.current += 1;
+    pendingIdempotencyRef.current = null;
+    setPendingDigestSeq(null);
+    setDigestError(null);
+    setCreateTaskError(null);
+    setResult(null);
+    setConfirmingFeedbackId(null);
+    setDraftTaskTitle('');
+    setCreatedTaskIds({});
+    setCreatingFeedbackId(null);
+    resetDigestMutation();
+    resetCreateTaskMutation();
+    return () => {
+      activeSelectionRef.current = '';
+      digestRequestSeqRef.current += 1;
+    };
+  }, [selectionKey, resetDigestMutation, resetCreateTaskMutation]);
 
   const fallbackNotice = useMemo(() => {
     if (!result || result.source !== 'deterministic') return null;
@@ -133,31 +236,78 @@ export function ProjectPortalFeedbackDigestCard({
     }
   }, [result, t]);
 
+  const handleGenerateDigest = () => {
+    const reqSeq = digestRequestSeqRef.current + 1;
+    digestRequestSeqRef.current = reqSeq;
+    const reqSelectionKey = selectionKey;
+    const orgEpochCtx = capturePortalOrgEpochContext(queryClient);
+    setPendingDigestSeq(reqSeq);
+    setDigestError(null);
+    digestMutation.mutate({
+      projectId,
+      portalLinkId,
+      locale: locale === 'en' ? 'en' : 'vi',
+      reqSeq,
+      reqSelectionKey,
+      orgEpochCtx,
+    });
+  };
+
   const handleOpenConfirm = (item: ProjectPortalFeedbackDigestItem) => {
     createTaskMutation.reset();
+    setCreateTaskError(null);
     setConfirmingFeedbackId(item.sourceFeedbackId);
-    setDraftTaskTitle(item.suggestedTaskTitle.slice(0, REVISION_TASK_TITLE_MAX));
+    setDraftTaskTitle(item.suggestedTaskTitle.slice(0, PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX));
+    pendingIdempotencyRef.current = {
+      feedbackId: item.sourceFeedbackId,
+      key: crypto.randomUUID(),
+      lastSubmittedTitle: null,
+    };
   };
 
   const handleConfirmCreateTask = async (item: ProjectPortalFeedbackDigestItem) => {
-    const trimmed = draftTaskTitle.trim();
+    const trimmed = draftTaskTitle.trim().slice(0, PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX);
     if (!canWrite || !trimmed || creatingFeedbackId !== null) return;
+    const reqSelectionKey = selectionKey;
+    const orgEpochCtx = capturePortalOrgEpochContext(queryClient);
+
+    let idempotencyKey: string;
+    const pendingKey = pendingIdempotencyRef.current;
+    if (
+      pendingKey &&
+      pendingKey.feedbackId === item.sourceFeedbackId &&
+      (pendingKey.lastSubmittedTitle === null || pendingKey.lastSubmittedTitle === trimmed)
+    ) {
+      idempotencyKey = pendingKey.key;
+      pendingKey.lastSubmittedTitle = trimmed;
+    } else {
+      idempotencyKey = crypto.randomUUID();
+      pendingIdempotencyRef.current = {
+        feedbackId: item.sourceFeedbackId,
+        key: idempotencyKey,
+        lastSubmittedTitle: trimmed,
+      };
+    }
+
+    const digestSummary = item.issueSummary.trim().slice(0, PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX);
+    setCreateTaskError(null);
     setCreatingFeedbackId(item.sourceFeedbackId);
-    const descParts = [
-      t('feedbackDigestTaskDescAuthor', { author: item.authorName }),
-      ...(item.taskTitle ? [t('feedbackTargetTask', { title: item.taskTitle })] : []),
-      item.issueSummary,
-    ];
     try {
       await createTaskMutation.mutateAsync({
+        projectId,
         feedbackId: item.sourceFeedbackId,
-        title: trimmed.slice(0, REVISION_TASK_TITLE_MAX),
-        description: descParts.join('\n'),
+        title: trimmed,
+        ...(digestSummary ? { digestSummary } : {}),
+        idempotencyKey,
+        reqSelectionKey,
+        orgEpochCtx,
       });
     } catch {
-      // Error surfaced via activeError below.
+      // Error surfaced via createTaskError below; keep pendingIdempotencyRef so immediate retry reuses the same key.
     } finally {
-      setCreatingFeedbackId(null);
+      if (activeSelectionRef.current === reqSelectionKey) {
+        setCreatingFeedbackId(null);
+      }
     }
   };
 
@@ -208,7 +358,8 @@ export function ProjectPortalFeedbackDigestCard({
     );
   };
 
-  const activeError = digestMutation.error ?? createTaskMutation.error;
+  const isDigestPending = pendingDigestSeq !== null && pendingDigestSeq === digestRequestSeqRef.current;
+  const activeError = digestError ?? createTaskError;
 
   return (
     <section
@@ -221,20 +372,26 @@ export function ProjectPortalFeedbackDigestCard({
           type="button"
           variant="outline"
           size="sm"
-          loading={digestMutation.isPending}
+          loading={isDigestPending}
           disabled={isArchived || (!hasFeedback && !result)}
-          onClick={() => digestMutation.mutate()}
+          onClick={handleGenerateDigest}
           data-testid="portal-feedback-digest-trigger"
           className="min-h-11 max-w-full gap-1.5 text-xs md:min-h-8"
         >
           <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-primary" />
           <span className="truncate">
-            {digestMutation.isPending ? t('feedbackDigestLoading') : t('feedbackDigestButton')}
+            {isDigestPending ? t('feedbackDigestLoading') : t('feedbackDigestButton')}
           </span>
         </Button>
 
         {result && (
           <div className="flex flex-wrap items-center gap-1.5" data-testid="portal-feedback-digest-stats">
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="portal-feedback-digest-scope-hint"
+            >
+              {t('feedbackDigestStatsScopeHint')}
+            </span>
             <Badge
               variant={result.counts.changesRequested > 0 ? 'warning' : 'outline'}
               className="text-xs tabular-nums"
@@ -260,7 +417,7 @@ export function ProjectPortalFeedbackDigestCard({
         )}
       </div>
 
-      {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+      {activeError ? <ErrorText>{errorMessage(activeError)}</ErrorText> : null}
 
       {result && (
         <ProposalSurface
@@ -363,8 +520,10 @@ export function ProjectPortalFeedbackDigestCard({
                           variant="outline"
                           size="sm"
                           onClick={() => {
-                            onUseDraftReply(item.sourceFeedbackId, item.draftReply);
-                            toast(t('feedbackDigestReplyPrefilledToast'), 'success');
+                            const applied = onUseDraftReply(item.sourceFeedbackId, item.draftReply);
+                            if (applied !== false) {
+                              toast(t('feedbackDigestReplyPrefilledToast'), 'success');
+                            }
                           }}
                           data-testid={`portal-feedback-digest-use-reply-${item.sourceFeedbackId}`}
                           className="min-h-11 max-w-full gap-1 text-xs md:min-h-8"
@@ -408,7 +567,7 @@ export function ProjectPortalFeedbackDigestCard({
                           <Input
                             id={confirmInputId}
                             type="text"
-                            maxLength={REVISION_TASK_TITLE_MAX}
+                            maxLength={PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX}
                             value={draftTaskTitle}
                             disabled={isCreating}
                             onChange={(e) => setDraftTaskTitle(e.target.value)}
@@ -433,6 +592,8 @@ export function ProjectPortalFeedbackDigestCard({
                             size="sm"
                             disabled={isCreating}
                             onClick={() => {
+                              pendingIdempotencyRef.current = null;
+                              setCreateTaskError(null);
                               setConfirmingFeedbackId(null);
                               setDraftTaskTitle('');
                             }}

@@ -17,6 +17,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { Decimal, bankLineAccountCodes, type BankLineRegime } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { BANK_RULE_LIST_LIMIT, memberDisplayNames } from './bank-rules.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { booksOn, isTt133Books } from './books.ts';
 import { bankLineKey } from './domain/bank-rule-key.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -73,8 +74,9 @@ export async function learnAccountFromVoucher(
   input: LearnBankAccountInput,
 ): Promise<{ id: string; accountCode: string } | null> {
   if (ctx.actor.type !== 'user') return null;
+  const bookCurrency = await orgBookCurrency(ctx);
   const amount = new Decimal(input.amount);
-  if (amount.isZero() || !amount.isInteger()) return null;
+  if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) return null;
   const key = bankLineKey(input.lineDescription);
   if (key === null) return null;
   const books = await booksOn(ctx, input.legalEntityId, input.date);

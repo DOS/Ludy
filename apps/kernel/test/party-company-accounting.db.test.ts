@@ -267,6 +267,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Cross-channel 3-stage payment reminder delivery log (#7985, Wave 63b) records party_id without reading party.kind.
       'ludy_finance.payment_reminder_log.party_id',
       'ludy_finance.einvoice_draft.buyer_party_id',
+      // Recurring sales invoice schedules (#10100) keep their own buyer_kind column and only link party_id without reading party.kind.
+      'ludy_finance.recurring_sales_invoice.buyer_party_id',
       // A meeting's link to a contact (L1, #2587) only names the party: a person or a company both link.
       'ludy_meetings.meeting_link.party_id',
       // A supplier's bank account and its change history (#3113 S1) only name the supplier: no command reads the party's kind, and the sealed number and holder are shredded by the supplier's subject key, not by its kind.
@@ -295,6 +297,33 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.project.client_party_id',
       // A deal's optional referrer (#8184) can be a person or an organization; nothing reads party.kind from it, and party deletion sets it NULL.
       'ludy_crm.deal.referred_by_party_id',
+      // Staged BYO/MCP external enrichment proposals (#9548) attach candidate updates to a party and re-verify party.kind under a lock when applied.
+      'ludy_crm.enrichment_external_proposal.party_id',
+      // Manual CRM activity logs (#9550) attach meetings, calls, and notes to a customer party (person or company) without reading party.kind.
+      'ludy_crm.activity_log.party_id',
+      // Partner pitch deck & company profile 3-column verifiable dossiers (#9552): optional company reference; ON DELETE SET NULL without pinning party.kind in SQL.
+      'ludy_crm.company_dossier.party_id',
+      // Target Accounts & Contact Lifecycle Stage profile (#9551 Slice 2) attaches lifecycle/target metadata to any party (person or organization) without reading party.kind.
+      'ludy_crm.party_profile.party_id',
+      // Event-driven Dy pre-staged action bundles (#9313) cache the canonical deal party_id for PDPL erasure/filtering without reading party.kind.
+      'ludy_crm.dy_action_bundle.party_id',
+      // Wake-driven Dy pre-meeting brief drafts (#9751) attach a pre-meeting brief to a canonical party without reading party.kind.
+      'ludy_crm.pre_meeting_brief.party_id',
+      // Proven WhatsApp Business outbound template PDPL consent & send ledger (#9795) attach to a canonical party without reading party.kind.
+      'ludy_crm.party_whatsapp_consent.party_id',
+      'ludy_crm.whatsapp_template_send.party_id',
+      // Online balance confirmation requests (#9888, Wave 5B-1) snapshot counterparty name/tax code for AR/AP 131/331 reconciliation without reading party.kind.
+      'ludy_finance.balance_confirmation_request.party_id',
+      // BYO social listening & review items (#9894 Slice 1) attach an optional CRM contact or company party link for triage/PDPL without reading party.kind.
+      'ludy_social.listening_item.party_id',
+      // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1) attach to a canonical party without reading party.kind in SQL.
+      'ludy_finance.employee_advance.party_id',
+      'ludy_finance.expense_claim.party_id',
+      // External subcontractor work orders (#11031, Wave 36A Slice 1) store an optional supplier party reference (person or organization; ON DELETE SET NULL) without reading party.kind in SQL.
+      'ludy_projects.project_work_order.vendor_party_id',
+      // Client portal omnichannel notifications and PDPL ZNS consent (#11180, Wave 36B Slice 1) attach consent/delivery state to a client party without reading party.kind in SQL.
+      'ludy_projects.portal_zns_consent.party_id',
+      'ludy_projects.portal_notification.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

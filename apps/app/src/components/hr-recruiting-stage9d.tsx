@@ -17,12 +17,14 @@ import { useTranslations } from 'use-intl';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const refreshHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
@@ -39,6 +41,7 @@ export function ReturningApplicantBadge({ count }: { count?: number | undefined 
 export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCandidateView }) {
   const t = useTranslations('hrRecruiting.stage9d');
   const tRecruit = useTranslations('hrRecruiting');
+  const tCommon = useTranslations('common');
   const f = useFormat();
 
   const historyQuery = useQuery({
@@ -56,7 +59,7 @@ export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCan
 
   return (
     <section
-      className="mt-4 space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs"
+      className="mt-4 space-y-2 rounded-md bg-muted/30 p-3 text-xs"
       data-testid="hr-returning-history-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -67,13 +70,27 @@ export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCan
         <Badge variant="secondary">{t('returningBadge', { count: String(candidate.returningCount ?? 0) })}</Badge>
       </div>
 
-      {historyQuery.error && <ErrorText>{errorMessage(historyQuery.error)}</ErrorText>}
-      {items.length > 0 && (
-        <ul className="space-y-2">
+      {historyQuery.isPending ? (
+        <div
+          className="space-y-2 rounded-md bg-background/60 p-2.5"
+          aria-busy="true"
+          data-testid="hr-returning-history-skeleton"
+        >
+          <span className="sr-only">{tCommon('loading')}</span>
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-4 w-36" />
+            <Skeleton className="h-5 w-20 rounded-full" />
+          </div>
+          <Skeleton className="h-3.5 w-52 max-w-full" />
+        </div>
+      ) : historyQuery.error ? (
+        <ErrorText>{errorMessage(historyQuery.error)}</ErrorText>
+      ) : items.length > 0 ? (
+        <ul className="divide-y divide-border rounded-md bg-background/60">
           {items.map((item) => (
             <li
               key={item.candidateId}
-              className="rounded-md border border-border bg-card p-2.5"
+              className="p-2.5"
               data-testid="hr-returning-history-item"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -105,7 +122,7 @@ export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCan
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -120,6 +137,8 @@ export function InterviewBookingLinksPanel({
   onCreatedPath?: (path: string) => void;
 }) {
   const t = useTranslations('hrRecruiting.stage9d.bookingLink');
+  const tRecruit = useTranslations('hrRecruiting');
+  const tCommon = useTranslations('common');
   const f = useFormat();
 
   const [open, setOpen] = useState(false);
@@ -165,22 +184,34 @@ export function InterviewBookingLinksPanel({
         slots: selectedSlots,
         ...(slotsQuery.data?.timeZone ? { timeZone: slotsQuery.data.timeZone } : {}),
       }),
-    onSuccess: async (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setCreatedPath(res.path);
       onCreatedPath?.(res.path);
       setCopied(false);
       setSelectedSlots([]);
+      toast(tRecruit('toast.bookingLinkCreated'), 'success');
       await refreshHr();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const cancelLink = useMutation({
     mutationFn: (linkId: string) =>
       client.hr.recruiting.interviewBookings.cancel({ candidateId: candidate.id, linkId }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _linkId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.bookingLinkCancelled'), 'success');
       await refreshHr();
     },
-    onError: async () => {
+    onError: async (err, _linkId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
       await refreshHr();
     },
   });
@@ -202,7 +233,7 @@ export function InterviewBookingLinksPanel({
   };
 
   const fullCreatedUrl =
-    createdPath && typeof window !== 'undefined'
+    createdPath && typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}${createdPath}`
       : createdPath;
 
@@ -217,6 +248,7 @@ export function InterviewBookingLinksPanel({
       await navigator.clipboard.writeText(fullCreatedUrl);
       setCopyFailed(false);
       setCopied(true);
+      toast(t('copied'), 'success');
       window.setTimeout(() => setCopied(false), 2_000);
     } catch {
       setCopied(false);
@@ -242,6 +274,7 @@ export function InterviewBookingLinksPanel({
             size="sm"
             variant="outline"
             className="min-h-11"
+            aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
             data-testid="hr-interview-booking-toggle"
           >
@@ -278,7 +311,7 @@ export function InterviewBookingLinksPanel({
       )}
 
       {open && canManage && (
-        <Card className="mt-3 space-y-3 p-3">
+        <div className="mt-3 space-y-3 rounded-md bg-muted/30 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor={`ibl-interviewer-${candidate.id}`}>{t('interviewerLabel')}</Label>
@@ -336,28 +369,41 @@ export function InterviewBookingLinksPanel({
               )}
             </div>
             {slotsQuery.error && <ErrorText>{errorMessage(slotsQuery.error)}</ErrorText>}
-            <div className="grid gap-2 sm:grid-cols-2">
-              {availableSlots.map((slot) => {
-                const checked = isSlotSelected(slot);
-                return (
-                  <button
-                    key={slotKey(slot)}
-                    type="button"
-                    aria-pressed={checked}
-                    onClick={() => toggleSlot(slot)}
-                    className={`min-h-11 rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                      checked
-                        ? 'border-primary bg-muted/40 font-medium text-foreground'
-                        : 'border-border bg-card text-foreground hover:bg-muted/30'
-                    }`}
-                  >
-                    <span className="tabular-nums">
-                      {f.dateTime(slot.startIso)} - {f.dateTime(slot.endIso)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {slotsQuery.isPending ? (
+              <div
+                className="grid gap-2 sm:grid-cols-2"
+                aria-busy="true"
+                data-testid="hr-interview-booking-slots-skeleton"
+              >
+                <span className="sr-only">{tCommon('loading')}</span>
+                {Array.from({ length: 4 }, (_, idx) => (
+                  <Skeleton key={idx} className="h-11 w-full rounded-md" />
+                ))}
+              </div>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {availableSlots.map((slot) => {
+                  const checked = isSlotSelected(slot);
+                  return (
+                    <button
+                      key={slotKey(slot)}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleSlot(slot)}
+                      className={`min-h-11 rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                        checked
+                          ? 'border-primary bg-muted/40 font-medium text-foreground'
+                          : 'border-border bg-card text-foreground hover:bg-muted/30'
+                      }`}
+                    >
+                      <span className="tabular-nums">
+                        {f.dateTime(slot.startIso)} - {f.dateTime(slot.endIso)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {createLink.error && <ErrorText>{errorMessage(createLink.error)}</ErrorText>}
@@ -372,17 +418,17 @@ export function InterviewBookingLinksPanel({
           >
             {t('createButton')}
           </Button>
-        </Card>
+        </div>
       )}
 
       {linksQuery.error && <ErrorText>{errorMessage(linksQuery.error)}</ErrorText>}
       {cancelLink.error && <ErrorText>{errorMessage(cancelLink.error)}</ErrorText>}
       {links.length > 0 && (
-        <ul className="mt-3 space-y-2 text-xs">
+        <ul className="mt-3 divide-y divide-border rounded-md bg-muted/30 text-xs">
           {links.map((item) => (
             <li
               key={item.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card p-2.5"
+              className="flex flex-wrap items-center justify-between gap-2 p-2.5"
               data-testid="hr-interview-booking-item"
             >
               <div>
@@ -406,7 +452,8 @@ export function InterviewBookingLinksPanel({
                   size="sm"
                   variant="ghost"
                   className="min-h-11"
-                  loading={cancelLink.isPending}
+                  loading={cancelLink.isPending && cancelLink.variables === item.id}
+                  disabled={cancelLink.isPending}
                   onClick={() => cancelLink.mutate(item.id)}
                   data-testid="hr-interview-booking-cancel"
                 >

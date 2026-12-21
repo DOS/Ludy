@@ -11,6 +11,9 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   pathname: '/acme/journal',
+  slug: 'acme',
+  outletMounts: 0,
+  outletUnmounts: 0,
   windowListeners: new Map<string, Set<(e: unknown) => void>>(),
 }));
 
@@ -28,38 +31,49 @@ vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'https://app.ludy.vn',
 }));
 
-vi.mock('@tanstack/react-router', () => ({
-  Outlet: () => <div data-testid="outlet-stub" />,
-  Link: ({
-    to,
-    params,
-    children,
-    ...rest
-  }: { to: string; params?: Record<string, string>; children?: React.ReactNode } & Record<string, unknown>) => {
-    const { activeOptions: _a, search: _s, hash: _h, ...anchor } = rest;
-    return (
-      <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
-        {children}
-      </a>
-    );
-  },
-  useLocation: () => ({ pathname: testState.pathname }),
-  useRouterState: ({
-    select,
-  }: {
-    select: (s: {
-      resolvedLocation: { pathname: string; href: string };
-      location: { pathname: string; href: string };
-    }) => unknown;
-  }) =>
-    select({
-      resolvedLocation: { pathname: testState.pathname, href: testState.pathname },
-      location: { pathname: testState.pathname, href: testState.pathname },
-    }),
-  useParams: () => ({ slug: 'acme' }),
-  useNavigate: () => () => Promise.resolve(),
-  useRouter: () => ({ invalidate: () => Promise.resolve() }),
-}));
+vi.mock('@tanstack/react-router', async () => {
+  const { useEffect } = await import('react');
+  return {
+    Outlet: () => {
+      useEffect(() => {
+        testState.outletMounts += 1;
+        return () => {
+          testState.outletUnmounts += 1;
+        };
+      }, []);
+      return <div data-testid="outlet-stub" data-slug={testState.slug} />;
+    },
+    Link: ({
+      to,
+      params,
+      children,
+      ...rest
+    }: { to: string; params?: Record<string, string>; children?: React.ReactNode } & Record<string, unknown>) => {
+      const { activeOptions: _a, search: _s, hash: _h, ...anchor } = rest;
+      return (
+        <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
+          {children}
+        </a>
+      );
+    },
+    useLocation: () => ({ pathname: testState.pathname }),
+    useRouterState: ({
+      select,
+    }: {
+      select: (s: {
+        resolvedLocation: { pathname: string; href: string };
+        location: { pathname: string; href: string };
+      }) => unknown;
+    }) =>
+      select({
+        resolvedLocation: { pathname: testState.pathname, href: testState.pathname },
+        location: { pathname: testState.pathname, href: testState.pathname },
+      }),
+    useParams: () => ({ slug: testState.slug }),
+    useNavigate: () => () => Promise.resolve(),
+    useRouter: () => ({ invalidate: () => Promise.resolve() }),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -73,7 +87,10 @@ vi.mock('../src/lib/api.ts', async () => {
       return {
         userId: 'u-1',
         email: 'owner@example.com',
-        orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme', role: 'owner' }],
+        orgs: [
+          { orgId: 'org-1', slug: 'acme', name: 'Acme', role: 'owner' },
+          { orgId: 'org-2', slug: 'beta', name: 'Beta', role: 'owner' },
+        ],
       };
     }
     if (route === 'org.get') return { permissions: ['vy.use'] };
@@ -226,6 +243,10 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
   afterEach(async () => {
     await domHarness.teardownScopedDom();
     setSidebarCollapsed(false);
+    testState.slug = 'acme';
+    testState.pathname = '/acme/journal';
+    testState.outletMounts = 0;
+    testState.outletUnmounts = 0;
     testState.queryClient.clear();
   });
 
@@ -340,5 +361,51 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
 
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('false');
     expect(focusSpy).not.toHaveBeenCalled();
+  });
+
+  it('remounts <Outlet key={slug} /> cleanly on direct org switch without remounting within the same org (#9364)', async () => {
+    testState.slug = 'acme';
+    testState.pathname = '/acme/journal';
+    testState.outletMounts = 0;
+    testState.outletUnmounts = 0;
+    const body = domHarness.installScopedDom();
+    restoreWindow = installWindowGlobals(body);
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderOrgLayout = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <OrgLayout />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await Promise.resolve();
+      });
+    };
+
+    await renderOrgLayout();
+    expect(testState.outletMounts).toBe(1);
+    expect(testState.outletUnmounts).toBe(0);
+    expect(container.querySelector('[data-testid="outlet-stub"]')?.getAttribute('data-slug')).toBe('acme');
+
+    // Navigating within the same org keeps the Outlet subtree mounted.
+    testState.pathname = '/acme/my-work';
+    await renderOrgLayout();
+    expect(testState.outletMounts).toBe(1);
+    expect(testState.outletUnmounts).toBe(0);
+
+    // Direct org switch (/acme/... -> /beta/...) unmounts Org A's subtree and mounts Org B fresh.
+    testState.slug = 'beta';
+    testState.pathname = '/beta/my-work';
+    await renderOrgLayout();
+    expect(testState.outletMounts).toBe(2);
+    expect(testState.outletUnmounts).toBe(1);
+    expect(container.querySelector('[data-testid="outlet-stub"]')?.getAttribute('data-slug')).toBe('beta');
   });
 });

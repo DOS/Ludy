@@ -37,7 +37,13 @@ export function ChannelSetsCard({ channels, canEdit }: { channels: readonly Chan
       refresh();
     },
   });
-  const remove = useMutation({ mutationFn: (setId: string) => client.social.channelSets.remove({ setId }), onSuccess: refresh });
+  const remove = useMutation({
+    mutationFn: (setId: string) => client.social.channelSets.remove({ setId }),
+    onSuccess: () => {
+      refresh();
+      void queryClient.invalidateQueries({ queryKey: orpc.social.queues.key() });
+    },
+  });
   const names = new Map(channels.map((c) => [c.id, `${providerName(c.provider)} · ${c.displayName}`]));
   const list = sets.data ?? [];
   if (!canEdit && list.length === 0) return null;
@@ -127,7 +133,7 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
   });
   const following = set.following?.length ?? 0;
   if (!canEdit && !saved) return null;
-  const sorted = [...current.slots].sort((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  const sorted = current.slots.toSorted((a, b) => a.weekday - b.weekday || a.minute - b.minute);
   const full = queueRoom(current.slots.length) === 0;
   const addAll = (extra: At[]) => {
     const fresh = slotsToAdd(current.slots, extra);

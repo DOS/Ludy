@@ -152,6 +152,48 @@ describe('the Meta write connection', () => {
     expect(await new MetaWriteConnector(app, { fetch: none.fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null })).toEqual([]);
   });
 
+  it('inspects Meta billing fields alongside user_tasks without leaking raw card details (#9890)', async () => {
+    const { fetch, calls } = recorded(
+      login(granted('ads_read', 'ads_management'), undefined, {
+        data: [
+          {
+            id: 'act_1001',
+            name: 'Funded Write',
+            currency: 'VND',
+            timezone_name: 'Asia/Ho_Chi_Minh',
+            user_tasks: ['ADVERTISE'],
+            funding_source: '88881111',
+            funding_source_details: { id: '88881111', display_string: 'Mastercard *1111', type: 1 },
+            account_status: 1,
+            disable_reason: 0,
+          },
+          {
+            id: 'act_1002',
+            name: 'Unfunded Write',
+            currency: 'VND',
+            timezone_name: 'Asia/Ho_Chi_Minh',
+            user_tasks: ['MANAGE'],
+            account_status: 1,
+            disable_reason: 0,
+          },
+        ],
+      }),
+    );
+    const accounts = await new MetaWriteConnector(app, { fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null });
+    const fields = calls.find((c) => c.url.pathname.endsWith('/me/adaccounts'))?.url.searchParams.get('fields') ?? '';
+    expect(fields).toContain('funding_source');
+    expect(fields).toContain('funding_source_details');
+    expect(fields).toContain('account_status');
+    expect(fields).toContain('disable_reason');
+    expect(fields).toContain('user_tasks');
+    expect(accounts.map((a) => [a.externalAccountId, a.hasPaymentMethod, a.billingWarning])).toEqual([
+      ['act_1001', true, undefined],
+      ['act_1002', false, 'missing_payment_method'],
+    ]);
+    expect(JSON.stringify(accounts)).not.toContain('88881111');
+    expect(JSON.stringify(accounts)).not.toContain('Mastercard *1111');
+  });
+
   it('keeps every request on graph.facebook.com', async () => {
     const { fetch, calls } = recorded(login(granted('ads_read', 'ads_management')));
     await new MetaWriteConnector(app, { fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null });

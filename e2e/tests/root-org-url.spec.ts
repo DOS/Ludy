@@ -7,12 +7,12 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 test.describe('root org URLs and legacy /o/ redirects (#8760)', () => {
   test.setTimeout(180_000);
 
-  test('loads /<slug>/overview, redirects legacy /o/<slug>/* preserving query and hash, and keeps static routes unshadowed', async ({ page, request }) => {
+  test('loads /<slug>/vy, redirects legacy /o/<slug>/* preserving query and hash, and keeps static routes unshadowed', async ({ page, request }) => {
     await signInNewUser(page, newEmail('root-org-url'));
     const slug = await createOrg(page, 'Cong ty Root URL');
 
-    // 1. Authenticated org resolves cleanly at /<slug>/overview (no /o/ prefix).
-    expect(new URL(page.url()).pathname).toBe(`/${slug}/overview`);
+    // 1. Authenticated org resolves cleanly at /<slug>/vy (no /o/ prefix).
+    expect(new URL(page.url()).pathname).toBe(`/${slug}/vy`);
     await expect(page.locator('main h1').first()).toBeVisible();
 
     // 2. Legacy /o/<slug>/overview?tab=x#y redirects cleanly to /<slug>/overview?tab=x#y.
@@ -20,9 +20,9 @@ test.describe('root org URLs and legacy /o/ redirects (#8760)', () => {
     await expect(page).toHaveURL(new RegExp(`/${slug}/overview\\?tab=x#y$`));
     await expect(page.locator('main h1').first()).toBeVisible();
 
-    // 3. Legacy /o/<slug> root redirects cleanly to /<slug>/overview.
+    // 3. Legacy /o/<slug> root redirects cleanly to /<slug>/vy.
     await page.goto(`/o/${slug}`);
-    await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
     await expect(page.locator('main h1').first()).toBeVisible();
 
     // 4. Static top-level routes are never shadowed by dynamic /$slug.

@@ -440,7 +440,7 @@ suite.each(backends)('staged uploads on PostgreSQL and $name (issue #109)', (bac
     expect(await refused.json()).toMatchObject({ code: 'UNSUPPORTED_TYPE' });
   });
 
-  // Videos for Social posts (#409): a social grant allows 100 MB, the type and duration come from the file itself.
+  // Videos for Social posts (#409, #414): a social grant allows 500 MB, the type and duration come from the file itself.
   it('records a video for a Social post with the duration read from it, and refuses one it cannot read', async () => {
     const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
     const box = (type: string, body: number[]) => [...u32(8 + body.length), ...Buffer.from(type), ...body];
@@ -450,13 +450,80 @@ suite.each(backends)('staged uploads on PostgreSQL and $name (issue #109)', (bac
     const mp4 = Uint8Array.from([...ftyp, ...box('free', [...Buffer.from(randomUUID())]), ...box('moov', [...mvhd, ...trak('vide')])]);
 
     const form = await begin('owner', 'social');
-    expect(form.maxBytes).toBe(100 * 1024 * 1024);
+    expect(form.maxBytes).toBe(500 * 1024 * 1024);
     expect(await backend.post(form, mp4)).toBe(204);
     const done = await call(`/api/files/uploads/${form.uploadId}/complete`, 'owner', { json: { filename: 'khai-truong.mp4', purpose: 'social' } });
     expect(done.status).toBe(200);
     const { fileId } = (await done.json()) as { fileId: string };
     const row = await admin(async (c) => (await c.query('SELECT source, content_type, duration_ms, filename FROM ludy_kernel.file WHERE id = $1', [fileId])).rows[0]);
     expect(row).toEqual({ source: 'social', content_type: 'video/mp4', duration_ms: '12500', filename: 'khai-truong.mp4' });
+
+    // Raw streaming video upload to POST /api/files?purpose=social (#414) succeeds and refuses cross-origin / invalid containers / truncated bodies.
+    const rawMp4 = Uint8Array.from([...ftyp, ...box('mdat', [...Buffer.from(randomUUID())]), ...box('moov', [...mvhd, ...trak('vide')])]);
+    const rawOk = await app.request('/api/files?purpose=social&filename=streamed.mp4', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await token('owner')}`,
+        'x-ludy-org': slug,
+        'content-type': 'video/mp4',
+        'content-length': String(rawMp4.byteLength),
+      },
+      body: rawMp4,
+    });
+    expect(rawOk.status).toBe(200);
+    const rawJson = (await rawOk.json()) as { files: Array<{ fileId: string }> };
+    const rawRow = await admin(async (c) => (await c.query('SELECT source, content_type, duration_ms, filename FROM ludy_kernel.file WHERE id = $1', [rawJson.files[0]?.fileId])).rows[0]);
+    expect(rawRow).toEqual({ source: 'social', content_type: 'video/mp4', duration_ms: '12500', filename: 'streamed.mp4' });
+
+    const crossOrigin = await app.request('/api/files?purpose=social&filename=streamed.mp4', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await token('owner')}`,
+        'x-ludy-org': slug,
+        origin: 'https://evil.example',
+        'content-type': 'video/mp4',
+        'content-length': String(rawMp4.byteLength),
+      },
+      body: rawMp4,
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    const overCap = await app.request('/api/files?purpose=social&filename=huge.mp4', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await token('owner')}`,
+        'x-ludy-org': slug,
+        'content-type': 'video/mp4',
+        'content-length': String(500 * 1024 * 1024 + 1),
+      },
+      body: rawMp4,
+    });
+    expect(overCap.status).toBe(413);
+
+    const badContainer = new TextEncoder().encode('NOT_AN_MP4_CONTAINER_PAYLOAD_1234');
+    const badRes = await app.request('/api/files?purpose=social&filename=fake.mp4', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await token('owner')}`,
+        'x-ludy-org': slug,
+        'content-type': 'video/mp4',
+        'content-length': String(badContainer.byteLength),
+      },
+      body: badContainer,
+    });
+    expect(badRes.status).toBe(415);
+
+    const truncated = await app.request('/api/files?purpose=social&filename=cut.mp4', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await token('owner')}`,
+        'x-ludy-org': slug,
+        'content-type': 'video/mp4',
+        'content-length': String(rawMp4.byteLength + 100),
+      },
+      body: rawMp4,
+    });
+    expect(truncated.status).toBe(400);
 
     // A video is never taken as a document, and one without a movie header is refused.
     const asDocument = await begin();

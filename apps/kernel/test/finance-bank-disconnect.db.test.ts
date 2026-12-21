@@ -115,7 +115,8 @@ suite('bank feed disconnect (#4382)', () => {
     return { status: response.status, body: (body && 'json' in body ? body.json : body) as Record<string, unknown> };
   }
 
-  const feed = async (path: string, who: Account, input?: unknown, org: string = slug) => rpc(`bankFeeds/${path}`, await tokenFor(who), input, org);
+  const feed = async (path: string, who: Account, input?: unknown, org: string = slug, options: { mfa?: boolean } = {}) =>
+    rpc(`bankFeeds/${path}`, await tokenFor(who, path === 'connectTingee' ? { mfa: true, ...options } : options), input, org);
 
   const postWebhook = (key: string, headers: Record<string, string> = {}, body = JSON.stringify({ clientId: TINGEE_CLIENT, content: 'payer' })) =>
     app.request(`/api/bank-feed/bank_tingee/webhook/${key}`, {

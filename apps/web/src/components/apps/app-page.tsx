@@ -2,8 +2,8 @@
 import { Check, Minus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AppPageCopy } from '../../content/app-page';
-import { SIGN_UP_URL } from '../../content/site';
 import type { Dictionary } from '../../content/vi';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { Faq } from '../landing/faq';
 import { SiteFooter } from '../landing/site-footer';
 import { SiteHeader } from '../landing/site-header';
@@ -21,15 +21,17 @@ export interface AppPageProps {
   visuals: Readonly<Record<string, ReactNode>>;
   comparison?: ReactNode;
   pricing?: ReactNode;
+  edition?: Edition;
 }
 
-export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppPageProps) {
+export function AppPage({ dict, copy, hero, visuals, comparison, pricing, edition = 'vn' }: AppPageProps) {
   const home = '/';
   const selfHost = `${home}#tu-host`;
+  const { signUpUrl } = appUrlsForEdition(edition);
   const { soon, coworker } = copy;
   return (
     <>
-      <SiteHeader dict={dict} linkToHome />
+      <SiteHeader dict={dict} linkToHome edition={edition} />
       <main id="main">
         <section aria-labelledby="app-title" className="pt-10 pb-16 sm:pt-14 sm:pb-24">
           <div className="wrap">
@@ -52,7 +54,7 @@ export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppP
               </h1>
               <p className="mx-auto mt-6 max-w-[62ch] text-base text-muted sm:text-lg">{copy.hero.lead}</p>
               <div className="mt-8 flex flex-wrap justify-center gap-3">
-                <ButtonLink href={SIGN_UP_URL} className="min-h-11 px-5">{copy.hero.primary}</ButtonLink>
+                <ButtonLink href={signUpUrl} className="min-h-11 px-5">{copy.hero.primary}</ButtonLink>
                 <ButtonLink href={selfHost} variant="secondary" className="min-h-11 px-5">
                   {copy.hero.secondary}
                 </ButtonLink>
@@ -171,7 +173,7 @@ export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppP
           </div>
         </Section>
 
-        <Faq dict={dict} faq={copy.faq} />
+        <Faq dict={dict} faq={copy.faq} edition={edition} />
 
         <Section id="start" labelledBy="start-title">
           <div className="mx-auto max-w-[720px] text-center">
@@ -180,7 +182,7 @@ export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppP
             </h2>
             <p className="mx-auto mt-4 max-w-[56ch] text-base text-muted sm:text-lg">{copy.cta.body}</p>
             <div className="mt-8 flex flex-wrap justify-center gap-3">
-              <ButtonLink href={SIGN_UP_URL} className="min-h-11 px-5">{copy.cta.primary}</ButtonLink>
+              <ButtonLink href={signUpUrl} className="min-h-11 px-5">{copy.cta.primary}</ButtonLink>
               <ButtonLink href={selfHost} variant="secondary" className="min-h-11 px-5">
                 {copy.cta.secondary}
               </ButtonLink>
@@ -188,7 +190,7 @@ export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppP
           </div>
         </Section>
       </main>
-      <SiteFooter dict={dict} />
+      <SiteFooter dict={dict} edition={edition} />
     </>
   );
 }

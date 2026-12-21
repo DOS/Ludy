@@ -36,10 +36,12 @@ describe('unit CI worker cap (#4072)', () => {
     expect(unitStart).toBeGreaterThan(-1);
     expect(aiStart).toBeGreaterThan(unitStart);
 
-    const rootBeforeProjects = config.slice(0, config.indexOf('projects:'));
+    // The root test options (the database projects' shared options sit in dbProject, above the root config).
+    const rootBeforeProjects = config.slice(config.indexOf('export default defineConfig'), config.indexOf('projects:'));
     expect(rootBeforeProjects).not.toContain('testTimeout');
     expect(config.slice(unitStart, aiStart)).not.toContain('testTimeout');
-    expect(config).toContain('fileParallelism: false');
+    // The database files that touch cluster-wide state still run one at a time (#9386).
+    expect(config).toMatch(/dbProject\('db-serial', \{[^\n]*parallel: false/);
   });
 
   it('passes --maxWorkers=2 in the CI unit workflow without raising testTimeout', () => {
@@ -48,7 +50,7 @@ describe('unit CI worker cap (#4072)', () => {
     expect(unitStep).not.toBeNull();
     const runCmd = unitStep?.[1] ?? '';
     expect(runCmd).toContain('--project unit');
-    expect(runCmd).toContain('--shard="$SHARD/3"');
+    expect(runCmd).toContain('--shard="$SHARD/5"');
     expect(runCmd).toContain(`--maxWorkers=${CI_UNIT_MAX_WORKERS}`);
     expect(runCmd).not.toContain('testTimeout');
   });

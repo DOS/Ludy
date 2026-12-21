@@ -21,6 +21,7 @@ import {
 import {
   formatHrChatNotificationText,
   HR_CHAT_PROVIDER,
+  isHrChatGroupPayloadSafe,
   type HrChatDeliveryContextRow,
 } from '@ludy/kernel-contract';
 import {
@@ -44,7 +45,7 @@ export interface HrChatJob {
 
 export interface HrChatJobDeps {
   runtime: Runtime;
-  broker: Pick<CredentialBroker, 'open'>;
+  broker?: Pick<CredentialBroker, 'open'> | null;
   publicUrl?: string;
   telegramFetch?: Fetch;
   slackFetch?: typeof fetch;
@@ -213,6 +214,111 @@ export async function runHrChatJob(
 
   if (!row.channelEnabled) return skipWith('HR_CHAT_CHANNEL_DISABLED');
   if (!row.channelStanding) return skipWith('CHAT_ALERT_OWNER_LEFT');
+
+  if (row.channelKind === 'ludy_messenger') {
+    const bodyWithoutUrl = formatHrChatNotificationText({
+      lang: 'vi',
+      kind: row.kind,
+      summaryMeta: row.summaryMeta,
+      deepLinkUrl: null,
+    });
+    if (
+      row.recipientUserId !== null ||
+      !isHrChatGroupPayloadSafe({
+        kind: row.kind,
+        summaryMeta: row.summaryMeta,
+        deepLinkPath: row.deepLinkPath,
+        text: bodyWithoutUrl,
+      })
+    ) {
+      return skipWith('HR_CHAT_PDPL_FORBIDDEN_FIELD');
+    }
+    const deepLinkUrl = resolveDeepLinkUrl(deps.publicUrl, row.deepLinkPath);
+    const text = formatHrChatNotificationText({
+      lang: 'vi',
+      kind: row.kind,
+      summaryMeta: row.summaryMeta,
+      deepLinkUrl,
+    });
+    if (!row.messengerChannelId) return skipWith('HR_CHAT_TARGET_UNREADABLE');
+    if (
+      !deps.runtime.installed('messenger') ||
+      !(await deps.runtime.appOn(job.orgId, 'messenger', { fresh: true }))
+    ) {
+      return skipWith('HR_CHAT_MESSENGER_DISABLED');
+    }
+
+    const begun = await recordOutcome(deps, job.orgId, {
+      id: job.id,
+      outcome: 'begin',
+      httpStatus: null,
+      code: null,
+    });
+    if (!begun) return 'skipped';
+
+    const attemptIndex = row.attempts;
+    const nextRetryDelay = HR_CHAT_RETRY_DELAYS_MS[attemptIndex] ?? null;
+    const nextRetryIso =
+      nextRetryDelay !== null ? new Date(Date.now() + nextRetryDelay).toISOString() : null;
+
+    try {
+      await deps.runtime.execute(
+        'messenger.message.system_post',
+        {
+          channelId: row.messengerChannelId,
+          body: text,
+          clientIdempotencyKey: `hr-chat:${row.id}`,
+        },
+        ctx,
+      );
+      await recordOutcome(deps, job.orgId, {
+        id: job.id,
+        outcome: 'sent',
+        httpStatus: 200,
+        code: null,
+      });
+      return 'sent';
+    } catch (error) {
+      if (error instanceof DomainError) {
+        if (error.code === 'NOT_FOUND') {
+          await recordOutcome(deps, job.orgId, {
+            id: job.id,
+            outcome: 'skipped',
+            httpStatus: null,
+            code: 'HR_CHAT_MESSENGER_NOT_FOUND',
+          });
+          return 'skipped';
+        }
+        if (error.code === 'CONFLICT') {
+          await recordOutcome(deps, job.orgId, {
+            id: job.id,
+            outcome: 'skipped',
+            httpStatus: null,
+            code: 'HR_CHAT_MESSENGER_ARCHIVED',
+          });
+          return 'skipped';
+        }
+        if (error.code === 'MODULE_OFF') {
+          await recordOutcome(deps, job.orgId, {
+            id: job.id,
+            outcome: 'skipped',
+            httpStatus: null,
+            code: 'HR_CHAT_MESSENGER_DISABLED',
+          });
+          return 'skipped';
+        }
+      }
+      await recordOutcome(deps, job.orgId, {
+        id: job.id,
+        outcome: 'failed',
+        httpStatus: null,
+        code: 'HR_CHAT_MESSENGER_ERROR',
+        nextAttemptAt: nextRetryIso,
+      });
+      return 'failed';
+    }
+  }
+
   if (row.recipientUserId !== null && (!row.recipientConsented || !row.recipientChatId)) {
     return skipWith('HR_CHAT_CONSENT_REVOKED');
   }
@@ -221,6 +327,26 @@ export async function runHrChatJob(
     (!row.recipientUserId || !row.recipientConsented || !row.recipientChatId)
   ) {
     return skipWith('HR_CHAT_RECIPIENT_REQUIRED');
+  }
+
+  // Defer external deliveries with backoff when no broker is configured so they never starve ludy_messenger rows.
+  if (!deps.broker) {
+    const deferred = await recordOutcome(deps, job.orgId, {
+      id: job.id,
+      outcome: 'begin',
+      httpStatus: null,
+      code: null,
+    });
+    if (!deferred) return 'skipped';
+    const nextRetryDelay = HR_CHAT_RETRY_DELAYS_MS[row.attempts] ?? 5 * 60_000;
+    await recordOutcome(deps, job.orgId, {
+      id: job.id,
+      outcome: 'failed',
+      httpStatus: null,
+      code: 'BROKER_NOT_CONFIGURED',
+      nextAttemptAt: new Date(Date.now() + nextRetryDelay).toISOString(),
+    });
+    return 'failed';
   }
 
   const sealed = await deps.runtime.query<{ keyId: string; envelope: string } | null>(

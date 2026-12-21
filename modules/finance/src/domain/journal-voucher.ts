@@ -58,9 +58,17 @@ export function journalVoucherEntryDescription(code: string, description: string
   return `${code} ${description}`.slice(0, 500);
 }
 
-// The proposal title the Inbox shows: "Phiếu kế toán 12.000.000 đ: Trích trước lương tháng 10". No number yet (it is
-// given when the proposal is approved).
-export function journalVoucherTitle(voucher: Pick<JournalVoucherProposal, 'total' | 'description'>): string {
-  const amount = voucher.total.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${JOURNAL_VOUCHER_LABEL} ${amount} đ: ${voucher.description}`.slice(0, 300);
+// The proposal title the Inbox shows: "Phiếu kế toán 12.000.000 đ: Trích trước lương tháng 10". For VND, thousands use
+// dots; for non-VND currencies, thousands use commas and decimals use dots so amounts remain unambiguous.
+export function journalVoucherTitle(
+  voucher: Pick<JournalVoucherProposal, 'total' | 'description'>,
+  bookCurrency = 'VND',
+): string {
+  const currency = bookCurrency.trim().toUpperCase();
+  const [intPart = '0', decPart] = voucher.total.split('.');
+  const thousandsSep = currency === 'VND' ? '.' : ',';
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
+  const unit = currency === 'VND' ? 'đ' : currency;
+  return `${JOURNAL_VOUCHER_LABEL} ${amount} ${unit}: ${voucher.description}`.slice(0, 300);
 }

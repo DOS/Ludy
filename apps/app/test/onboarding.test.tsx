@@ -84,14 +84,18 @@ describe('OnboardingPage', () => {
     expect(nameLabelIdx).toBeGreaterThan(-1);
     expect(kindFieldsetIdx).toBeGreaterThan(nameLabelIdx);
 
-    // Only one non-radio input (the required organization name) plus the two OrgKindPicker radios.
+    // Only one non-radio input (the required organization name) plus the OrgKindPicker and Region/Pack radio groups.
     const allInputs = [...formHtml.matchAll(/<input[^>]*>/g)].map((m) => m[0]);
     const nonRadioInputs = allInputs.filter((input) => !input.includes('type="radio"'));
-    const radioInputs = allInputs.filter((input) => input.includes('type="radio"'));
+    const kindRadios = allInputs.filter((input) => input.includes('name="onboarding-kind"'));
+    const localeRadios = allInputs.filter((input) => input.includes('name="onboarding-localization-pack"'));
     expect(nonRadioInputs).toHaveLength(1);
     expect(nonRadioInputs[0]).toContain('required=""');
     expect(nonRadioInputs[0]).toContain(`placeholder="${viMessages.onboarding.namePlaceholder}"`);
-    expect(radioInputs).toHaveLength(2);
+    expect(kindRadios).toHaveLength(2);
+    expect(localeRadios).toHaveLength(2);
+    expect(formHtml).toContain('data-testid="onboarding-country-select"');
+    expect(formHtml).toContain('data-testid="onboarding-currency-select"');
 
     // Removed fields and controls are absent even with finance and taxCodeLookup enabled in config.
     expect(formHtml).not.toContain('onboarding-tax-code');

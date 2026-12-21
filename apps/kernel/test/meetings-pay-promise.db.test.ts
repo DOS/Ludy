@@ -16,8 +16,8 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { zonedDate, type PayPromiseCheckOutput } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { zonedDate, type PayPromiseCheckOutput, type PayPromiseFacts } from '@ludy/kernel-contract';
+import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -44,6 +44,9 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
   const users: Record<string, string> = {};
 
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
+  const execMfa = <O = unknown>(who: string, name: string, input: unknown) =>
+    runtime.execute<O>(name, input, { actor: asMfa(who), orgId, idempotencyKey: randomUUID() });
   const refuses = (p: Promise<unknown>) => p.then(() => null, (err: unknown) => (err as { code?: string }).code ?? 'ERR');
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -100,15 +103,19 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
   async function seedMeeting(
     recorderKey: string,
     readers: string[],
-    opts: { visibility?: 'attendees' | 'org'; targetOrg?: string } = {},
+    opts: { visibility?: 'attendees' | 'org'; targetOrg?: string; startedAt?: Date | null; createdAt?: Date } = {},
   ): Promise<string> {
     const id = randomUUID();
     const targetOrg = opts.targetOrg ?? orgId;
     const visibility = opts.visibility ?? 'attendees';
+    const hasStarted = opts.startedAt !== null;
+    const startedAt = opts.startedAt === undefined ? new Date() : opts.startedAt;
+    const endedAt = hasStarted ? new Date((startedAt as Date).getTime() + 30 * 60_000) : null;
+    const createdAt = opts.createdAt ?? new Date();
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, 'Họp công nợ khách hàng', 'vi', now(), now() + interval '30 minutes', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
-      [targetOrg, id, users[recorderKey], visibility],
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, 'Họp công nợ khách hàng', 'vi', $3, $4, 1800, $5, $6, 'ready', 'told_at_start', $5, now(), '1.0', current_date + 30, current_date + 365, $7)`,
+      [targetOrg, id, startedAt, endedAt, users[recorderKey], visibility, createdAt],
     );
     for (const who of readers) {
       await sqlAdmin(
@@ -119,7 +126,14 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     return id;
   }
 
-  async function linkParty(meetingId: string, partyId: string, createdByKey = 'rec'): Promise<void> {
+  async function linkParty(meetingId: string, partyId: string, createdByKey = 'rec', createdAt?: Date): Promise<void> {
+    if (createdAt) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [orgId, randomUUID(), meetingId, partyId, users[createdByKey], createdAt],
+      );
+      return;
+    }
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
       [orgId, randomUUID(), meetingId, partyId, users[createdByKey]],
@@ -140,13 +154,13 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
   async function addActionItem(
     meetingId: string,
     title: string,
-    opts: { stage?: 'draft' | 'published'; status?: 'suggested' | 'accepted'; whenDrafted?: string } = {},
+    opts: { stage?: 'draft' | 'published'; status?: 'suggested' | 'accepted'; whenDrafted?: string; transcriptSeconds?: number } = {},
   ): Promise<string> {
     const id = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, 'Khách', $5, $6, $7, false, 15)`,
-      [orgId, id, meetingId, title, opts.whenDrafted ?? '', opts.stage ?? 'published', opts.status ?? 'suggested'],
+       VALUES ($1, $2, $3, $4, 'Khách', $5, $6, $7, false, $8)`,
+      [orgId, id, meetingId, title, opts.whenDrafted ?? '', opts.stage ?? 'published', opts.status ?? 'suggested', opts.transcriptSeconds ?? 15],
     );
     return id;
   }
@@ -222,8 +236,15 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     await root.end();
   });
 
+  const wrapFinanceQuery = (
+    q: (typeof financeQueries)[number],
+    handler: (typeof financeQueries)[number]['handler'],
+  ): (typeof financeQueries)[number] => ({ ...q, handler });
+
   const queryCheck = (who: string, meetingId: string, rt = runtime) =>
     rt.query<PayPromiseCheckOutput>('meetings.pay_promise.check', { meetingId }, { actor: asUser(who), orgId });
+  const queryFacts = (who: string, meetingId: string, rt = runtime) =>
+    rt.query<PayPromiseFacts>('meetings.pay_promise.facts', { meetingId }, { actor: asUser(who), orgId });
 
   it('proposes pause from published decision, enforces recorder-only/tenancy/audit, and preserves custom termsDays on click', async () => {
     const today = zonedDate(VN, Date.now());
@@ -672,6 +693,325 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
       await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
     }
     expect(calls).toBe(0);
+  });
+
+  it('filters PDPL-erased parties, chained duplicates, and blank names, and trims kept party names (#10175)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 9);
+
+    // 1. Directly erased party.
+    const erasedDirect = await createParty('Khách Đã Xóa Trực Tiếp');
+    await overdueSale(erasedDirect, 'HD-501', '1100000');
+    await sqlAdmin('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erasedDirect]);
+
+    // 2. Non-erased duplicate pointing to an erased kept party.
+    const erasedKept = await createParty('Khách Gốc Đã Xóa');
+    const dupOfErasedKept = await createParty('Khách Trùng Của Gốc Đã Xóa', erasedKept);
+    await overdueSale(erasedKept, 'HD-502', '1200000');
+    await sqlAdmin('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erasedKept]);
+
+    // 3. Erased duplicate pointing to an active kept party (must not leak through the erased link).
+    const activeTargetOfErasedDup = await createParty('Khách Gốc Qua Bản Trùng Đã Xóa');
+    const erasedDup = await createParty('Khách Trùng Đã Xóa', activeTargetOfErasedDup);
+    await overdueSale(activeTargetOfErasedDup, 'HD-503', '1300000');
+    await sqlAdmin('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erasedDup]);
+
+    // 4. Chained duplicate (leafDup -> midDup -> rootParty): k = midDup still has duplicate_of IS NOT NULL.
+    const rootParty = await createParty('Khách Chuỗi Gốc');
+    const midDup = await createParty('Khách Chuỗi Giữa', rootParty);
+    const leafDup = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, kind, duplicate_of) VALUES ($1, $2, 'Khách Chuỗi Lá', 'organization', $3)`,
+          [orgId, leafDup, midDup],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    await overdueSale(midDup, 'HD-504', '1400000');
+    await overdueSale(rootParty, 'HD-505', '1500000');
+
+    // 5. Blank / whitespace-only party names (spaces and tabs/newlines).
+    const spacesParty = await createParty('   ');
+    const tabsParty = await createParty('\t \n');
+    await overdueSale(spacesParty, 'HD-506', '1600000');
+    await overdueSale(tabsParty, 'HD-507', '1700000');
+
+    // 6. Valid active party with leading/trailing whitespace that must be trimmed.
+    const validParty = await createParty('  Công ty Hợp Lệ 10175  ');
+    await overdueSale(validParty, 'HD-508', '1800000');
+
+    const mFilteredOnly = await seedMeeting('rec', []);
+    for (const pid of [erasedDirect, dupOfErasedKept, erasedDup, leafDup, spacesParty, tabsParty]) {
+      await linkParty(mFilteredOnly, pid);
+    }
+    await addResult(mFilteredOnly, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+    expect(await queryCheck('rec', mFilteredOnly)).toEqual({ meetingId: mFilteredOnly, parties: [], proposal: null });
+    expect(await queryFacts('rec', mFilteredOnly)).toMatchObject({ overdueInvoiceCount: 0, lines: [], parties: [] });
+
+    const mMixed = await seedMeeting('rec', []);
+    for (const pid of [erasedDirect, dupOfErasedKept, erasedDup, leafDup, spacesParty, tabsParty, validParty]) {
+      await linkParty(mMixed, pid);
+    }
+    await addResult(mMixed, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+    expect(await queryCheck('rec', mMixed)).toEqual({
+      meetingId: mMixed,
+      parties: [{ partyId: validParty, name: 'Công ty Hợp Lệ 10175', pausedUntil: null }],
+      proposal: {
+        promisedOn: promiseDay,
+        citedLine: `Khách hẹn thanh toán vào ${promiseDay}`,
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+    expect(await queryFacts('rec', mMixed)).toMatchObject({
+      overdueInvoiceCount: 1,
+      parties: [{ partyId: validParty, name: 'Công ty Hợp Lệ 10175', pausedUntil: null }],
+    });
+  });
+
+  it('prevents SQL LIMIT starvation past 20 linked parties and caps overdue parties at 20 with early exit (#10175)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 8);
+    const baseMs = Date.now() - 120_000;
+
+    // 1. 20 non-overdue linked parties followed by overdue party #21: party #21 must be surfaced.
+    const m21 = await seedMeeting('rec', []);
+    for (let i = 0; i < 20; i += 1) {
+      const clean = await createParty(`Khách Không Nợ ${i + 1}`);
+      await linkParty(m21, clean, 'rec', new Date(baseMs + i * 1000));
+    }
+    const overdue21 = await createParty('Khách Quá Hạn Số 21');
+    await overdueSale(overdue21, 'HD-621', '2100000');
+    await linkParty(m21, overdue21, 'rec', new Date(baseMs + 20 * 1000));
+    await addResult(m21, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+
+    const res21 = await queryCheck('rec', m21);
+    expect(res21.parties).toEqual([{ partyId: overdue21, name: 'Khách Quá Hạn Số 21', pausedUntil: null }]);
+    expect(res21.proposal?.promisedOn).toBe(promiseDay);
+    const facts21 = await queryFacts('rec', m21);
+    expect(facts21.parties).toEqual([{ partyId: overdue21, name: 'Khách Quá Hạn Số 21', pausedUntil: null }]);
+    expect(facts21.overdueInvoiceCount).toBe(1);
+
+    // 2. 24 overdue linked parties: stops after 7 chunks (21 scanned -> 20 collected), caps at 20, and does not overcount party #21.
+    const m24 = await seedMeeting('rec', []);
+    const overdueIds: string[] = [];
+    for (let i = 0; i < 24; i += 1) {
+      const pid = await createParty(`Khách Nợ Nhóm ${String(i + 1).padStart(2, '0')}`);
+      await overdueSale(pid, `HD-7${String(i + 1).padStart(2, '0')}`, '1000000');
+      await linkParty(m24, pid, 'rec', new Date(baseMs + i * 1000));
+      overdueIds.push(pid);
+    }
+    await addResult(m24, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+
+    let summaryCalls = 0;
+    let collectionCalls = 0;
+    const spyRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries.map((q) => {
+          if (q.name === 'finance.party.invoice_summary') {
+            return wrapFinanceQuery(q, async (ctx, input, sink) => {
+              summaryCalls += 1;
+              return q.handler(ctx, input, sink);
+            });
+          }
+          if (q.name === 'finance.customer_collection.get') {
+            return wrapFinanceQuery(q, async (ctx, input, sink) => {
+              collectionCalls += 1;
+              return q.handler(ctx, input, sink);
+            });
+          }
+          return q;
+        }),
+        ...meetingsQueries,
+      ],
+    });
+
+    const facts24 = await queryFacts('rec', m24, spyRuntime);
+    expect(facts24.parties).toHaveLength(20);
+    expect(facts24.parties.map((p) => p.partyId)).toEqual(overdueIds.slice(0, 20));
+    expect(facts24.overdueInvoiceCount).toBe(20);
+    expect(summaryCalls).toBe(7);
+    expect(collectionCalls).toBe(20);
+  });
+
+  it('anchors meetingDay to created_at when started_at is null (#10175)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const yesterday = addDays(today, -1);
+    const createdYesterdayNoonVn = new Date(`${yesterday}T05:00:00.000Z`);
+    const customer = await createParty('Công ty Không Có Giờ Bắt Đầu');
+    await overdueSale(customer, 'HD-801', '1900000');
+
+    // "ngày kia" from yesterday = tomorrow (addDays(today, 1)), whereas anchoring to today would drift to addDays(today, 2).
+    const m = await seedMeeting('rec', [], { startedAt: null, createdAt: createdYesterdayNoonVn });
+    await linkParty(m, customer);
+    await addResult(m, { stage: 'published', decisions: ['Khách hẹn ngày kia chuyển khoản'] });
+
+    const checked = await queryCheck('rec', m);
+    expect(checked.proposal).toEqual({
+      promisedOn: addDays(today, 1),
+      citedLine: 'Khách hẹn ngày kia chuyển khoản',
+      sourceKind: 'decision',
+      sourceIndex: 0,
+      itemId: null,
+    });
+
+    const facts = await queryFacts('rec', m);
+    expect(facts.meetingDay).toBe(yesterday);
+
+    // Even with zero published lines, meetingDay stays anchored to created_at rather than drifting to today.
+    const mEmpty = await seedMeeting('rec', [], { startedAt: null, createdAt: createdYesterdayNoonVn });
+    const emptyFacts = await queryFacts('rec', mEmpty);
+    expect(emptyFacts.meetingDay).toBe(yesterday);
+  });
+
+  it('skips blank/whitespace lines before PAY_PROMISE_LINES_MAX and bounds action_item SQL read to 300 (#10175)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 6);
+    const customer = await createParty('Công ty Giới Hạn Dòng');
+    await overdueSale(customer, 'HD-901', '2200000');
+
+    // 1. 45 blank decisions + 3 blank action items must NOT starve real lines from PAY_PROMISE_LINES_MAX (40).
+    const mBlanks = await seedMeeting('rec', []);
+    await linkParty(mBlanks, customer);
+    const paddedDecisions = [...Array.from({ length: 45 }, (_, idx) => (idx % 2 === 0 ? '   ' : '\t\n ')), `Khách hẹn thanh toán vào ${promiseDay}`];
+    await addResult(mBlanks, { stage: 'published', decisions: paddedDecisions });
+    await addActionItem(mBlanks, '   ', { transcriptSeconds: 1 });
+    await addActionItem(mBlanks, '\t \n', { transcriptSeconds: 2 });
+    const realItemId = await addActionItem(mBlanks, 'Theo dõi xác nhận ngân hàng', { transcriptSeconds: 3 });
+
+    const factsBlanks = await queryFacts('rec', mBlanks);
+    expect(factsBlanks.lines).toEqual([
+      {
+        sourceKind: 'decision',
+        sourceIndex: 45,
+        itemId: null,
+        text: `Khách hẹn thanh toán vào ${promiseDay}`,
+      },
+      {
+        sourceKind: 'action_item',
+        sourceIndex: null,
+        itemId: realItemId,
+        text: 'Theo dõi xác nhận ngân hàng',
+        whenDrafted: '',
+      },
+    ]);
+    const checkBlanks = await queryCheck('rec', mBlanks);
+    expect(checkBlanks.proposal).toEqual({
+      promisedOn: promiseDay,
+      citedLine: `Khách hẹn thanh toán vào ${promiseDay}`,
+      sourceKind: 'decision',
+      sourceIndex: 45,
+      itemId: null,
+    });
+
+    // 2. Meeting with ONLY blank decisions and blank action items returns empty cleanly.
+    const mOnlyBlanks = await seedMeeting('rec', []);
+    await linkParty(mOnlyBlanks, customer);
+    await addResult(mOnlyBlanks, { stage: 'published', decisions: ['   ', '', '\t'] });
+    await addActionItem(mOnlyBlanks, '   ', { transcriptSeconds: 1 });
+    expect(await queryCheck('rec', mOnlyBlanks)).toEqual({ meetingId: mOnlyBlanks, parties: [], proposal: null });
+    expect(await queryFacts('rec', mOnlyBlanks)).toMatchObject({ lines: [], parties: [], overdueInvoiceCount: 0 });
+
+    // 3. Action-item SQL read is bounded to 300: 300 filler rows + promise at row #301 does not read row #301.
+    const mBoundedItems = await seedMeeting('rec', []);
+    await linkParty(mBoundedItems, customer);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        for (let i = 1; i <= 300; i += 1) {
+          await c.query(
+            `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, transcript_seconds)
+             VALUES ($1, $2, $3, $4, 'Khách', '', 'published', 'suggested', false, $5)`,
+            [orgId, randomUUID(), mBoundedItems, `Mục ghi chú ${i}`, i],
+          );
+        }
+        await c.query(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, transcript_seconds)
+           VALUES ($1, $2, $3, $4, 'Khách', '', 'published', 'suggested', false, 301)`,
+          [orgId, randomUUID(), mBoundedItems, `Khách hẹn thanh toán vào ${promiseDay}`],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const boundedItemsCheck = await queryCheck('rec', mBoundedItems);
+    expect(boundedItemsCheck.proposal).toBeNull();
+    expect(boundedItemsCheck.parties).toEqual([{ partyId: customer, name: 'Công ty Giới Hạn Dòng', pausedUntil: null }]);
+  });
+
+  it('fails closed on MODULE_OFF from Finance lookups (#10175)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 11);
+    const customer = await createParty('Công ty Tắt Tài Chính');
+    await overdueSale(customer, 'HD-951', '2500000');
+
+    const m = await seedMeeting('rec', []);
+    await linkParty(m, customer);
+    await addResult(m, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+
+    // Baseline: Finance on -> surfaces overdue customer and proposal.
+    expect((await queryCheck('rec', m)).parties).toHaveLength(1);
+
+    // 1. Real org module switch off: ctx.query returns not_installed -> empty cleanly.
+    await execMfa('owner', 'kernel.org.set_app', { module: 'finance', enabled: false });
+    try {
+      expect(await queryCheck('rec', m)).toEqual({ meetingId: m, parties: [], proposal: null });
+      expect(await queryFacts('rec', m)).toMatchObject({ overdueInvoiceCount: 0, lines: [], parties: [] });
+    } finally {
+      await execMfa('owner', 'kernel.org.set_app', { module: 'finance', enabled: true });
+    }
+
+    // Back on -> surfaces again.
+    expect((await queryCheck('rec', m)).parties).toHaveLength(1);
+
+    // 2. Direct DomainError('MODULE_OFF') thrown by finance.party.invoice_summary fails closed to empty.
+    const summaryOffRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries.map((q) =>
+          q.name === 'finance.party.invoice_summary'
+            ? wrapFinanceQuery(q, async () => {
+                throw new DomainError('MODULE_OFF', 404, 'Finance switched off');
+              })
+            : q,
+        ),
+        ...meetingsQueries,
+      ],
+    });
+    expect(await queryCheck('rec', m, summaryOffRuntime)).toEqual({ meetingId: m, parties: [], proposal: null });
+    expect(await queryFacts('rec', m, summaryOffRuntime)).toMatchObject({ overdueInvoiceCount: 0, lines: [], parties: [] });
+
+    // 3. Direct DomainError('MODULE_OFF') thrown by finance.customer_collection.get degrades pausedUntil to null cleanly.
+    const collectionOffRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries.map((q) =>
+          q.name === 'finance.customer_collection.get'
+            ? wrapFinanceQuery(q, async () => {
+                throw new DomainError('MODULE_OFF', 404, 'Finance switched off');
+              })
+            : q,
+        ),
+        ...meetingsQueries,
+      ],
+    });
+    const degraded = await queryCheck('rec', m, collectionOffRuntime);
+    expect(degraded.parties).toEqual([{ partyId: customer, name: 'Công ty Tắt Tài Chính', pausedUntil: null }]);
+    expect(degraded.proposal?.promisedOn).toBe(promiseDay);
   });
 
 });

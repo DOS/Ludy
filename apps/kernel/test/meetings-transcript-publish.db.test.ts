@@ -226,9 +226,11 @@ suite('the recorder publishes the transcript lines with the minutes (#4899)', ()
   it('refuses a chapter saved against a line that the publish replaces, and keeps everything as it was (the anchors are checked against the lines the publish shares)', async () => {
     const meetingId = await seedMeeting('Họp mục lục', THREE);
     expect(await publish('recorder', meetingId)).toMatchObject({ lines: 3 });
-    // A re-transcription: the draft lines start at 0, 12 and 25. A chapter at 10 still matches the line shared before (the save sees every line), but not the line that will replace it.
-    await store('recorder', meetingId, [{ at: 0, said: 'Một' }, { at: 12, said: 'Hai' }, { at: 25, said: 'Ba' }]);
+    // Save a draft chapter at 10 while published [0, 10, 20] is the active transcript stage, then re-transcribe to [0, 12, 25].
     await exec('recorder', 'meetings.chapters.save', { meetingId, chapters: [{ title: 'Báo giá', startSeconds: 10 }] });
+    await store('recorder', meetingId, [{ at: 0, said: 'Một' }, { at: 12, said: 'Hai' }, { at: 25, said: 'Ba' }]);
+    // Active-stage missingAnchors (#11006) also refuses saving a new chapter against obsolete published second 10 while draft [0, 12, 25] exists.
+    expect(await refuses(exec('recorder', 'meetings.chapters.save', { meetingId, chapters: [{ title: 'Báo giá', startSeconds: 10 }] }))).toBe('CHAPTER_NOT_ANCHORED');
     expect(await refuses(publish('recorder', meetingId))).toBe('CHAPTER_ANCHOR_LOST');
     // Nothing of the publish is kept: the readers still read the lines shared before, and the draft is still the recorder's.
     expect((await get('reader', meetingId)).segments.map((s) => s.text)).toEqual(THREE.map((l) => l.said));

@@ -67,8 +67,13 @@ function formatSignedVndDelta(value: string): string {
 function formatSignedPctDelta(delta: string, baseline: string): string {
   const base = new Decimal(baseline);
   const pct = new Decimal(delta).div(base.abs()).times(100).toDecimalPlaces(1);
-  if (pct.isZero()) return '0.0%';
-  return `${pct.greaterThan(0) ? '+' : '-'}${pct.abs().toFixed(1)}%`;
+  const nf = new Intl.NumberFormat('vi-VN', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  if (pct.isZero()) return `${nf.format('0.0' as `${number}`)}%`;
+  const absStr = pct.abs().toFixed(1);
+  return `${pct.greaterThan(0) ? '+' : '-'}${nf.format(absStr as `${number}`)}%`;
 }
 
 async function enrollTotp(page: Page): Promise<void> {
@@ -602,7 +607,7 @@ test('Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03
         formatSignedVndDelta(netDeltaA),
       );
 
-      // Click "Nhờ Ly giải thích biến động" and verify clean result (works in both AI-off and live AI modes)
+      // Click "Giải thích biến động phiếu lương" and verify clean result (works in both AI-off and live AI modes)
       await variance.getByTestId('hr-self-hub-ly-explain').click();
       await expect(variance.getByTestId('hr-self-hub-ly-error')).toHaveCount(0);
 
@@ -673,7 +678,7 @@ test('Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03
       await expect(pit).toContainText(formatVnd(netYtdA));
 
       // Switch tax year to priorYear (no approved runs / no 03/TNCN in priorYear)
-      const yearSelect = pit.getByTestId('hr-self-hub-tax-year');
+      const yearSelect = hub.getByTestId('hr-self-hub-tax-year');
       await yearSelect.selectOption(String(priorYear));
       await expect(pit).toContainText('0 tháng lương đã duyệt');
       await expect(pit.getByTestId('hr-self-hub-cert03-status')).toHaveText('03/TNCN chưa phát hành');
@@ -706,6 +711,7 @@ test('Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03
       await hub.getByTestId('hr-self-hub-jump-pit').click();
       await expect(staffAPage.getByTestId('hr-my-tab-pay')).toHaveAttribute('aria-selected', 'true');
       await expect(staffAPage.getByTestId('hr-my-pit-authorization-card')).toBeVisible();
+      await expect(staffAPage.locator('#hr-my-pit')).toBeFocused();
 
       // Jump from Readiness unconfirmed payslip action -> pay tab -> open latest payslip -> confirm receipt
       await staffAPage.getByTestId('hr-my-tab-overview').click();
@@ -744,10 +750,10 @@ test('Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03
       await expect(hubB.getByTestId('hr-self-hub-cert03-status')).toHaveText(`03/TNCN đã cấp (${CERT_REF_B})`);
       await expect(hubB.getByTestId('hr-self-hub-pit-auth-status')).toHaveText('Đã ủy quyền (08/UQ)');
 
-      // Staff B sees own flat payslip comparison (14,000,000 gross in both months, 0.0% net delta)
+      // Staff B sees own flat payslip comparison (14,000,000 gross in both months, 0,0% net delta)
       const varianceB = hubB.getByTestId('hr-self-hub-variance');
       await expect(varianceB).toContainText(`So sánh kỳ ${currMonth} với ${prevMonth}`);
-      await expect(varianceB.getByTestId('hr-self-hub-variance-pct')).toHaveText('0.0%');
+      await expect(varianceB.getByTestId('hr-self-hub-variance-pct')).toHaveText('0,0%');
       await expect(varianceB.getByTestId('hr-self-hub-net-delta')).toHaveText(formatVnd('0'));
       await expect(varianceB.getByTestId('hr-self-hub-variance-drivers')).toContainText('Thực lĩnh không đổi');
       await expect(varianceB).toContainText(formatVnd(octFiguresB.net));

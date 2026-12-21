@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ArrowRight, ChevronDown } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
-import { SIGN_UP_URL } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { ButtonLink, Section } from './ui';
 
 // Native details/summary: keyboard accessible without JavaScript. App pages use tinted FAQ; home page passes showClosingCta and tinted={false}.
@@ -10,12 +10,15 @@ export function Faq({
   faq = dict.faq,
   showClosingCta = false,
   tinted = true,
+  edition = 'vn',
 }: {
   dict: Dictionary;
   faq?: { title: string; items: ReadonlyArray<{ q: string; a: string }> };
   showClosingCta?: boolean;
   tinted?: boolean;
+  edition?: Edition;
 }) {
+  const { signUpUrl } = appUrlsForEdition(edition);
   return (
     <Section id="hoi-dap" labelledBy="faq-title" tinted={tinted}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-16">
@@ -41,7 +44,7 @@ export function Faq({
             <p className="mt-1.5 text-sm text-muted sm:text-base">{dict.faq.closingCta.body}</p>
           </div>
           <div className="flex flex-wrap gap-3">
-            <ButtonLink href={SIGN_UP_URL} className="min-h-11 px-5">
+            <ButtonLink href={signUpUrl} className="min-h-11 px-5">
               <span>{dict.faq.closingCta.primary}</span>
               <ArrowRight className="size-4" aria-hidden="true" />
             </ButtonLink>

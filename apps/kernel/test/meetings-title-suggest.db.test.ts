@@ -156,4 +156,40 @@ suite('the recorder\'s Vy title suggestion (#3947)', () => {
     // Three numbers: no title, no word of the meeting.
     expect(JSON.parse(stored.rows[0]?.body ?? 'null')).toEqual({ v: 1, titles: 2, dropped: 1 });
   });
+
+  it('enforces stage-filtered non-blank transcripts, live title busy guard, expired retention, Vietnamese NFC rename, and AI-off rename (#10662)', async () => {
+    // Published-only transcript starts cleanly (no FOR SHARE on published transcript_segment rows).
+    const publishedOnly = await seedMeeting('recorder');
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2`, [orgId, publishedOnly]);
+    const started = await titleRun('recorder', publishedOnly);
+    // Duplicate start while the same meeting's title run is live fails closed with VY_RUN_BUSY (409).
+    expect(await refuses(titleRun('recorder', publishedOnly))).toBe('VY_RUN_BUSY');
+    await exec('recorder', 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, titles: 1, dropped: 0 }) } });
+
+    // Blank-only draft masks published transcript -> TRANSCRIPT_EMPTY instead of burning a metered Vy call.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1, $2, $3, 0, 5, 'Hà', $4, 'draft')`,
+      [orgId, randomUUID(), publishedOnly, '  \t\u00a0\n '],
+    );
+    expect(await refuses(titleRun('recorder', publishedOnly))).toBe('TRANSCRIPT_EMPTY');
+
+    // Vietnamese NFD title normalizes to NFC and manual rename works with AI off.
+    const nfdTitle = 'Ho\u0323p Tie\u0302\u0301ng Vie\u0323\u0302t Q4';
+    setSummaryEnabled(false);
+    try {
+      const renamed = await exec<{ meetingId: string; title: string }>('recorder', 'meetings.meeting.rename', { meetingId: publishedOnly, title: nfdTitle });
+      expect(renamed).toEqual({ meetingId: publishedOnly, title: 'Họp Tiếng Việt Q4' });
+      expect(await titleOf(publishedOnly)).toBe('Họp Tiếng Việt Q4');
+    } finally {
+      setSummaryEnabled(true);
+    }
+
+    // Expired meeting fails closed with 404 on status, start, and rename.
+    const expired = await seedMeeting('recorder');
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2`, [orgId, expired]);
+    expect(await refuses(query('recorder', 'meetings.title.status', { meetingId: expired }))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(titleRun('recorder', expired))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.rename', { meetingId: expired, title: 'Không được' }))).toBe('MEETING_NOT_FOUND');
+  });
 });

@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   signQueryExecuted: [] as unknown[],
   orgAppsQueryExecuted: 0,
   failCreateOnce: false,
+  failCreateStaleOnce: false,
   failSignerOnce: false,
   currentOrg: 'acme' as string | null,
   switchOrgOnPdfFetch: null as string | null,
@@ -96,6 +97,11 @@ vi.mock('../src/lib/api.ts', async () => {
         create: async (input: unknown) => {
           state.calls.push({ step: 'create', args: input });
           state.pinnedOrgs.push({ step: 'create', org: pinnedOrg });
+          if (state.failCreateStaleOnce) {
+            state.failCreateStaleOnce = false;
+            const err = Object.assign(new Error('stale quote version'), { code: 'STALE_VERSION', status: 409 });
+            throw err;
+          }
           if (state.failCreateOnce) {
             state.failCreateOnce = false;
             throw new Error('network lost');
@@ -438,6 +444,7 @@ describe('Engage quote -> eSign handoff (#3512)', () => {
       sourceKind: 'crm_quote',
       sourceId: qWithEmail.id,
       sourceFileId: state.uploadedFileId,
+      expectedQuoteVersion: 1,
     });
     expect(state.calls[3]!.args).toMatchObject({
       envelopeId: state.createdEnvelopeId,
@@ -708,6 +715,90 @@ describe('Engage quote -> eSign handoff (#3512)', () => {
     expect(navigated).toEqual([]);
     expect(createdIds).toEqual([]);
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops cached PDF upload and refreshes quote cache on 409 STALE_VERSION, and detects PDF SHA-256 mismatch when no seller logo is set (#9292)', async () => {
+    const q = quoteSummary(6, {
+      version: 2,
+      buyerName: 'Buyer Race',
+      buyerEmail: 'race@example.com',
+      sentPdfSha256: 'a'.repeat(64),
+      hasSellerLogo: false,
+    });
+    const attempt = createQuoteSignHandoffAttempt();
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+    state.calls.length = 0;
+    state.failCreateStaleOnce = true;
+
+    await expect(
+      performQuoteSignHandoff({
+        quote: q,
+        slug: 'acme',
+        envelopeTitle: 'Race Envelope',
+        signerRoleLabel: 'Khach hang',
+        navigate: () => undefined,
+        attempt,
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_VERSION', status: 409 });
+
+    expect(attempt.sourceFileId).toBeUndefined();
+    expect(attempt.pendingCreate).toBe(false);
+    expect(invalidateSpy).toHaveBeenCalled();
+
+    // Retry re-fetches /pdf and re-uploads rather than reusing the pre-edit sourceFileId.
+    await performQuoteSignHandoff({
+      quote: { ...q, version: 3 },
+      slug: 'acme',
+      envelopeTitle: 'Race Envelope',
+      signerRoleLabel: 'Khach hang',
+      navigate: () => undefined,
+      attempt,
+    });
+    expect(state.calls.map((c) => c.step)).toEqual([
+      'pdfFetch',
+      'uploadSignPdf',
+      'create',
+      'pdfFetch',
+      'uploadSignPdf',
+      'create',
+      'addSigner',
+    ]);
+    expect(state.calls[5]!.args).toMatchObject({ expectedQuoteVersion: 3 });
+
+    // Stale detection by sourceSha256 vs sentPdfSha256 when hasSellerLogo === false.
+    const matchingEnv = envItem(q.id, {
+      status: 'completed',
+      sealStatus: 'sealed',
+      createdAt: '2026-11-16T01:00:00.000Z',
+      sourceSha256: 'a'.repeat(64),
+    });
+    const mismatchedEnv = envItem(q.id, {
+      status: 'completed',
+      sealStatus: 'sealed',
+      createdAt: '2026-11-16T01:00:00.000Z',
+      sourceSha256: 'b'.repeat(64),
+    });
+    expect(isDraftSignEnvelopeStale(q, matchingEnv)).toBe(false);
+    expect(isCompletedSignQuoteBannerVisible(q, matchingEnv, true)).toBe(true);
+    expect(isDraftSignEnvelopeStale(q, mismatchedEnv)).toBe(true);
+    expect(isCompletedSignQuoteBannerVisible(q, mismatchedEnv, true)).toBe(false);
+
+    // With-logo quotes defer exact with-logo PDF digest verification to server RPC attestation.
+    const withLogo = quoteSummary(7, {
+      sentPdfSha256: 'a'.repeat(64),
+      hasSellerLogo: true,
+    });
+    expect(isDraftSignEnvelopeStale(withLogo, mismatchedEnv)).toBe(false);
+    expect(isCompletedSignQuoteBannerVisible(withLogo, mismatchedEnv, true)).toBe(true);
+
+    // Accepted quotes carry an acceptance watermark PDF whose SHA-256 differs from sentPdfSha256; do not flag them stale.
+    const acceptedQuote = quoteSummary(8, {
+      status: 'accepted',
+      sentPdfSha256: 'a'.repeat(64),
+      hasSellerLogo: false,
+    });
+    expect(isDraftSignEnvelopeStale(acceptedQuote, mismatchedEnv)).toBe(false);
+    expect(isCompletedSignQuoteBannerVisible(acceptedQuote, mismatchedEnv, true)).toBe(true);
   });
 });
 

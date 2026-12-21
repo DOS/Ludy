@@ -13,6 +13,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { PreMeetingBriefSection } from './pre-meeting-brief-card.tsx';
 import { TodayBrief } from './today-brief.tsx';
 import { Empty, ErrorText, ListSkeleton, PeekSheet } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -156,6 +157,8 @@ export function TodayList({ slug }: { slug: string }) {
   const title = useTitle();
   const live = useStreamLive();
   const crmInstalled = installedModules().includes('crm');
+  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: crmInstalled });
+  const canEditBriefs = Boolean(orgQuery.data && orgQuery.data.role !== 'viewer');
   const today = useQuery({ ...orpc.today.list.queryOptions(), refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const contactAttention = useQuery({
     ...orpc.today.contactAttention.queryOptions(),
@@ -233,6 +236,11 @@ export function TodayList({ slug }: { slug: string }) {
             }
           />
         </div>
+        {crmInstalled && (
+          <div className="mt-3">
+            <PreMeetingBriefSection slug={slug} canEdit={canEditBriefs} compact />
+          </div>
+        )}
       </section>
     );
   }
@@ -329,6 +337,11 @@ export function TodayList({ slug }: { slug: string }) {
           </div>
         )}
       </Card>
+      {crmInstalled && (
+        <div className="mt-3">
+          <PreMeetingBriefSection slug={slug} canEdit={canEditBriefs} compact />
+        </div>
+      )}
 
       {activeItem && today.data ? (
         <PeekSheet

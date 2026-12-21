@@ -68,11 +68,46 @@ export async function prepareProjectBudgetHealthBrief(
   source: ProjectBudgetHealthInputsSource,
   language: 'vi' | 'en' = 'vi',
 ): Promise<ProjectBudgetHealthBriefResult> {
+  // Pass exact code-computed decimal.js metrics into Vy; manager-only cost/margin fields are populated
+  // upstream in projects.budget.health_inputs only when canManageProject is true.
   const agentInput: ProjectBudgetHealthBriefAgentInput = {
     language,
     projectName: source.project.name,
     milestoneLabels: source.milestoneLabels,
-    metrics: source.metrics,
+    metrics: {
+      billingMode: source.metrics.billingMode,
+      currency: source.metrics.currency,
+      budgetAmount: source.metrics.budgetAmount,
+      spentAmount: source.metrics.spentAmount,
+      invoicedAmount: source.metrics.invoicedAmount,
+      unbilledAmount: source.metrics.unbilledAmount,
+      burnPct: source.metrics.burnPct,
+      budgetHours: source.metrics.budgetHours,
+      billableHours: source.metrics.billableHours,
+      nonBillableHours: source.metrics.nonBillableHours,
+      totalHours: source.metrics.totalHours,
+      hoursBurnPct: source.metrics.hoursBurnPct,
+      nonBillableRatioPct: source.metrics.nonBillableRatioPct,
+      currentRolloverHours: source.metrics.currentRolloverHours,
+      currentRolloverAmount: source.metrics.currentRolloverAmount,
+      overageWarning: source.metrics.overageWarning,
+      overdueTaskCount: source.metrics.overdueTaskCount,
+      openTaskCount: source.metrics.openTaskCount,
+      scopeCreepSignal: source.metrics.scopeCreepSignal,
+      scopeCreepReasons: source.metrics.scopeCreepReasons,
+      ...(source.metrics.totalActualCostAmount !== undefined
+        ? {
+            totalActualCostAmount: source.metrics.totalActualCostAmount,
+            laborCostAmount: source.metrics.laborCostAmount,
+            expenseTotalAmount: source.metrics.expenseTotalAmount,
+            grossMarginAmount: source.metrics.grossMarginAmount,
+            grossMarginPct: source.metrics.grossMarginPct,
+            weeklyBurnRateAmount: source.metrics.weeklyBurnRateAmount,
+            estimatedRunwayWeeks: source.metrics.estimatedRunwayWeeks,
+            marginStatus: source.metrics.marginStatus,
+          }
+        : {}),
+    },
   };
   const deterministic = buildDeterministicProjectBudgetHealthBrief(agentInput);
   const fallback = (aiState: ProjectBudgetHealthAiState): ProjectBudgetHealthBriefResult =>

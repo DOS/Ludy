@@ -14,7 +14,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ClockIcon } from '@ludy/ui/components/clock-icon';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { DateInput, datesBlockSave } from './date-input.tsx';
 import { TimeInput } from './time-input.tsx';
@@ -73,6 +73,36 @@ export function formatScheduledTimeboxLabel(
   return locale === 'en' ? `${dayShort} ${dueTime} (${mins}m)` : `${dayShort} ${dueTime} (${mins}p)`;
 }
 
+interface ScopedTodoOverride {
+  readonly scope: string;
+  readonly todo: NoteMeetingHandoffActionItemTodo;
+}
+
+interface ActiveActionToken {
+  readonly scope: string;
+  readonly epoch: number;
+  readonly kind: 'schedule' | 'clear';
+}
+
+interface ScheduleMutationVars {
+  readonly scope: string;
+  readonly epoch: number;
+  readonly meetingId: string;
+  readonly actionItemId: string;
+  readonly todoId: string | null;
+  readonly revision: number | undefined;
+  readonly dueOn: string;
+  readonly dueTime: string;
+  readonly durationMinutes: number;
+  readonly timeZone: string;
+}
+
+interface ClearMutationVars {
+  readonly scope: string;
+  readonly epoch: number;
+  readonly todo: NoteMeetingHandoffActionItemTodo;
+}
+
 export function MeetingActionTimebox({
   meetingId,
   actionItemId,
@@ -85,12 +115,34 @@ export function MeetingActionTimebox({
   const t = useTranslations('meetings.results.timebox');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const timeZone = useMemo(() => browserTimeZone(), []);
-  const [open, setOpen] = useState(false);
-  const [localOverride, setLocalOverride] = useState<NoteMeetingHandoffActionItemTodo | null>(null);
+  const scope = `${meetingId}:${actionItemId}`;
+
+  const [openScope, setOpenScope] = useState<string | null>(null);
+  const [localOverride, setLocalOverride] = useState<ScopedTodoOverride | null>(null);
+  const [activeEpoch, setActiveEpoch] = useState(0);
+  const [inFlightByScope, setInFlightByScope] = useState<Record<string, ActiveActionToken>>({});
+
+  const mountedRef = useRef(false);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const prevScopeRef = useRef(scope);
+  const prevRedactedEpochRef = useRef(redactedEpoch);
+  const actionEpochRef = useRef(0);
+  const inFlightRef = useRef<Map<string, ActiveActionToken>>(new Map());
+  const onTodoUpdatedRef = useRef(onTodoUpdated);
+  onTodoUpdatedRef.current = onTodoUpdated;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setLocalOverride(null);
   }, [
+    scope,
     redactedEpoch,
     savedTodo?.todoId,
     savedTodo?.revision,
@@ -101,7 +153,12 @@ export function MeetingActionTimebox({
     savedTodo?.status,
   ]);
 
-  const effectiveTodo = localOverride ?? savedTodo;
+  const open = openScope === scope;
+  const scopedOverride = localOverride !== null && localOverride.scope === scope ? localOverride.todo : null;
+  const effectiveTodo = scopedOverride ?? savedTodo;
+  const effectiveDueOn = effectiveTodo?.dueOn ?? null;
+  const effectiveDueTime = effectiveTodo?.dueTime ?? null;
+  const effectiveDurationMinutes = effectiveTodo?.durationMinutes ?? null;
   const todoStatus = effectiveTodo?.status ?? 'open';
   const isDone = todoStatus === 'done';
   const isNotEditable = todoStatus !== 'open';
@@ -123,6 +180,8 @@ export function MeetingActionTimebox({
   const [dueTime, setDueTime] = useState(effectiveTodo?.dueTime ?? '09:00');
   const [durationMinutes, setDurationMinutes] = useState<number>(effectiveTodo?.durationMinutes ?? 30);
   const [hasEditedForm, setHasEditedForm] = useState(false);
+  const hasEditedFormRef = useRef(false);
+  hasEditedFormRef.current = hasEditedForm;
 
   const scanDays = useMemo(() => {
     const days: string[] = [];
@@ -236,6 +295,28 @@ export function MeetingActionTimebox({
     });
   }, [open, today, timeZone, durationMinutes, calendarItemsByDay, effectiveTodo?.todoId, boundedPreferredDay]);
 
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!justOpened && hasEditedFormRef.current) return;
+    if (justOpened) {
+      hasEditedFormRef.current = false;
+      setHasEditedForm(false);
+    }
+    setDueOn(
+      effectiveDueOn && ISO_DAY_RE.test(effectiveDueOn)
+        ? effectiveDueOn
+        : boundedPreferredDay ?? today,
+    );
+    setDueTime(effectiveDueTime ?? '09:00');
+    setDurationMinutes(effectiveDurationMinutes ?? 30);
+  }, [open, effectiveDueOn, effectiveDueTime, effectiveDurationMinutes, boundedPreferredDay, today]);
+
   // Pre-fill the first conflict-free slot for unscheduled items until the user edits manually.
   useEffect(() => {
     if (!open || isScheduled || hasEditedForm) return;
@@ -259,16 +340,20 @@ export function MeetingActionTimebox({
     [open, dueOn, dueTime, durationMinutes, calendarItemsByDay, effectiveTodo?.todoId],
   );
 
+  const isCurrentAction = (vars: { readonly scope: string; readonly epoch: number }): boolean =>
+    mountedRef.current && scopeRef.current === vars.scope && actionEpochRef.current === vars.epoch;
+
   const scheduleMutation = useMutation({
-    mutationFn: async () => {
-      let todoId = effectiveTodo?.todoId ?? null;
-      let revision = effectiveTodo?.revision;
+    mutationFn: async (vars: ScheduleMutationVars) => {
+      let todoId = vars.todoId;
+      let revision = vars.revision;
+      let createdTodo: NoteMeetingHandoffActionItemTodo | null = null;
 
       if (todoId === null) {
         const created = await orpc.notes.todos.fromMeetingActionItem.call({
-          meetingId,
-          itemIds: [actionItemId],
-          timeZone,
+          meetingId: vars.meetingId,
+          itemIds: [vars.actionItemId],
+          timeZone: vars.timeZone,
         });
         const first = created.todos[0];
         if (!first) {
@@ -276,91 +361,236 @@ export function MeetingActionTimebox({
         }
         todoId = first.todoId;
         revision = first.revision;
+        createdTodo = {
+          actionItemId: vars.actionItemId,
+          todoId: first.todoId,
+          revision: first.revision,
+          status: 'open',
+          dueOn: null,
+          dueTime: null,
+          durationMinutes: null,
+          timeZone: vars.timeZone,
+          calendarEventId: null,
+        };
       }
 
-      const scheduled = await orpc.notes.todos.timeblock.call({
-        todoId,
-        ...(revision !== undefined ? { revision } : {}),
-        dueOn,
-        dueTime,
-        durationMinutes,
-        timeZone,
-      });
-      return {
-        actionItemId,
-        todoId: scheduled.todoId,
-        revision: scheduled.revision,
-        status: 'open' as const,
-        dueOn,
-        dueTime,
-        durationMinutes: scheduled.durationMinutes,
-        timeZone,
-        calendarEventId: scheduled.calendarEventId,
-      };
+      try {
+        const scheduled = await orpc.notes.todos.timeblock.call({
+          todoId,
+          ...(revision !== undefined ? { revision } : {}),
+          dueOn: vars.dueOn,
+          dueTime: vars.dueTime,
+          durationMinutes: vars.durationMinutes,
+          timeZone: vars.timeZone,
+        });
+        return {
+          actionItemId: vars.actionItemId,
+          todoId: scheduled.todoId,
+          revision: scheduled.revision,
+          status: 'open' as const,
+          dueOn: vars.dueOn,
+          dueTime: vars.dueTime,
+          durationMinutes: scheduled.durationMinutes,
+          timeZone: vars.timeZone,
+          calendarEventId: scheduled.calendarEventId,
+        };
+      } catch (error) {
+        if (createdTodo !== null) {
+          void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+          // If the user switched items or reopened the popover mid-flight, skip UI writes and rely on
+          // cache invalidation + server-side idempotency of fromMeetingActionItem per (org, owner, action item).
+          if (isCurrentAction(vars)) {
+            setLocalOverride({ scope: vars.scope, todo: createdTodo });
+            onTodoUpdatedRef.current?.(createdTodo);
+          }
+        }
+        throw error;
+      }
     },
-    onSuccess: (next) => {
-      setLocalOverride(next);
-      onTodoUpdated?.(next);
+    onSuccess: (next, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
+      if (!isCurrentAction(vars)) return;
+      setLocalOverride({ scope: vars.scope, todo: next });
+      onTodoUpdatedRef.current?.(next);
       toast(t('scheduledToast', { time: `${formatDayBucketShort(next.dueOn, locale)} ${next.dueTime}` }), 'success');
-      setOpen(false);
+      setOpenScope(null);
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     },
+    onSettled: (_data, _error, vars) => {
+      if (inFlightRef.current.get(vars.scope)?.epoch === vars.epoch) {
+        inFlightRef.current.delete(vars.scope);
+      }
+      if (mountedRef.current) {
+        setInFlightByScope((cur) => {
+          if (cur[vars.scope]?.epoch !== vars.epoch) return cur;
+          const next = { ...cur };
+          delete next[vars.scope];
+          return next;
+        });
+      }
+    },
   });
 
   const clearMutation = useMutation({
-    mutationFn: async () => {
-      if (!effectiveTodo) return null;
+    mutationFn: async (vars: ClearMutationVars) => {
       const cleared = await orpc.notes.todos.untimeblock.call({
-        todoId: effectiveTodo.todoId,
-        ...(effectiveTodo.revision !== undefined ? { revision: effectiveTodo.revision } : {}),
+        todoId: vars.todo.todoId,
+        ...(vars.todo.revision !== undefined ? { revision: vars.todo.revision } : {}),
         clearDueTime: true,
       });
       return {
-        ...effectiveTodo,
+        ...vars.todo,
         revision: cleared.revision,
         dueTime: null,
         durationMinutes: null,
         calendarEventId: null,
       };
     },
-    onSuccess: (next) => {
-      if (!next) return;
-      setLocalOverride(next);
-      onTodoUpdated?.(next);
+    onSuccess: (next, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
+      if (!isCurrentAction(vars)) return;
+      setLocalOverride({ scope: vars.scope, todo: next });
+      onTodoUpdatedRef.current?.(next);
       toast(t('clearedToast'), 'success');
-      setOpen(false);
+      setOpenScope(null);
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     },
+    onSettled: (_data, _error, vars) => {
+      if (inFlightRef.current.get(vars.scope)?.epoch === vars.epoch) {
+        inFlightRef.current.delete(vars.scope);
+      }
+      if (mountedRef.current) {
+        setInFlightByScope((cur) => {
+          if (cur[vars.scope]?.epoch !== vars.epoch) return cur;
+          const next = { ...cur };
+          delete next[vars.scope];
+          return next;
+        });
+      }
+    },
   });
 
+  const resetScheduleMutation = scheduleMutation.reset;
+  const resetClearMutation = clearMutation.reset;
+
   useEffect(() => {
-    if (!open) return;
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
+    const nextEpoch = actionEpochRef.current + 1;
+    actionEpochRef.current = nextEpoch;
+    setActiveEpoch(nextEpoch);
+    setOpenScope(null);
+    setLocalOverride(null);
+    hasEditedFormRef.current = false;
     setHasEditedForm(false);
-    scheduleMutation.reset();
-    clearMutation.reset();
     setDueOn(
-      effectiveTodo?.dueOn && ISO_DAY_RE.test(effectiveTodo.dueOn)
-        ? effectiveTodo.dueOn
+      savedTodo?.dueOn && ISO_DAY_RE.test(savedTodo.dueOn)
+        ? savedTodo.dueOn
         : boundedPreferredDay ?? today,
     );
-    setDueTime(effectiveTodo?.dueTime ?? '09:00');
-    setDurationMinutes(effectiveTodo?.durationMinutes ?? 30);
-    // Reset only when popover opens or linked todo metadata changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, effectiveTodo?.dueOn, effectiveTodo?.dueTime, effectiveTodo?.durationMinutes, boundedPreferredDay, today]);
+    setDueTime(savedTodo?.dueTime ?? '09:00');
+    setDurationMinutes(savedTodo?.durationMinutes ?? 30);
+    resetScheduleMutation();
+    resetClearMutation();
+  }, [
+    scope,
+    savedTodo?.dueOn,
+    savedTodo?.dueTime,
+    savedTodo?.durationMinutes,
+    boundedPreferredDay,
+    today,
+    resetScheduleMutation,
+    resetClearMutation,
+  ]);
 
-  const canConfirm =
-    ISO_DAY_RE.test(dueOn) && HM_TIME_RE.test(dueTime) && !scheduleMutation.isPending && !clearMutation.isPending;
+  useEffect(() => {
+    if (prevRedactedEpochRef.current === redactedEpoch) return;
+    prevRedactedEpochRef.current = redactedEpoch;
+    const nextEpoch = actionEpochRef.current + 1;
+    actionEpochRef.current = nextEpoch;
+    setActiveEpoch(nextEpoch);
+    setLocalOverride(null);
+    resetScheduleMutation();
+    resetClearMutation();
+  }, [redactedEpoch, resetScheduleMutation, resetClearMutation]);
+
+  const scheduleMatchesActive =
+    scheduleMutation.variables?.scope === scope && scheduleMutation.variables?.epoch === activeEpoch;
+  const clearMatchesActive =
+    clearMutation.variables?.scope === scope && clearMutation.variables?.epoch === activeEpoch;
+  const activeInFlight = inFlightByScope[scope];
+  const isSchedulePending =
+    activeInFlight?.kind === 'schedule' || (scheduleMutation.isPending && scheduleMatchesActive);
+  const isClearPending =
+    activeInFlight?.kind === 'clear' || (clearMutation.isPending && clearMatchesActive);
+  const isMutating = isSchedulePending || isClearPending;
+  const activeError =
+    (scheduleMatchesActive ? scheduleMutation.error : null) ??
+    (clearMatchesActive ? clearMutation.error : null);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setOpenScope(null);
+      return;
+    }
+    if (open) return;
+    const nextEpoch = actionEpochRef.current + 1;
+    actionEpochRef.current = nextEpoch;
+    setActiveEpoch(nextEpoch);
+    resetScheduleMutation();
+    resetClearMutation();
+    setOpenScope(scope);
+  };
+
+  const handleClear = () => {
+    if (!effectiveTodo || isMutating || inFlightRef.current.has(scope)) return;
+    const nextEpoch = actionEpochRef.current + 1;
+    actionEpochRef.current = nextEpoch;
+    const token: ActiveActionToken = { scope, epoch: nextEpoch, kind: 'clear' };
+    inFlightRef.current.set(scope, token);
+    setActiveEpoch(nextEpoch);
+    setInFlightByScope((cur) => ({ ...cur, [scope]: token }));
+    resetScheduleMutation();
+    clearMutation.mutate({
+      scope,
+      epoch: nextEpoch,
+      todo: { ...effectiveTodo },
+    });
+  };
+
+  const handleConfirm = (buttonEl: Element) => {
+    if (datesBlockSave(buttonEl)) return;
+    if (!ISO_DAY_RE.test(dueOn) || !HM_TIME_RE.test(dueTime) || isMutating || inFlightRef.current.has(scope)) return;
+    const nextEpoch = actionEpochRef.current + 1;
+    actionEpochRef.current = nextEpoch;
+    const token: ActiveActionToken = { scope, epoch: nextEpoch, kind: 'schedule' };
+    inFlightRef.current.set(scope, token);
+    setActiveEpoch(nextEpoch);
+    setInFlightByScope((cur) => ({ ...cur, [scope]: token }));
+    resetClearMutation();
+    scheduleMutation.mutate({
+      scope,
+      epoch: nextEpoch,
+      meetingId,
+      actionItemId,
+      todoId: effectiveTodo?.todoId ?? null,
+      revision: effectiveTodo?.revision,
+      dueOn,
+      dueTime,
+      durationMinutes,
+      timeZone,
+    });
+  };
+
+  const canConfirm = ISO_DAY_RE.test(dueOn) && HM_TIME_RE.test(dueTime) && !isMutating;
   const hasConflictWarning =
     conflicts.holiday !== null || conflicts.reasons.length > 0 || conflicts.overlapsTodoCount > 0;
 
@@ -413,7 +643,7 @@ export function MeetingActionTimebox({
 
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger
           render={
             <Button
@@ -531,8 +761,8 @@ export function MeetingActionTimebox({
             </div>
           )}
 
-          {(scheduleMutation.error || clearMutation.error) && (
-            <ErrorText>{errorMessage(scheduleMutation.error ?? clearMutation.error)}</ErrorText>
+          {activeError !== null && (
+            <ErrorText>{errorMessage(activeError)}</ErrorText>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -541,11 +771,11 @@ export function MeetingActionTimebox({
                 type="button"
                 size="sm"
                 variant="ghost"
-                loading={clearMutation.isPending}
-                disabled={scheduleMutation.isPending}
+                loading={isClearPending}
+                disabled={isClearPending || isSchedulePending}
                 className="max-md:min-h-11"
                 data-testid="timebox-action-item-clear"
-                onClick={() => clearMutation.mutate()}
+                onClick={handleClear}
               >
                 {t('clear')}
               </Button>
@@ -555,14 +785,11 @@ export function MeetingActionTimebox({
             <Button
               type="button"
               size="sm"
-              loading={scheduleMutation.isPending}
+              loading={isSchedulePending}
               disabled={!canConfirm}
               className="max-md:min-h-11"
               data-testid="timebox-action-item-confirm"
-              onClick={(ev) => {
-                if (datesBlockSave(ev.currentTarget)) return;
-                scheduleMutation.mutate();
-              }}
+              onClick={(ev) => handleConfirm(ev.currentTarget)}
             >
               {isScheduled ? t('updateConfirm') : t('confirm')}
             </Button>

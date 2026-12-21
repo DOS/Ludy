@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Links shared by both languages. NEXT_PUBLIC_APP_URL points at a running Ludy app (the kernel serves it with the
-// sign-in page at /login); without it the sign-in link goes to the hosted app at app.ludy.vn (the owner moved the
-// domains from crove.com to ludy.vn and ludy.so on 2026-10-30; ADR-0027).
+// Links shared by both languages. Host-aware app URLs (app.ludy.vn vs app.ludy.so, with NEXT_PUBLIC_APP_URL override
+// for self-hosted instances) live in src/lib/edition.ts (the owner moved the domains from crove.com to ludy.vn and
+// ludy.so on 2026-10-30; ADR-0027).
 export const GITHUB_URL = 'https://github.com/DOS/Ludy';
 export const DOCS_URL = `${GITHUB_URL}#readme`;
 export const MCP_GUIDE_URL = `${GITHUB_URL}/blob/main/docs/runbooks/mcp-connect-claude-chatgpt.md`;
 export const SECURITY_URL = `${GITHUB_URL}/blob/main/SECURITY.md`;
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
-export const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.ludy.vn').replace(/\/+$/, '');
-export const SIGN_IN_URL = `${APP_URL}/login`;
-export const SIGN_UP_URL = `${APP_URL}/login?mode=signup`;
 export const SITE_URL = 'https://ludy.vn';
 
 // The apps that have a page of their own (DESIGN.md 1.1 and 6.4), in the switcher's order (#3225, #3235, #8777, #8826),
@@ -46,8 +43,8 @@ export const LEGAL_PAGES = {
 export type LegalPageKey = keyof typeof LEGAL_PAGES;
 // The version of the privacy page and the day it took effect (ISO date). The copy of both languages shows them, and
 // app-pages.test.ts checks that they do. Change them in the same commit as any change to what the page says.
-export const PRIVACY_VERSION = '1.7';
-export const PRIVACY_UPDATED = '2026-12-15';
+export const PRIVACY_VERSION = '1.8';
+export const PRIVACY_UPDATED = '2026-12-16';
 // The version of the terms page and the day it took effect (ISO date). Change them in the same commit as any change to
 // what the terms page says.
 export const TERMS_VERSION = '1.0';

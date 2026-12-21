@@ -40,6 +40,7 @@ import {
   loadCeremonyWorkspaceProfiles,
   publicSignApi,
   PublicSignError,
+  resolveClientSignEmbedContext,
   type PublicFieldSubmission,
   type PublicSignField,
   type PublicSignViewState,
@@ -61,11 +62,12 @@ import {
   parsePricingTableConfigOption,
   type SignSignerRole,
 } from '../lib/sign-fields.ts';
-import { prepareSignCaptureFile } from '../lib/sign-image-capture.ts';
+import { prepareSignCaptureFile, prepareSignInlineImagePngDataUrl } from '../lib/sign-image-capture.ts';
 import {
   SIGN_DECLINE_REASON_MAX,
   evaluateSignFieldLogic,
   formatSignNumericValue,
+  validateSignTextFieldValue,
   type EvaluateSignFieldLogicResult,
   type SignDependencyFieldValue,
   type SignFieldAnswerInput,
@@ -309,7 +311,9 @@ const MISSING_REASON_I18N_KEY = {
   missing_signature: 'missingReasonSignature',
   missing_initials: 'missingReasonInitials',
   missing_stamp: 'missingReasonStamp',
+  missing_image: 'missingReasonImage',
   missing_text: 'missingReasonText',
+  invalid_text: 'missingReasonTextInvalid',
   invalid_number: 'missingReasonNumber',
   missing_checkbox: 'missingReasonCheckbox',
   missing_choice: 'missingReasonChoice',
@@ -1084,9 +1088,48 @@ export function SignCeremonyPage() {
   }, []);
 
   useEffect(() => {
+    const embedCtx = resolveClientSignEmbedContext();
+    if (embedCtx.mode === 'invalid_embed') {
+      forgetSignToken();
+      setViewError({ key: 'invalidHint' });
+      setViewState(null);
+      setLoadingView(false);
+      return;
+    }
     if (!token) return;
     void loadView(token);
   }, [token, tokenEpoch, loadView]);
+
+  // Emit narrow non-PII lifecycle events to the parent window ONLY when running inside ?embed=1&org=<slug> iframe mode (#9930, #10561).
+  const lastEmbedEventRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.parent === window) return;
+    const embedCtx = resolveClientSignEmbedContext();
+    if (embedCtx.mode !== 'embed') return;
+
+    let payload: { type: 'ludy:sign:ready' | 'ludy:sign:signed' | 'ludy:sign:declined' | 'ludy:sign:error'; status: string } | null =
+      null;
+    if (viewError !== null) {
+      payload = { type: 'ludy:sign:error', status: viewError.key };
+    } else if (viewState?.state === 'ready') {
+      payload = { type: 'ludy:sign:ready', status: 'ready' };
+    } else if (viewState?.state === 'already_completed') {
+      payload = { type: 'ludy:sign:signed', status: 'signed' };
+    } else if (viewState?.state === 'declined') {
+      payload = { type: 'ludy:sign:declined', status: 'declined' };
+    } else if (viewState?.state === 'expired' || viewState?.state === 'voided') {
+      payload = { type: 'ludy:sign:error', status: viewState.state };
+    }
+    if (!payload) return;
+    const key = `${payload.type}:${payload.status}`;
+    if (lastEmbedEventRef.current === key) return;
+    lastEmbedEventRef.current = key;
+    try {
+      window.parent.postMessage(payload, '*');
+    } catch {
+      // Ignore cross-origin postMessage restrictions.
+    }
+  }, [viewState?.state, viewError]);
 
   useEffect(() => {
     if (!token || viewState?.state !== 'preparing') {
@@ -1369,24 +1412,33 @@ export function SignCeremonyPage() {
     }
   };
 
-  const handleRequestOtp = async () => {
-    if (!token) return;
+  const otpRequestInFlightRef = useRef(false);
+  const otpVerifyInFlightRef = useRef(false);
+  const passcodeVerifyInFlightRef = useRef(false);
+  const submitInFlightRef = useRef(false);
+  const declineInFlightRef = useRef(false);
+
+  const handleRequestOtp = async (channel: 'email' | 'sms' | 'zns' = 'email') => {
+    if (!token || otpRequestInFlightRef.current) return;
+    otpRequestInFlightRef.current = true;
     setOtpSending(true);
     setOtpError(null);
     try {
-      await publicSignApi.requestOtp(token);
+      await publicSignApi.requestOtp(token, channel);
       setOtpSent(true);
-      toast(t('otpSentToast'));
+      toast(channel === 'zns' ? t('otpSentZnsToast') : channel === 'sms' ? t('otpSentSmsToast') : t('otpSentToast'));
     } catch (error) {
       setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
+      otpRequestInFlightRef.current = false;
       setOtpSending(false);
     }
   };
 
   const handleVerifyOtp = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || otpVerifyInFlightRef.current) return;
+    otpVerifyInFlightRef.current = true;
     setOtpVerifying(true);
     setOtpError(null);
     try {
@@ -1399,15 +1451,17 @@ export function SignCeremonyPage() {
     } catch {
       setOtpError(t('otpInvalid'));
     } finally {
+      otpVerifyInFlightRef.current = false;
       setOtpVerifying(false);
     }
   };
 
   const handleVerifyPasscode = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || passcodeVerifyInFlightRef.current) return;
     const trimmed = passcodeInput.trim();
     if (trimmed.length < 4 || trimmed.length > 12) return;
+    passcodeVerifyInFlightRef.current = true;
     setPasscodeVerifying(true);
     setPasscodeError(null);
     try {
@@ -1436,6 +1490,7 @@ export function SignCeremonyPage() {
     } catch {
       setPasscodeError(t('passcodeError'));
     } finally {
+      passcodeVerifyInFlightRef.current = false;
       setPasscodeVerifying(false);
     }
   };
@@ -1526,92 +1581,98 @@ export function SignCeremonyPage() {
   };
 
   const handleSubmit = async () => {
-    if (!token || viewState?.state !== 'ready' || incompleteRequired.length > 0 || !consentChecked) return;
+    if (!token || viewState?.state !== 'ready' || incompleteRequired.length > 0 || !consentChecked || submitInFlightRef.current) return;
     if (!canSubmit) {
       setSubmitError(t(isApproverCeremony ? 'approverPdfRequired' : 'pdfRequiredToSign'));
       return;
     }
+    submitInFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
-    await submitCeremonyWithGenerationGuard({
-      getGeneration: () => requestGenRef.current,
-      runSubmit: () =>
-        publicSignApi.submit(
-          buildSignSubmitPayload({
-            token,
-            fields: viewState.fields,
-            answers,
-            dependencyValues: viewState.dependencyValues,
-          }),
-        ),
-      onSuccess: (submitRes) => {
-        const wasInPerson = Boolean(inPersonMode || viewState.inPerson || submitRes.inPerson);
-        if (wasInPerson) {
-          setInPersonMode(true);
-        }
-        const hasInstallments = Boolean(viewState.installments && viewState.installments.length > 0);
-        const keepPortalToken = !wasInPerson && Boolean(submitRes.deposit || hasInstallments);
-        if (!keepPortalToken) {
-          forgetSignToken();
-        }
-        void clearCeremonyDraft(token);
-        setPendingDraft(null);
-        setDraftAutosaveArmed(false);
-        toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
-        setViewState({
-          state: 'already_completed',
-          ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
-          title: viewState.title,
-          status: 'completed',
-          signerRole: isApproverCeremony ? 'approver' : 'signer',
-          ...(wasInPerson ? { inPerson: true } : {}),
-          ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
-          ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
-          ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
-        });
-        setPdfBytes(null);
-      },
-      onError: (error) => {
-        if (isOtpRequiredError(error)) {
-          setOtpSent(false);
-          setOtpCode('');
-          setOtpError(publicErrorMessage(error, t('otpInvalid')));
-          setPdfBytes(null);
-          setViewState(
-            buildOtpRequiredViewState({
-              orgName: viewState.orgName,
-              title: viewState.title,
-              inPerson: Boolean(inPersonMode || viewState.inPerson),
-              branding: viewState.branding,
+    try {
+      await submitCeremonyWithGenerationGuard({
+        getGeneration: () => requestGenRef.current,
+        runSubmit: () =>
+          publicSignApi.submit(
+            buildSignSubmitPayload({
+              token,
+              fields: viewState.fields,
+              answers,
+              dependencyValues: viewState.dependencyValues,
             }),
-          );
-          toast(t('otpInvalid'), 'error');
-        } else if (error instanceof PublicSignError && error.code === 'STALE_DEPENDENCY') {
-          const msg = t('staleDependencyError');
-          setSubmitError(msg);
-          toast(msg, 'error');
-          void publicSignApi.view(token).then((fresh) => {
-            setViewState(fresh);
-          }).catch(() => undefined);
-        } else {
-          const msg = publicErrorMessage(error, t('actionFailed'));
-          setSubmitError(msg);
-          toast(msg, 'error');
-        }
-      },
-      onSettled: () => {
-        setSubmitting(false);
-      },
-    });
+          ),
+        onSuccess: (submitRes) => {
+          const wasInPerson = Boolean(inPersonMode || viewState.inPerson || submitRes.inPerson);
+          if (wasInPerson) {
+            setInPersonMode(true);
+          }
+          const hasInstallments = Boolean(viewState.installments && viewState.installments.length > 0);
+          const keepPortalToken = !wasInPerson && Boolean(submitRes.deposit || hasInstallments);
+          if (!keepPortalToken) {
+            forgetSignToken();
+          }
+          void clearCeremonyDraft(token);
+          setPendingDraft(null);
+          setDraftAutosaveArmed(false);
+          toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
+          setViewState({
+            state: 'already_completed',
+            ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
+            title: viewState.title,
+            status: 'completed',
+            signerRole: isApproverCeremony ? 'approver' : 'signer',
+            ...(wasInPerson ? { inPerson: true } : {}),
+            ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
+            ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
+            ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
+          });
+          setPdfBytes(null);
+        },
+        onError: (error) => {
+          if (isOtpRequiredError(error)) {
+            setOtpSent(false);
+            setOtpCode('');
+            setOtpError(publicErrorMessage(error, t('otpInvalid')));
+            setPdfBytes(null);
+            setViewState(
+              buildOtpRequiredViewState({
+                orgName: viewState.orgName,
+                title: viewState.title,
+                inPerson: Boolean(inPersonMode || viewState.inPerson),
+                branding: viewState.branding,
+              }),
+            );
+            toast(t('otpInvalid'), 'error');
+          } else if (error instanceof PublicSignError && error.code === 'STALE_DEPENDENCY') {
+            const msg = t('staleDependencyError');
+            setSubmitError(msg);
+            toast(msg, 'error');
+            void publicSignApi.view(token).then((fresh) => {
+              setViewState(fresh);
+            }).catch(() => undefined);
+          } else {
+            const msg = publicErrorMessage(error, t('actionFailed'));
+            setSubmitError(msg);
+            toast(msg, 'error');
+          }
+        },
+        onSettled: () => {
+          setSubmitting(false);
+        },
+      });
+    } finally {
+      submitInFlightRef.current = false;
+    }
   };
 
   const handleDecline = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token || viewState?.state !== 'ready') return;
+    if (!token || viewState?.state !== 'ready' || declineInFlightRef.current) return;
     if (!declineReason.trim()) {
       setDeclineError(t('declineReasonRequired'));
       return;
     }
+    declineInFlightRef.current = true;
     setDeclining(true);
     setDeclineError(null);
     try {
@@ -1652,6 +1713,7 @@ export function SignCeremonyPage() {
         setDeclineError(publicErrorMessage(error, t('actionFailed')));
       }
     } finally {
+      declineInFlightRef.current = false;
       setDeclining(false);
     }
   };
@@ -1990,16 +2052,42 @@ export function SignCeremonyPage() {
               ) : null}
               {otpError ? <ErrorText>{otpError}</ErrorText> : null}
 
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11 w-full"
-                loading={otpSending}
-                onClick={() => void handleRequestOtp()}
-                data-testid="otp-request-btn"
-              >
-                {otpSent ? t('otpResend') : t('otpSend')}
-              </Button>
+              <div className="space-y-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 w-full"
+                  loading={otpSending}
+                  onClick={() => void handleRequestOtp('email')}
+                  data-testid="otp-request-btn"
+                >
+                  {otpSent ? t('otpResend') : t('otpSend')}
+                </Button>
+                {viewState.znsOtpAvailable ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    loading={otpSending}
+                    onClick={() => void handleRequestOtp('zns')}
+                    data-testid="otp-request-zns-btn"
+                  >
+                    {t('otpSendZns', { phone: viewState.maskedPhone ?? '' })}
+                  </Button>
+                ) : null}
+                {viewState.smsOtpAvailable ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    loading={otpSending}
+                    onClick={() => void handleRequestOtp('sms')}
+                    data-testid="otp-request-sms-btn"
+                  >
+                    {t('otpSendSms', { phone: viewState.maskedPhone ?? '' })}
+                  </Button>
+                ) : null}
+              </div>
 
               <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3">
                 <div className="space-y-1.5">
@@ -2445,6 +2533,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
+  const [imageErrors, setImageErrors] = useState<Record<string, string | null>>({});
+  const [imageProcessingId, setImageProcessingId] = useState<string | null>(null);
+
+  const handleInlineImagePick = async (fieldId: string, rawFile: File | null) => {
+    if (!rawFile) return;
+    setImageErrors((prev) => ({ ...prev, [fieldId]: null }));
+    setImageProcessingId(fieldId);
+    try {
+      const prepared = await prepareSignInlineImagePngDataUrl(rawFile);
+      if (!prepared) {
+        setImageErrors((prev) => ({ ...prev, [fieldId]: t('imageInvalidOrTooLarge') }));
+        return;
+      }
+      props.onUpdateAnswer(fieldId, (prev) => ({
+        ...prev,
+        signaturePngDataUrl: prepared.dataUrl,
+      }));
+    } finally {
+      setImageProcessingId((cur) => (cur === fieldId ? null : cur));
+    }
+  };
 
   const packetDocuments = useMemo(
     () =>
@@ -2766,10 +2875,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   return (
     <div
-      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
+      className={cn(
+        'space-y-4 overflow-x-clip',
+        !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+      )}
       data-testid="sign-ceremony-ready"
     >
-      <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <h1 className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{viewState.title}</h1>
@@ -3898,7 +4010,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                           props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                         }
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
                             if (isImeComposing(e)) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
@@ -3906,32 +4018,154 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }}
                       />
                     </div>
-                  ) : (
-                    <div className="w-full sm:max-w-xs">
-                      <Label htmlFor={`ceremony-field-input-${field.id}`} className="sr-only">
-                        {fieldLabel}
-                      </Label>
-                      <Input
-                        id={`ceremony-field-input-${field.id}`}
-                        className="min-h-11"
-                        aria-invalid={isMissingHighlighted ? true : undefined}
-                        aria-describedby={isMissingHighlighted ? `ceremony-field-error-${field.id}` : undefined}
-                        placeholder={t('textPlaceholder')}
-                        value={answer?.valueText ?? ''}
-                        onFocus={() => setResolvedActiveFieldId(field.id)}
-                        onChange={(e) =>
-                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
-                            if (isImeComposing(e)) return;
-                            e.preventDefault();
-                            advanceActiveFieldAfter([field.id]);
-                          }
+                  ) : field.fieldType === 'image' ? (
+                    <div className="w-full space-y-2 sm:max-w-sm" data-testid={`ceremony-image-field-${field.id}`}>
+                      <input
+                        id={`ceremony-image-camera-${field.id}`}
+                        type="file"
+                        accept="image/jpeg,image/png"
+                        capture="environment"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="sr-only"
+                        data-testid={`ceremony-image-camera-input-${field.id}`}
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0] ?? null;
+                          e.currentTarget.value = '';
+                          void handleInlineImagePick(field.id, picked);
                         }}
                       />
+                      <input
+                        id={`ceremony-image-file-${field.id}`}
+                        type="file"
+                        accept="image/jpeg,image/png"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="sr-only"
+                        data-testid={`ceremony-image-file-input-${field.id}`}
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0] ?? null;
+                          e.currentTarget.value = '';
+                          void handleInlineImagePick(field.id, picked);
+                        }}
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant={answer?.signaturePngDataUrl ? 'outline' : 'default'}
+                          className="min-h-11"
+                          disabled={imageProcessingId === field.id}
+                          onClick={() => {
+                            const inputEl = document.getElementById(
+                              `ceremony-image-camera-${field.id}`,
+                            ) as HTMLInputElement | null;
+                            inputEl?.click();
+                          }}
+                          data-testid={`ceremony-image-camera-btn-${field.id}`}
+                        >
+                          {answer?.signaturePngDataUrl ? t('imageRetakeCamera') : t('imageCaptureCamera')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          disabled={imageProcessingId === field.id}
+                          onClick={() => {
+                            const inputEl = document.getElementById(
+                              `ceremony-image-file-${field.id}`,
+                            ) as HTMLInputElement | null;
+                            inputEl?.click();
+                          }}
+                          data-testid={`ceremony-image-file-btn-${field.id}`}
+                        >
+                          {answer?.signaturePngDataUrl ? t('imageReplaceFile') : t('imagePickFile')}
+                        </Button>
+                        {answer?.signaturePngDataUrl ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="min-h-11 text-destructive"
+                            onClick={() => {
+                              setImageErrors((prev) => ({ ...prev, [field.id]: null }));
+                              props.onUpdateAnswer(field.id, (prev) => {
+                                const next = { ...prev };
+                                delete next.signaturePngDataUrl;
+                                return next;
+                              });
+                            }}
+                            data-testid={`ceremony-image-remove-btn-${field.id}`}
+                          >
+                            {t('imageRemove')}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {answer?.signaturePngDataUrl ? (
+                        <img
+                          src={answer.signaturePngDataUrl}
+                          alt={fieldLabel}
+                          className="max-h-24 max-w-full rounded border border-border bg-background object-contain p-1"
+                          data-testid={`ceremony-image-preview-${field.id}`}
+                        />
+                      ) : null}
+                      {imageErrors[field.id] ? (
+                        <ErrorText id={`ceremony-image-error-${field.id}`}>
+                          {imageErrors[field.id]}
+                        </ErrorText>
+                      ) : null}
                     </div>
-                  )}
+                  ) : (() => {
+                    const textValResult =
+                      field.fieldType === 'text' && field.validation
+                        ? validateSignTextFieldValue(answer?.valueText ?? '', field.validation)
+                        : null;
+                    const hasTextValidationError = textValResult !== null && !textValResult.ok;
+                    const textErrorId = `ceremony-text-validation-error-${field.id}`;
+                    const describedBy = [
+                      isMissingHighlighted ? `ceremony-field-error-${field.id}` : null,
+                      hasTextValidationError ? textErrorId : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined;
+                    return (
+                      <div className="w-full space-y-1 sm:max-w-xs">
+                        <Label htmlFor={`ceremony-field-input-${field.id}`} className="sr-only">
+                          {fieldLabel}
+                        </Label>
+                        <Input
+                          id={`ceremony-field-input-${field.id}`}
+                          className="min-h-11"
+                          maxLength={field.validation?.maxLength ?? undefined}
+                          aria-invalid={isMissingHighlighted || hasTextValidationError ? true : undefined}
+                          aria-describedby={describedBy}
+                          placeholder={field.validation?.hint || t('textPlaceholder')}
+                          value={answer?.valueText ?? ''}
+                          onFocus={() => setResolvedActiveFieldId(field.id)}
+                          onChange={(e) =>
+                            props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
+                              if (isImeComposing(e)) return;
+                              e.preventDefault();
+                              advanceActiveFieldAfter([field.id]);
+                            }
+                          }}
+                        />
+                        {field.validation?.hint && !hasTextValidationError ? (
+                          <p className="text-xs text-muted-foreground">{field.validation.hint}</p>
+                        ) : null}
+                        {hasTextValidationError ? (
+                          <ErrorText id={textErrorId} data-testid={`ceremony-text-validation-error-${field.id}`}>
+                            {textValResult.code === 'min_length'
+                              ? tField('validation.errors.min_length', { min: String(textValResult.minLength ?? 0) })
+                              : textValResult.code === 'max_length'
+                                ? tField('validation.errors.max_length', { max: String(textValResult.maxLength ?? 0) })
+                                : tField(`validation.errors.${textValResult.code}`)}
+                          </ErrorText>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
