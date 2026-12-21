@@ -362,6 +362,8 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2219': ',', '\u22c5': ',', '\u30fb': ',', '\u2027': ',', '\u2e31': ',',
   // (#11349) other slashes: the box drawings light diagonal (U+2571), the reverse solidus operator (U+29F5) and the backslash read as a slash
   '\u2571': '/', '\u29f5': '/', '\\': '/',
+  // (#11349) other bars: the box drawings light vertical (U+2502), the Hebrew paseq (U+05C0), the light vertical bar (U+2758) and the broken bar (U+00A6) read as a bar
+  '\u2502': '|', '\u05c0': '|', '\u2758': '|', '\u00a6': '|',
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');
