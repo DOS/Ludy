@@ -532,6 +532,25 @@ describe('worker.ts single workerReady delivery and full onMainError teardown (#
     expect(h.stoppedCount()).toBe(1);
     h.dispose();
   });
+
+  it('replays a synchronous error raised inside winning mainRecorder.start() without emitting workerReady({ ok: true }) or starting liveRecorder/levelTimer', async () => {
+    vi.useFakeTimers();
+    const h = setupHardeningHarness();
+    HardeningFakeMediaRecorder.onStartHook = (rec) => {
+      if (!rec.isLive) {
+        rec.fireError();
+      }
+    };
+
+    await h.triggerStart({ source: 'microphone', mode: 'mic-only', liveNotes: true });
+
+    expect(HardeningFakeMediaRecorder.instances).toHaveLength(1);
+    expect(h.unexpectedEnds).toEqual(['unknown']);
+    expect(h.readyCalls).toEqual([]);
+    expect(h.tracked.closeCalls).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    h.dispose();
+  });
 });
 
 describe('worker.ts rmsFloat clamping and monotonic active-duration clock (#10948)', () => {

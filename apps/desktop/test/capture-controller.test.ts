@@ -1933,7 +1933,7 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
     const prevWindow = g.window;
     const prevAudioCtx = g.AudioContext;
     const prevMediaRecorder = g.MediaRecorder;
-    const prevNavigator = g.navigator;
+    const prevNavigatorDesc = Object.getOwnPropertyDescriptor(g, 'navigator');
 
     try {
       let startHandler: ((cfg: { source: string; mode: string; liveNotes: boolean }) => void) | null = null;
@@ -1953,14 +1953,18 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
         }
         async close() {}
       };
-      g.navigator = {
-        mediaDevices: {
-          getUserMedia: async () => ({
-            getAudioTracks: () => [],
-            getTracks: () => [],
-          }),
+      Object.defineProperty(g, 'navigator', {
+        value: {
+          mediaDevices: {
+            getUserMedia: async () => ({
+              getAudioTracks: () => [],
+              getTracks: () => [],
+            }),
+          },
         },
-      };
+        configurable: true,
+        writable: true,
+      });
 
       class FakeMediaRecorder {
         state = 'recording';
@@ -2030,7 +2034,11 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
       g.window = prevWindow;
       g.AudioContext = prevAudioCtx;
       g.MediaRecorder = prevMediaRecorder;
-      g.navigator = prevNavigator;
+      if (prevNavigatorDesc) {
+        Object.defineProperty(g, 'navigator', prevNavigatorDesc);
+      } else {
+        delete g.navigator;
+      }
     }
   });
 });

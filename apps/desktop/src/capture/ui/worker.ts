@@ -518,10 +518,16 @@ export function bootCaptureWorker(): () => void {
 
       if (cfg.source !== 'system-audio') {
         const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
-        const mic =
-          mediaDevices && typeof mediaDevices.getUserMedia === 'function'
-            ? await mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => null)
-            : null;
+        let mic: MediaStream | null = null;
+        if (mediaDevices && typeof mediaDevices.getUserMedia === 'function') {
+          try {
+            mic = await Promise.resolve(
+              mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }),
+            ).catch(() => null);
+          } catch {
+            mic = null;
+          }
+        }
         const micTrackDetachers: Array<() => void> = [];
         if (mic) {
           runCleanup.push(() => {
@@ -923,6 +929,14 @@ export function bootCaptureWorker(): () => void {
       };
 
       if (abortIfStale()) return;
+      if (mainFailed) {
+        cleanupRun();
+        if (isCurrent()) {
+          if (activeCleanup === runCleanup) activeCleanup = [];
+          activeStop = null;
+        }
+        return;
+      }
       try {
         bridge.workerReady({ ok: true, micMissing, mimeType: mainRecorder.mimeType || mainMimeType || 'audio/webm' });
       } catch {
