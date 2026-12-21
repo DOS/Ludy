@@ -243,7 +243,7 @@ describe('column Calculate modes via decimal.js (#11028)', () => {
     expect(dealCurrencyScale('VND')).toBe(0);
     expect(dealCurrencyScale('USD')).toBe(2);
     expect(dealCurrencyScale('JPY')).toBe(0);
-    expect(dealCurrencyScale('KWD')).toBe(3);
+    expect(dealCurrencyScale('KWD')).toBe(2);
 
     expect(columnForecast({ stage: openStage(33), total: '1000.00' }, 'USD')).toBe('330');
     expect(columnForecast({ stage: openStage(33), total: '101.00' }, 'USD')).toBe('33.33');

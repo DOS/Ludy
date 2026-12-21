@@ -230,8 +230,8 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, stages);
-  }, [parsed, mapping, stages]);
+    return previewDealCsvRows(parsed.rows, mapping, stages, baseCurrency);
+  }, [parsed, mapping, stages, baseCurrency]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
   const reasonLabel = (code: DealImportErrorCode): string => t(`importCsv.reasons.${code}`);
@@ -260,7 +260,7 @@ function DealImportDialogBody({
       return;
     }
     const text = await file.text();
-    const res = parseDealCsvFile(text, file.size);
+    const res = parseDealCsvFile(text, file.size, baseCurrency);
     if (!res.ok) {
       setFileError({ code: res.error, ...(res.rowCount !== undefined ? { rowCount: res.rowCount } : {}) });
       return;

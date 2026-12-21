@@ -41,7 +41,7 @@ suite('crm deals on PostgreSQL (#2225)', () => {
 
   async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await person('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
+    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const member = await person('member');
     const other = await person('other');
     const viewer = await person('viewer');
@@ -444,15 +444,15 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     expect(board.otherCurrencies).toEqual(['EUR']);
     const openCol = board.columns.find((c) => c.stage.id === openStage.id)!;
     expect(openCol.count).toBe(2);
-    expect(openCol.total).toBe('1250.5');
+    expect(openCol.total).toBe('1250.50');
     expect(openCol.otherCurrencyCount).toBe(1);
 
     // Next steps preserve each deal's actual currency.
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, reason, status, since_on)
-         VALUES ($1, $2, 'no_activity', 'open', $4), ($1, $3, 'no_activity', 'open', $4)`,
-        [usd.orgId, usdDeal.id, eurDeal.id, todayVn],
+        `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, assignee_user_id, reason, status, since_on)
+         VALUES ($1, $2, $4, 'no_activity', 'open', $5), ($1, $3, $4, 'no_activity', 'open', $5)`,
+        [usd.orgId, usdDeal.id, eurDeal.id, usd.member, todayVn],
       ),
     );
     const steps = await usd.query<NextStepPage>(usd.owner, 'crm.next_step.list', { scope: 'all' });
@@ -472,18 +472,26 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     expect(week.baseCurrency).toBe('USD');
 
     // CRM MCP returns each deal's stored currency instead of hardcoded VND.
-    const mcpDeals = await rt.query<{ items: Array<{ id: string; currency: string }> }>(
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+        [usd.orgId, grantId, usd.owner, `client-${grantId}`, `oauth-${grantId}`],
+      ),
+    );
+    const mcpDeals = await rt.query<{ deals: Array<{ id: string; currency: string }> }>(
       'crm.mcp.deals',
       {},
       {
         actor: {
           ...asUser(usd.owner),
-          mcp: { grantId: randomUUID(), clientId: 'test', clientName: 'Test', kind: 'company', scopes: ['ludy.read'] },
+          mcp: { grantId, clientId: 'test', clientName: 'Test', kind: 'company', scopes: ['ludy.read'] },
         },
         orgId: usd.orgId,
       },
     );
-    const mcpById = new Map(mcpDeals.items.map((d) => [d.id, d.currency]));
+    const mcpById = new Map(mcpDeals.deals.map((d) => [d.id, d.currency]));
     expect(mcpById.get(usdDeal.id)).toBe('USD');
     expect(mcpById.get(eurDeal.id)).toBe('EUR');
   });

@@ -1991,7 +1991,7 @@ const SALES_ORDER_PROPS = {
   subtotal: { type: 'string' },
   vatAmount: { type: 'string' },
   total: { type: 'string' },
-  currency: { type: 'string' },
+  currency: { enum: ['VND'] },
   lineCount: { type: 'integer' },
   deliverableLineCount: { type: 'integer' },
   deliveredLineCount: { type: 'integer' },

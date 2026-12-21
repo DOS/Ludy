@@ -44,7 +44,7 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
 
   async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Analytics Org ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
+    const { orgId } = await createOrg(rt, asUser(owner), `Analytics Org ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const member = await identity('member');
     const viewer = await identity('viewer');
     await adminPool.query(

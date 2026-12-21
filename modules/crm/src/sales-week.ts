@@ -34,7 +34,7 @@ import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { staleDays } from './next-steps.ts';
-import { loadOrgBaseCurrency } from './org-currency.ts';
+import { DEFAULT_CRM_CURRENCY } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
@@ -237,6 +237,7 @@ export async function loadSalesWeekSummary(
       quotes_expired: number;
       deliveries_done: number;
       deliveries_failed: number;
+      base_currency: string | null;
     }>`
       SELECT
         (
@@ -298,28 +299,30 @@ export async function loadSalesWeekSummary(
             AND sh.status = ANY(${FAILED_SHIPMENT_STATUSES}::text[])
             AND COALESCE(sh.status_at, sh.created_at) >= ${fromInstant}::timestamptz
             AND COALESCE(sh.status_at, sh.created_at) < ${toInstant}::timestamptz
-        ) AS deliveries_failed
+        ) AS deliveries_failed,
+        (
+          SELECT t.base_currency
+          FROM ludy_kernel.tenant t
+          WHERE t.org_id = ${ctx.orgId}::uuid
+        ) AS base_currency
     `.execute(ctx.trx)
   ).rows[0];
 
-  const baseCurrency = await loadOrgBaseCurrency(ctx);
+  const baseCurrency = activityRow?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
-  // Query 3: Confirmed sales orders in the week, count + decimal total grouped by currency.
+  // Query 3: Confirmed sales orders in the week, count + decimal total grouped by order currency.
+  // Sales orders currently store amounts copied from VND quotes until #11194 adds per-order currency.
   const orderRows = await sql<{ currency: string; n: number; total: string }>`
     SELECT
-      COALESCE(d.currency, ${baseCurrency}) AS currency,
+      'VND'::text AS currency,
       pg_catalog.count(*)::int AS n,
       COALESCE(pg_catalog.sum(o.total), 0)::text AS total
     FROM ludy_crm.sales_order o
-    INNER JOIN ludy_crm.deal d
-      ON d.org_id = o.org_id
-     AND d.id = o.deal_id
     WHERE o.org_id = ${ctx.orgId}::uuid
       AND o.status = 'confirmed'
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
-    GROUP BY COALESCE(d.currency, ${baseCurrency})
-    ORDER BY currency ASC
+    HAVING pg_catalog.count(*) > 0
   `.execute(ctx.trx);
 
   let ordersCount = 0;

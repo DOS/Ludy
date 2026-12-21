@@ -75,9 +75,10 @@ export function dealCloseDeltaDays(expectedClose: string | null, today: string =
 // No deal on the board and no filter in use: five empty columns, which the screen replaces with the one action (#3647). A deal closed more than 30 days ago is not on the board.
 export const isEmptyBoard = (board: Board | undefined): boolean => board !== undefined && board.columns.length > 0 && board.columns.every((c) => c.count === 0 && c.cards.length === 0);
 
-// Minor-unit decimal scale for an ISO 4217 currency code (0 for VND/JPY/KRW, 2 for USD/EUR/SGD, 3 for KWD/BHD).
+// Minor-unit decimal scale for an ISO 4217 currency code, capped at 2 to match NUMERIC(20, 2) deal storage
+// (0 for VND/JPY/KRW, 2 for USD/EUR/SGD and 3-decimal currencies).
 export function dealCurrencyScale(currency = 'VND'): number {
-  return CURRENCY_MINOR_UNITS[currency.toUpperCase()] ?? 2;
+  return Math.min(CURRENCY_MINOR_UNITS[currency.toUpperCase()] ?? 2, 2);
 }
 
 // Normalizes user-typed deal amounts (supporting both grouped integers and decimal amounts) into a canonical decimal string.

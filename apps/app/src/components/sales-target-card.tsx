@@ -188,7 +188,7 @@ function SalesTargetForm({
           <Input
             id="sales-target-amount"
             inputMode="decimal"
-            placeholder={t('amountPlaceholder')}
+            placeholder={progress.currency === 'VND' ? t('amountPlaceholder') : '50000'}
             value={amountInput}
             aria-invalid={amountInput !== '' && parsedAmount === null}
             onChange={(e) => setAmountInput(e.target.value)}

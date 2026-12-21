@@ -251,7 +251,8 @@ export function computeSalesTargetProgress(params: {
     }
   }
 
-  const orgTarget = params.targets.find((t) => t.scopeKind === 'org') ?? null;
+  const matchingTargets = params.targets.filter((t) => t.currency === currency);
+  const orgTarget = matchingTargets.find((t) => t.scopeKind === 'org') ?? null;
   const orgTargetAmount = orgTarget ? formatMoney(orgTarget.targetAmount) : null;
   const orgActualStr = orgWonAmount.toFixed();
   const orgAttainment = computeTargetAttainment(orgTargetAmount, orgActualStr);
@@ -270,7 +271,7 @@ export function computeSalesTargetProgress(params: {
     currency,
   };
 
-  const memberTargets = params.targets.filter((t) => t.scopeKind === 'member' && t.userId !== null);
+  const memberTargets = matchingTargets.filter((t) => t.scopeKind === 'member' && t.userId !== null);
   const memberRows: SalesTargetAttainmentRow[] = memberTargets
     .map((target) => {
       const uid = target.userId!;
@@ -522,6 +523,7 @@ export const salesTargetProgress = defineQuery({
         WHERE t.org_id = ${ctx.orgId}::uuid
           AND t.period_kind = ${periodKind}
           AND t.period_start = ${periodStart}::date
+          AND t.currency = ${baseCurrency}
         ORDER BY t.scope_kind ASC, t.created_at ASC, t.id ASC
       `.execute(ctx.trx),
       // Single MVCC snapshot aggregating won deals and open pipeline together so a concurrent move never double-counts or drops a deal.

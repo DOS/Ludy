@@ -38,6 +38,7 @@ interface CrmDealPageShape {
   items?: Array<{
     stageKind?: string;
     amount?: string | null;
+    currency?: string | null;
   }>;
 }
 
@@ -161,6 +162,9 @@ async function loadCrossAppKpis(
   const wonAmounts: string[] = [];
   if (crmRes?.items) {
     for (const deal of crmRes.items) {
+      // Overview reports totals in DEFAULT_CURRENCY (VND); skip non-VND deals rather than mixing raw currencies (#11193).
+      const dealCurrency = (deal.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
+      if (dealCurrency !== DEFAULT_CURRENCY) continue;
       const amount = deal.amount ?? '0';
       if (deal.stageKind === 'open') {
         openDealsCount += 1;

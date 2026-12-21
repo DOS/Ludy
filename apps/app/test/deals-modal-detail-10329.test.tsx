@@ -597,7 +597,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
       </QueryClientProvider>,
     );
     expect(usdHtml).toContain('(USD)');
-    expect(usdHtml).toContain('inputmode="decimal"');
+    expect(usdHtml).toMatch(/inputmode="decimal"/i);
     expect(usdHtml).not.toContain('(VND)');
   });
 

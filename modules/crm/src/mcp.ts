@@ -458,7 +458,6 @@ interface SalesOrderBaseRow {
   created_at: Date | string;
   updated_at: Date | string;
   deal_title: string;
-  deal_currency: string;
   party_name: string;
 }
 
@@ -484,7 +483,6 @@ function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
       'o.created_at',
       'o.updated_at',
       'dl.title as deal_title',
-      'dl.currency as deal_currency',
       'p.name as party_name',
     ])
     .where('o.org_id', '=', ctx.orgId);
@@ -507,7 +505,7 @@ function salesOrderSummaryOf(
     subtotal: money(row.subtotal).toFixed(),
     vatAmount: money(row.vat_amount).toFixed(),
     total: money(row.total).toFixed(),
-    currency: row.deal_currency,
+    currency: 'VND',
     lineCount: counts.lineCount,
     deliverableLineCount: counts.deliverableLineCount,
     deliveredLineCount: counts.deliveredLineCount,

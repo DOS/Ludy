@@ -149,7 +149,7 @@ suite('crm.deal.forecast on PostgreSQL (#11029)', () => {
 
   async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('owner', 'Owner Rep');
-    const { orgId } = await createOrg(rt, asUser(owner), `Forecast Org ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
+    const { orgId } = await createOrg(rt, asUser(owner), `Forecast Org ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const member = await identity('member', 'Member Rep');
     const viewer = await identity('viewer', 'Viewer Rep');
     await adminPool.query(

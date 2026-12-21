@@ -46,7 +46,7 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
 
   async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('Owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Targets Org ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
+    const { orgId } = await createOrg(rt, asUser(owner), `Targets Org ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const admin = await identity('Admin');
     const member = await identity('Member');
     const viewer = await identity('Viewer');
