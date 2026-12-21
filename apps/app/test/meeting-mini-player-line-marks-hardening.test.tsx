@@ -563,6 +563,40 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
       video.dispatchEvent({ type: 'emptied', bubbles: false });
     });
     expect(container.querySelector('[data-testid="mini-player-time"]')?.textContent).toContain('3:20');
+
+    // Routine video ticket refresh (emptied + loadedmetadata while paused) keeps video as active element on Play.
+    const audioPlaySpy = vi.spyOn(audio, 'play');
+    const videoPlaySpy = vi.spyOn(video, 'play');
+    video.duration = 210;
+    await act(async () => {
+      video.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      await video.play();
+    });
+    await act(async () => {
+      video.pause();
+    });
+    audioPlaySpy.mockClear();
+    videoPlaySpy.mockClear();
+
+    await act(async () => {
+      video.dispatchEvent({ type: 'emptied', bubbles: false });
+    });
+    expect(container.querySelector('[data-testid="mini-player-time"]')?.textContent).toContain(
+      en.meetings.detail.miniPlayer.durationUnknown,
+    );
+
+    video.duration = 210;
+    await act(async () => {
+      video.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+    });
+    expect(container.querySelector('[data-testid="mini-player-time"]')?.textContent).toContain('3:30');
+
+    const playToggle = container.querySelector('[data-testid="mini-player-play-toggle"]')!;
+    await act(async () => {
+      playToggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(videoPlaySpy).toHaveBeenCalledTimes(1);
+    expect(audioPlaySpy).not.toHaveBeenCalled();
   });
 });
 

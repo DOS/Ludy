@@ -997,9 +997,6 @@ export function MeetingMiniPlayer({
     const handleEmptied = (el: HTMLMediaElement) => {
       const currentDriver = pickDriver();
       const wasActive = activeElementRef.current === el;
-      if (wasActive) {
-        activeElementRef.current = null;
-      }
       const otherPlaying = elements.find((candidate) => candidate !== el && isActivelyPlaying(candidate));
       if (otherPlaying) {
         syncDuration(otherPlaying);
@@ -1010,12 +1007,7 @@ export function MeetingMiniPlayer({
         if (wasActive) {
           onPlayingChangeRef.current(false);
         }
-        const fallback = elements.find((candidate) => candidate !== el && hasValidDuration(candidate));
-        if (fallback) {
-          syncDuration(fallback);
-        } else {
-          setDurationSeconds(0);
-        }
+        setDurationSeconds(0);
       } else if (!hasValidDuration(currentDriver)) {
         setDurationSeconds(0);
       }
