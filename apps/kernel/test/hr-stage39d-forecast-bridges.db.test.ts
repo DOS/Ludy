@@ -1061,4 +1061,149 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(hiringUsers.has(o.staff)).toBe(false);
     for (const row of hiringNotifs) expect(row.detail).toEqual({});
   });
+
+  it('keeps dept runway entity-wide, respects employerBurdenIncluded=false, handles pre-2026 plans cleanly, and projects next-year & unpriced-role headcount lines', async () => {
+    const o = await setupOrg('edge-cases');
+    const deptSales = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Kinh Doanh',
+      code: 'SALES',
+      payFunction: 'sales',
+    });
+
+    // Dept A has 1 Engineer (10M); Dept Sales has 1 big earner (90M) so Dept A is ~10% of org payroll.
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Ky Su Dept A',
+      departmentId: o.deptAId!,
+      jobTitle: 'Engineer',
+      employment: {
+        effectiveFrom: '2025-06-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '10000000',
+      },
+    });
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Truong Phong Sales',
+      departmentId: deptSales.departmentId,
+      jobTitle: 'Sales Lead',
+      employment: {
+        effectiveFrom: '2025-06-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '90000000',
+      },
+    });
+
+    // 1. Pre-2026 plan save must NEVER fail with 500 PayrollRefusedError; forecast for 2025-12 maps to 422 HR_BUDGET_RULE_UNAVAILABLE.
+    const plan2025 = await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2025,
+      periodMonth: '2025-12',
+      scopeType: 'org',
+      payrollCapVnd: '50000000',
+      employerBurdenIncluded: true,
+    });
+    expect(plan2025.plan.fiscalYear).toBe(2025);
+    await expect(
+      o.query(o.owner, 'hr.budget.forecast.get', {
+        legalEntityId: o.legalEntityId,
+        startMonth: '2025-12',
+        horizonMonths: 3,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_BUDGET_RULE_UNAVAILABLE', status: 422 });
+
+    // 2. Gross-only cap (employerBurdenIncluded: false) = 115M (total gross = 100M, burden-inclusive > 120M).
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '115000000',
+      employerBurdenIncluded: false,
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      payrollCapVnd: '25000000',
+      employerBurdenIncluded: false,
+    });
+    await o.postRevenueVoucher('2026-12-05', '600000000');
+
+    // 3. Unpriced filled "Engineer" (approved=1, plannedMonthlyGrossVnd=null) + priced vacant "Sales" (approved=2, 15M) in 2026
+    //    AND 2027 hiring plan ("Support", approved=1, 12M starting 2027-02).
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'Engineer',
+      approvedHeadcount: 1,
+      plannedMonthlyGrossVnd: null,
+    });
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'Sales',
+      approvedHeadcount: 2,
+      plannedStartMonth: '2026-12',
+      plannedMonthlyGrossVnd: '15000000',
+    });
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2027,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'Support',
+      approvedHeadcount: 2,
+      plannedStartMonth: '2027-02',
+      plannedMonthlyGrossVnd: '12000000',
+    });
+
+    const forecastGrossOnly = await o.query<HrBudgetForecastResult>(o.owner, 'hr.budget.forecast.get', {
+      legalEntityId: o.legalEntityId,
+      startMonth: '2026-12',
+      horizonMonths: 12,
+      includeTetAccrual: false,
+      includePlannedHeadcount: true,
+    });
+    // Gross-only cap 115M vs active gross 100M => currentMonthVariance is within_budget (+15M),
+    // and month 0 plannedHireHeadcount = 2 ("Sales" NOT wiped out by unpriced "Engineer").
+    expect(forecastGrossOnly.currentMonthVariance.status).toBe('within_budget');
+    expect(forecastGrossOnly.currentMonthVariance.varianceVsCommittedVnd).toBe('15000000');
+    expect(forecastGrossOnly.months[0]!.plannedHireHeadcount).toBe(2);
+    // Month 0 budgetVarianceVnd uses gross-only basis (115M - (100M + 30M) = -15M, NOT subtracting employer burden).
+    expect(forecastGrossOnly.months[0]!.budgetVarianceVnd).toBe('-15000000');
+    // Month 2 (2027-02) projects the 2027 "Support" hiring plan (1 unfilled after 1 active dept employee = 1, 12M gross).
+    const feb2027 = forecastGrossOnly.months[2]!;
+    expect(feb2027.month).toBe('2027-02');
+    expect(feb2027.plannedHireHeadcount).toBe(1);
+    expect(feb2027.plannedHireGrossVnd).toBe('12000000');
+
+    // 4. Simulator: dept-scoped runway must equal org-scoped runway (entity-wide burden-inclusive burn),
+    //    and gross-only dept cap (25M vs 10M + 12M = 22M) must NOT false-trigger exceedsBudget!
+    const orgSim = await o.query<HrBudgetSimulateHireResult>(o.owner, 'hr.budget.simulate_hire', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-12',
+      monthlyGrossVnd: '12000000',
+      count: 1,
+    });
+    const deptSim = await o.query<HrBudgetSimulateHireResult>(o.owner, 'hr.budget.simulate_hire', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-12',
+      departmentId: o.deptAId!,
+      monthlyGrossVnd: '12000000',
+      count: 1,
+    });
+    expect(deptSim.simulation.runwayMonthsBefore).toBe(orgSim.simulation.runwayMonthsBefore);
+    expect(deptSim.simulation.runwayMonthsAfter).toBe(orgSim.simulation.runwayMonthsAfter);
+    expect(deptSim.simulation.exceedsBudget).toBe(false);
+    expect(deptSim.simulation.budgetVarianceAfterVnd).toBe('3000000');
+  });
 });

@@ -129,6 +129,8 @@ export interface BudgetForecastPlannedHire {
   headcount: number;
   /** YYYY-MM when hiring starts; null means active from projection startMonth. */
   plannedStartMonth?: string | null;
+  /** Optional inclusive YYYY-MM when this fiscal-year headcount line stops applying (prevents multi-year double-counting). */
+  plannedEndMonth?: string | null;
   monthlyGrossVnd: Money;
   region?: Region;
   insured?: boolean;
@@ -594,10 +596,14 @@ export function projectPayrollCashOutflow(
     if (hire.plannedStartMonth !== undefined && hire.plannedStartMonth !== null) {
       validateMonth(`plannedHires[${hire.id}].plannedStartMonth`, hire.plannedStartMonth);
     }
+    if (hire.plannedEndMonth !== undefined && hire.plannedEndMonth !== null) {
+      validateMonth(`plannedHires[${hire.id}].plannedEndMonth`, hire.plannedEndMonth);
+    }
     return {
       id: hire.id,
       headcount: hire.headcount,
       startMonth: hire.plannedStartMonth ?? input.startMonth,
+      endMonth: hire.plannedEndMonth ?? null,
       gross: parseNonNegative(`plannedHires[${hire.id}].monthlyGrossVnd`, hire.monthlyGrossVnd, true).toDecimalPlaces(0),
       region: hire.region ?? ('I' as Region),
       insured: hire.insured ?? true,
@@ -786,6 +792,7 @@ export function projectPayrollCashOutflow(
 
     for (const hire of plannedHires) {
       if (hire.headcount === 0 || ym < hire.startMonth) continue;
+      if (hire.endMonth !== null && ym > hire.endMonth) continue;
       plannedHireHeadcount += hire.headcount;
       const perHireBurden = calculateEmployerStatutoryBurden(
         {

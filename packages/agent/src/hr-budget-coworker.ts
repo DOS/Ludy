@@ -55,7 +55,11 @@ export type HrBudgetCheckCode =
 
 export type HrBudgetRevenueSourceCode = 'finance_ledger' | 'manual_target' | 'unavailable';
 export type HrBudgetVarianceStatusCode = 'within_budget' | 'near_cap' | 'over_budget' | 'no_budget';
-export type HrBudgetCliffReasonCode = 'tet_payout' | 'committed_offers' | 'scheduled_raises';
+export type HrBudgetCliffReasonCode =
+  | 'tet_payout'
+  | 'committed_offers'
+  | 'scheduled_raises'
+  | 'planned_hires';
 
 export interface HrBudgetDeterministicCheck {
   code: HrBudgetCheckCode;
@@ -355,6 +359,7 @@ const ALLOWED_CLIFF_REASONS = new Set<string>([
   'tet_payout',
   'committed_offers',
   'scheduled_raises',
+  'planned_hires',
 ]);
 
 const ALLOWED_SOURCE_KEYS = new Set<string>([

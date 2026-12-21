@@ -43319,6 +43319,7 @@ export const en = {
       HR_BUDGET_BASELINE_SOURCE_REQUIRED: 'No approved payroll run is available as a baseline; enter target revenue and payroll ratio (%) or an expected monthly cap',
       HR_BUDGET_SLOTS_FORBIDDEN: 'Only administrators or active department and branch managers can view headcount budget slots',
       HR_BUDGET_AMOUNT_OVERFLOW: 'The computed payroll cap or target revenue exceeds the maximum supported amount',
+      HR_BUDGET_RULE_UNAVAILABLE: 'No statutory payroll/insurance rule set is in force for the selected period (supported from 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',

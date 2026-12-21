@@ -275,6 +275,7 @@ export const HR_BUDGET_CLIFF_REASON_VALUES = [
   'tet_payout',
   'committed_offers',
   'scheduled_raises',
+  'planned_hires',
 ] as const;
 export type HrBudgetCliffReasonValue = (typeof HR_BUDGET_CLIFF_REASON_VALUES)[number];
 

@@ -43344,6 +43344,7 @@ export const vi = {
       HR_BUDGET_BASELINE_SOURCE_REQUIRED: 'Chưa có kỳ lương đã duyệt để lấy định mức gốc; hãy nhập doanh thu mục tiêu và tỷ lệ quỹ lương (%) hoặc hạn mức tháng dự kiến',
       HR_BUDGET_SLOTS_FORBIDDEN: 'Chỉ quản trị viên hoặc quản lý phòng ban, chi nhánh đang hoạt động mới xem được định biên nhân sự',
       HR_BUDGET_AMOUNT_OVERFLOW: 'Số tiền hạn mức quỹ lương hoặc doanh thu mục tiêu sau khi nhân hệ số vượt giới hạn cho phép',
+      HR_BUDGET_RULE_UNAVAILABLE: 'Chưa có bộ quy tắc lương và bảo hiểm áp dụng cho kỳ đã chọn (hỗ trợ từ tháng 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
