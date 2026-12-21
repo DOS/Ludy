@@ -185,6 +185,23 @@ describe('International Financial Statements domain builders (#11394)', () => {
       expect(negativeDiff.diff).toBe('-250.25');
     });
 
+    it('maps custom 3xxx equity sub-accounts cleanly without leaving unmapped gaps', () => {
+      const bs = buildInternationalBalanceSheet(
+        'us_gaap',
+        [
+          { accountCode: '1010', debit: '15000', credit: '0' },
+          { accountCode: '3005', debit: '0', credit: '10000' },
+          { accountCode: '3110', debit: '0', credit: '5000' },
+        ],
+        { currency: 'USD' },
+      );
+      expect(bs.totalAssets).toBe('15000');
+      expect(bs.totalEquity).toBe('15000');
+      expect(bs.balanced).toBe(true);
+      expect(bs.diff).toBe('0');
+      expect(bs.unmapped).toEqual([]);
+    });
+
     it('reports unmapped accounts outside 1xxx..8xxx without silently dropping them', () => {
       const bs = buildInternationalBalanceSheet(
         'uk_gaap',
@@ -269,7 +286,7 @@ describe('International Financial Statements domain builders (#11394)', () => {
             { accountCode: '1010', partyId: null, debit: '0', credit: '200.25' },
           ],
         },
-        // Year-end closing entry touching 8900
+        // Year-end closing entry touching 8900 (with leading whitespace to verify trimming)
         {
           legalEntityId: 'le-1',
           entryDate: '2026-12-31',
@@ -277,7 +294,7 @@ describe('International Financial Statements domain builders (#11394)', () => {
           reversal: false,
           lines: [
             { accountCode: '4000', partyId: null, debit: '800.25', credit: '0' },
-            { accountCode: '8900', partyId: null, debit: '0', credit: '800.25' },
+            { accountCode: ' 8900', partyId: null, debit: '0', credit: '800.25' },
           ],
         },
         // Another entity entry that must be filtered out
@@ -472,20 +489,28 @@ describe('International Financial Statements domain builders (#11394)', () => {
 
         const cf = buildInternationalCashFlowDirect(regime, '10000.00', entries, { currency: 'USD' });
 
-        // Operating = (12000.50 + 5500 - 500) - 4200.25 - 3000 - 250.50 - 800 - 150 = 8599.75
+        // ASC 230-10-45-16 puts interest received (300.25) in operating for US GAAP; UK GAAP and IFRS for SMEs use investing.
         expect(lineByKey(cf.operating.lines, 'op_receipts_customers').amount).toBe('17000.5');
         expect(lineByKey(cf.operating.lines, 'op_payments_suppliers').amount).toBe('-4200.25');
         expect(lineByKey(cf.operating.lines, 'op_payments_employees').amount).toBe('-3000');
         expect(lineByKey(cf.operating.lines, 'op_interest_paid').amount).toBe('-250.5');
         expect(lineByKey(cf.operating.lines, 'op_income_tax_paid').amount).toBe('-800');
         expect(lineByKey(cf.operating.lines, 'op_other_payments').amount).toBe('-150');
-        expect(cf.operating.total).toBe('8599.75');
 
-        // Investing = -11000 + 2500 + 300.25 = -8199.75
         expect(lineByKey(cf.investing.lines, 'inv_purchase_ppe_intangibles').amount).toBe('-11000');
         expect(lineByKey(cf.investing.lines, 'inv_proceeds_ppe_intangibles').amount).toBe('2500');
-        expect(lineByKey(cf.investing.lines, 'inv_interest_dividends_received').amount).toBe('300.25');
-        expect(cf.investing.total).toBe('-8199.75');
+
+        if (regime === 'us_gaap') {
+          expect(lineByKey(cf.operating.lines, 'op_interest_dividends_received').amount).toBe('300.25');
+          expect(cf.investing.lines.some((l) => l.key === 'inv_interest_dividends_received')).toBe(false);
+          expect(cf.operating.total).toBe('8900');
+          expect(cf.investing.total).toBe('-8500');
+        } else {
+          expect(cf.operating.lines.some((l) => l.key === 'op_interest_dividends_received')).toBe(false);
+          expect(lineByKey(cf.investing.lines, 'inv_interest_dividends_received').amount).toBe('300.25');
+          expect(cf.operating.total).toBe('8599.75');
+          expect(cf.investing.total).toBe('-8199.75');
+        }
 
         // Financing = 20000 + 8000 - 2000 - 1500 = 24500
         expect(cf.financing.total).toBe('24500');
@@ -500,6 +525,80 @@ describe('International Financial Statements domain builders (#11394)', () => {
         expect(cf.balanced).toBe(true);
         expect(cf.diff).toBe('0');
       }
+    });
+
+    it('attributes realized FX on loan, AR, and AP settlements to their counterpart activity and keeps supplier VAT refunds on suppliers', () => {
+      const entries: CashFlowEntry[] = [
+        // Foreign loan repayment with FX loss: Dr 2500 100, Dr 7150 5 / Cr 1010 105 -> all -105 in financing
+        {
+          entryId: 'fx-loan',
+          reversal: false,
+          lines: [
+            { accountCode: '2500', debit: '100.00', credit: '0' },
+            { accountCode: '7150', debit: '5.00', credit: '0' },
+            { accountCode: '1010', debit: '0', credit: '105.00' },
+          ],
+        },
+        // AR settlement with FX gain: Dr 1010 1010 / Cr 1100 1000, Cr 7050 10 -> all +1010 in customer receipts
+        {
+          entryId: 'fx-ar',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '1010.00', credit: '0' },
+            { accountCode: '1100', debit: '0', credit: '1000.00' },
+            { accountCode: '7050', debit: '0', credit: '10.00' },
+          ],
+        },
+        // AP settlement with FX loss: Dr 2000 1000, Dr 7150 25 / Cr 1010 1025 -> all -1025 in supplier payments
+        {
+          entryId: 'fx-ap',
+          reversal: false,
+          lines: [
+            { accountCode: '2000', debit: '1000.00', credit: '0' },
+            { accountCode: '7150', debit: '25.00', credit: '0' },
+            { accountCode: '1010', debit: '0', credit: '1025.00' },
+          ],
+        },
+        // Pure cash balance FX revaluation via 7050 -> +50 in fxEffectOnCash
+        {
+          entryId: 'fx-cash-reval',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '50.00', credit: '0' },
+            { accountCode: '7050', debit: '0', credit: '50.00' },
+          ],
+        },
+        // Supplier refund with input VAT: Dr 1010 110 / Cr 5000 100, Cr 1150 10 -> all +110 offsets supplier payments
+        {
+          entryId: 'supplier-refund-vat',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '110.00', credit: '0' },
+            { accountCode: '5000', debit: '0', credit: '100.00' },
+            { accountCode: '1150', debit: '0', credit: '10.00' },
+          ],
+        },
+        // Standalone tax authority VAT refund: Dr 1010 50 / Cr 1150 50 -> +50 in op_other_receipts
+        {
+          entryId: 'tax-vat-refund',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '50.00', credit: '0' },
+            { accountCode: '1150', debit: '0', credit: '50.00' },
+          ],
+        },
+      ];
+
+      const cf = buildInternationalCashFlowDirect('ifrs_sme', '500.00', entries, { currency: 'USD' });
+      expect(lineByKey(cf.financing.lines, 'fin_repayment_borrowings').amount).toBe('-105');
+      expect(lineByKey(cf.operating.lines, 'op_receipts_customers').amount).toBe('1010');
+      expect(lineByKey(cf.operating.lines, 'op_payments_suppliers').amount).toBe('-915');
+      expect(lineByKey(cf.operating.lines, 'op_other_receipts').amount).toBe('50');
+      expect(cf.fxEffectOnCash).toBe('50');
+      expect(cf.netChangeInCash).toBe('90');
+      expect(cf.closingCash).toBe('590');
+      expect(cf.balanced).toBe(true);
+      expect(cf.diff).toBe('0');
     });
 
     it('detects closing cash discrepancy when actualClosingCash does not reconcile', () => {

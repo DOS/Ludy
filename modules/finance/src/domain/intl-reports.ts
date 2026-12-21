@@ -105,6 +105,7 @@ export interface IntlStatementLabels {
       readonly op_payments_suppliers: BilingualLabel;
       readonly op_payments_employees: BilingualLabel;
       readonly op_interest_paid: BilingualLabel;
+      readonly op_interest_dividends_received: BilingualLabel;
       readonly op_income_tax_paid: BilingualLabel;
       readonly op_other_receipts: BilingualLabel;
       readonly op_other_payments: BilingualLabel;
@@ -212,6 +213,7 @@ export const INTL_STATEMENT_LABELS: Readonly<Record<InternationalAccountingRegim
         op_payments_suppliers: { en: 'Cash Paid to Suppliers and Operating Vendors', vi: 'Tiền chi trả nhà cung cấp và chi phí hoạt động' },
         op_payments_employees: { en: 'Cash Paid to Employees', vi: 'Tiền chi trả cho người lao động' },
         op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
         op_income_tax_paid: { en: 'Income Taxes Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
         op_other_receipts: { en: 'Other Operating Cash Receipts', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
         op_other_payments: { en: 'Other Operating Cash Payments', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
@@ -317,6 +319,7 @@ export const INTL_STATEMENT_LABELS: Readonly<Record<InternationalAccountingRegim
         op_payments_suppliers: { en: 'Payments to Suppliers', vi: 'Tiền chi trả nhà cung cấp' },
         op_payments_employees: { en: 'Payments to and on Behalf of Employees', vi: 'Tiền chi trả người lao động' },
         op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
         op_income_tax_paid: { en: 'Corporation Tax Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
         op_other_receipts: { en: 'Other Operating Cash Receipts', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
         op_other_payments: { en: 'Other Operating Cash Payments', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
@@ -422,6 +425,7 @@ export const INTL_STATEMENT_LABELS: Readonly<Record<InternationalAccountingRegim
         op_payments_suppliers: { en: 'Cash Paid to Suppliers', vi: 'Tiền chi trả nhà cung cấp' },
         op_payments_employees: { en: 'Cash Paid to and on Behalf of Employees', vi: 'Tiền chi trả cho người lao động' },
         op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
         op_income_tax_paid: { en: 'Income Taxes Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
         op_other_receipts: { en: 'Other Cash Receipts from Operating Activities', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
         op_other_payments: { en: 'Other Cash Payments for Operating Activities', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
@@ -621,7 +625,10 @@ export function trialBalanceFromEntries(
     if (
       options.excludeAccountPrefixes !== undefined &&
       options.excludeAccountPrefixes.length > 0 &&
-      entry.lines.some((line) => options.excludeAccountPrefixes!.some((prefix) => line.accountCode.startsWith(prefix)))
+      entry.lines.some((line) => {
+        const trimmed = line.accountCode.trim();
+        return options.excludeAccountPrefixes!.some((prefix) => trimmed.startsWith(prefix));
+      })
     ) {
       return false;
     }
@@ -967,7 +974,7 @@ export function buildInternationalBalanceSheet(
     },
     {
       key: 'reserves_and_drawings',
-      match: (c) => matchesAnyPrefix(c, fxReserveCodes) || /^3[3-9]/.test(c),
+      match: (c) => matchesAnyPrefix(c, fxReserveCodes) || c.startsWith('3'),
       side: 'netCredit',
       accountCodes: fxReserveCodes,
     },
@@ -1214,6 +1221,7 @@ type CashFlowBucketKey =
   | 'op_payments_suppliers'
   | 'op_payments_employees'
   | 'op_interest_paid'
+  | 'op_interest_dividends_received'
   | 'op_income_tax_paid'
   | 'op_other_receipts'
   | 'op_other_payments'
@@ -1229,23 +1237,49 @@ type CashFlowBucketKey =
   | 'fin_dividends_paid'
   | 'fx_effect_on_cash';
 
-const OPERATING_CF_KEYS: readonly CashFlowBucketKey[] = [
-  'op_receipts_customers',
-  'op_payments_suppliers',
-  'op_payments_employees',
-  'op_interest_paid',
-  'op_income_tax_paid',
-  'op_other_receipts',
-  'op_other_payments',
-];
+// ASC 230-10-45-16 requires interest and dividends received in operating cash flows under US GAAP;
+// FRS 102 and IFRS for SMEs allow presenting them under investing activities.
+function operatingCfKeysFor(regime: InternationalAccountingRegime): readonly CashFlowBucketKey[] {
+  if (regime === 'us_gaap') {
+    return [
+      'op_receipts_customers',
+      'op_payments_suppliers',
+      'op_payments_employees',
+      'op_interest_paid',
+      'op_interest_dividends_received',
+      'op_income_tax_paid',
+      'op_other_receipts',
+      'op_other_payments',
+    ];
+  }
+  return [
+    'op_receipts_customers',
+    'op_payments_suppliers',
+    'op_payments_employees',
+    'op_interest_paid',
+    'op_income_tax_paid',
+    'op_other_receipts',
+    'op_other_payments',
+  ];
+}
 
-const INVESTING_CF_KEYS: readonly CashFlowBucketKey[] = [
-  'inv_purchase_ppe_intangibles',
-  'inv_proceeds_ppe_intangibles',
-  'inv_purchase_investments',
-  'inv_proceeds_investments',
-  'inv_interest_dividends_received',
-];
+function investingCfKeysFor(regime: InternationalAccountingRegime): readonly CashFlowBucketKey[] {
+  if (regime === 'us_gaap') {
+    return [
+      'inv_purchase_ppe_intangibles',
+      'inv_proceeds_ppe_intangibles',
+      'inv_purchase_investments',
+      'inv_proceeds_investments',
+    ];
+  }
+  return [
+    'inv_purchase_ppe_intangibles',
+    'inv_proceeds_ppe_intangibles',
+    'inv_purchase_investments',
+    'inv_proceeds_investments',
+    'inv_interest_dividends_received',
+  ];
+}
 
 const FINANCING_CF_KEYS: readonly CashFlowBucketKey[] = [
   'fin_proceeds_equity',
@@ -1255,11 +1289,11 @@ const FINANCING_CF_KEYS: readonly CashFlowBucketKey[] = [
   'fin_dividends_paid',
 ];
 
-function hasPrefixInSet(accounts: ReadonlySet<string>, prefix: string): boolean {
-  for (const code of accounts) {
-    if (code.startsWith(prefix)) return true;
-  }
-  return false;
+interface EntryCashFlags {
+  readonly hasPpe: boolean;
+  readonly hasSales: boolean;
+  readonly hasSupplier: boolean;
+  readonly allNonCashAreFx: boolean;
 }
 
 function allocateCashWeights(
@@ -1328,7 +1362,6 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
   const incomeTaxPrefixes = roleCodes(regime, ['income_tax_payable', 'income_tax_expense']);
 
   const arCode = accountFor(regime, 'accounts_receivable');
-  const apCode = accountFor(regime, 'accounts_payable');
   const revenueCode = accountFor(regime, 'operating_revenue');
   const salesDedCode = accountFor(regime, 'sales_deductions');
   const vatInputCode = accountFor(regime, 'vat_input');
@@ -1344,27 +1377,42 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
   const currentYearEarningsCode = accountFor(regime, 'current_year_earnings');
 
   const isCashAccount = (code: string): boolean => matchesAnyPrefix(code, cashPrefixes);
+  const isRealizedFxAccount = (code: string): boolean =>
+    code.startsWith(fxGainCode) || code.startsWith(fxLossCode);
+  const isAnyFxAccount = (code: string): boolean =>
+    code.startsWith(fxReserveCode) || isRealizedFxAccount(code);
 
-  const classify = (accountCode: string, isInflow: boolean, entryAccounts: ReadonlySet<string>): CashFlowBucketKey => {
-    const hasPpe = ppePrefixes.some((p) => hasPrefixInSet(entryAccounts, p));
-    const hasSales =
-      hasPrefixInSet(entryAccounts, arCode) ||
-      hasPrefixInSet(entryAccounts, revenueCode) ||
-      hasPrefixInSet(entryAccounts, salesDedCode);
-    const hasAp = hasPrefixInSet(entryAccounts, apCode);
+  const computeEntryFlags = (entryAccounts: ReadonlySet<string>): EntryCashFlags => {
+    let hasPpe = false;
+    let hasSales = false;
+    let hasSupplier = false;
+    let allNonCashAreFx = entryAccounts.size > 0;
 
-    // FX translation reserve or standalone FX revaluation of cash balances
-    if (accountCode.startsWith(fxReserveCode)) return 'fx_effect_on_cash';
-    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && !hasSales && !hasAp) {
-      return 'fx_effect_on_cash';
+    for (const code of entryAccounts) {
+      if (!hasPpe && matchesAnyPrefix(code, ppePrefixes)) hasPpe = true;
+      if (
+        !hasSales &&
+        (code.startsWith(arCode) || code.startsWith(revenueCode) || code.startsWith(salesDedCode))
+      ) {
+        hasSales = true;
+      }
+      if (!hasSupplier && matchesAnyPrefix(code, supplierPrefixes)) hasSupplier = true;
+      if (allNonCashAreFx && !isAnyFxAccount(code)) allNonCashAreFx = false;
     }
+
+    return { hasPpe, hasSales, hasSupplier, allNonCashAreFx };
+  };
+
+  const classify = (accountCode: string, isInflow: boolean, flags: EntryCashFlags): CashFlowBucketKey => {
+    if (accountCode.startsWith(fxReserveCode)) return 'fx_effect_on_cash';
+    if (isRealizedFxAccount(accountCode) && flags.allNonCashAreFx) return 'fx_effect_on_cash';
 
     // Investing and financing rules come first so tax/disposal lines paired with fixed assets stay in investing.
     if (isInflow) {
       if (accountCode.startsWith(ownerEquityCode) || /^30[1-9]/.test(accountCode)) return 'fin_proceeds_equity';
       if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_proceeds_borrowings';
       if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_proceeds_ppe_intangibles';
-      if ((accountCode.startsWith(otherIncomeCode) || accountCode.startsWith(vatOutputCode)) && hasPpe) {
+      if ((accountCode.startsWith(otherIncomeCode) || accountCode.startsWith(vatOutputCode)) && flags.hasPpe) {
         return 'inv_proceeds_ppe_intangibles';
       }
       if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_proceeds_investments';
@@ -1377,28 +1425,29 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
         return 'fin_dividends_paid';
       }
       if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_purchase_ppe_intangibles';
-      if (accountCode.startsWith(vatInputCode) && hasPpe) return 'inv_purchase_ppe_intangibles';
+      if (accountCode.startsWith(vatInputCode) && flags.hasPpe) return 'inv_purchase_ppe_intangibles';
       if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_purchase_investments';
     }
 
     // Operating classifications
     if (matchesAnyPrefix(accountCode, customerPrefixes)) return 'op_receipts_customers';
-    if (accountCode.startsWith(vatOutputCode) && hasSales) return 'op_receipts_customers';
-    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && hasSales) return 'op_receipts_customers';
+    if (accountCode.startsWith(vatOutputCode) && flags.hasSales) return 'op_receipts_customers';
 
     if (matchesAnyPrefix(accountCode, supplierPrefixes)) return 'op_payments_suppliers';
-    if (accountCode.startsWith(vatInputCode) && !isInflow) return 'op_payments_suppliers';
-    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && hasAp) return 'op_payments_suppliers';
+    if (accountCode.startsWith(vatInputCode) && (!isInflow || flags.hasSupplier)) return 'op_payments_suppliers';
 
     if (matchesAnyPrefix(accountCode, employeePrefixes)) return 'op_payments_employees';
     if (accountCode.startsWith(financeExpenseCode)) return 'op_interest_paid';
-    if (accountCode.startsWith(financeIncomeCode)) return isInflow ? 'inv_interest_dividends_received' : 'op_other_payments';
+    if (accountCode.startsWith(financeIncomeCode)) {
+      if (!isInflow) return 'op_other_payments';
+      return regime === 'us_gaap' ? 'op_interest_dividends_received' : 'inv_interest_dividends_received';
+    }
     if (matchesAnyPrefix(accountCode, incomeTaxPrefixes)) return 'op_income_tax_paid';
 
     return isInflow ? 'op_other_receipts' : 'op_other_payments';
   };
 
-  return { isCashAccount, classify };
+  return { isCashAccount, isRealizedFxAccount, computeEntryFlags, classify };
 }
 
 /**
@@ -1420,7 +1469,7 @@ export function buildInternationalCashFlowDirect(
   const currency = normalizeCurrency(options.currency);
   const scale = minorUnits(currency);
   const labels = INTL_STATEMENT_LABELS[regime].cashFlowDirect;
-  const { isCashAccount, classify } = createCashClassifier(regime);
+  const { isCashAccount, isRealizedFxAccount, computeEntryFlags, classify } = createCashClassifier(regime);
 
   const buckets = new Map<CashFlowBucketKey, DecimalValue>();
   const addBucket = (key: CashFlowBucketKey, delta: DecimalValue): void => {
@@ -1454,22 +1503,58 @@ export function buildInternationalCashFlowDirect(
 
     if (entryAccounts.size === 0) continue;
 
+    const flags = computeEntryFlags(entryAccounts);
     const creditWeights = new Map<CashFlowBucketKey, DecimalValue>();
     const debitWeights = new Map<CashFlowBucketKey, DecimalValue>();
     let totalNonCashCredit = money(0);
     let totalNonCashDebit = money(0);
+    const deferredFxCredits: DecimalValue[] = [];
+    const deferredFxDebits: DecimalValue[] = [];
 
     for (const line of nonCash) {
       const netCredit = line.origCredit.minus(line.origDebit);
       if (netCredit.greaterThan(0)) {
-        const key = classify(line.accountCode, true, entryAccounts);
-        creditWeights.set(key, (creditWeights.get(key) ?? money(0)).plus(netCredit));
+        if (!flags.allNonCashAreFx && isRealizedFxAccount(line.accountCode)) {
+          deferredFxCredits.push(netCredit);
+        } else {
+          const key = classify(line.accountCode, true, flags);
+          creditWeights.set(key, (creditWeights.get(key) ?? money(0)).plus(netCredit));
+        }
         totalNonCashCredit = totalNonCashCredit.plus(netCredit);
       } else if (netCredit.lessThan(0)) {
         const netDebit = netCredit.negated();
-        const key = classify(line.accountCode, false, entryAccounts);
-        debitWeights.set(key, (debitWeights.get(key) ?? money(0)).plus(netDebit));
+        if (!flags.allNonCashAreFx && isRealizedFxAccount(line.accountCode)) {
+          deferredFxDebits.push(netDebit);
+        } else {
+          const key = classify(line.accountCode, false, flags);
+          debitWeights.set(key, (debitWeights.get(key) ?? money(0)).plus(netDebit));
+        }
         totalNonCashDebit = totalNonCashDebit.plus(netDebit);
+      }
+    }
+
+    const dominantKey = (map: ReadonlyMap<CashFlowBucketKey, DecimalValue>): CashFlowBucketKey | undefined => {
+      let bestKey: CashFlowBucketKey | undefined;
+      let bestWeight = money(0);
+      for (const [k, w] of map) {
+        if (bestKey === undefined || w.greaterThan(bestWeight)) {
+          bestKey = k;
+          bestWeight = w;
+        }
+      }
+      return bestKey;
+    };
+
+    if (deferredFxCredits.length > 0) {
+      const targetKey = dominantKey(creditWeights) ?? dominantKey(debitWeights) ?? 'op_other_receipts';
+      for (const amt of deferredFxCredits) {
+        creditWeights.set(targetKey, (creditWeights.get(targetKey) ?? money(0)).plus(amt));
+      }
+    }
+    if (deferredFxDebits.length > 0) {
+      const targetKey = dominantKey(debitWeights) ?? dominantKey(creditWeights) ?? 'op_other_payments';
+      for (const amt of deferredFxDebits) {
+        debitWeights.set(targetKey, (debitWeights.get(targetKey) ?? money(0)).plus(amt));
       }
     }
 
@@ -1528,8 +1613,8 @@ export function buildInternationalCashFlowDirect(
     };
   };
 
-  const operatingEval = buildCfSection('operating', labels.operating, OPERATING_CF_KEYS);
-  const investingEval = buildCfSection('investing', labels.investing, INVESTING_CF_KEYS);
+  const operatingEval = buildCfSection('operating', labels.operating, operatingCfKeysFor(regime));
+  const investingEval = buildCfSection('investing', labels.investing, investingCfKeysFor(regime));
   const financingEval = buildCfSection('financing', labels.financing, FINANCING_CF_KEYS);
 
   const fxEffect = buckets.get('fx_effect_on_cash') ?? money(0);
