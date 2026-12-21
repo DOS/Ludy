@@ -192,7 +192,7 @@ const makeDefaultQueryState = (): MockQueryState => ({
 
 const queryHarness = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
-  invalidateQueries: vi.fn(async () => undefined),
+  invalidateQueries: vi.fn(async (_filter?: { queryKey: readonly unknown[] }) => undefined),
   removeQueries: vi.fn(),
   registered: new Map<QueryKind, RegisteredQuery>(),
   states: {} as Record<QueryKind, MockQueryState>,
@@ -1117,7 +1117,7 @@ describe('MeetingsListScreen runtime hardening (#11112)', () => {
     await flushMicrotasks(4);
     expect(queryHarness.invalidateQueries).toHaveBeenCalledTimes(8);
     const invalidatedKeys = queryHarness.invalidateQueries.mock.calls.map(
-      (call) => (call[0] as { queryKey: readonly unknown[] }).queryKey,
+      (call) => call[0]?.queryKey,
     );
     expect(invalidatedKeys).toEqual([
       ['meetings', 'list', SERVER_A, ORG_A, USER_1],

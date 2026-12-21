@@ -275,7 +275,7 @@ export function foldMeetingTitleForOfflineSearch(value: string): string {
     scrubbed += value.charAt(i);
   }
 
-  const decomposed = scrubbed.normalize('NFC').normalize('NFD');
+  const decomposed = scrubbed.normalize('NFD');
   let folded = '';
   let prevSpace = true;
   for (let i = 0; i < decomposed.length; i += 1) {
@@ -1170,7 +1170,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
   }
 
-  const searchErrorReason = transcriptSearchQuery.isError ? (transcriptSearchQuery.error.reason ?? null) : null;
+  const searchErrorReason = transcriptSearchQuery.isError ? (transcriptSearchQuery.error?.reason ?? null) : null;
+  const searchRetryAfterSeconds = transcriptSearchQuery.isError
+    ? safeRetryAfterSeconds(transcriptSearchQuery.error?.retryAfterSeconds)
+    : null;
   const access = resolveMeetingsListAccessState({
     meetingsErrorReason: errorReason,
     searchErrorReason,
@@ -1728,12 +1731,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     <View style={{ gap: 8 }}>
                       <Banner tone="danger">
                         <Body tone="danger">
-                          {searchErrorReason === 'rate-limited' &&
-                          safeRetryAfterSeconds(transcriptSearchQuery.error.retryAfterSeconds) !== null
+                          {searchErrorReason === 'rate-limited' && searchRetryAfterSeconds !== null
                             ? t('meetings.detail.error.rateLimitedWait', {
-                                seconds: String(
-                                  safeRetryAfterSeconds(transcriptSearchQuery.error.retryAfterSeconds),
-                                ),
+                                seconds: String(searchRetryAfterSeconds),
                               })
                             : searchErrorReason === 'rate-limited' || searchErrorReason === 'kernel-step-up'
                               ? t(safeMeetingErrorKey(searchErrorReason))
