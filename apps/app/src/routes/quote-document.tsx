@@ -163,7 +163,10 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     : items.some((l) => l.vatRate !== null);
   const showVatTotalRow = !isGlobalPack || hasVat || hasPositiveVatAmount;
   const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
-  const pendingPcMatchesTotal = pc?.status !== 'pending' || decMoney(displayTotals.total).equals(decMoney(pc.amount));
+  const pendingPcMatchesTotal =
+    pc?.status !== 'pending' ||
+    (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
+      (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
   const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
 
   const acceptMutation = useMutation({
@@ -206,9 +209,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       acceptedNote: acceptedNote.trim() || null,
     });
   };
-  // "2 gói × 1.500.000": the quantity with its unit, times the unit price, whichever of them the line has.
+  // "2 gói × 1.500.000 ₫": the quantity with its unit, times the unit price in the quote's currency, whichever of them the line has.
   const sum = (l: QuoteDocument['lines'][number]): string =>
-    [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)].filter(Boolean).join(' × ');
+    [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : money(l.unitPrice)].filter(Boolean).join(' × ');
   const columns = 6 + (hasDiscount ? 1 : 0) + (hasVat ? 1 : 0);
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-6 print:max-w-none print:p-0" data-testid="quote-document">
@@ -348,7 +351,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                       </td>
                       <td className="py-2 pr-2 text-right align-top tabular-nums">{plain(l.quantity)}</td>
                       <td className="py-2 pr-2 align-top">{l.unit ?? ''}</td>
-                      <td className="py-2 pr-2 text-right align-top tabular-nums">{l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)}</td>
+                      <td className="py-2 pr-2 text-right align-top tabular-nums">{l.unitPrice === null ? '' : money(l.unitPrice)}</td>
                       {hasDiscount && <td className="py-2 pr-2 text-right align-top tabular-nums">{hasPercent(l.discountPercent) ? `${plain(l.discountPercent)}%` : ''}</td>}
                       {hasVat && <td className="py-2 pr-2 text-right align-top tabular-nums">{l.vatRate ?? ''}</td>}
                       <td className={`py-2 text-right align-top tabular-nums ${!isSelected ? 'line-through' : ''}`}>{money(l.amount)}</td>
@@ -595,7 +598,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-muted-foreground">{t('paymentCollection.amountLabel')}</dt>
-                  <dd className="font-semibold tabular-nums text-foreground">{money(pc.amount)}</dd>
+                  <dd className="font-semibold tabular-nums text-foreground">{f.money(pc.amount, pc.currency ?? quoteCurrency)}</dd>
                 </div>
                 {pc.bankCode && (
                   <div className="flex items-center justify-between gap-2">

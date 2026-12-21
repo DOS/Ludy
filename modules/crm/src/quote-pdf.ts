@@ -43,7 +43,7 @@ export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date 
   const quote = await loadQuote(ctx, quoteId, now);
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['sent_at', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
+    .select(['sent_at', 'sent_localization_pack', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .executeTakeFirstOrThrow();
@@ -53,7 +53,8 @@ export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date 
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirstOrThrow();
   const currency = quote.currency ?? org.base_currency ?? 'VND';
-  const localizationPack = org.localization_pack === 'global' ? 'global' : 'vn';
+  const rawPack = row.sent_localization_pack ?? org.localization_pack;
+  const localizationPack = rawPack === 'global' ? 'global' : 'vn';
   const sentAt = row.sent_at;
   const sent = sentAt !== null && row.buyer_name !== null;
   const snapshot =

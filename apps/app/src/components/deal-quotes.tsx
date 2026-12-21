@@ -134,7 +134,7 @@ export function summarizeDealQuotesByCurrency(items: readonly QuoteSummary[], fa
   let draftCount = 0;
   let sentCount = 0;
   let acceptedCount = 0;
-  const acceptedBuckets = new Map<string, { count: number; total: Decimal }>();
+  const acceptedBuckets = new Map<string, { count: number; total: InstanceType<typeof Decimal> }>();
   for (const quote of items) {
     if (quote.status === 'draft') draftCount += 1;
     else if (quote.status === 'sent') sentCount += 1;
@@ -361,7 +361,11 @@ export function QuoteEditor({
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const isDraft = quote.status === 'draft';
   const readOnly = !isDraft || !canEdit;
-  const defaults = useQuery(orpc.crm.quotes.defaults.queryOptions({ input: { partyId: quote.partyId } }));
+  const defaults = useQuery(
+    orpc.crm.quotes.defaults.queryOptions({
+      input: quote.currency ? { partyId: quote.partyId, currency: quote.currency } : { partyId: quote.partyId },
+    }),
+  );
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
   const [validUntil, setValidUntil] = useState(quote.validUntil);
   const [notes, setNotes] = useState(quote.notes ?? '');
@@ -371,7 +375,9 @@ export function QuoteEditor({
   const [presetsOpen, setPresetsOpen] = useState(false);
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
   const [opened] = useState(() => JSON.stringify([quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]));
-  const quoteCurrency = quote.currency ?? defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
+  const orgBaseCurrency = defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
+  const quoteCurrency = quote.currency ?? orgBaseCurrency;
+  const presetsMatchQuoteCurrency = quoteCurrency === orgBaseCurrency;
   const minorUnits = CURRENCY_MINOR_UNITS[quoteCurrency as keyof typeof CURRENCY_MINOR_UNITS] ?? 0;
   const isGlobalPack = (defaults.data?.localizationPack ?? (isGlobal ? 'global' : 'vn')) === 'global';
   const vat = defaults.data?.defaultVat ?? (isGlobalPack ? '0%' : '10%');
@@ -432,7 +438,9 @@ export function QuoteEditor({
     save.mutate({ quoteId: quote.id, version: quote.version, validUntil, notes: notes.trim() || null, terms: terms.trim() || null, lines: lines.map(toInput) });
   };
   const dirty = JSON.stringify([validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
-  const others = (earlier.data?.items ?? []).filter((q) => q.id !== quote.id && q.lineCount > 0);
+  const others = (earlier.data?.items ?? []).filter(
+    (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,
+  );
   const money = (value: string, currency = quoteCurrency) => formatMoney(value, locale, currency);
 
   return (
@@ -476,56 +484,62 @@ export function QuoteEditor({
 
             {!readOnly && (
               <div className="space-y-3">
-                <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
-                  <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
-                    <QuotePresetPicker
-                      room={QUOTE_LINES_MAX - lines.length}
-                      canEdit={canEdit}
-                      currency={quoteCurrency}
-                      onInsert={(preset) =>
-                        setLines((current) =>
-                          [
-                            ...current,
-                            {
-                              key: nextKey++,
-                              kind: 'item' as const,
-                              description: preset.description,
-                              unit: preset.unit ?? '',
-                              quantity: '1',
-                              unitPrice: preset.unitPrice,
-                              discount: '',
-                              vatRate: preset.vatRate,
-                              stockItemId: null,
-                              optional: false,
-                              selected: true,
-                            },
-                          ].slice(0, QUOTE_LINES_MAX),
-                        )
-                      }
-                      onOpenManage={() => setPresetsOpen(true)}
-                    />
+                {(presetsMatchQuoteCurrency || others.length > 0) && (
+                  <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                    {presetsMatchQuoteCurrency && (
+                      <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <QuotePresetPicker
+                          room={QUOTE_LINES_MAX - lines.length}
+                          canEdit={canEdit}
+                          currency={quoteCurrency}
+                          onInsert={(preset) =>
+                            setLines((current) =>
+                              [
+                                ...current,
+                                {
+                                  key: nextKey++,
+                                  kind: 'item' as const,
+                                  description: preset.description,
+                                  unit: preset.unit ?? '',
+                                  quantity: '1',
+                                  unitPrice: preset.unitPrice,
+                                  discount: '',
+                                  vatRate: preset.vatRate,
+                                  stockItemId: null,
+                                  optional: false,
+                                  selected: true,
+                                },
+                              ].slice(0, QUOTE_LINES_MAX),
+                            )
+                          }
+                          onOpenManage={() => setPresetsOpen(true)}
+                        />
+                      </div>
+                    )}
+                    {others.length > 0 && (
+                      <div className={presetsMatchQuoteCurrency ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <Field label={t('editor.copyFrom')}>
+                          {(c) => (
+                            <NativeSelect
+                              {...c}
+                              className="w-full"
+                              value=""
+                              disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
+                              onChange={(e) => e.target.value && copy.mutate(e.target.value)}
+                            >
+                              <option value="">{t('editor.copyPick')}</option>
+                              {others.map((q) => (
+                                <option key={q.id} value={q.id}>
+                                  {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total, q.currency ?? quoteCurrency) })}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                          )}
+                        </Field>
+                      </div>
+                    )}
                   </div>
-                  {others.length > 0 && (
-                    <Field label={t('editor.copyFrom')}>
-                      {(c) => (
-                        <NativeSelect
-                          {...c}
-                          className="w-full"
-                          value=""
-                          disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
-                          onChange={(e) => e.target.value && copy.mutate(e.target.value)}
-                        >
-                          <option value="">{t('editor.copyPick')}</option>
-                          {others.map((q) => (
-                            <option key={q.id} value={q.id}>
-                              {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total, q.currency ?? quoteCurrency) })}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      )}
-                    </Field>
-                  )}
-                </div>
+                )}
                 <QuoteSuggestions
                   dealId={quote.dealId}
                   room={QUOTE_LINES_MAX - lines.length}

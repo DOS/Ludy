@@ -311,10 +311,9 @@ export async function loadSalesWeekSummary(
   const baseCurrency = activityRow?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
   // Query 3: Confirmed sales orders in the week, count + decimal total grouped by order currency.
-  // Sales orders currently store amounts copied from VND quotes until #11194 adds per-order currency.
   const orderRows = await sql<{ currency: string; n: number; total: string }>`
     SELECT
-      'VND'::text AS currency,
+      COALESCE(o.currency, ${baseCurrency}) AS currency,
       pg_catalog.count(*)::int AS n,
       COALESCE(pg_catalog.sum(o.total), 0)::text AS total
     FROM ludy_crm.sales_order o
@@ -322,7 +321,9 @@ export async function loadSalesWeekSummary(
       AND o.status = 'confirmed'
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
+    GROUP BY COALESCE(o.currency, ${baseCurrency})
     HAVING pg_catalog.count(*) > 0
+    ORDER BY currency ASC
   `.execute(ctx.trx);
 
   let ordersCount = 0;

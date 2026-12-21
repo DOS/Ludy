@@ -1647,6 +1647,7 @@ export interface CrmQuoteTable {
   accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
   accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
   currency: Generated<string>;
+  sent_localization_pack: string | null;
 }
 
 /** ludy_crm.rep_style_profile */

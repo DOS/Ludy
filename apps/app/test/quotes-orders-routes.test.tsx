@@ -921,14 +921,14 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     const groupedQuotes = summarizeQuoteReportByCurrency(mixedReport, 'USD');
     expect(groupedQuotes.sent).toEqual({
       count: 2,
-      byCurrency: [
+      entries: [
         { currency: 'USD', count: 1, total: '1250.50' },
         { currency: 'EUR', count: 1, total: '800.00' },
       ],
     });
     expect(groupedQuotes.accepted).toEqual({
       count: 2,
-      byCurrency: [
+      entries: [
         { currency: 'USD', count: 1, total: '500.00' },
         { currency: 'EUR', count: 1, total: '400.00' },
       ],

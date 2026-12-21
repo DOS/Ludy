@@ -59,11 +59,15 @@ export function QuoteDealOffers({
   const moveKey = offers?.move ? `move:${offers.move.stage.id}` : '';
   const amountKey = offers?.amount ? `amount:${offers.amount.quoteId}:${offers.amount.total}` : '';
   const showMove = offers?.move && !dismissed.has(moveKey) ? offers.move : null;
-  const showAmount = offers?.amount && !dismissed.has(amountKey) ? offers.amount : null;
-  const amountQuoteCurrency = showAmount ? quotes.find((q) => q.id === showAmount.quoteId)?.currency : undefined;
-  const rawDealCurrency: string | undefined = current.currency;
-  const displayCurrency = amountQuoteCurrency ?? currency ?? (rawDealCurrency && rawDealCurrency !== 'VND' ? rawDealCurrency : 'VND');
-  const dealCurrency = rawDealCurrency && rawDealCurrency !== 'VND' ? rawDealCurrency : displayCurrency;
+  const rawDealCurrency = ((current.currency as string | undefined) ?? 'VND').trim().toUpperCase();
+  const amountQuoteCurrency = offers?.amount
+    ? (quotes.find((q) => q.id === offers.amount?.quoteId)?.currency ?? currency ?? 'VND').trim().toUpperCase()
+    : undefined;
+  // Never offer to copy a quote total into a deal denominated in a different currency.
+  const sameCurrency = amountQuoteCurrency !== undefined && amountQuoteCurrency === rawDealCurrency;
+  const showAmount = offers?.amount && !dismissed.has(amountKey) && sameCurrency ? offers.amount : null;
+  const displayCurrency = amountQuoteCurrency ?? currency ?? rawDealCurrency;
+  const dealCurrency = rawDealCurrency;
   const error = move.error ?? update.error;
 
   return (

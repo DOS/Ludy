@@ -57,7 +57,7 @@ describe('renderQuoteMail', () => {
       token: TOKEN,
       pdfAttached: true,
     });
-    expect(mail.text).toContain('Acme Global LLC sent you quote BG-2026-0007, total USD 1,250.50, valid until 2026-12-01.');
+    expect(mail.text).toContain('Acme Global LLC sent you quote BG-2026-0007, total USD 1,250.50, valid until Dec 1, 2026.');
     expect(mail.text).toContain('A PDF copy of this quote is attached to this email.');
     expect(mail.text).toContain(`https://app.example.test/-/quote#${TOKEN}`);
     expect(mail.html).toContain('View quote');

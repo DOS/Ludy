@@ -1,22 +1,36 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Global Mode multi-currency Quotes and Sales Orders (#11194):
 -- Adds currency column (FK ludy_kernel.currency, default 'VND') to ludy_crm.quote and ludy_crm.sales_order,
--- grants UPDATE (currency) on ludy_crm.quote to ludy_tenant (immutable on send and post-send via quote_guard;
--- sales_order.currency is immutable at creation), and exposes currency and localizationPack in ludy_crm.quote_link_view(text)
--- while preserving zero IP/UA capture and T10 split-role isolation. Idempotent; applied files stay untouched.
+-- adds sent_localization_pack to ludy_crm.quote to freeze PDF/public-view localization pack at send time,
+-- grants UPDATE (currency, sent_localization_pack) on ludy_crm.quote to ludy_tenant (immutable on send and post-send via quote_guard;
+-- sales_order.currency is immutable at creation and verified against quote.currency in sales_order_insert),
+-- and exposes currency and frozen localizationPack in ludy_crm.quote_link_view(text) while matching payment_collection_intent currency
+-- and preserving zero IP/UA capture and T10 split-role isolation. Idempotent; applied files stay untouched.
 
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
--- 1. Add currency column to ludy_crm.quote and ludy_crm.sales_order
+-- 1. Add currency and sent_localization_pack to ludy_crm.quote, and currency to ludy_crm.sales_order
 -- ---------------------------------------------------------------------------
 ALTER TABLE ludy_crm.quote
-  ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency(code);
+  ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency(code),
+  ADD COLUMN IF NOT EXISTS sent_localization_pack text;
 
-GRANT UPDATE (currency) ON ludy_crm.quote TO ludy_tenant;
+GRANT UPDATE (currency, sent_localization_pack) ON ludy_crm.quote TO ludy_tenant;
 
 ALTER TABLE ludy_crm.sales_order
   ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency(code);
+
+-- Defense in depth: ensure a newly created sales order matches its sent quote's currency.
+DROP POLICY IF EXISTS sales_order_insert ON ludy_crm.sales_order;
+CREATE POLICY sales_order_insert ON ludy_crm.sales_order AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = sales_order.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member'))
+      AND sales_order.created_by = (SELECT ludy_kernel.ctx_user_id())
+      AND sales_order.status = 'confirmed' AND sales_order.cancelled_at IS NULL AND sales_order.cancel_reason IS NULL
+      AND EXISTS (SELECT 1 FROM ludy_crm.quote q WHERE q.org_id = sales_order.org_id AND q.id = sales_order.quote_id AND q.status = 'sent'
+        AND q.deal_id = sales_order.deal_id AND q.party_id = sales_order.party_id AND q.issuer_entity_id = sales_order.issuer_entity_id
+        AND q.currency = sales_order.currency)));
 
 -- ---------------------------------------------------------------------------
 -- 2. Update ludy_crm.quote_guard() to freeze currency on send and after draft
@@ -51,7 +65,7 @@ BEGIN
        OR NEW.decided_at IS NOT NULL OR NEW.decline_reason IS NOT NULL OR NEW.accepted_envelope_id IS NOT NULL
        OR NEW.accepted_by_name IS NOT NULL OR NEW.accepted_note IS NOT NULL OR NEW.accepted_at IS NOT NULL
        OR NEW.accepted_line_nos IS NOT NULL OR NEW.accepted_idempotency_key IS NOT NULL
-       OR NEW.sent_pdf_sha256 IS NOT NULL
+       OR NEW.sent_pdf_sha256 IS NOT NULL OR NEW.sent_localization_pack IS NOT NULL
        OR NEW.issuer_entity_id IS NOT NULL OR NEW.buyer_name IS NOT NULL
        OR NEW.buyer_tax_code IS NOT NULL OR NEW.buyer_address IS NOT NULL OR NEW.buyer_email IS NOT NULL
        OR NEW.seller_name IS NOT NULL OR NEW.seller_tax_code IS NOT NULL OR NEW.seller_address IS NOT NULL OR NEW.seller_phone IS NOT NULL OR NEW.seller_email IS NOT NULL OR NEW.seller_bank_note IS NOT NULL
@@ -84,11 +98,11 @@ BEGIN
     IF NEW.status = 'draft' THEN
       -- An edit changes the Q1 columns (including currency while draft) only.
       IF (NEW.number, NEW.sent_at, NEW.sent_via, NEW.first_viewed_at, NEW.decided_at, NEW.decline_reason, NEW.accepted_envelope_id,
-          NEW.accepted_by_name, NEW.accepted_note, NEW.accepted_at, NEW.accepted_line_nos, NEW.accepted_idempotency_key, NEW.sent_pdf_sha256,
+          NEW.accepted_by_name, NEW.accepted_note, NEW.accepted_at, NEW.accepted_line_nos, NEW.accepted_idempotency_key, NEW.sent_pdf_sha256, NEW.sent_localization_pack,
           NEW.issuer_entity_id, NEW.buyer_name, NEW.buyer_tax_code, NEW.buyer_address, NEW.buyer_email,
           NEW.seller_name, NEW.seller_tax_code, NEW.seller_address, NEW.seller_phone, NEW.seller_email, NEW.seller_bank_note, NEW.seller_logo_file_id, NEW.seller_logo_frozen)
          IS DISTINCT FROM (OLD.number, OLD.sent_at, OLD.sent_via, OLD.first_viewed_at, OLD.decided_at, OLD.decline_reason, OLD.accepted_envelope_id,
-          OLD.accepted_by_name, OLD.accepted_note, OLD.accepted_at, OLD.accepted_line_nos, OLD.accepted_idempotency_key, OLD.sent_pdf_sha256,
+          OLD.accepted_by_name, OLD.accepted_note, OLD.accepted_at, OLD.accepted_line_nos, OLD.accepted_idempotency_key, OLD.sent_pdf_sha256, OLD.sent_localization_pack,
           OLD.issuer_entity_id, OLD.buyer_name, OLD.buyer_tax_code, OLD.buyer_address, OLD.buyer_email,
           OLD.seller_name, OLD.seller_tax_code, OLD.seller_address, OLD.seller_phone, OLD.seller_email, OLD.seller_bank_note, OLD.seller_logo_file_id, OLD.seller_logo_frozen) THEN
         RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a draft is sent by the send command, not edited into a sent one';
@@ -101,6 +115,7 @@ BEGIN
       END IF;
       IF NEW.number IS NULL OR NEW.number !~ '^BG-[0-9]{4}-[0-9]{4,}$' OR NEW.sent_at IS NULL OR NEW.sent_via IS NULL OR NEW.issuer_entity_id IS NULL OR NEW.buyer_name IS NULL OR NEW.seller_name IS NULL
          OR NEW.sent_pdf_sha256 IS NULL OR NEW.sent_pdf_sha256 !~ '^[0-9a-f]{64}$'
+         OR (NEW.sent_localization_pack IS NOT NULL AND NEW.sent_localization_pack NOT IN ('vn', 'global'))
          OR NEW.first_viewed_at IS NOT NULL OR NEW.decided_at IS NOT NULL OR NEW.decline_reason IS NOT NULL OR NEW.accepted_envelope_id IS NOT NULL
          OR NEW.accepted_by_name IS NOT NULL OR NEW.accepted_note IS NOT NULL OR NEW.accepted_at IS NOT NULL
          OR NEW.accepted_line_nos IS NOT NULL OR NEW.accepted_idempotency_key IS NOT NULL THEN
@@ -235,6 +250,7 @@ BEGIN
       AND i.reference_kind = 'quote'
       AND i.reference_id = v_quote.id::text
       AND i.amount = v_quote.total
+      AND i.currency = v_quote.currency
       AND (
         i.status = 'paid'
         OR (
@@ -258,7 +274,7 @@ BEGIN
       'notes', v_quote.remarks,
       'terms', v_quote.terms,
       'currency', v_quote.currency,
-      'localizationPack', v_localization_pack,
+      'localizationPack', COALESCE(v_quote.sent_localization_pack, v_localization_pack),
       'subtotal', v_quote.subtotal::text,
       'vatAmount', v_quote.vat_amount::text,
       'total', v_quote.total::text,

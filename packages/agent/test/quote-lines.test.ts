@@ -163,6 +163,25 @@ describe('checkQuoteLines', () => {
         { description: 'Onboarding session', unit: 'session', quantity: '2', unitPrice: '250', priceFrom: 'message', vatRate: '0%' },
       ],
     });
+
+    // Bare quantities in English USD messages must NOT be mistaken for unit prices.
+    const quantityOnlyRequest: QuoteSuggestRequest = {
+      ...usdRequest,
+      messages: ['We need 10 seats and 2 onboarding sessions'],
+    };
+    const qtyGot = checkQuoteLines(quantityOnlyRequest, {
+      lines: [
+        line({ description: 'Pro seat', unit: 'seat', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+        line({ description: 'Onboarding session', unit: 'session', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+      ],
+    });
+    expect(qtyGot).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Pro seat', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Onboarding session', unit: 'session', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
   });
 });
 

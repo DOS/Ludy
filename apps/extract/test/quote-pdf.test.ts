@@ -382,7 +382,7 @@ describe('the quote document', () => {
     expect(formatPdfNumber('1234567.5', 'en', 2)).toBe('1,234,567.50');
     expect(formatPdfNumber('1250', 'en', 2)).toBe('1,250.00');
     expect(formatPdfNumber('2.5', 'en', 0)).toBe('2.5');
-    expect(formatPdfDate('2026-11-29', 'en')).toBe('2026-11-29');
+    expect(formatPdfDate('2026-11-29', 'en')).toBe('Nov 29, 2026');
 
     const globalDoc: QuoteDocument = {
       ...sample(
@@ -441,9 +441,9 @@ describe('the quote document', () => {
       'Acme Global LLC',
       'QUOTE',
       'No.: BG-2026-0042',
-      'Issue date: 2026-11-15',
-      'Valid until: 2026-11-29',
-      'Bill to:',
+      'Issue date: Nov 15, 2026',
+      'Valid until: Nov 29, 2026',
+      'To:',
       'Northwind Inc.',
       'Annual advisory retainer',
       'Unit price',
@@ -454,7 +454,7 @@ describe('the quote document', () => {
       'Currency: US Dollar (USD)',
       'Notes',
       'Terms & Conditions',
-      'Payment details',
+      'Payment Details',
       'Page 1/1',
     ]) {
       expect(text, expected).toContain(expected);

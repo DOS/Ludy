@@ -23,12 +23,14 @@ import {
   type QuoteDecided,
   type QuoteDefaults,
   type QuoteDocument,
+  type QuoteLinkCreated,
   type QuoteReport,
   type QuoteSent,
   type SalesOrder,
   type SalesOrderHandoff,
 } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { crmCommands, crmQueries, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { quoteView } from '../src/quote-link.ts';
@@ -174,33 +176,34 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
     expect(saved.vatAmount).toBe('0');
     expect(saved.total).toBe('99.98');
 
-    // 3. Sending by link stamps sent_pdf_sha256 matching renderQuotePdf for USD / global and exposes metadata on public view.
+    // 3. Sending by link stamps sent_pdf_sha256 and sent_localization_pack matching renderQuotePdf for USD / global and exposes metadata on public view.
     const sent = await o.exec<QuoteSent>(o.member, 'crm.quote.send', {
       quoteId: saved.id,
       version: saved.version,
       via: 'link',
     });
     expect(sent.quote.currency).toBe('USD');
-    expect(sent.link).not.toBeNull();
+    const createdLink = await o.exec<QuoteLinkCreated>(o.member, 'crm.quote.create_link', { quoteId: saved.id });
+    expect(createdLink.token).toBeTruthy();
 
     const docData = await o.query<QuoteDocumentData>(o.member, 'crm.quote.document', { quoteId: saved.id });
     expect(docData.currency).toBe('USD');
     expect(docData.localizationPack).toBe('global');
     const renderedSha = sha256Hex(renderQuotePdf(docData));
     const dbSha = await admin((c) =>
-      c.query<{ sent_pdf_sha256: string | null; currency: string }>(
-        'SELECT sent_pdf_sha256, currency FROM ludy_crm.quote WHERE org_id = $1 AND id = $2',
+      c.query<{ sent_pdf_sha256: string | null; currency: string; sent_localization_pack: string | null }>(
+        'SELECT sent_pdf_sha256, currency, sent_localization_pack FROM ludy_crm.quote WHERE org_id = $1 AND id = $2',
         [o.orgId, saved.id],
       ),
     );
-    expect(dbSha.rows[0]).toEqual({ sent_pdf_sha256: renderedSha, currency: 'USD' });
+    expect(dbSha.rows[0]).toEqual({ sent_pdf_sha256: renderedSha, currency: 'USD', sent_localization_pack: 'global' });
 
-    const publicView = (await quoteView(rt, { token: sent.link!.token })) as QuoteDocument;
+    const publicView = (await quoteView(rt, { token: createdLink.token })) as QuoteDocument;
     expect(publicView).toMatchObject({
       currency: 'USD',
       localizationPack: 'global',
-      total: '99.98',
     });
+    expect(money(publicView.total).toFixed()).toBe('99.98');
 
     // 4. ludy_crm.quote_guard freezes currency after send even via direct tenant UPDATE.
     await expect(
@@ -315,8 +318,10 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
       version: saved.version,
       via: 'link',
     });
-    const publicView = (await quoteView(rt, { token: sent.link!.token })) as QuoteDocument;
-    expect(publicView).toMatchObject({ currency: 'VND', localizationPack: 'vn', total: '1101' });
+    const createdLink = await o.exec<QuoteLinkCreated>(o.member, 'crm.quote.create_link', { quoteId: saved.id });
+    const publicView = (await quoteView(rt, { token: createdLink.token })) as QuoteDocument;
+    expect(publicView).toMatchObject({ currency: 'VND', localizationPack: 'vn' });
+    expect(money(publicView.total).toFixed()).toBe('1101');
 
     const decided = await o.exec<QuoteDecided>(o.member, 'crm.quote.accept', {
       quoteId: saved.id,

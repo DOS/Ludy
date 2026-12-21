@@ -183,14 +183,16 @@ export const quoteLogoSet = defineCommand({
     if (file.image_width > QUOTE_LOGO_MAX_SIDE || file.image_height > QUOTE_LOGO_MAX_SIDE || file.image_width * file.image_height > QUOTE_LOGO_MAX_PIXELS) {
       throw new DomainError('QUOTE_LOGO_DIMENSIONS', 422, `Logo lớn hơn ${QUOTE_LOGO_MAX_SIDE} x ${QUOTE_LOGO_MAX_SIDE} điểm ảnh; hãy thu nhỏ ảnh rồi chọn lại`);
     }
+    const orgLocale = await readOrgLocale(ctx);
+    const defaultVat = orgLocale.localizationPack === 'global' ? '0%' : '10%';
     const values = { logo_file_id: input.fileId, set_by: userId, updated_at: ctx.now };
     await ctx.trx
       .insertInto('ludy_crm.quote_setting')
-      .values({ org_id: ctx.orgId, created_at: ctx.now, ...values })
+      .values({ org_id: ctx.orgId, default_vat: defaultVat, created_at: ctx.now, ...values })
       .onConflict((oc) => oc.column('org_id').doUpdateSet(values))
       .execute();
     ctx.audit({ fileId: input.fileId });
-    return loadSetting(ctx);
+    return loadSetting(ctx, orgLocale);
   },
 });
 
@@ -247,12 +249,13 @@ export const quoteDefaults = defineQuery({
   handler: async (ctx, input): Promise<QuoteDefaults> => {
     const orgLocale = await readOrgLocale(ctx);
     const setting = await loadSetting(ctx, orgLocale);
+    const targetCurrency = input.currency ?? orgLocale.baseCurrency;
     const rows = await sql<{ description: string; unit: string | null; unit_price: string; vat_rate: string; quote_id: string }>`
       SELECT h.description, h.unit, h.unit_price, h.vat_rate, h.quote_id FROM (
         SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, q.id AS quote_id, q.created_at
         FROM ludy_crm.quote_line l
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
-        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${input.partyId}::uuid AND l.kind = 'item'
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${input.partyId}::uuid AND q.currency = ${targetCurrency} AND l.kind = 'item'
         ORDER BY pg_catalog.lower(l.description), q.created_at DESC, l.line_no
       ) h
       ORDER BY h.created_at DESC, h.description
@@ -970,6 +973,7 @@ export const quoteSend = defineCommand({
         sent_at: sentAt,
         sent_via: input.via,
         sent_pdf_sha256: sentPdfSha256,
+        sent_localization_pack: localizationPack,
         issuer_entity_id: issuer.id,
         buyer_name: buyerName,
         buyer_tax_code: party.tax_code,

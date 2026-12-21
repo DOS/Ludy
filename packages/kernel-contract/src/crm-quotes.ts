@@ -101,7 +101,7 @@ export type QuoteSave = z.infer<typeof zQuoteSave>;
 
 export const zQuoteRef = z.strictObject({ quoteId: zId });
 export const zDealQuotesQuery = z.strictObject({ dealId: zId });
-export const zQuoteDefaultsQuery = z.strictObject({ partyId: zId });
+export const zQuoteDefaultsQuery = z.strictObject({ partyId: zId, currency: zBaseCurrency.optional() });
 export const zQuoteListQuery = z.strictObject({
   dealId: zId.optional(),
   partyId: zId.optional(),

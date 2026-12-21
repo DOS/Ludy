@@ -141,7 +141,7 @@ export function summarizeSalesOrdersByCurrency(
   }
 
   const toBuckets = (map: Map<string, { count: number; total: InstanceType<typeof Decimal> }>): SalesOrderCurrencyBucket[] => {
-    if (map.size === 0) return [{ currency: fallbackCurrency, count: 0, total: '0' }];
+    if (map.size === 0) return [];
     return [...map.entries()]
       .sort(([a], [b]) => (a === fallbackCurrency ? -1 : b === fallbackCurrency ? 1 : a.localeCompare(b)))
       .map(([currency, entry]) => ({ currency, count: entry.count, total: entry.total.toFixed() }));
@@ -155,7 +155,8 @@ export function summarizeSalesOrdersByCurrency(
   };
 }
 
-function formatOrderCurrencyBuckets(buckets: readonly SalesOrderCurrencyBucket[], locale: Locale): string {
+function formatOrderCurrencyBuckets(buckets: readonly SalesOrderCurrencyBucket[], locale: Locale, fallbackCurrency: string): string {
+  if (buckets.length === 0) return formatMoney('0', locale, fallbackCurrency);
   return buckets.map((b) => formatMoney(b.total, locale, b.currency)).join(' · ');
 }
 
@@ -366,7 +367,7 @@ export function SalesOrdersPage() {
             !confirmedKnown ? (
               t('ordersWorkspace.notLoaded')
             ) : confirmedComplete ? (
-              <MoneyText>{formatOrderCurrencyBuckets(kpi.confirmedByCurrency, locale)}</MoneyText>
+              <MoneyText>{formatOrderCurrencyBuckets(kpi.confirmedByCurrency, locale, orgBaseCurrency)}</MoneyText>
             ) : (
               t('ordersWorkspace.loadedCountPlus', { count: String(kpi.confirmedCount) })
             )
@@ -396,7 +397,7 @@ export function SalesOrdersPage() {
             !cancelledKnown
               ? t('ordersWorkspace.selectAllToView')
               : cancelledComplete
-                ? formatOrderCurrencyBuckets(kpi.cancelledByCurrency, locale)
+                ? formatOrderCurrencyBuckets(kpi.cancelledByCurrency, locale, orgBaseCurrency)
                 : t('ordersWorkspace.loadAllForTotal')
           }
           active={statusFilter === 'cancelled'}

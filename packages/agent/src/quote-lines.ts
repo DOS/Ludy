@@ -153,6 +153,33 @@ const key = (description: string) => description.normalize('NFKC').replace(/\s+/
 
 type LineProblem = 'FIGURES' | 'RATE' | 'LINK' | 'LINE' | 'DROP';
 
+// For non-VND/KRW/JPY currencies where real prices can be < 1000 (e.g. $49.99 or 250 USD), require explicit currency or price context
+// so bare small integers such as "10 seats" or "2 sessions" are never treated as unit prices.
+const CONTEXTUAL_PRICE_PATTERNS: readonly RegExp[] = [
+  /[$€£¥₫]\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/gu,
+  /\b(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/giu,
+  /(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)\s*(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\b/giu,
+  /(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b|\bfor\b)\s*[:=]?\s*[$€£¥₫]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/giu,
+  /\b(\d{1,12}\.\d{2})\b/gu,
+];
+
+function messagePricesOf(written: string, currency: string): Set<string> {
+  const all = [...figuresOfText(written)];
+  const prices = new Set(all.filter((f) => money(f).greaterThanOrEqualTo(1000)));
+  if (currency === 'VND' || currency === 'KRW' || currency === 'JPY') return prices;
+  for (const pattern of CONTEXTUAL_PRICE_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (const match of written.matchAll(pattern)) {
+      const raw = match[1]?.replace(/,/g, '') ?? '';
+      const normalized = plainDecimal(raw);
+      if (normalized !== null && money(normalized).greaterThan(0)) {
+        prices.add(normalized);
+      }
+    }
+  }
+  return prices;
+}
+
 /** The proposal the model made, or why there is none. Pure: the model call is the caller's. `request` is what the model was shown. */
 export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModelOutput | null): QuoteSuggestResult {
   const messages = request.messages.slice(-QUOTE_SUGGEST_MESSAGES_MAX).map((m) => cut(m, QUOTE_SUGGEST_MESSAGE_CHARS)).filter((m) => m.trim() !== '');
@@ -167,11 +194,8 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
   // The sources of a figure: the customer's words, the published minutes and the deal's title for a quantity; the customer's words, the deal's amount, earlier prices and active quote presets for a price.
   const sourceText = [written, ...minutes, request.dealTitle];
   const quantities = figuresOfText(sourceText.join('\n'));
-  // Minimum plausible unit price from free-text customer messages: 1000 for VND/KRW/JPY-scale currencies (so house numbers or small quantities are not read as prices),
-  // and 1 for higher-value currencies (USD, EUR, GBP, SGD, etc.) where amounts like $50 or $299.99 are real prices.
   const currency = (request.currency ?? 'VND').trim().toUpperCase();
-  const minMessagePrice = currency === 'VND' || currency === 'KRW' || currency === 'JPY' ? 1000 : 1;
-  const messagePrices = new Set([...figuresOfText(written)].filter((f) => money(f).greaterThanOrEqualTo(minMessagePrice)));
+  const messagePrices = messagePricesOf(written, currency);
   const earlierPrices = new Set(earlier.map((l) => plainDecimal(l.unitPrice)).filter((p): p is string => p !== null));
   const presetPrices = new Set(presets.map((p) => plainDecimal(p.unitPrice)).filter((p): p is string => p !== null));
   const dealAmount = request.dealAmount === null ? null : plainDecimal(request.dealAmount);

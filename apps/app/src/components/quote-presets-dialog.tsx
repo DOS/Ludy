@@ -3,7 +3,7 @@
 // - QuotePresetPicker: 1-click quick-insert inside QuoteEditor without leaving the draft.
 // - QuotePresetsDialog: create, edit, filter, archive, and restore presets inside CRM with zero Finance inventory setup.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   QUOTE_DESCRIPTION_MAX,
@@ -224,6 +224,12 @@ export function QuotePresetsDialog({
   const [vatRate, setVatRate] = useState(defaultVat);
   const [validationError, setValidationError] = useState(false);
   const [pendingArchiveIds, setPendingArchiveIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!formOpen && !editingId) {
+      setVatRate(defaultVat);
+    }
+  }, [defaultVat, editingId, formOpen]);
 
   const resetForm = () => {
     setEditingId(null);

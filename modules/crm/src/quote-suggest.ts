@@ -70,17 +70,21 @@ export const quoteSuggestSource = defineQuery({
         SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, q.created_at
         FROM ludy_crm.quote_line l
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
-        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${row.party_id}::uuid AND l.kind = 'item'
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${row.party_id}::uuid AND q.currency = ${currency} AND l.kind = 'item'
         ORDER BY pg_catalog.lower(l.description), q.created_at DESC, l.line_no
       ) h
       ORDER BY h.created_at DESC, h.description
       LIMIT ${SUGGEST_EARLIER_MAX}`.execute(ctx.trx);
-    const presetRows = await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-      SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
-      FROM ludy_crm.quote_preset p
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
-      ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
-      LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx);
+    // Quote presets do not carry their own currency column yet; only offer them when the deal matches the org's base currency.
+    const presetRows =
+      currency === orgBaseCurrency
+        ? await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+            SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+            FROM ludy_crm.quote_preset p
+            WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
+            ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
+            LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx)
+        : { rows: [] };
     const presets = presetRows.rows.map((r) => ({
       name: r.name,
       description: r.description,
