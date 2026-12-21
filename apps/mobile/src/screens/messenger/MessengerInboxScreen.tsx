@@ -76,9 +76,9 @@ export function MessengerInboxScreen(props: MessengerInboxScreenProps) {
     enabled: Boolean(orgSlug && !isReadOnly),
     staleTime: 20_000,
     refetchInterval: (query) => {
-      if (!isActiveTab || isReadOnly) return false;
+      if (isReadOnly) return false;
       if (query.state.error && isAccessRefusalError(query.state.error)) return false;
-      return 30_000;
+      return isActiveTab ? 30_000 : 60_000;
     },
   });
 

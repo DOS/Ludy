@@ -24,6 +24,7 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { createIdempotencyKey, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import { isAccessRefusalError } from '../conversations/model.ts';
 import {
   formatMessengerChannelPrefix,
   mergeSentMessage,
@@ -53,6 +54,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
   const lastMarkedRef = useRef<string | null>(null);
+  const draftIdempotencyKeyRef = useRef<string | null>(null);
 
   const messagesQueryKey = useMemo(
     () => ['messenger', 'messages', serverUrl, orgSlug, userId, channel.id] as const,
@@ -67,6 +69,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     setDraft('');
     setSendError(null);
     lastMarkedRef.current = null;
+    draftIdempotencyKeyRef.current = null;
   }, [serverUrl, orgSlug, userId, channel.id]);
 
   const messagesQuery = useQuery({
@@ -74,6 +77,11 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     queryFn: () => client.messenger.messageList({ channelId: channel.id, limit: 50 }),
     enabled: Boolean(orgSlug && !isReadOnly),
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      if (isReadOnly) return false;
+      if (query.state.error && isAccessRefusalError(query.state.error)) return false;
+      return 15_000;
+    },
   });
 
   const orderedMessages = useMemo(
@@ -113,16 +121,16 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   ]);
 
   const sendMutation = useMutation({
-    mutationFn: async (body: string) => {
-      const idempotencyKey = createIdempotencyKey(deviceCrypto);
+    mutationFn: async (vars: { body: string; idempotencyKey: string }) => {
       return client.messenger.messageSend({
         channelId: channel.id,
-        body,
-        idempotencyKey,
-        clientIdempotencyKey: idempotencyKey,
+        body: vars.body,
+        idempotencyKey: vars.idempotencyKey,
+        clientIdempotencyKey: vars.idempotencyKey,
       });
     },
     onSuccess: (result) => {
+      draftIdempotencyKeyRef.current = null;
       setDraft('');
       setSendError(null);
       if (result.message.channelId === channel.id) {
@@ -156,10 +164,17 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const channelLabel = `${prefix} ${channel.name}`;
   const draftCheck = validateMessengerDraft(draft);
 
+  function handleDraftChange(next: string) {
+    draftIdempotencyKeyRef.current = null;
+    setDraft(next);
+  }
+
   function handleSend() {
     if (isReadOnly || sendMutation.isPending || !draftCheck.ok) return;
     setSendError(null);
-    sendMutation.mutate(draftCheck.body);
+    const idempotencyKey = draftIdempotencyKeyRef.current ?? createIdempotencyKey(deviceCrypto);
+    draftIdempotencyKeyRef.current = idempotencyKey;
+    sendMutation.mutate({ body: draftCheck.body, idempotencyKey });
   }
 
   return (
@@ -290,7 +305,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
           <TextInput
             accessibilityLabel={t('messenger.thread.composerA11y', { name: channel.name })}
             value={draft}
-            onChangeText={setDraft}
+            onChangeText={handleDraftChange}
             placeholder={t('messenger.thread.composerPlaceholder', { name: channel.name })}
             placeholderTextColor={palette.muted}
             multiline

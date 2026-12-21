@@ -132,6 +132,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
   const streamAbortRef = useRef<AbortController | null>(null);
   const scopeVersionRef = useRef(0);
   const lastHydratedRef = useRef<string | null>(null);
+  const streamFinishedAtRef = useRef<number>(0);
 
   // Reset all Vy conversation state and abort any stream whenever tenant or user scope changes.
   useEffect(() => {
@@ -139,6 +140,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     lastHydratedRef.current = null;
+    streamFinishedAtRef.current = 0;
     setActiveThreadId(null);
     setDraftNewThread(false);
     setDraftText('');
@@ -240,7 +242,13 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
     queryKey: ['vy', 'events', serverUrl, resolvedOrgId, userId, activeThreadId],
     queryFn: () => listVyThreadEvents({ ...relayOpts!, threadId: activeThreadId!, limit: 100 }),
     enabled: Boolean(
-      relayOpts && !isReadOnly && isActiveTab && chatStatus === 'ready' && activeThreadId && !draftNewThread,
+      relayOpts &&
+        !isReadOnly &&
+        isActiveTab &&
+        chatStatus === 'ready' &&
+        activeThreadId &&
+        !draftNewThread &&
+        !isStreaming,
     ),
     staleTime: 15_000,
   });
@@ -249,10 +257,11 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
     if (isStreaming) return;
     if (draftNewThread || !activeThreadId) {
       lastHydratedRef.current = null;
+      streamFinishedAtRef.current = 0;
       setChatState(createInitialVyChatState());
       return;
     }
-    if (eventsQuery.data) {
+    if (eventsQuery.data && eventsQuery.dataUpdatedAt > streamFinishedAtRef.current) {
       const hydrationSig = `${activeThreadId}:${eventsQuery.dataUpdatedAt}`;
       if (lastHydratedRef.current === hydrationSig) return;
       lastHydratedRef.current = hydrationSig;
@@ -291,6 +300,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
   function handleNewThread() {
     if (isStreaming) return;
     lastHydratedRef.current = null;
+    streamFinishedAtRef.current = 0;
     setDraftNewThread(true);
     setActiveThreadId(null);
     setChatState(createInitialVyChatState());
@@ -300,6 +310,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
 
   async function handleStop() {
     scopeVersionRef.current += 1;
+    streamFinishedAtRef.current = Date.now();
     const abort = streamAbortRef.current;
     abort?.abort();
     streamAbortRef.current = null;
@@ -382,6 +393,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
       }
 
       if (scopeVersionRef.current === runScopeVersion) {
+        streamFinishedAtRef.current = Date.now();
         setChatState((prev) =>
           applyVyStreamEvent(prev, {
             type: 'session.status_idle',
@@ -394,6 +406,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
       }
     } catch (error) {
       if (scopeVersionRef.current !== runScopeVersion) return;
+      streamFinishedAtRef.current = Date.now();
       if (controller.signal.aborted) {
         setInterruptedNotice(true);
       } else {
@@ -407,12 +420,15 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
           setSendError(code === 'EXTERNAL_AGENT_STREAM_ERROR' ? t('vy.chat.errorStream') : t('vy.chat.errorGeneric'));
         }
       }
-      setChatState((prev) =>
-        applyVyStreamEvent(prev, {
+      setChatState((prev) => {
+        const cleaned = !receivedAnyEvent
+          ? { ...prev, messages: prev.messages.filter((m) => m.id !== optimisticUserId) }
+          : prev;
+        return applyVyStreamEvent(cleaned, {
           type: 'session.status_idle',
           sessionId: activeThreadId ?? '',
-        }),
-      );
+        });
+      });
     } finally {
       if (scopeVersionRef.current === runScopeVersion) {
         streamAbortRef.current = null;
@@ -607,6 +623,8 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
                     selected={!draftNewThread && activeThreadId === thread.id}
                     disabled={isStreaming}
                     onPress={() => {
+                      lastHydratedRef.current = null;
+                      streamFinishedAtRef.current = 0;
                       setDraftNewThread(false);
                       setActiveThreadId(thread.id);
                       setSendError(null);
