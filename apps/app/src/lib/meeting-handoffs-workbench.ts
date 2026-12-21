@@ -65,16 +65,17 @@ const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 // Invisible format (`\p{Cf}`: soft hyphen, zero-width space/joiners, word joiner, BOM, interlinear
 // annotation anchors, tag characters, ...) and filler characters that render blank but can hide or split text.
-const INVISIBLE_FORMAT_RE = /^(?:\p{Cf}|\u034F|\u17B4|\u17B5|[\u115F\u1160\u180E\u2800\u3164\uFFA0])$/u;
+const INVISIBLE_FORMAT_RE = /^(?:\p{Cf}|\u034F|\u17B4|\u17B5|[\u115F\u1160\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}])$/u;
 const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
 const EMOJI_MODIFIER_RE = /^(?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F)$/u;
 const ZWJ = '\u200D';
 
-const RAW_UUID_RE = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
-const RAW_UUID_EMAIL_RE =
-  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])@[^\s),;]+/gi;
-const PAREN_UUID_RE =
-  /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])(?:@[^\s)]+)?\s*\)/gi;
+const UUID_SRC = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// A UUID local part followed by a domain; a trailing sentence period stays outside the match.
+const UUID_EMAIL_SRC = `${UUID_SRC}(?:\\+[^\\s@<>()\\[\\],;]*)?@[\\p{L}\\p{N}._-]*[\\p{L}\\p{N}]`;
+const RAW_UUID_RE = new RegExp(UUID_SRC, 'giu');
+const RAW_UUID_EMAIL_RE = new RegExp(UUID_EMAIL_SRC, 'giu');
+const WRAPPED_UUID_RE = new RegExp(`[(\\[<]\\s*(?:${UUID_EMAIL_SRC}|${UUID_SRC})\\s*[)\\]>]`, 'giu');
 
 interface ParsedIsoDay {
   iso: string;
@@ -125,15 +126,9 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       prevKept = ' ';
       continue;
     }
-    // Strip ASCII/C1 control characters and Unicode bidi control/isolate characters.
+    // Strip ASCII/C1 control characters (bidi controls/isolates are `\p{Cf}` and were skipped above).
     const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
-    const isBidi =
-      code === 0x061c ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069);
-    if (!isControl && !isBidi) {
+    if (!isControl) {
       out += ch;
       prevKept = ch;
     }
@@ -166,7 +161,7 @@ export function sanitizeHandoffMultiline(value: string | null | undefined): stri
 }
 
 function scrubUuidText(value: string): string {
-  return value.replace(PAREN_UUID_RE, '').replace(RAW_UUID_EMAIL_RE, '').replace(RAW_UUID_RE, '');
+  return value.replace(WRAPPED_UUID_RE, '').replace(RAW_UUID_EMAIL_RE, '').replace(RAW_UUID_RE, '');
 }
 
 /** Sanitizes inline text and removes raw, parenthesized, and UUID-local-part email identifiers. */

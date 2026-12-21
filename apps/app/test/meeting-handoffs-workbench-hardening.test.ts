@@ -127,6 +127,11 @@ describe('UUID scrubbing in plain-text formatters (#11379)', () => {
     const portal = formatPortalUpdatePlainText({ title: `Weekly ${UUID}`, bodyMd: `Done (${UUID}) today` });
     expect(portal).toBe('Weekly\n\nDone today');
 
+    const tagged = `${UUID.slice(0, 8)}\u{E0000}${UUID.slice(8)}`;
+    expect(formatPortalUpdatePlainText({ title: 'T', bodyMd: `ID${UUID}${UUID} [${tagged}] <${UUID}@x.vn> mail ${UUID}+a@x.vn.` })).toBe(
+      'T\n\nID mail .',
+    );
+
     const procedure = formatProcedurePlainText({
       title: `SOP ${UUID}`,
       steps: [{ stepNumber: 1, step: step({ text: `Open ${UUID}`, who: `Lan ${UUID}` }) }],
