@@ -21,14 +21,59 @@ import {
   zMinutesTemplates,
   type MinutesTemplateView,
   type MinutesTemplates,
+  type TemplateSectionInput,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { ROLES, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
+/** Bounded list cap: active templates (up to TEMPLATES_ACTIVE_MAX, ordered first) plus at most 200 archived ones. */
+export const MINUTES_TEMPLATE_LIST_MAX = TEMPLATES_ACTIVE_MAX + 200;
+const MINUTES_TEMPLATE_LOCK_PREFIX = 'meetings.minutes_template';
+
 const notFound = () => new DomainError('MINUTES_TEMPLATE_NOT_FOUND', 404, 'Template not found');
 const invalidSections = () => new DomainError('MINUTES_TEMPLATE_SECTIONS_INVALID', 422, 'A section is not one of this template\'s, or is listed twice');
+
+export function minutesTemplateLockKey(orgId: string): string {
+  return `${MINUTES_TEMPLATE_LOCK_PREFIX}:${orgId.toLowerCase()}`;
+}
+
+async function lockOrgTemplates(trx: Trx, orgId: string): Promise<void> {
+  // Serialize concurrent template creations and renames per org so two admins at the active cap or racing names cannot bypass invariants (#7526, #11356).
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${minutesTemplateLockKey(orgId)}, 0))`.execute(trx);
+}
+
+function normalizeSectionInputs(sections: readonly TemplateSectionInput[]): TemplateSectionInput[] {
+  return sections.map((s) => ({
+    ...(s.key !== undefined ? { key: s.key } : {}),
+    title: s.title.normalize('NFC'),
+    hint: s.hint.normalize('NFC'),
+  }));
+}
+
+function hasDuplicateSectionTitle(sections: readonly TemplateSectionInput[]): boolean {
+  const seen = new Set<string>();
+  for (const s of sections) {
+    if (seen.has(s.title)) return true;
+    seen.add(s.title);
+  }
+  return false;
+}
+
+export function formatMinutesTemplateTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    return Number.isFinite(raw.getTime()) ? raw.toISOString() : new Date(0).toISOString();
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed !== '') {
+      const parsed = new Date(trimmed);
+      if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
+    }
+  }
+  return new Date(0).toISOString();
+}
 
 // An owner or admin of the org, as the caller. The database policy says the same; the command answers 403 first.
 async function isOwnerOrAdmin(trx: Trx, orgId: string, userId: string): Promise<boolean> {
@@ -45,12 +90,13 @@ function nameTaken(error: unknown): never {
 }
 
 async function nameInUse(trx: Trx, orgId: string, name: string, exceptId: string | null): Promise<boolean> {
+  const normalizedName = name.normalize('NFC');
   let q = trx
     .selectFrom('ludy_meetings.minutes_template')
     .select('id')
     .where('org_id', '=', orgId)
     .where('archived_at', 'is', null)
-    .where(sql<boolean>`pg_catalog.lower(name) = pg_catalog.lower(${name})`);
+    .where(sql<boolean>`pg_catalog.lower(pg_catalog.normalize(name, 'NFC')) = pg_catalog.lower(${normalizedName})`);
   if (exceptId !== null) q = q.where('id', '<>', exceptId);
   return (await q.executeTakeFirst()) !== undefined;
 }
@@ -63,11 +109,13 @@ export const minutesTemplateCreate = defineCommand({
   access: ['owner', 'admin'],
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const sections = assignSectionKeys([], input.sections);
+    const name = input.name.normalize('NFC');
+    const normalizedSections = normalizeSectionInputs(input.sections);
+    if (hasDuplicateSectionTitle(normalizedSections)) throw invalidSections();
+    const sections = assignSectionKeys([], normalizedSections);
     // A new template has no keys to keep: one sent with a key is a request for a section that does not exist.
     if (sections === null) throw invalidSections();
-    // Serialize concurrent template creations per org so two admins at 49 active templates cannot both pass the cap (#7526).
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.minutes_template:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    await lockOrgTemplates(ctx.trx, ctx.orgId);
     const active = await ctx.trx
       .selectFrom('ludy_meetings.minutes_template')
       .select(sql<string>`count(*)::text`.as('n'))
@@ -75,10 +123,10 @@ export const minutesTemplateCreate = defineCommand({
       .where('archived_at', 'is', null)
       .executeTakeFirstOrThrow();
     if (Number(active.n) >= TEMPLATES_ACTIVE_MAX) throw new DomainError('MINUTES_TEMPLATES_MAX', 422, `An organization keeps at most ${TEMPLATES_ACTIVE_MAX} templates; archive one first`);
-    if (await nameInUse(ctx.trx, ctx.orgId, input.name, null)) throw nameTakenError();
+    if (await nameInUse(ctx.trx, ctx.orgId, name, null)) throw nameTakenError();
     const row = await ctx.trx
       .insertInto('ludy_meetings.minutes_template')
-      .values({ org_id: ctx.orgId, name: input.name, sections: JSON.stringify(sections), created_by: userId, created_at: ctx.now, updated_at: ctx.now })
+      .values({ org_id: ctx.orgId, name, sections: JSON.stringify(sections), created_by: userId, created_at: ctx.now, updated_at: ctx.now })
       .returning('id')
       .executeTakeFirstOrThrow()
       .catch(nameTaken);
@@ -93,30 +141,35 @@ export const minutesTemplateUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
-  target: (input) => ({ type: 'meetings.minutes_template', id: input.templateId }),
+  target: (input) => ({ type: 'meetings.minutes_template', id: input.templateId.toLowerCase() }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
+    const templateId = input.templateId.toLowerCase();
+    const name = input.name.normalize('NFC');
+    const normalizedSections = normalizeSectionInputs(input.sections);
+    if (hasDuplicateSectionTitle(normalizedSections)) throw invalidSections();
+    await lockOrgTemplates(ctx.trx, ctx.orgId);
     const row = await ctx.trx
       .selectFrom('ludy_meetings.minutes_template')
       .select(['sections', 'archived_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.templateId)
+      .where('id', '=', templateId)
       .forUpdate()
       .executeTakeFirst();
     if (!row) throw notFound();
     if (row.archived_at !== null) throw new DomainError('MINUTES_TEMPLATE_ARCHIVED', 409, 'An archived template cannot be edited');
-    const sections = assignSectionKeys(parseStoredSections(row.sections), input.sections);
+    const sections = assignSectionKeys(parseStoredSections(row.sections), normalizedSections);
     if (sections === null) throw invalidSections();
-    if (await nameInUse(ctx.trx, ctx.orgId, input.name, input.templateId)) throw nameTakenError();
+    if (await nameInUse(ctx.trx, ctx.orgId, name, templateId)) throw nameTakenError();
     await ctx.trx
       .updateTable('ludy_meetings.minutes_template')
-      .set({ name: input.name, sections: JSON.stringify(sections), updated_at: ctx.now })
+      .set({ name, sections: JSON.stringify(sections), updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.templateId)
+      .where('id', '=', templateId)
       .execute()
       .catch(nameTaken);
-    ctx.audit({ templateId: input.templateId, sectionCount: sections.length });
-    return zMinutesTemplateDone.parse({ templateId: input.templateId, archived: false });
+    ctx.audit({ templateId, sectionCount: sections.length });
+    return zMinutesTemplateDone.parse({ templateId, archived: false });
   },
 });
 
@@ -126,22 +179,23 @@ export const minutesTemplateArchive = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
-  target: (input) => ({ type: 'meetings.minutes_template', id: input.templateId }),
+  target: (input) => ({ type: 'meetings.minutes_template', id: input.templateId.toLowerCase() }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
+    const templateId = input.templateId.toLowerCase();
     const row = await ctx.trx
       .selectFrom('ludy_meetings.minutes_template')
       .select(['archived_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.templateId)
+      .where('id', '=', templateId)
       .forUpdate()
       .executeTakeFirst();
     if (!row) throw notFound();
     if (row.archived_at === null) {
-      await ctx.trx.updateTable('ludy_meetings.minutes_template').set({ archived_at: ctx.now, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.templateId).execute();
+      await ctx.trx.updateTable('ludy_meetings.minutes_template').set({ archived_at: ctx.now, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', templateId).execute();
     }
-    ctx.audit({ templateId: input.templateId, alreadyArchived: row.archived_at !== null });
-    return zMinutesTemplateDone.parse({ templateId: input.templateId, archived: true });
+    ctx.audit({ templateId, alreadyArchived: row.archived_at !== null });
+    return zMinutesTemplateDone.parse({ templateId, archived: true });
   },
 });
 
@@ -152,20 +206,21 @@ export const minutesTemplateList = defineQuery({
   handler: async (ctx): Promise<MinutesTemplates> => {
     const userId = userOf(ctx.actor);
     const admin = await isOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
+    const limit = admin ? MINUTES_TEMPLATE_LIST_MAX : TEMPLATES_ACTIVE_MAX;
     let q = ctx.trx
       .selectFrom('ludy_meetings.minutes_template')
       .select(['id', 'name', 'sections', 'archived_at', 'created_at', 'updated_at'])
       .where('org_id', '=', ctx.orgId);
     // A member sees the active templates; an owner or admin also sees the archived ones, which they cannot edit.
     if (!admin) q = q.where('archived_at', 'is', null);
-    const rows = await q.orderBy('archived_at', sql`asc nulls first`).orderBy(sql`pg_catalog.lower(name)`).orderBy('id').execute();
+    const rows = await q.orderBy('archived_at', sql`asc nulls first`).orderBy(sql`pg_catalog.lower(name)`).orderBy('id').limit(limit).execute();
     const templates: MinutesTemplateView[] = rows.map((r) => ({
       id: r.id,
       name: r.name,
       sections: parseStoredSections(r.sections),
       archived: r.archived_at !== null,
-      createdAt: r.created_at.toISOString(),
-      updatedAt: r.updated_at.toISOString(),
+      createdAt: formatMinutesTemplateTimestamp(r.created_at),
+      updatedAt: formatMinutesTemplateTimestamp(r.updated_at),
     }));
     return zMinutesTemplates.parse({ templates });
   },
