@@ -384,6 +384,36 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
         existingReq.onerror = () => reject(existingReq.error ?? new Error('IndexedDB request failed'));
       });
       await Promise.all([writeApplied, writeDone]);
+      if (droppedCount > 0) {
+        // Remove migrated valid rows from the legacy DB so deleting an uploaded recording later never resurrects it,
+        // while keeping skipped corrupt rows in the legacy DB.
+        let pruneTx: IDBTransaction | null = null;
+        let pruneDone: Promise<void> | null = null;
+        try {
+          pruneTx = legacyDb.transaction(['recordings', 'chunks'], 'readwrite');
+          pruneDone = done(pruneTx);
+          const legacyRecStore = pruneTx.objectStore('recordings');
+          const legacyChunkStore = pruneTx.objectStore('chunks');
+          if (typeof legacyRecStore.delete === 'function' && typeof legacyChunkStore.delete === 'function') {
+            const migratedIds = new Set(recordings.map((r) => r.id));
+            for (const id of migratedIds) legacyRecStore.delete(id);
+            for (const row of chunks) {
+              if (migratedIds.has(row.id)) legacyChunkStore.delete([row.id, row.seq]);
+            }
+            await pruneDone;
+          } else {
+            void pruneDone.catch(() => undefined);
+            if (typeof pruneTx.abort === 'function') pruneTx.abort();
+          }
+        } catch {
+          void pruneDone?.catch(() => undefined);
+          try {
+            if (pruneTx && typeof pruneTx.abort === 'function') pruneTx.abort();
+          } catch {
+            // Ignore abort errors when legacy prune transaction is already inactive.
+          }
+        }
+      }
     }
     shouldDeleteLegacy = droppedCount === 0;
   } finally {

@@ -131,10 +131,12 @@ function createTrackingIdbFactory(initial?: {
                 }
                 return undefined;
               }),
-            delete: (keyOrRange: string | { lower?: [string, number]; upper?: [string, number] }) =>
+            delete: (keyOrRange: string | [string, number] | { lower?: [string, number]; upper?: [string, number] }) =>
               finishSoon(() => {
                 if (storeName === 'recordings' && typeof keyOrRange === 'string') {
                   recMap.delete(keyOrRange);
+                } else if (storeName === 'chunks' && Array.isArray(keyOrRange) && keyOrRange.length === 2) {
+                  chunkStoreMap.delete(`${keyOrRange[0]}:${keyOrRange[1]}`);
                 } else if (storeName === 'chunks' && typeof keyOrRange === 'object' && keyOrRange !== null && Array.isArray(keyOrRange.lower) && Array.isArray(keyOrRange.upper)) {
                   const targetId = keyOrRange.lower[0];
                   const minSeq = keyOrRange.lower[1];
@@ -185,6 +187,8 @@ function createTrackingIdbFactory(initial?: {
     factory: factory as unknown as IDBFactory,
     recordings,
     chunks,
+    legacyRecordings,
+    legacyChunks,
     deleted,
     get openCalls() {
       return openCalls;
@@ -484,6 +488,17 @@ describe('IndexedDB chunk-store bounds and lengthSecondsOf clamping (#11010)', (
       expect(fake.chunks.has('rec-mig:-5')).toBe(false);
       expect(fake.chunks.has('rec-mig:1.5')).toBe(false);
       expect(fake.deleted).toEqual([]);
+      // Migrated valid rows are pruned from legacy DB while skipped corrupt chunks remain preserved.
+      expect(fake.legacyRecordings.has('rec-mig')).toBe(false);
+      expect(fake.legacyChunks.has('rec-mig:0')).toBe(false);
+      expect(fake.legacyChunks.has('rec-mig:-5')).toBe(true);
+      expect(fake.legacyChunks.has('rec-mig:1.5')).toBe(true);
+
+      // Deleting the migrated recording and reopening a fresh store must never resurrect it.
+      await store.remove('rec-mig');
+      const reopenedStore = createIndexedDbChunkStore(fake.factory);
+      expect(await reopenedStore.list('acme:u1')).toEqual([]);
+      expect(await reopenedStore.chunks('rec-mig')).toEqual([]);
 
       const b0 = new Blob(['zero']);
       await store.append('rec-2', -0, b0);
