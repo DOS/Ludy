@@ -2310,37 +2310,45 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     );
     const projectOpenRemainingDec = computeAdvanceOpenRemaining(existing);
     const allReceiptsInThisBatch = eligible.length === allUnbridgedReceipts.length;
-    if (batchOverspendDec.greaterThan(ZERO)) {
-      if (!allReceiptsInThisBatch) {
+    // Check prior Finance settlement claims for this advance before preparing a new claim:
+    // 1. Always block overlapping draft/pending_approval claims (even on keep_open batches) so
+    //    Finance never queues two concurrent claims that conflict at approval time.
+    // 2. For overspend batches, also require every prior receipt's Finance claim to be approved
+    //    so a rejected/cancelled earlier receipt is never stranded behind an overspend claim.
+    const priorClaimIds = [
+      ...new Set(
+        allSettlements
+          .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id !== null)
+          .map((s) => s.finance_claim_id)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    for (const priorClaimId of priorClaimIds) {
+      const priorClaimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
+        claimId: priorClaimId,
+      });
+      const priorClaim = priorClaimRes.status === 'ok' ? priorClaimRes.value : null;
+      if (priorClaim && (priorClaim.status === 'draft' || priorClaim.status === 'pending_approval')) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE',
+          409,
+          'Khoản tạm ứng đang có đề xuất quyết toán TK 141 chờ duyệt tại Tài chính; hãy duyệt hoặc hủy đề xuất trước khi gửi thêm lô mới',
+        );
+      }
+      if (batchOverspendDec.greaterThan(ZERO) && (!priorClaim || priorClaim.status !== 'approved')) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
           409,
-          'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
+          'Các chứng từ trước đó đang chờ duyệt hoặc đã bị từ chối/hủy; hãy duyệt hoặc gỡ liên kết và gửi cùng lô trước khi quyết toán chứng từ chi vượt',
         );
       }
-      // Also verify every previously stamped receipt's Finance claim is actually 'approved'
-      // so a rejected/cancelled/pending earlier receipt is never stranded behind an overspend claim.
-      const priorClaimIds = [
-        ...new Set(
-          allSettlements
-            .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id !== null)
-            .map((s) => s.finance_claim_id)
-            .filter((id): id is string => id !== null),
-        ),
-      ];
-      for (const priorClaimId of priorClaimIds) {
-        const priorClaimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
-          claimId: priorClaimId,
-        });
-        const priorClaim = priorClaimRes.status === 'ok' ? priorClaimRes.value : null;
-        if (!priorClaim || priorClaim.status !== 'approved') {
-          throw new DomainError(
-            'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
-            409,
-            'Các chứng từ trước đó đang chờ duyệt hoặc đã bị từ chối/hủy; hãy duyệt hoặc gỡ liên kết và gửi cùng lô trước khi quyết toán chứng từ chi vượt',
-          );
-        }
-      }
+    }
+    if (batchOverspendDec.greaterThan(ZERO) && !allReceiptsInThisBatch) {
+      throw new DomainError(
+        'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
+        409,
+        'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
+      );
     }
     const projectAdvanceClosed = allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO);
     const projectClosedWithoutReturns = projectAdvanceClosed && unbridgedCashReturns.length === 0;

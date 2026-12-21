@@ -308,7 +308,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
         );
         await uc.query(
           `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
-           VALUES ($1, $2, 'kernel.gm', 'Org Agent Wave36C', 'org', $3)`,
+           VALUES ($1, $2, 'kernel.gm', 'Org Agent Wave36C', 'org_chart', $3)`,
           [orgId, orgAgentId, owner.id],
         );
         await uc.query(

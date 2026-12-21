@@ -95,13 +95,16 @@ const EXPENSE_ID = '01900000-0000-7000-8000-000000002411';
 const PROPOSAL_ID = '01900000-0000-7000-8000-000000003411';
 const JOURNAL_ID = '01900000-0000-7000-8000-000000004411';
 
-const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
-  <QueryClientProvider client={queryClientState.current}>
-    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-      <TooltipProvider>{node}</TooltipProvider>
-    </IntlProvider>
-  </QueryClientProvider>
-);
+const wrap = (locale: 'vi' | 'en', node: ReactNode) => {
+  queryClientState.current.clear();
+  return (
+    <QueryClientProvider client={queryClientState.current}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <TooltipProvider>{node}</TooltipProvider>
+      </IntlProvider>
+    </QueryClientProvider>
+  );
+};
 
 function sampleMarginSummary(overrides: Partial<ProjectMarginSummary> = {}): ProjectMarginSummary {
   return {

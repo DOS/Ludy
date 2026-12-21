@@ -354,7 +354,7 @@ export function ProjectCashAdvancesCard({
     queryKey: listQueryOptions.queryKey,
     queryFn: listQueryOptions.queryFn,
     enabled: canView && projectId !== '' && initialListData === undefined,
-    initialData: initialListData,
+    ...(initialListData !== undefined ? { initialData: initialListData } : {}),
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
 
@@ -399,7 +399,7 @@ export function ProjectCashAdvancesCard({
       input: { projectId, advanceIds: linkedAdvanceIds },
     }),
     enabled: liveQueryEnabled,
-    initialData: initialLiveFinanceStatus,
+    ...(initialLiveFinanceStatus !== undefined ? { initialData: initialLiveFinanceStatus } : {}),
     retry: false,
   });
 
@@ -1246,7 +1246,7 @@ export function ProjectCashAdvancesCard({
                       </p>
                     )}
 
-                    {rowActionError?.advanceId === advance.id && (
+                    {rowActionError !== null && rowActionError.advanceId === advance.id && (
                       <ErrorText>{errorMessage(rowActionError.error)}</ErrorText>
                     )}
                   </div>

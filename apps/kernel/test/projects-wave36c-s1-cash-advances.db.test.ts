@@ -1492,8 +1492,13 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       incurredOn: oldDate,
       billable: false,
     });
-    const todayItems = await queryFull<Array<{ key: string }>>(env.orgId, env.projLead.userId, 'projects.today', {});
-    expect(todayItems.some((item) => item.key.includes('expense_missing_voucher'))).toBe(false);
+    const todayItems = await queryFull<Array<{ title: { key: string } }>>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.today',
+      {},
+    );
+    expect(todayItems.some((item) => item.title.key === 'projects.expensesMissingVoucher')).toBe(false);
 
     // 9. Security regression: entity-scoped project owner who cannot read a linked Finance advance
     //    due to legal-entity le_scope RLS MUST be refused 409 PROJECT_CASH_ADVANCE_FINANCE_UNVERIFIED
