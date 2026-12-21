@@ -317,6 +317,18 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
       asTenant(strandedOrg.orgId, ownerId, (c) => c.query(`SELECT * FROM ludy_finance.configure_global_books($1, 'us_gaap', 12)`, [strandedOrg.entityId])),
     ).rejects.toThrow(/BOOKS_SETUP_DATA_EXISTS/);
 
+    const strandedStockOrg = await setupOrg('Stranded Stock Global', { countryCode: 'US', localizationPack: 'global', baseCurrency: 'USD' });
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+         VALUES ($1, $2, 'SKU-156', 'Legacy Merchandise', 'pcs', '156')`,
+        [strandedStockOrg.orgId, strandedStockOrg.entityId],
+      ),
+    );
+    await expect(
+      asTenant(strandedStockOrg.orgId, ownerId, (c) => c.query(`SELECT * FROM ludy_finance.configure_global_books($1, 'us_gaap', 12)`, [strandedStockOrg.entityId])),
+    ).rejects.toThrow(/BOOKS_SETUP_DATA_EXISTS/);
+
     // MODULE_OFF check when finance is disabled on the org.
     await withAdmin((c) => c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'finance') WHERE org_id = $1`, [sgOrg.orgId]));
     await expect(
