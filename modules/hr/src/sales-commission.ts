@@ -2081,14 +2081,76 @@ export const selfCommissionStatementList = defineQuery({
 // ============================================================================
 
 const HUNDRED = money('100');
-const POOL_SPIKE_PCT_THRESHOLD = money('30');
-const POOL_RATE_DELTA_PP_THRESHOLD = money('2');
+const POOL_SPIKE_PCT_THRESHOLD = money('25');
+const POOL_RATE_DELTA_PP_THRESHOLD = money('3');
+const COLLECTED_131_LOOKBACK_MONTHS = 6;
 const UNPAID_SETTLEMENT_STATES: ReadonlySet<HrCommissionSettlementStateValue> = new Set([
   'unpaid',
   'overdue',
   'not_invoiced',
   'partly_paid',
 ]);
+const COMMISSION_BRIEF_SCHEMA_KEYWORDS = new Set<string>([
+  'org',
+  'department',
+  'summary',
+  'scope',
+  'draft',
+  'approved',
+  'rejected',
+  'cancelled',
+  'paid',
+  'partly_paid',
+  'unpaid',
+  'overdue',
+  'not_invoiced',
+  'confirmed_order',
+  'manual',
+  'status',
+  'kind',
+  'count',
+  'flagged',
+  'source',
+  'periodmonth',
+  'linecount',
+  'draftcount',
+  'approvedcount',
+  'syncedcount',
+  'amountvnd',
+  'employeealias',
+  'orderalias',
+  'settlementstate',
+]);
+
+function nextMonth(periodMonth: string): string {
+  const [yStr, mStr] = periodMonth.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+function monthEndDate(periodMonth: string): string {
+  const [yStr, mStr] = periodMonth.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${periodMonth}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function monthsBackStartDate(periodMonth: string, lookbackMonths: number): string {
+  let cursor = periodMonth;
+  for (let i = 1; i < lookbackMonths; i += 1) {
+    cursor = previousMonth(cursor);
+  }
+  return `${cursor}-01`;
+}
+
+function isSafeForbiddenTerm(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed === HR_ERASED_NAME) return false;
+  if (COMMISSION_BRIEF_SCHEMA_KEYWORDS.has(trimmed.toLowerCase())) return false;
+  return true;
+}
 
 async function loadActiveDepartmentManagerUserId(
   trx: Trx,
@@ -2313,9 +2375,17 @@ async function buildCommissionAttributionPlan(
     planId?: string | undefined;
     recognitionBasisOverride?: HrCommissionRecognitionBasisValue | undefined;
     limit: number;
+    excludeAlreadyAttributedOnTruncation?: boolean | undefined;
   },
 ): Promise<AttributionPlanResult> {
-  const { legalEntityId, periodMonth, planId, recognitionBasisOverride, limit } = params;
+  const {
+    legalEntityId,
+    periodMonth,
+    planId,
+    recognitionBasisOverride,
+    limit,
+    excludeAlreadyAttributedOnTruncation = false,
+  } = params;
 
   let explicitPlan: RawCommissionPlanRow | null = null;
   if (planId !== undefined) {
@@ -2331,40 +2401,7 @@ async function buildCommissionAttributionPlan(
     explicitPlan = fetched;
   }
 
-  const crmRes = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
-    ctx,
-    'crm.sales_order.commission_facts',
-    {
-      periodMonth,
-      issuerEntityId: legalEntityId,
-      includeCancelled: true,
-      limit,
-    },
-  );
-
-  if (!crmRes.ok) {
-    const fb = fallbackMeta(true, false);
-    return {
-      legalEntityId,
-      periodMonth,
-      crmUnavailable: true,
-      financeUnavailable: false,
-      quotaLoaded: false,
-      truncated: false,
-      ...fb,
-      items: [],
-      eligibleCount: 0,
-      alreadyAttributedCount: 0,
-      skippedUnmappedCount: 0,
-      skippedIneligibleCount: 0,
-      totalProjectedCommissionVnd: '0',
-    };
-  }
-
-  const orders = crmRes.value.items;
-  const truncated = crmRes.value.truncated;
-
-  const [employees, activePlans, existingLines] = await Promise.all([
+  const [employees, activePlans, periodLines, attributedOrderRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
       .select(['id', 'user_id', 'display_name', 'department_id', 'status', 'erased_at'])
@@ -2389,7 +2426,107 @@ async function buildCommissionAttributionPlan(
       .where('line_kind', '=', 'commission')
       .where('status', 'in', ['draft', 'approved'])
       .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['source_order_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('source_order_id', 'is not', null)
+      .where('line_kind', '=', 'commission')
+      .where('status', 'in', ['draft', 'approved'])
+      .execute(),
   ]);
+
+  const defaultPreset = VN_SME_COMMISSION_PRESETS[0]!;
+  const planRequiresCollected131 = explicitPlan
+    ? explicitPlan.recognition_basis === 'collected_131'
+    : activePlans.length === 0 ||
+      activePlans.some((p) => p.recognition_basis === 'collected_131');
+  const usesCollected131 =
+    recognitionBasisOverride === 'collected_131' ||
+    (recognitionBasisOverride === undefined && planRequiresCollected131);
+
+  const alreadyAttributedOrderIds = new Set<string>();
+  const alreadyAttributedRawIds: string[] = [];
+  for (const row of attributedOrderRows) {
+    if (row.source_order_id !== null) {
+      const lower = row.source_order_id.toLowerCase();
+      if (!alreadyAttributedOrderIds.has(lower)) {
+        alreadyAttributedOrderIds.add(lower);
+        alreadyAttributedRawIds.push(row.source_order_id);
+      }
+    }
+  }
+
+  const periodStart = `${periodMonth}-01`;
+  const crmQueryBase: Record<string, unknown> = usesCollected131
+    ? {
+        fromDate: monthsBackStartDate(periodMonth, COLLECTED_131_LOOKBACK_MONTHS),
+        toDate: monthEndDate(periodMonth),
+        issuerEntityId: legalEntityId,
+        includeCancelled: true,
+        limit,
+      }
+    : {
+        periodMonth,
+        issuerEntityId: legalEntityId,
+        includeCancelled: true,
+        limit,
+      };
+
+  let crmRes = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
+    ctx,
+    'crm.sales_order.commission_facts',
+    crmQueryBase,
+  );
+
+  if (!crmRes.ok) {
+    const fb = fallbackMeta(true, false);
+    return {
+      legalEntityId,
+      periodMonth,
+      crmUnavailable: true,
+      financeUnavailable: false,
+      quotaLoaded: false,
+      truncated: false,
+      ...fb,
+      items: [],
+      eligibleCount: 0,
+      alreadyAttributedCount: 0,
+      skippedUnmappedCount: 0,
+      skippedIneligibleCount: 0,
+      totalProjectedCommissionVnd: '0',
+    };
+  }
+
+  let preExcludedAlreadyAttributedCount = 0;
+  if (
+    crmRes.value.truncated &&
+    excludeAlreadyAttributedOnTruncation &&
+    alreadyAttributedRawIds.length > 0
+  ) {
+    const excludedInPeriod = new Set(
+      periodLines
+        .map((r) => r.source_order_id)
+        .filter((id): id is string => id !== null)
+        .map((id) => id.toLowerCase()),
+    );
+    const nextPage = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
+      ctx,
+      'crm.sales_order.commission_facts',
+      {
+        ...crmQueryBase,
+        excludeOrderIds: alreadyAttributedRawIds.slice(0, 2000),
+      },
+    );
+    if (nextPage.ok) {
+      preExcludedAlreadyAttributedCount = excludedInPeriod.size;
+      crmRes = nextPage;
+    }
+  }
+
+  const orders = crmRes.value.items;
+  const truncated = crmRes.value.truncated;
 
   const activeEmployeeByUserId = new Map<
     string,
@@ -2419,30 +2556,35 @@ async function buildCommissionAttributionPlan(
   ];
   const deptNames = await loadDepartmentNameMap(ctx.trx, ctx.orgId, deptIds);
 
-  const alreadyAttributedPairs = new Set<string>();
   const runningCumulativeByEmp = new Map<string, ReturnType<typeof money>>();
-  for (const row of existingLines) {
-    if (row.source_order_id !== null) {
-      alreadyAttributedPairs.add(`${row.employee_id}:${row.source_order_id.toLowerCase()}`);
-    }
+  for (const row of periodLines) {
     const prev = runningCumulativeByEmp.get(row.employee_id) ?? ZERO;
     runningCumulativeByEmp.set(row.employee_id, prev.plus(money(row.eligible_revenue_vnd)));
   }
 
-  const defaultPreset = VN_SME_COMMISSION_PRESETS[0]!;
+  // Always probe Finance 131 when confirmed orders exist so:
+  // 1. financeUnavailable is accurate even under confirmed_order / apps_off fallback,
+  // 2. confirmed_order lines record live AR 131 settlement_state for Ly's unpaid-order check.
   const confirmedOrderIds = orders.filter((o) => o.status === 'confirmed').map((o) => o.orderId);
-  const needsFinance =
-    recognitionBasisOverride === 'collected_131' ||
-    (recognitionBasisOverride === undefined &&
-      (explicitPlan
-        ? explicitPlan.recognition_basis === 'collected_131'
-        : activePlans.length === 0 ||
-          activePlans.some((p) => p.recognition_basis === 'collected_131')));
+  const financeLookup =
+    confirmedOrderIds.length > 0
+      ? await loadFinanceSettlementsForOrders(ctx, confirmedOrderIds)
+      : { available: true, byOrderId: new Map<string, SalesOrderSettlementItem>() };
+  const financeUnavailable = confirmedOrderIds.length > 0 && !financeLookup.available;
 
-  const financeLookup = needsFinance
-    ? await loadFinanceSettlementsForOrders(ctx, confirmedOrderIds)
-    : { available: true, byOrderId: new Map<string, SalesOrderSettlementItem>() };
-  const financeUnavailable = needsFinance && !financeLookup.available;
+  // Never allow bypassing a collected_131 plan via recognitionBasisOverride='confirmed_order'
+  // while Finance is available.
+  if (
+    recognitionBasisOverride === 'confirmed_order' &&
+    !financeUnavailable &&
+    planRequiresCollected131
+  ) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Chỉ được chuyển sang chế độ đơn hàng xác nhận (confirmed_order) khi ứng dụng Kế toán đang tắt',
+    );
+  }
 
   const needsQuota =
     (explicitPlan !== null && explicitPlan.preset_kind === 'quota_attainment') ||
@@ -2467,12 +2609,14 @@ async function buildCommissionAttributionPlan(
 
   const items: ResolvedAttributionLine[] = [];
   let eligibleCount = 0;
-  let alreadyAttributedCount = 0;
+  let alreadyAttributedCount = preExcludedAlreadyAttributedCount;
   let skippedUnmappedCount = 0;
   let skippedIneligibleCount = 0;
   let totalProjected = ZERO;
 
   for (const order of orders) {
+    const orderIdLower = order.orderId.toLowerCase();
+    const isPriorMonthOrder = order.orderDate < periodStart;
     const repUserId = order.ownerUserId ?? order.createdBy;
     const emp = repUserId ? activeEmployeeByUserId.get(repUserId) : undefined;
     const planRow =
@@ -2488,6 +2632,23 @@ async function buildCommissionAttributionPlan(
 
     const recognitionBasis: HrCommissionRecognitionBasisValue =
       recognitionBasisOverride ?? planRow?.recognition_basis ?? defaultPreset.recognitionBasis;
+
+    // For prior-month orders fetched under the collected_131 lookback window, only include
+    // late-collected AR 131 orders that became paid and have never been attributed yet.
+    if (isPriorMonthOrder) {
+      const priorSettlement = !financeUnavailable
+        ? financeLookup.byOrderId.get(orderIdLower)
+        : undefined;
+      if (
+        order.status !== 'confirmed' ||
+        recognitionBasis !== 'collected_131' ||
+        alreadyAttributedOrderIds.has(orderIdLower) ||
+        priorSettlement?.state !== 'paid'
+      ) {
+        continue;
+      }
+    }
+
     const revenueBasis: HrCommissionRevenueBasisValue =
       planRow?.revenue_basis ?? defaultPreset.revenueBasis;
     const grossRevenueVnd = normalizeStage6bMoney(
@@ -2514,10 +2675,9 @@ async function buildCommissionAttributionPlan(
       settlementState = 'cancelled';
       skipReason = 'cancelled';
     } else if (!emp) {
-      settlementState =
-        recognitionBasis === 'collected_131' && !financeUnavailable
-          ? (financeLookup.byOrderId.get(order.orderId.toLowerCase())?.state ?? 'not_invoiced')
-          : 'confirmed_order';
+      settlementState = !financeUnavailable
+        ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
+        : 'confirmed_order';
       skipReason =
         repUserId !== null && inactiveUserIds.has(repUserId)
           ? 'inactive_employee'
@@ -2527,14 +2687,15 @@ async function buildCommissionAttributionPlan(
       (!isPlanEffectiveOn(explicitPlan, order.orderDate) ||
         !planAppliesToEmployee(explicitPlan, emp.id, emp.departmentId))
     ) {
-      settlementState = 'confirmed_order';
+      settlementState = !financeUnavailable
+        ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
+        : 'confirmed_order';
       skipReason = 'unmapped_owner';
-    } else if (alreadyAttributedPairs.has(`${emp.id}:${order.orderId.toLowerCase()}`)) {
+    } else if (alreadyAttributedOrderIds.has(orderIdLower)) {
       alreadyAttributed = true;
-      settlementState =
-        recognitionBasis === 'collected_131' && !financeUnavailable
-          ? (financeLookup.byOrderId.get(order.orderId.toLowerCase())?.state ?? 'not_invoiced')
-          : 'confirmed_order';
+      settlementState = !financeUnavailable
+        ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
+        : 'confirmed_order';
       skipReason = 'already_attributed';
     } else if (recognitionBasis === 'manual_batch') {
       settlementState = 'manual';
@@ -2544,16 +2705,30 @@ async function buildCommissionAttributionPlan(
         settlementState = 'not_invoiced';
         skipReason = 'finance_unavailable';
       } else {
-        const settlement = financeLookup.byOrderId.get(order.orderId.toLowerCase());
+        const settlement = financeLookup.byOrderId.get(orderIdLower);
         settlementState = settlement?.state ?? 'not_invoiced';
         if (settlementState !== 'paid') {
           skipReason = 'unpaid_131';
         }
       }
     } else {
-      // confirmed_order
-      const settlement = financeLookup.byOrderId.get(order.orderId.toLowerCase());
-      settlementState = settlement?.state ?? 'confirmed_order';
+      // confirmed_order: record real Finance 131 state when Finance is available,
+      // falling back to 'confirmed_order' only when Finance is unavailable.
+      if (financeUnavailable) {
+        settlementState = 'confirmed_order';
+      } else {
+        const settlement = financeLookup.byOrderId.get(orderIdLower);
+        settlementState = settlement?.state ?? 'not_invoiced';
+      }
+    }
+
+    if (
+      skipReason === null &&
+      emp !== undefined &&
+      planRule.presetKind === 'quota_attainment' &&
+      (quotaTargetVnd === null || money(quotaTargetVnd).lessThanOrEqualTo(ZERO))
+    ) {
+      skipReason = 'missing_quota';
     }
 
     const eligible = skipReason === null && emp !== undefined;
@@ -2734,6 +2909,7 @@ export const commissionStatementGenerate = defineCommand({
       planId: input.planId,
       recognitionBasisOverride: input.recognitionBasisOverride,
       limit: 500,
+      excludeAlreadyAttributedOnTruncation: true,
     });
 
     const eligibleByEmployee = new Map<string, ResolvedAttributionLine[]>();
@@ -2748,6 +2924,24 @@ export const commissionStatementGenerate = defineCommand({
     const createdLineIds: string[] = [];
     let skippedDuplicateCount = plan.alreadyAttributedCount;
     let totalCreated = ZERO;
+
+    // Cross-employee, cross-month attributed order guard prevents double payout after CRM
+    // deal owner reassignment or across late-collection periods.
+    const allAttributedOrderRows = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['source_order_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('source_order_id', 'is not', null)
+      .where('line_kind', '=', 'commission')
+      .where('status', 'in', ['draft', 'approved'])
+      .execute();
+    const entityAttributedOrderIds = new Set<string>(
+      allAttributedOrderRows
+        .map((r) => r.source_order_id)
+        .filter((id): id is string => id !== null)
+        .map((id) => id.toLowerCase()),
+    );
 
     for (const employeeId of sortedEmployeeIds) {
       await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
@@ -2768,19 +2962,25 @@ export const commissionStatementGenerate = defineCommand({
         .where('status', 'in', ['draft', 'approved'])
         .execute();
 
-      const existingOrderIds = new Set<string>();
       let runningCum = ZERO;
       for (const row of existingRows) {
         if (row.source_order_id !== null) {
-          existingOrderIds.add(row.source_order_id.toLowerCase());
+          entityAttributedOrderIds.add(row.source_order_id.toLowerCase());
         }
         runningCum = runningCum.plus(money(row.eligible_revenue_vnd));
       }
 
       const empItems = eligibleByEmployee.get(employeeId) ?? [];
       for (const item of empItems) {
-        if (existingOrderIds.has(item.order.orderId.toLowerCase())) {
+        const orderIdLower = item.order.orderId.toLowerCase();
+        if (entityAttributedOrderIds.has(orderIdLower)) {
           skippedDuplicateCount += 1;
+          continue;
+        }
+        if (
+          item.planRule.presetKind === 'quota_attainment' &&
+          (item.quotaTargetVnd === null || money(item.quotaTargetVnd).lessThanOrEqualTo(ZERO))
+        ) {
           continue;
         }
 
@@ -2800,56 +3000,54 @@ export const commissionStatementGenerate = defineCommand({
           input.periodMonth,
         );
 
-        try {
-          const inserted = await ctx.trx
-            .insertInto('ludy_hr.commission_statement_line')
-            .values({
-              org_id: ctx.orgId,
-              legal_entity_id: legalEntityId,
-              period_month: input.periodMonth,
-              employee_id: employeeId,
-              plan_id: item.planId,
-              department_id: emp.department_id,
-              line_kind: 'commission',
-              source_kind: 'crm_sales_order',
-              source_order_id: item.order.orderId,
-              source_order_number: item.order.orderNumber,
-              source_deal_id: item.order.dealId,
-              order_date: item.order.orderDate,
-              settlement_state: item.settlementState,
-              split_pct: calc.splitPct,
-              eligible_revenue_vnd: calc.eligibleRevenueVnd,
-              quota_target_vnd: calc.quotaTargetVnd,
-              quota_attainment_pct: clampQuotaAttainmentPct(calc.quotaAttainmentPct),
-              effective_rate_pct: calc.effectiveRatePct,
-              commission_amount_vnd: calc.commissionAmountVnd,
-              clawback_of_line_id: null,
-              status: 'draft',
-              note: input.note ?? null,
-              created_by: callerUserId,
-              created_at: orderedCreatedAt,
-              updated_at: ctx.now,
-            })
-            .returning(['id'])
-            .executeTakeFirstOrThrow();
+        const inserted = await ctx.trx
+          .insertInto('ludy_hr.commission_statement_line')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: legalEntityId,
+            period_month: input.periodMonth,
+            employee_id: employeeId,
+            plan_id: item.planId,
+            department_id: emp.department_id,
+            line_kind: 'commission',
+            source_kind: 'crm_sales_order',
+            source_order_id: item.order.orderId,
+            source_order_number: item.order.orderNumber,
+            source_deal_id: item.order.dealId,
+            order_date: item.order.orderDate,
+            settlement_state: item.settlementState,
+            split_pct: calc.splitPct,
+            eligible_revenue_vnd: calc.eligibleRevenueVnd,
+            quota_target_vnd: calc.quotaTargetVnd,
+            quota_attainment_pct: clampQuotaAttainmentPct(calc.quotaAttainmentPct),
+            effective_rate_pct: calc.effectiveRatePct,
+            commission_amount_vnd: calc.commissionAmountVnd,
+            clawback_of_line_id: null,
+            status: 'draft',
+            note: input.note ?? null,
+            created_by: callerUserId,
+            created_at: orderedCreatedAt,
+            updated_at: ctx.now,
+          })
+          .onConflict((oc) => oc.doNothing())
+          .returning(['id'])
+          .executeTakeFirst();
 
-          existingOrderIds.add(item.order.orderId.toLowerCase());
-          runningCum = runningCum.plus(money(calc.eligibleRevenueVnd));
-          createdLineIds.push(inserted.id);
-          totalCreated = totalCreated.plus(money(calc.commissionAmountVnd));
-
-          await emitCommissionApprovalWaiting(ctx, {
-            lineId: inserted.id,
-            legalEntityId,
-            departmentId: emp.department_id,
-          });
-        } catch (err) {
-          if (isPgUniqueViolation(err)) {
-            skippedDuplicateCount += 1;
-            continue;
-          }
-          throw err;
+        if (!inserted) {
+          skippedDuplicateCount += 1;
+          continue;
         }
+
+        entityAttributedOrderIds.add(orderIdLower);
+        runningCum = runningCum.plus(money(calc.eligibleRevenueVnd));
+        createdLineIds.push(inserted.id);
+        totalCreated = totalCreated.plus(money(calc.commissionAmountVnd));
+
+        await emitCommissionApprovalWaiting(ctx, {
+          lineId: inserted.id,
+          legalEntityId,
+          departmentId: emp.department_id,
+        });
       }
     }
 
@@ -2904,9 +3102,7 @@ export const commissionClawbackScan = defineQuery({
     await assertLegalEntityAllowed(ctx, legalEntityId);
 
     const anchorMonth = input.periodMonth ?? vietnamToday(new Date()).slice(0, 7);
-    const allowedMonths = input.periodMonth
-      ? [input.periodMonth]
-      : monthsWindow(anchorMonth, input.lookbackMonths);
+    const allowedMonths = monthsWindow(anchorMonth, input.lookbackMonths);
 
     const approvedLines = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
@@ -3064,6 +3260,7 @@ export const commissionClawbackCreate = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
+  reads: ['crm.sales_order.commission_facts', 'finance.sales_order.settlement'],
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
       'id',
@@ -3108,7 +3305,7 @@ export const commissionClawbackCreate = defineCommand({
 
     const preloadedSources = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .select(['id', 'employee_id', 'legal_entity_id'])
+      .select(['id', 'employee_id', 'legal_entity_id', 'source_kind', 'source_order_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', sourceIds)
       .execute();
@@ -3117,6 +3314,36 @@ export const commissionClawbackCreate = defineCommand({
       const pre = preById.get(sourceId);
       if (!pre || pre.legal_entity_id !== legalEntityId) {
         throw clawbackSourceInvalid();
+      }
+    }
+
+    // Best-effort lookup of live CRM order status and Finance 131 settlement state so clawback
+    // lines preserve accurate settlement_state (e.g., cancelled vs unpaid/partly_paid/manual).
+    const crmSourceOrderIds = [
+      ...new Set(
+        preloadedSources
+          .filter((s) => s.source_kind === 'crm_sales_order' && s.source_order_id !== null)
+          .map((s) => s.source_order_id!),
+      ),
+    ];
+    const [crmClawbackFacts, finClawbackFacts] =
+      crmSourceOrderIds.length > 0
+        ? await Promise.all([
+            safeCrossAppQuery<SalesOrderCommissionFactsResult>(
+              ctx,
+              'crm.sales_order.commission_facts',
+              { orderIds: crmSourceOrderIds.slice(0, 500), includeCancelled: true, limit: 500 },
+            ),
+            loadFinanceSettlementsForOrders(ctx, crmSourceOrderIds),
+          ])
+        : [
+            { ok: false as const },
+            { available: false, byOrderId: new Map<string, SalesOrderSettlementItem>() },
+          ];
+    const crmStatusByOrderId = new Map<string, string>();
+    if (crmClawbackFacts.ok) {
+      for (const item of crmClawbackFacts.value.items) {
+        crmStatusByOrderId.set(item.orderId.toLowerCase(), item.status);
       }
     }
 
@@ -3152,6 +3379,7 @@ export const commissionClawbackCreate = defineCommand({
           'source_order_number',
           'source_deal_id',
           'order_date',
+          'settlement_state',
           'split_pct',
           'effective_rate_pct',
           'commission_amount_vnd',
@@ -3206,54 +3434,64 @@ export const commissionClawbackCreate = defineCommand({
         input.periodMonth,
       );
 
-      try {
-        const inserted = await ctx.trx
-          .insertInto('ludy_hr.commission_statement_line')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: legalEntityId,
-            period_month: input.periodMonth,
-            employee_id: emp.id,
-            plan_id: orig.plan_id,
-            department_id: emp.department_id,
-            line_kind: 'clawback',
-            source_kind: orig.source_kind,
-            source_order_id: orig.source_order_id,
-            source_order_number: orig.source_order_number,
-            source_deal_id: orig.source_deal_id,
-            order_date: orig.order_date === null ? null : iso(orig.order_date),
-            settlement_state: 'cancelled',
-            split_pct: orig.split_pct,
-            eligible_revenue_vnd: '0',
-            quota_target_vnd: null,
-            quota_attainment_pct: null,
-            effective_rate_pct: orig.effective_rate_pct,
-            commission_amount_vnd: cb.clawbackAmountVnd,
-            clawback_of_line_id: orig.id,
-            status: 'draft',
-            note: item.note ?? null,
-            created_by: callerUserId,
-            created_at: orderedCreatedAt,
-            updated_at: ctx.now,
-          })
-          .returning(['id'])
-          .executeTakeFirstOrThrow();
-
-        createdLineIds.push(inserted.id);
-        totalClawback = totalClawback.plus(money(cb.clawbackAmountVnd).abs());
-
-        await emitCommissionApprovalWaiting(ctx, {
-          lineId: inserted.id,
-          legalEntityId,
-          departmentId: emp.department_id,
-        });
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          skippedDuplicateCount += 1;
-          continue;
+      let clawbackSettlementState: HrCommissionSettlementStateValue = 'manual';
+      if (orig.source_kind === 'crm_sales_order' && orig.source_order_id !== null) {
+        const orderKey = orig.source_order_id.toLowerCase();
+        if (crmStatusByOrderId.get(orderKey) === 'cancelled') {
+          clawbackSettlementState = 'cancelled';
+        } else if (finClawbackFacts.available && finClawbackFacts.byOrderId.has(orderKey)) {
+          clawbackSettlementState = finClawbackFacts.byOrderId.get(orderKey)!.state;
+        } else {
+          clawbackSettlementState = orig.settlement_state;
         }
-        throw err;
       }
+
+      const inserted = await ctx.trx
+        .insertInto('ludy_hr.commission_statement_line')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          period_month: input.periodMonth,
+          employee_id: emp.id,
+          plan_id: orig.plan_id,
+          department_id: emp.department_id,
+          line_kind: 'clawback',
+          source_kind: orig.source_kind,
+          source_order_id: orig.source_order_id,
+          source_order_number: orig.source_order_number,
+          source_deal_id: orig.source_deal_id,
+          order_date: orig.order_date === null ? null : iso(orig.order_date),
+          settlement_state: clawbackSettlementState,
+          split_pct: orig.split_pct,
+          eligible_revenue_vnd: '0',
+          quota_target_vnd: null,
+          quota_attainment_pct: null,
+          effective_rate_pct: orig.effective_rate_pct,
+          commission_amount_vnd: cb.clawbackAmountVnd,
+          clawback_of_line_id: orig.id,
+          status: 'draft',
+          note: item.note ?? null,
+          created_by: callerUserId,
+          created_at: orderedCreatedAt,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .returning(['id'])
+        .executeTakeFirst();
+
+      if (!inserted) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+
+      createdLineIds.push(inserted.id);
+      totalClawback = totalClawback.plus(money(cb.clawbackAmountVnd));
+
+      await emitCommissionApprovalWaiting(ctx, {
+        lineId: inserted.id,
+        legalEntityId,
+        departmentId: emp.department_id,
+      });
     }
 
     ctx.audit({
@@ -3283,6 +3521,30 @@ export const commissionSyncPayroll = defineCommand({
   permission: 'hr.payroll.run',
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'id',
+      'legal_entity_id',
+      'period_month',
+      'employee_id',
+      'plan_id',
+      'department_id',
+      'line_kind',
+      'source_kind',
+      'source_order_id',
+      'source_order_number',
+      'source_deal_id',
+      'order_date',
+      'settlement_state',
+      'split_pct',
+      'eligible_revenue_vnd',
+      'quota_target_vnd',
+      'quota_attainment_pct',
+      'effective_rate_pct',
+      'commission_amount_vnd',
+      'clawback_of_line_id',
+      'status',
+      'note',
+      'created_by',
+      'created_at',
       'payroll_run_id',
       'synced_at',
       'updated_at',
@@ -3295,7 +3557,7 @@ export const commissionSyncPayroll = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],
   handler: async (ctx, input): Promise<HrCommissionSyncPayrollResult> => {
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
@@ -3305,6 +3567,115 @@ export const commissionSyncPayroll = defineCommand({
       periodMonth: input.periodMonth,
       runId: input.runId,
     });
+
+    // Persist VN Labor Code Art. 102 unrecovered clawback carryovers into the next periodMonth
+    // as human-approved draft clawback lines (zero schema change, idempotent on re-sync).
+    const nextPeriodMonth = nextMonth(input.periodMonth);
+    const carryoverMarker = `CARRYOVER-${input.periodMonth}`;
+    const sortedFloored = [...result.art102FlooredEmployees].sort((a, b) =>
+      a.employeeId.localeCompare(b.employeeId),
+    );
+    for (const floored of sortedFloored) {
+      const targetCarryover = money(floored.carryoverClawbackVnd);
+      if (!targetCarryover.greaterThan(ZERO)) continue;
+
+      const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, floored.employeeId);
+      if (!emp || emp.erased_at !== null || emp.status !== 'active' || emp.legal_entity_id !== legalEntityId) {
+        continue;
+      }
+
+      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, nextPeriodMonth);
+
+      const existingCarryovers = await ctx.trx
+        .selectFrom('ludy_hr.commission_statement_line')
+        .select(['id', 'status', 'commission_amount_vnd'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('employee_id', '=', emp.id)
+        .where('period_month', '=', nextPeriodMonth)
+        .where('line_kind', '=', 'clawback')
+        .where('source_kind', '=', 'manual_batch')
+        .where('source_order_number', '=', carryoverMarker)
+        .where('status', 'in', ['draft', 'approved'])
+        .orderBy('created_at', 'asc')
+        .execute();
+
+      let approvedCarried = ZERO;
+      let draftRow: (typeof existingCarryovers)[number] | null = null;
+      for (const row of existingCarryovers) {
+        if (row.status === 'approved') {
+          approvedCarried = approvedCarried.plus(money(row.commission_amount_vnd).abs());
+        } else if (draftRow === null) {
+          draftRow = row;
+        }
+      }
+
+      const remainingToCarry = targetCarryover.minus(approvedCarried);
+      if (!remainingToCarry.greaterThan(ZERO)) {
+        continue;
+      }
+      const signedCarryoverVnd = remainingToCarry.negated().toFixed(0);
+
+      if (draftRow !== null) {
+        if (!money(draftRow.commission_amount_vnd).equals(money(signedCarryoverVnd))) {
+          await ctx.trx
+            .updateTable('ludy_hr.commission_statement_line')
+            .set({
+              commission_amount_vnd: signedCarryoverVnd,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', draftRow.id)
+            .execute();
+        }
+        continue;
+      }
+
+      const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
+        ctx.trx,
+        ctx.orgId,
+        legalEntityId,
+        emp.id,
+        nextPeriodMonth,
+      );
+      const insertedCarryover = await ctx.trx
+        .insertInto('ludy_hr.commission_statement_line')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          period_month: nextPeriodMonth,
+          employee_id: emp.id,
+          plan_id: null,
+          department_id: emp.department_id,
+          line_kind: 'clawback',
+          source_kind: 'manual_batch',
+          source_order_id: null,
+          source_order_number: carryoverMarker,
+          source_deal_id: null,
+          order_date: null,
+          settlement_state: 'manual',
+          split_pct: '100.000',
+          eligible_revenue_vnd: '0',
+          quota_target_vnd: null,
+          quota_attainment_pct: null,
+          effective_rate_pct: '0.000',
+          commission_amount_vnd: signedCarryoverVnd,
+          clawback_of_line_id: null,
+          status: 'draft',
+          note: `Art. 102 carryover clawback from ${input.periodMonth}`,
+          created_by: callerUserId,
+          created_at: orderedCreatedAt,
+          updated_at: ctx.now,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+
+      await emitCommissionApprovalWaiting(ctx, {
+        lineId: insertedCarryover.id,
+        legalEntityId,
+        departmentId: emp.department_id,
+      });
+    }
 
     ctx.audit({
       runId: result.runId,
@@ -3490,15 +3861,31 @@ export const commissionBriefRead = defineQuery({
     const orderAliasByKey = new Map<string, string>();
     const forbiddenSet = new Set<string>();
 
+    // Proactively collect all employee names, department names, and order numbers in scope
+    // while excluding static JSON schema keywords so common names never trigger false leaks.
+    for (const empId of empIds) {
+      const realName = empNames.get(empId);
+      if (realName && isSafeForbiddenTerm(realName)) {
+        forbiddenSet.add(realName.trim());
+      }
+    }
+    for (const deptId of deptIds) {
+      const d = deptNames.get(deptId)?.name;
+      if (d && isSafeForbiddenTerm(d)) {
+        forbiddenSet.add(d.trim());
+      }
+    }
+    for (const r of rows) {
+      if (r.source_order_number && r.source_order_number.trim().length >= 3 && isSafeForbiddenTerm(r.source_order_number)) {
+        forbiddenSet.add(r.source_order_number.trim());
+      }
+    }
+
     const getEmpAlias = (employeeId: string): string => {
       const existing = empAliasById.get(employeeId);
       if (existing) return existing;
       const alias = `E${empAliasById.size + 1}`;
       empAliasById.set(employeeId, alias);
-      const realName = empNames.get(employeeId);
-      if (realName && realName.trim().length >= 2 && realName !== HR_ERASED_NAME) {
-        forbiddenSet.add(realName.trim());
-      }
       return alias;
     };
 
@@ -3508,16 +3895,8 @@ export const commissionBriefRead = defineQuery({
       if (existing) return existing;
       const alias = `O${orderAliasByKey.size + 1}`;
       orderAliasByKey.set(key, alias);
-      if (orderNumber && orderNumber.trim().length >= 3) {
-        forbiddenSet.add(orderNumber.trim());
-      }
       return alias;
     };
-
-    for (const deptId of deptIds) {
-      const d = deptNames.get(deptId)?.name;
-      if (d && d.trim().length >= 2) forbiddenSet.add(d.trim());
-    }
 
     // Per-employee Art. 102 net aggregation for summary metrics
     const approvedLinesByEmp = new Map<string, Array<{ commissionAmountVnd: string }>>();
@@ -3607,6 +3986,24 @@ export const commissionBriefRead = defineQuery({
       }
     }
 
+    // Always load cross-month active clawback references for approved commission rows in scope
+    // so neither L1 managers nor CRM-off orgs get false positives when a clawback lives in a later month.
+    const approvedCommissionIds = rows
+      .filter((r) => r.line_kind === 'commission' && r.status === 'approved')
+      .map((r) => r.id);
+    if (approvedCommissionIds.length > 0) {
+      const existingCbs = await ctx.trx
+        .selectFrom('ludy_hr.commission_statement_line')
+        .select(['clawback_of_line_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('clawback_of_line_id', 'in', approvedCommissionIds)
+        .where('status', 'in', ['draft', 'approved'])
+        .execute();
+      for (const cb of existingCbs) {
+        if (cb.clawback_of_line_id) activeClawbackSourceIds.add(cb.clawback_of_line_id);
+      }
+    }
+
     // Check cancelled CRM orders with approved commission and no active clawback (owner/admin only when CRM on)
     if (isOwnerOrAdmin && crmApprovedOrderIds.length > 0) {
       const crmCheck = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
@@ -3621,16 +4018,6 @@ export const commissionBriefRead = defineQuery({
             .map((o) => o.orderId.toLowerCase()),
         );
         if (cancelledOrderIds.size > 0) {
-          const existingCbs = await ctx.trx
-            .selectFrom('ludy_hr.commission_statement_line')
-            .select(['clawback_of_line_id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('clawback_of_line_id', 'in', rows.map((r) => r.id))
-            .where('status', 'in', ['draft', 'approved'])
-            .execute();
-          for (const cb of existingCbs) {
-            if (cb.clawback_of_line_id) activeClawbackSourceIds.add(cb.clawback_of_line_id);
-          }
           for (const r of rows) {
             if (
               r.line_kind === 'commission' &&

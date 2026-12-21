@@ -133,12 +133,12 @@ export async function generateHrCommissionBrief(
   };
   const forbidden = sourceData.forbiddenTerms;
 
-  const ask = ai.reader?.hrCommissionBrief;
+  const reader = ai.reader;
   let outcome: HrCommissionBriefOutcome | null = null;
   let refusedResult: HrCommissionBriefResult | null = null;
 
   try {
-    if (!ask || sourceData.aiStopped) {
+    if (!reader || sourceData.aiStopped) {
       outcome = await askCommissionBrief(briefInput, {
         generate: null,
         aiDisabledReason: 'off',
@@ -170,7 +170,7 @@ export async function generateHrCommissionBrief(
 
         try {
           outcome = await withAiScope({ orgId, meter: guardedMeter }, () =>
-            ask(briefInput, { forbidden }),
+            reader.hrCommissionBrief(briefInput, { forbidden }),
           );
           if (await ports.isAiStopped()) {
             throw new HrCommissionAiStoppedError();

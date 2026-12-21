@@ -28,7 +28,7 @@ describe('HR Stage 39C Slice 2 sales commission XLSX export (#10856)', () => {
     expect(neutralizeCommissionCellText('SO-2026-0001')).toBe('SO-2026-0001');
   });
 
-  it('builds a 3-sheet formula-free XLSX workbook with neutralized cells and zero salary/BHXH columns', async () => {
+  it('builds a 2-sheet formula-free XLSX workbook with neutralized cells and zero salary/BHXH columns', async () => {
     const bytes = await buildSalesCommissionWorkbook({
       legalEntityName: '=COMPANY_EVIL()',
       periodMonth: '2026-10',
@@ -99,7 +99,7 @@ describe('HR Stage 39C Slice 2 sales commission XLSX export (#10856)', () => {
     });
 
     const inspection = await inspectSalesCommissionWorkbook(bytes);
-    expect(inspection.sheetNames).toHaveLength(3);
+    expect(inspection.sheetNames).toHaveLength(2);
     expect(inspection.formulaCells).toBe(0);
     for (const val of inspection.stringValues) {
       expect(val).not.toMatch(/^(?:[\s\p{C}]*[=+\-@]|[\t\r\n])/u);

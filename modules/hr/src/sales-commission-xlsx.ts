@@ -51,10 +51,11 @@ function setSafeText(cell: ExcelJS.Cell, value: string): void {
 
 function setMoneyCell(cell: ExcelJS.Cell, vnd: string): void {
   const a = amountCell(vnd);
-  cell.value = a.value;
   if (a.kind === 'number') {
+    cell.value = a.value;
     cell.numFmt = a.numFmt;
   } else {
+    cell.value = neutralizeCommissionCellText(a.value);
     cell.numFmt = EXCEL_TEXT_FMT;
     cell.alignment = { horizontal: 'right' };
   }
@@ -346,6 +347,8 @@ export async function buildSalesCommissionWorkbook(
 export interface InspectedSalesCommissionWorkbook {
   sheetNames: string[];
   formulaCellCount: number;
+  formulaCells: number;
+  stringValues: string[];
   cellTexts: string[];
   headerTexts: string[];
 }
@@ -356,6 +359,7 @@ export async function inspectSalesCommissionWorkbook(
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer as unknown as Parameters<ExcelJS.Xlsx['load']>[0]);
   const sheetNames: string[] = [];
+  const stringValues: string[] = [];
   const cellTexts: string[] = [];
   const headerTexts: string[] = [];
   let formulaCellCount = 0;
@@ -372,6 +376,9 @@ export async function inspectSalesCommissionWorkbook(
         ) {
           formulaCellCount += 1;
         }
+        if (typeof val === 'string' && val.length > 0) {
+          stringValues.push(val);
+        }
         const text = typeof val === 'string' ? val : cell.text ?? '';
         if (text) {
           cellTexts.push(text);
@@ -383,7 +390,14 @@ export async function inspectSalesCommissionWorkbook(
     });
   });
 
-  return { sheetNames, formulaCellCount, cellTexts, headerTexts };
+  return {
+    sheetNames,
+    formulaCellCount,
+    formulaCells: formulaCellCount,
+    stringValues,
+    cellTexts,
+    headerTexts,
+  };
 }
 
 export const commissionExportXlsx = defineCommand({

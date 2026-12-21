@@ -166,12 +166,21 @@ export const zSalesOrderCommissionFactsQuery = z
       .string()
       .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM')
       .optional(),
+    fromDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+      .optional(),
+    toDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+      .optional(),
     issuerEntityId: z.uuid().optional(),
     orderIds: z
       .array(z.uuid())
       .min(1)
       .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
       .optional(),
+    excludeOrderIds: z.array(z.uuid()).max(2000).optional(),
     includeCancelled: z.boolean().default(true),
     limit: z
       .number()
@@ -181,8 +190,11 @@ export const zSalesOrderCommissionFactsQuery = z
       .default(CRM_SALES_ORDER_COMMISSION_FACTS_MAX),
   })
   .refine(
-    (v) => v.periodMonth !== undefined || (v.orderIds !== undefined && v.orderIds.length > 0),
-    { message: 'periodMonth or orderIds is required' },
+    (v) =>
+      v.periodMonth !== undefined ||
+      (v.fromDate !== undefined && v.toDate !== undefined) ||
+      (v.orderIds !== undefined && v.orderIds.length > 0),
+    { message: 'periodMonth, fromDate/toDate, or orderIds is required' },
   );
 export type SalesOrderCommissionFactsQuery = z.input<typeof zSalesOrderCommissionFactsQuery>;
 

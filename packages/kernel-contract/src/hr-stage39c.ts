@@ -346,6 +346,7 @@ export const HR_COMMISSION_PREVIEW_SKIP_REASONS = [
   'already_attributed',
   'finance_unavailable',
   'manual_only_plan',
+  'missing_quota',
 ] as const;
 export type HrCommissionPreviewSkipReason = (typeof HR_COMMISSION_PREVIEW_SKIP_REASONS)[number];
 

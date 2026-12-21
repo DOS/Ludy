@@ -184,6 +184,17 @@ export interface EvaluateCommissionChecksInput {
   >;
 }
 
+function isPoolMarginSpikeTriggered(spike: HrCommissionPoolMarginSpikeInput): boolean {
+  const poolDelta = spike.poolDeltaPct !== null ? new Decimal(spike.poolDeltaPct) : null;
+  const rateDelta = spike.rateDeltaPp !== null ? new Decimal(spike.rateDeltaPp) : null;
+  return (
+    spike.flagged ||
+    (spike.baselineMonthCount > 0 &&
+      ((poolDelta !== null && poolDelta.gte(COMMISSION_POOL_SPIKE_DELTA_PCT)) ||
+        (rateDelta !== null && rateDelta.gte(COMMISSION_POOL_RATE_SPIKE_PP))))
+  );
+}
+
 /**
  * Evaluates the 3 Stage 39C deterministic commission checks (`llmCost: 0`).
  * Works identically when AI is off, over budget, or disabled.
@@ -197,11 +208,7 @@ export function evaluateCommissionDeterministicChecks(
   const spike = input.poolMarginSpike;
   const poolDelta = spike.poolDeltaPct !== null ? new Decimal(spike.poolDeltaPct) : null;
   const rateDelta = spike.rateDeltaPp !== null ? new Decimal(spike.rateDeltaPp) : null;
-  const spikeTriggered =
-    spike.flagged ||
-    (spike.baselineMonthCount > 0 &&
-      ((poolDelta !== null && poolDelta.gte(COMMISSION_POOL_SPIKE_DELTA_PCT)) ||
-        (rateDelta !== null && rateDelta.gte(COMMISSION_POOL_RATE_SPIKE_PP))));
+  const spikeTriggered = isPoolMarginSpikeTriggered(spike);
 
   const unpaidCheck: HrCommissionDeterministicCheck = {
     code: 'unpaid_order_commission_risk',
@@ -666,6 +673,7 @@ export function buildDeterministicCommissionBrief(
   const isVi = input.language === 'vi';
   const s = input.source.summary;
   const sp = input.source.poolMarginSpike;
+  const spikeTriggered = isPoolMarginSpikeTriggered({ ...sp, flagged: s.poolSpikeFlagged || sp.flagged });
   const highlights: string[] = [];
   const nextActions: string[] = [];
 
@@ -709,7 +717,7 @@ export function buildDeterministicCommissionBrief(
     );
   }
 
-  if (sp.flagged) {
+  if (spikeTriggered) {
     highlights.push(
       isVi
         ? `Quỹ hoa hồng kỳ ${input.source.periodMonth} đạt ${amountText(sp.currentPoolVnd, 'vi')} đồng (${sp.currentPoolRatePct}% doanh thu), tăng vượt ngưỡng so với bình quân ${sp.baselineMonthCount} tháng trước.`
@@ -731,7 +739,7 @@ export function buildDeterministicCommissionBrief(
         : `Review and resolve ${s.clawbackOrDuplicateCount} clawback or over-100% split alert(s).`,
     );
   }
-  if (sp.flagged) {
+  if (spikeTriggered) {
     nextActions.push(
       isVi
         ? `Kiểm tra bậc thưởng và biên lợi nhuận cho quỹ hoa hồng ${amountText(sp.currentPoolVnd, 'vi')} đồng kỳ ${input.source.periodMonth}.`

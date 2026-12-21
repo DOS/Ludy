@@ -1529,7 +1529,9 @@ export const runRecalculate = defineCommand({
       defaultWorkingDays: workingDays,
       workedDaysByEmployee: recalcWorkedDaysByEmployee,
     });
-    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month);
+    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
+      commissionRunId: run.id,
+    });
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
     const linkedAdjIds: string[] = [];
@@ -2766,7 +2768,9 @@ export const runSyncStage8c = defineCommand({
       defaultWorkingDays: payRun.working_days,
       workedDaysByEmployee: syncWorkedDaysByEmployee,
     });
-    const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+    const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
+      commissionRunId: payRun.id,
+    });
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     const linkedKpiIds: string[] = [];
     let skippedManualOverrideLines = 0;
@@ -2857,7 +2861,9 @@ export async function syncEmployeeDraftPayrollStage8c(
     defaultWorkingDays: payRun.working_days,
     workedDaysByEmployee: new Map([[employeeId, effectiveWorkedDaysForAllowances(payRun.working_days, parsed)]]),
   });
-  const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month);
+  const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month, {
+    commissionRunId: payRun.id,
+  });
   const s8c = syncStage8cInputs(parsed, catalogByEmployee.get(employeeId), kpiByEmployee.get(employeeId));
   await linkSyncedStage8cRun(ctx, payRun.id, s8c.kpiEntryIds);
   if (!s8c.changed) {

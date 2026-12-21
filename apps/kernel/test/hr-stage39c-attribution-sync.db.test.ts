@@ -298,14 +298,16 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       );
       const entryId = randomUUID();
       await adminPool.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)`,
-        [orgId, entryId, opts.date, docId, entityId],
-      );
-      await adminPool.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
-        [orgId, entryId, opts.totalVnd, opts.customerPartyId, entityId],
+        `WITH e AS (
+           INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)
+           RETURNING id
+         )
+         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         SELECT $1, e.id, 1, '131', $6, 0, $7, $5 FROM e
+         UNION ALL
+         SELECT $1, e.id, 2, '511', 0, $6, NULL, $5 FROM e`,
+        [orgId, entryId, opts.date, docId, entityId, opts.totalVnd, opts.customerPartyId],
       );
     };
 
@@ -316,14 +318,16 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     }) => {
       const entryId = randomUUID();
       await adminPool.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, $3::date, 'thu tien 131', 'finance.journal_voucher', $4, $5)`,
-        [orgId, entryId, opts.date, randomUUID(), entityId],
-      );
-      await adminPool.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '112', $3, 0, NULL, $5), ($1, $2, 2, '131', 0, $3, $4, $5)`,
-        [orgId, entryId, opts.amountVnd, opts.customerPartyId, entityId],
+        `WITH e AS (
+           INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, 'thu tien 131', 'finance.journal_voucher', $4, $5)
+           RETURNING id
+         )
+         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         SELECT $1, e.id, 1, '112', $6, 0, NULL, $5 FROM e
+         UNION ALL
+         SELECT $1, e.id, 2, '131', 0, $6, $7, $5 FROM e`,
+        [orgId, entryId, opts.date, randomUUID(), entityId, opts.amountVnd, opts.customerPartyId],
       );
     };
 
@@ -563,6 +567,63 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(gen2.skippedDuplicateCount).toBe(1);
     expect(gen2.totalCreatedCommissionVnd).toBe('0');
 
+    // CRM deal owner reassignment MUST NOT double-attribute Order 1 to repB.
+    await adminPool.query(
+      `UPDATE ludy_crm.deal SET owner_user_id = $3 WHERE org_id = $1 AND id = $2`,
+      [o.orgId, orderPaid.dealId, o.repB],
+    );
+    const genAfterReassign = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10' },
+    );
+    expect(genAfterReassign.createdCount).toBe(0);
+    expect(genAfterReassign.skippedDuplicateCount).toBe(1);
+
+    // Passing confirmed_order override while Finance is active MUST fail 422 (cannot bypass collected_131).
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.generate', {
+        periodMonth: '2026-10',
+        recognitionBasisOverride: 'confirmed_order',
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // Late-collected AR 131 receivable: Order 2 (dated 2026-10) paid in 2026-11 is attributed cleanly in 2026-11.
+    await o.exec(o.owner, 'crm.sales_target.upsert', {
+      periodKind: 'month',
+      periodStart: '2026-11-01',
+      scopeKind: 'member',
+      userId: o.repA,
+      targetAmount: '100000000',
+    });
+    const custLate = await o.createCustomer('Cong ty Thu Muon 131');
+    const orderLate = await o.createSalesOrder({
+      buyerPartyId: custLate,
+      buyerName: 'Cong ty Thu Muon 131',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-20',
+      subtotalVnd: '30000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custLate,
+      orderId: orderLate.orderId,
+      invoiceNumber: '0000103',
+      date: '2026-10-21',
+      totalVnd: '30000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: custLate,
+      date: '2026-11-05',
+      amountVnd: '30000000',
+    });
+    const genLateNov = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-11' },
+    );
+    expect(genLateNov.createdCount).toBe(1);
+    expect(genLateNov.totalCreatedCommissionVnd).toBe('1200000'); // 30% attainment -> 4% of 30M
+
     // Disable Finance in apps_off -> preview suggests confirmed_order fallback, override generates Order 2.
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`,
@@ -584,8 +645,8 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       { periodMonth: '2026-10', recognitionBasisOverride: 'confirmed_order' },
     );
     expect(genConfirmed.financeUnavailable).toBe(true);
-    expect(genConfirmed.createdCount).toBe(1); // Order 2 attributed; Order 1 skipped as duplicate
-    expect(genConfirmed.skippedDuplicateCount).toBe(1);
+    expect(genConfirmed.createdCount).toBe(1); // Order 2 attributed; Order 1 & Order Late skipped as already attributed
+    expect(genConfirmed.skippedDuplicateCount).toBe(2);
 
     // Disable CRM in apps_off -> preview falls back to manual_batch_only & manual_batch works 100%.
     await adminPool.query(
@@ -609,6 +670,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
         periodMonth: '2026-10',
         employeeId: o.empBId,
         grossRevenueVnd: '25000000',
+        quotaTargetVnd: '50000000',
         note: 'Manual fallback when CRM/Finance are off',
       },
     );
@@ -765,7 +827,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
 
     // Now cancel Order 1 in CRM -> scan detects clawback candidate for 5,000,000 VND.
     await adminPool.query(
-      `UPDATE ludy_crm.sales_order SET status = 'cancelled' WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_crm.sales_order SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2`,
       [o.orgId, order1.orderId],
     );
     const scan = await o.query<HrCommissionClawbackScanResult>(
@@ -832,7 +894,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       { periodMonth: '2026-11', runId: novRun.runId },
     );
     expect(novSync.totalGrossCommissionVnd).toBe('2000000');
-    expect(novSync.totalClawbackVnd).toBe('5000000');
+    expect(novSync.totalClawbackVnd).toBe('-5000000');
     expect(novSync.totalPayableCommissionVnd).toBe('0');
     expect(novSync.totalCarryoverClawbackVnd).toBe('3000000');
     expect(novSync.art102FlooredEmployees).toEqual([
@@ -849,32 +911,88 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     });
     expect(novSheet.lines.find((l) => l.employeeId === o.empAId)!.inputs.kpiCommission).toBe('0');
 
-    // Manual kpiCommission override protection: refuse sync with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED.
+    // Art. 102 carryover MUST persist into 2026-12 as a human-approved draft clawback (-3,000,000)
+    // and remain idempotent when re-syncing 2026-11.
+    await o.exec(o.owner, 'hr.commission.sync_payroll', {
+      periodMonth: '2026-11',
+      runId: novRun.runId,
+    });
+    const { rows: carryoverRows } = await adminPool.query<{
+      id: string;
+      status: string;
+      line_kind: string;
+      commission_amount_vnd: string;
+      source_order_number: string;
+    }>(
+      `SELECT id, status, line_kind, commission_amount_vnd, source_order_number
+       FROM ludy_hr.commission_statement_line
+       WHERE org_id = $1 AND employee_id = $2 AND period_month = '2026-12' AND line_kind = 'clawback'`,
+      [o.orgId, o.empAId],
+    );
+    expect(carryoverRows).toHaveLength(1);
+    expect(carryoverRows[0]).toMatchObject({
+      status: 'draft',
+      line_kind: 'clawback',
+      source_order_number: 'CARRYOVER-2026-11',
+    });
+    expect(money(carryoverRows[0]!.commission_amount_vnd).eq(money('-3000000'))).toBe(true);
+
+    // Approve the 2026-12 carryover clawback + a 5,000,000 commission (5% of 100M) -> 2026-12 sync nets to 2,000,000!
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: carryoverRows[0]!.id });
     const decComm = await o.exec<HrCommissionStatementActionResult>(
       o.owner,
       'hr.commission.statement.create_manual',
       {
         periodMonth: '2026-12',
         employeeId: o.empAId,
-        grossRevenueVnd: '20000000',
+        grossRevenueVnd: '100000000',
       },
     );
     await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: decComm.lineId });
 
     const decRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-12' });
-    const decSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+    const decSync = await o.exec<HrCommissionSyncPayrollResult>(
+      o.owner,
+      'hr.commission.sync_payroll',
+      { periodMonth: '2026-12', runId: decRun.runId },
+    );
+    expect(decSync.totalGrossCommissionVnd).toBe('5000000');
+    expect(decSync.totalClawbackVnd).toBe('-3000000');
+    expect(decSync.totalPayableCommissionVnd).toBe('2000000');
+    expect(decSync.totalCarryoverClawbackVnd).toBe('0');
+    const decSheetAfter = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: decRun.runId,
     });
-    const decLineA = decSheet.lines.find((l) => l.employeeId === o.empAId)!;
+    expect(decSheetAfter.lines.find((l) => l.employeeId === o.empAId)!.inputs.kpiCommission).toBe(
+      '2000000',
+    );
+
+    // Manual kpiCommission override protection: refuse sync with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED.
+    const janComm = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2027-01',
+        employeeId: o.empAId,
+        grossRevenueVnd: '20000000',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: janComm.lineId });
+
+    const janRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2027-01' });
+    const janSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: janRun.runId,
+    });
+    const janLineA = janSheet.lines.find((l) => l.employeeId === o.empAId)!;
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: decLineA.lineId,
+      lineId: janLineA.lineId,
       inputs: { kpiCommission: '999000' },
     });
 
     await expect(
       o.exec(o.owner, 'hr.commission.sync_payroll', {
-        periodMonth: '2026-12',
-        runId: decRun.runId,
+        periodMonth: '2027-01',
+        runId: janRun.runId,
       }),
     ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_PAYROLL_NOT_SYNCED' });
   });
@@ -892,7 +1010,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       effectiveFrom: '2026-01-01',
     });
 
-    await o.exec<HrCommissionStatementActionResult>(
+    const xlsxLine = await o.exec<HrCommissionStatementActionResult>(
       o.owner,
       'hr.commission.statement.create_manual',
       {
@@ -903,6 +1021,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
         note: '\t=SUM(A1:A5) ghi chu doc hai',
       },
     );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: xlsxLine.lineId });
 
     // L1 dept manager, sales rep, and viewer MUST get 403.
     for (const userId of [o.deptMgrA, o.repA, o.viewer]) {
@@ -924,7 +1043,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(exported.payableCommissionVnd).toBe('3000000');
 
     const inspection = await inspectSalesCommissionWorkbook(Buffer.from(exported.base64, 'base64'));
-    expect(inspection.sheetNames).toHaveLength(3);
+    expect(inspection.sheetNames).toHaveLength(2);
     expect(inspection.formulaCells).toBe(0);
     for (const s of inspection.stringValues) {
       expect(s).not.toMatch(/^(?:[\s\p{C}]*[=+\-@]|[\t\r\n])/u);

@@ -1094,10 +1094,16 @@ export const salesOrderCommissionFacts = defineQuery({
       const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
       const monthEnd = `${input.periodMonth}-${String(lastDay).padStart(2, '0')}`;
       q = q.where('o.order_date', '>=', monthStart).where('o.order_date', '<=', monthEnd);
+    } else if (input.fromDate && input.toDate) {
+      q = q.where('o.order_date', '>=', input.fromDate).where('o.order_date', '<=', input.toDate);
     }
     if (input.orderIds && input.orderIds.length > 0) {
       const uniqueIds = [...new Set(input.orderIds)];
       q = q.where('o.id', 'in', uniqueIds);
+    }
+    if (input.excludeOrderIds && input.excludeOrderIds.length > 0) {
+      const uniqueExclude = [...new Set(input.excludeOrderIds)];
+      q = q.where('o.id', 'not in', uniqueExclude);
     }
     if (!input.includeCancelled) {
       q = q.where('o.status', '=', 'confirmed');
