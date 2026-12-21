@@ -19,6 +19,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -1827,6 +1828,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    citEvidenceSummary: new CitEvidenceSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 3 hóa đơn cần hồ sơ chứng từ chi phí TNDN kỳ 2026-07 (3 mục còn thiếu) với rủi ro ước tính 6.200.000 VND.',
       },
       usage: zeroUsage,
     })),

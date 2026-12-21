@@ -22,6 +22,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -257,6 +258,7 @@ export interface CoworkerEvalRuntime {
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   ownerTaxBrief: OwnerTaxBriefCoworker;
   supplierRiskSummary: SupplierRiskSummaryCoworker;
+  citEvidenceSummary: CitEvidenceSummaryCoworker;
   workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
   inventoryHealthCommentary: InventoryHealthCommentaryCoworker;
   statementVarianceCommentary: StatementVarianceCommentaryCoworker;
@@ -461,6 +463,7 @@ export function createCoworkerEvalRuntime(
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
     supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
+    citEvidenceSummary: overrides.citEvidenceSummary ?? new CitEvidenceSummaryCoworker(config),
     workingCapitalCommentary:
       overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
     inventoryHealthCommentary:
@@ -1011,6 +1014,37 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'supplier_risk_summary',
+      ),
+    ),
+    cleanCase('finance.cit_evidence_summary.clean', 'finance.cit_evidence_summary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.citEvidenceSummary.draft({
+              month: '2026-07',
+              scannedDocumentCount: 12,
+              flaggedInvoiceCount: 3,
+              completeInvoiceCount: 1,
+              pendingReviewInvoiceCount: 0,
+              waitingClientInvoiceCount: 1,
+              incompleteInvoiceCount: 1,
+              totalRequiredItems: 8,
+              uploadedItemCount: 3,
+              receivedPendingReviewItemCount: 0,
+              waitingClientItemCount: 2,
+              missingItemCount: 3,
+              nonCashOverThresholdCount: 2,
+              fixedAssetOrToolCount: 1,
+              servicesConsultingMarketingCount: 1,
+              officeRentIndividualLandlordCount: 0,
+              importGoodsCount: 0,
+              crossPeriodAccrualCount: 0,
+              totalCitExposureVnd: '6200000',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'cit_evidence_summary',
       ),
     ),
     cleanCase('finance.working_capital_commentary.clean', 'finance.working_capital_commentary', 'vi', (rt) =>

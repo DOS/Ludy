@@ -30424,6 +30424,7 @@ export const en = {
       finance_tax_risk_explanation_draft: 'Tax-risk explanation template & evidence checklist',
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
+      finance_cit_evidence_summary: 'CIT deductible expense evidence checklist summary',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
       finance_inventory_health_commentary: 'Inventory capital health, slow/dead stock aging, COGS TK 632 & TK 2294 provision commentary',
       finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
@@ -45561,6 +45562,9 @@ export const en = {
       },
       supplier_risk: {
         scan: 'Scan supplier risk and 5M split-invoice patterns for a month',
+      },
+      cit_evidence: {
+        period: 'Read the per-invoice CIT deductible expense evidence checklist of a month',
       },
       working_capital: {
         workbench: 'Read working capital (DSO/DPO), live AR/AP aging, party concentration, and credit-risk watchlist',

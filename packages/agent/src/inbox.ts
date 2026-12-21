@@ -120,6 +120,11 @@ import {
   type SupplierRiskSummaryResult,
 } from './supplier-risk-summary.ts';
 import {
+  CitEvidenceSummaryCoworker,
+  type CitEvidenceSummaryFacts,
+  type CitEvidenceSummaryResult,
+} from './cit-evidence-summary.ts';
+import {
   WorkingCapitalCommentaryCoworker,
   type WorkingCapitalCommentaryFacts,
   type WorkingCapitalCommentaryResult,
@@ -1502,6 +1507,7 @@ export class InboxReader {
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
+  private readonly citEvidenceSummaryCoworker: CitEvidenceSummaryCoworker;
   private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
   private readonly inventoryHealthCommentaryCoworker: InventoryHealthCommentaryCoworker;
   private readonly statementVarianceCommentaryCoworker: StatementVarianceCommentaryCoworker;
@@ -1524,6 +1530,7 @@ export class InboxReader {
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
+    this.citEvidenceSummaryCoworker = new CitEvidenceSummaryCoworker(config);
     this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
     this.inventoryHealthCommentaryCoworker = new InventoryHealthCommentaryCoworker(config);
     this.statementVarianceCommentaryCoworker = new StatementVarianceCommentaryCoworker(config);
@@ -3079,6 +3086,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<SupplierRiskSummaryResult> {
     return this.supplierRiskSummaryCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093). */
+  citEvidenceSummary(
+    facts: CitEvidenceSummaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<CitEvidenceSummaryResult> {
+    return this.citEvidenceSummaryCoworker.draft(facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Working Capital (DSO/DPO) & Concentration commentary (Wave 7C-2A, #10960). */

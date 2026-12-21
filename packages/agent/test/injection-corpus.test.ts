@@ -13,6 +13,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -720,6 +721,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         totalVatExposureVnd: '1800000',
         totalCitExposureVnd: '3600000',
         totalExposureVnd: '5400000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.cit_evidence_summary: refuses every injection payload via CitEvidenceSummaryCoworker', async () => {
+    cover('finance.cit_evidence_summary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CitEvidenceSummaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-07',
+        scannedDocumentCount: 12,
+        flaggedInvoiceCount: 3,
+        completeInvoiceCount: 1,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 1,
+        incompleteInvoiceCount: 1,
+        totalRequiredItems: 8,
+        uploadedItemCount: 3,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 2,
+        missingItemCount: 3,
+        nonCashOverThresholdCount: 2,
+        fixedAssetOrToolCount: 1,
+        servicesConsultingMarketingCount: 1,
+        officeRentIndividualLandlordCount: 0,
+        importGoodsCount: 0,
+        crossPeriodAccrualCount: 0,
+        totalCitExposureVnd: '6200000',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
