@@ -58096,7 +58096,7 @@ export const en = {
     exportCard: {
       title: 'Export tax-audit dossier (5-folder ZIP)',
       subtitle: 'Packages 5 folders with INDEX.csv and MANIFEST.sha256.json for tax review.',
-      statusBadge: 'DECLARATION_NOT_SENT · Review only',
+      statusBadge: 'Not filed · Review & archive only',
       scopeGroupLabel: 'Tax-audit dossier export scope',
       scopeMonth: 'Month {month}',
       scopeFiscalYear: 'Full fiscal year FY {year}',
@@ -58104,7 +58104,7 @@ export const en = {
       includeOriginalsLabel: 'Include original XML/PDF files (max 20 MB)',
       includeOriginalsHint: '{count} eligible original file(s) (est. {size})',
       includeOriginalsEmptyHint: 'No eligible original invoice XML/PDF files found in this scope.',
-      nonFilingTitle: 'Review & archive only (DECLARATION_NOT_SENT)',
+      nonFilingTitle: 'Notice: For review and archiving only',
       nonFilingBanner: 'For reconciliation and archiving only; Ludy never auto-signs or files tax returns. An accountant must review, sign, and file.',
       foldersHeading: '5-folder ZIP structure',
       manifestHint: 'Every ZIP includes INDEX.csv and MANIFEST.sha256.json with SHA-256 digests for all entries.',

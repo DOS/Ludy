@@ -58120,7 +58120,7 @@ export const vi = {
     exportCard: {
       title: 'Xuất bộ hồ sơ thanh tra thuế (ZIP 5 thư mục)',
       subtitle: 'Đóng gói 5 thư mục kèm INDEX.csv và MANIFEST.sha256.json để đối chiếu.',
-      statusBadge: 'DECLARATION_NOT_SENT · Chưa nộp tờ khai',
+      statusBadge: 'Chưa nộp tờ khai · Chỉ lưu trữ',
       scopeGroupLabel: 'Phạm vi đóng gói hồ sơ thanh tra',
       scopeMonth: 'Tháng {month}',
       scopeFiscalYear: 'Cả năm tài chính FY {year}',
@@ -58128,7 +58128,7 @@ export const vi = {
       includeOriginalsLabel: 'Kèm tệp gốc XML/PDF (tối đa 20 MB)',
       includeOriginalsHint: '{count} tệp gốc đủ điều kiện (ước tính {size})',
       includeOriginalsEmptyHint: 'Chưa có tệp gốc XML/PDF hóa đơn nào trong phạm vi này.',
-      nonFilingTitle: 'Lưu ý: Chỉ lưu trữ & đối chiếu (DECLARATION_NOT_SENT)',
+      nonFilingTitle: 'Lưu ý: Chỉ lưu trữ và đối chiếu',
       nonFilingBanner: 'Hồ sơ chỉ dùng để đối chiếu và lưu trữ; Ludy không tự động ký số hoặc nộp tờ khai thuế. Kế toán cần kiểm tra và tự nộp.',
       foldersHeading: 'Cấu trúc 5 thư mục trong tệp ZIP',
       manifestHint: 'Tệp ZIP luôn đi kèm INDEX.csv và MANIFEST.sha256.json niêm phong mã băm SHA-256 cho từng tệp.',

@@ -14,6 +14,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_AUDIT_DOSSIER_FOLDER_VALUES,
+  TAX_AUDIT_DOSSIER_STATUS,
   fiscalYearOfDate,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierFolderContract,
@@ -1156,8 +1157,11 @@ export function TbSupportingDossierPanel({
           className="border-warning/40 bg-warning/10 text-foreground"
           data-testid="dossier-non-filing-banner"
         >
-          <AlertTitle className="break-words text-sm font-semibold text-foreground">
-            {t('exportCard.nonFilingTitle')}
+          <AlertTitle className="flex flex-wrap items-center gap-2 break-words text-sm font-semibold text-foreground">
+            <span>{t('exportCard.nonFilingTitle')}</span>
+            <CodeText className="text-xs font-medium text-muted-foreground" data-testid="dossier-status-code">
+              {preview?.status ?? TAX_AUDIT_DOSSIER_STATUS}
+            </CodeText>
           </AlertTitle>
           <AlertDescription className="break-words text-xs leading-relaxed text-foreground">
             {locale === 'vi' && preview?.nonFilingBannerVi
