@@ -13,7 +13,11 @@ const MAX_EVENT_ID_CHARS = 1024;
 const MAX_JOIN_URL_CHARS = 4096;
 const MAX_TIMESTAMP_CHARS = 64;
 const MAX_LOCALE_CHARS = 64;
+const MINUTE_MS = 60_000;
 const ENGLISH_BCP47_RE = /^en(?:[-_][a-z0-9]{1,8})*$/i;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('und', { granularity: 'grapheme' });
 
 export type QuickTitleLocale = 'vi' | 'en';
 
@@ -36,12 +40,23 @@ function isControlCode(code: number): boolean {
 
 function isBidiOrInvisibleOrSurrogate(code: number): boolean {
   return (
+    code === 0x00ad ||
+    code === 0x034f ||
     code === 0x061c ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
     (code >= 0x200b && code <= 0x200f) ||
     (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xd800 && code <= 0xdfff) ||
     code === 0xfeff ||
-    (code >= 0xd800 && code <= 0xdfff)
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0x1d173 && code <= 0x1d17a) ||
+    (code >= 0xe0000 && code <= 0xe007f)
   );
 }
 
@@ -86,8 +101,10 @@ function stripUnsafeIdentifierChars(value: string): string {
 }
 
 function hasVisibleIdentifierChar(value: string): boolean {
-  if (value.length > MAX_EVENT_ID_CHARS) return true;
+  let scanned = 0;
   for (const ch of value) {
+    if (scanned >= MAX_EVENT_ID_CHARS) return false;
+    scanned += 1;
     const code = ch.codePointAt(0);
     if (code === undefined) continue;
     if (
@@ -100,6 +117,14 @@ function hasVisibleIdentifierChar(value: string): boolean {
     return true;
   }
   return false;
+}
+
+function countCodePoints(value: string): number {
+  let count = 0;
+  for (const _ of value) {
+    count += 1;
+  }
+  return count;
 }
 
 function toValidDate(now: unknown): Date {
@@ -156,9 +181,45 @@ function sanitizeTimestamp(raw: unknown): { value: string; ms: number } {
   if (hasUnsafeRawChars(raw)) return { value: '', ms: Number.POSITIVE_INFINITY };
   const trimmed = raw.trim();
   if (trimmed === '') return { value: '', ms: Number.POSITIVE_INFINITY };
-  const parsed = Date.parse(trimmed);
-  if (!Number.isFinite(parsed)) return { value: '', ms: Number.POSITIVE_INFINITY };
-  return { value: trimmed, ms: parsed };
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return { value: '', ms: Number.POSITIVE_INFINITY };
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return { value: '', ms: Number.POSITIVE_INFINITY };
+  }
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) {
+      return { value: '', ms: Number.POSITIVE_INFINITY };
+    }
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const fracMs = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(hour, minute, second, fracMs);
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return { value: '', ms: Number.POSITIVE_INFINITY };
+  }
+
+  const ms = probe.getTime() - offsetMs;
+  if (!Number.isFinite(ms)) return { value: '', ms: Number.POSITIVE_INFINITY };
+  return { value: trimmed, ms };
 }
 
 /** Normalizes any BCP-47 locale tag to `vi` or `en` for quick meeting titles. */
@@ -186,7 +247,7 @@ export function formatQuickMeetingTitle(
   return resolveQuickTitleLocale(locale) === 'en' ? `Meeting ${stamp}` : `Cuộc họp ${stamp}`;
 }
 
-/** Trims, strips control/bidi/invisible/lone-surrogate chars, collapses whitespace, and clamps by code points. */
+/** Trims, strips control/bidi/invisible/lone-surrogate chars, collapses whitespace, normalizes to NFC, and clamps on grapheme boundaries. */
 export function clampMeetingTitle(
   raw: string | null | undefined,
   maxCodePoints: number = QUICK_TITLE_MAX_CHARS,
@@ -195,8 +256,7 @@ export function clampMeetingTitle(
   const limit = sanitizeMaxCodePoints(maxCodePoints);
   if (limit <= 0) return '';
 
-  let out = '';
-  let count = 0;
+  let cleaned = '';
   let scanned = 0;
   let pendingSpace = false;
 
@@ -207,22 +267,31 @@ export function clampMeetingTitle(
     if (code === undefined) continue;
     if (isBidiOrInvisibleOrSurrogate(code)) continue;
     if (isWhitespaceCode(code)) {
-      if (count > 0) pendingSpace = true;
+      if (cleaned !== '') pendingSpace = true;
       continue;
     }
     if (isControlCode(code)) continue;
     if (pendingSpace) {
-      if (count + 1 >= limit) break;
-      out += ' ';
-      count += 1;
+      cleaned += ' ';
       pendingSpace = false;
     }
-    out += ch;
-    count += 1;
+    cleaned += ch;
+  }
+
+  if (cleaned === '') return '';
+  const normalized = cleaned.normalize('NFC');
+
+  let out = '';
+  let count = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(normalized)) {
+    const segmentCodePoints = countCodePoints(segment);
+    if (count + segmentCodePoints > limit) break;
+    out += segment;
+    count += segmentCodePoints;
     if (count >= limit) break;
   }
 
-  return out;
+  return out.trimEnd();
 }
 
 /**
@@ -241,29 +310,51 @@ export function selectUpcomingQuickPickEvents(
   const indexed: Array<{ event: QuickPickAgendaEvent; sortMs: number; order: number }> = [];
 
   for (let i = 0; i < scanCount; i += 1) {
-    const raw = events[i];
-    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || raw.id.length > MAX_EVENT_ID_CHARS) continue;
-    const id = stripUnsafeIdentifierChars(raw.id).trim().normalize('NFC');
+    let rawId: unknown;
+    let rawMeetingId: unknown;
+    let rawStartsAt: unknown;
+    let rawEndsAt: unknown;
+    let rawTitle: unknown;
+    let rawJoinUrl: unknown;
+    let rawInvitees: unknown;
+    try {
+      const raw = events[i];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      rawId = raw.id;
+      rawMeetingId = raw.meetingId;
+      rawStartsAt = raw.startsAt;
+      rawEndsAt = raw.endsAt;
+      rawTitle = raw.title;
+      rawJoinUrl = raw.joinUrl;
+      rawInvitees = raw.invitees;
+    } catch {
+      continue;
+    }
+
+    if (typeof rawId !== 'string' || rawId.length > MAX_EVENT_ID_CHARS) continue;
+    const id = stripUnsafeIdentifierChars(rawId).trim().normalize('NFC');
     if (id === '') continue;
-    if (typeof raw.meetingId === 'string' && hasVisibleIdentifierChar(raw.meetingId)) continue;
+    if (typeof rawMeetingId === 'string' && hasVisibleIdentifierChar(rawMeetingId)) continue;
     const dedupeKey = id.toLowerCase();
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    const start = sanitizeTimestamp(raw.startsAt);
-    const end = sanitizeTimestamp(raw.endsAt);
+    const start = sanitizeTimestamp(rawStartsAt);
+    const end = sanitizeTimestamp(rawEndsAt);
+    const endsAt =
+      Number.isFinite(start.ms) && Number.isFinite(end.ms) && end.ms < start.ms ? '' : end.value;
     const invitees =
-      typeof raw.invitees === 'number' && Number.isFinite(raw.invitees) && raw.invitees > 0
-        ? Math.min(Math.floor(raw.invitees), Number.MAX_SAFE_INTEGER)
+      typeof rawInvitees === 'number' && Number.isFinite(rawInvitees) && rawInvitees > 0
+        ? Math.min(Math.floor(rawInvitees), Number.MAX_SAFE_INTEGER)
         : 0;
 
     indexed.push({
       event: {
         id,
-        title: clampMeetingTitle(raw.title),
+        title: clampMeetingTitle(typeof rawTitle === 'string' ? rawTitle : ''),
         startsAt: start.value,
-        endsAt: end.value,
-        joinUrl: sanitizeJoinUrl(raw.joinUrl),
+        endsAt,
+        joinUrl: sanitizeJoinUrl(rawJoinUrl),
         invitees,
       },
       sortMs: start.ms,
