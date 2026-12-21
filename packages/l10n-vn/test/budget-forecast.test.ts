@@ -303,6 +303,48 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(dec.activeEmployerBurdenVnd).toBe('6110000'); // 6,110,000 + 0
     });
 
+    it('splits mid-month committed offer probation end by exact calendar day', () => {
+      const res = projectPayrollCashOutflow({
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-mid-month-probation',
+            // Starts 2026-11-16 with 1-month probation => inclusive probation end 2026-12-15.
+            // Probation gross = 85% * 20M = 17M (uninsured); formal gross = 20M (insured 23.5% = 4.7M).
+            // Nov (30 days): days 16..30 (15 days) at 17M => 8,500,000, burden 0.
+            // Dec (31 days): days 1..15 (15 days) at 17M + days 16..31 (16 days) at 20M
+            //   => round((255M + 320M) / 31) = 18,548,387, formal insured burden = 4,700,000.
+            // Jan (31 days): full 20,000,000, burden = 4,700,000.
+            startOn: '2026-11-16',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 1,
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+
+      const nov = res.months[0]!;
+      expect(nov.month).toBe('2026-11');
+      expect(nov.committedOfferGrossVnd).toBe('8500000');
+      expect(nov.committedOfferEmployerBurdenVnd).toBe('0');
+
+      const dec = res.months[1]!;
+      expect(dec.month).toBe('2026-12');
+      expect(dec.committedOfferGrossVnd).toBe('18548387');
+      expect(dec.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      const jan = res.months[2]!;
+      expect(jan.month).toBe('2027-01');
+      expect(jan.committedOfferGrossVnd).toBe('20000000');
+      expect(jan.committedOfferEmployerBurdenVnd).toBe('4700000');
+    });
+
     it('supports 6 and 12 month horizons cleanly for a 1-person OPC', () => {
       const six = projectPayrollCashOutflow({
         startMonth: '2026-07',

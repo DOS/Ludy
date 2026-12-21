@@ -328,13 +328,23 @@ function addMonthsToYm(ym: string, offset: number): string {
   return `${String(target.getUTCFullYear()).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[target.getUTCMonth()]!}`;
 }
 
-function monthDiff(fromYm: string, toYm: string): number {
-  const fromDate = new Date(`${fromYm}-01T00:00:00Z`);
-  const toDate = new Date(`${toYm}-01T00:00:00Z`);
-  return (
-    (toDate.getUTCFullYear() - fromDate.getUTCFullYear()) * CALENDAR_MONTHS.length +
-    (toDate.getUTCMonth() - fromDate.getUTCMonth())
+function computeProbationEnd(
+  start: { year: number; month: number; day: number; monthKey: string },
+  probationMonths: number,
+): { year: number; month: number; day: number; monthKey: string } {
+  const formalYm = addMonthsToYm(start.monthKey, probationMonths);
+  const formalMaxDay = daysInYm(formalYm);
+  const formalDay = start.day < formalMaxDay ? start.day : formalMaxDay;
+  const formalStart = new Date(`${formalYm}-${String(formalDay).padStart(TWO_DECIMALS, '0')}T00:00:00Z`);
+  // Inclusive probation end is 1 calendar day before the formal start anniversary.
+  const endDate = new Date(
+    Date.UTC(formalStart.getUTCFullYear(), formalStart.getUTCMonth(), formalStart.getUTCDate() - 1),
   );
+  const year = endDate.getUTCFullYear();
+  const month = endDate.getUTCMonth() + 1;
+  const day = endDate.getUTCDate();
+  const monthKey = `${String(year).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[month - 1]!}`;
+  return { year, month, day, monthKey };
 }
 
 function percentOfDong(base: Decimal, percent: string): Decimal {
@@ -558,13 +568,15 @@ export function projectPayrollCashOutflow(
     if (probationWagePct.greaterThan(PERCENT_SCALE)) {
       throw invalid(`committedOffers[${offer.id}].probationWagePct must not exceed 100`);
     }
+    const probationGross = fullGross.times(probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0);
+    const probationEnd = probationMonths > 0 ? computeProbationEnd(start, probationMonths) : null;
     return {
       id: offer.id,
       start,
       fullGross,
+      probationGross,
+      probationEnd,
       region: offer.region ?? ('I' as Region),
-      probationMonths,
-      probationWagePct,
       probationInsured: offer.probationInsured ?? false,
       insured: offer.insured ?? true,
       isForeign: offer.isForeign ?? false,
@@ -703,25 +715,43 @@ export function projectPayrollCashOutflow(
       if (ym < offer.start.monthKey) continue;
       committedOfferHeadcount += 1;
 
-      const elapsedMonths = monthDiff(offer.start.monthKey, ym);
-      const inProbation = offer.probationMonths > 0 && elapsedMonths < offer.probationMonths;
-      const fullMonthlyGross = inProbation
-        ? offer.fullGross.times(offer.probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0)
-        : offer.fullGross;
-      const offerInsured = inProbation ? offer.probationInsured : offer.insured;
+      const activeStartDay = ym === offer.start.monthKey ? offer.start.day : 1;
+      const probationEnd = offer.probationEnd;
+      const probationLastDayInMonth =
+        probationEnd !== null && ym < probationEnd.monthKey
+          ? ymDays
+          : probationEnd !== null && ym === probationEnd.monthKey
+            ? probationEnd.day < ymDays
+              ? probationEnd.day
+              : ymDays
+            : 0;
+      const probationDays =
+        probationLastDayInMonth >= activeStartDay ? probationLastDayInMonth - activeStartDay + 1 : 0;
+      const formalStartDay = probationLastDayInMonth >= activeStartDay ? probationLastDayInMonth + 1 : activeStartDay;
+      const formalDays = formalStartDay <= ymDays ? ymDays - formalStartDay + 1 : 0;
+      const fullyInProbation = formalDays === 0;
+      const offerInsured = fullyInProbation ? offer.probationInsured : offer.insured;
 
-      // Prorate first month gross pay if joining mid-month while preserving full monthly
+      // Split mid-month join and probation transition days while preserving the full monthly
       // insurable wage basis for statutory employer burden.
-      let actualMonthlyGross = fullMonthlyGross;
-      if (ym === offer.start.monthKey && offer.start.day > 1) {
-        const activeDays = ymDays - offer.start.day + 1;
-        actualMonthlyGross = fullMonthlyGross.times(activeDays).div(ymDays).toDecimalPlaces(0);
+      const insurableMonthlyGross = fullyInProbation ? offer.probationGross : offer.fullGross;
+      let actualMonthlyGross: Decimal;
+      if (probationDays === 0 && formalDays === ymDays) {
+        actualMonthlyGross = offer.fullGross;
+      } else if (formalDays === 0 && probationDays === ymDays) {
+        actualMonthlyGross = offer.probationGross;
+      } else {
+        actualMonthlyGross = offer.probationGross
+          .times(probationDays)
+          .plus(offer.fullGross.times(formalDays))
+          .div(ymDays)
+          .toDecimalPlaces(0);
       }
 
       const burden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(fullMonthlyGross),
+          monthlyGrossVnd: dong(insurableMonthlyGross),
           region: offer.region,
           insured: offerInsured,
           isForeign: offer.isForeign,
