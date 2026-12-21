@@ -320,6 +320,8 @@ export const AI_FEATURES = {
   'projects.portal_reply_draft': 'projects',
   // Vy's client-safe missing-docs reminder drafter for client portal document requests (#10331, Wave 32B Slice 3): zero tools, <<< >>> fenced untrusted text, link-free Zalo + Email drafts, fail-closed verifier, 100% deterministic VI/EN fallback across polite/firm/empty; zero DB writes and zero auto-send.
   'projects.portal_doc_reminder_draft': 'projects',
+  // Vy's client-safe omnichannel approval-reminder & portal-update drafter (#11179, Wave 36B Slice 3): zero tools, <<< >>> fenced untrusted text, Email & Manual Zalo only (ZNS remains deterministic server-owned fields with zero AI spend), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes and zero auto-send.
+  'projects.portal_notification_draft': 'projects',
   // Vy's metered client account delivery health & renewal brief inside Customer 360 Projects Strip (#10461, Wave 33A Slice 3): zero tools, <<< >>> fenced party/project/milestone names, strict financial/PII exclusion, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.client_delivery_brief': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
