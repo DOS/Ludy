@@ -832,13 +832,13 @@ describe('createNotificationPoller', () => {
     pollerB.stop();
   });
 
-  it('resets suspended on stop(), falls back invalid pollIntervalMs, and skips blank tokens or malformed URLs (#10205)', async () => {
+  it('latches terminal stop(), falls back invalid pollIntervalMs, and skips blank tokens or malformed URLs (#10205, #11313)', async () => {
     const intervals: number[] = [];
     let activeTimers = 0;
     let fetchCalls = 0;
     let unauthorizedCalls = 0;
 
-    // 1. stop() while suspended must allow subsequent refreshConfig() to resume polling.
+    // 1. stop() while suspended permanently latches shutdown so subsequent refreshConfig()/resume()/pollNow() stay no-ops (#11313).
     const poller = createNotificationPoller({
       fetch: async () => {
         fetchCalls += 1;
@@ -869,10 +869,11 @@ describe('createNotificationPoller', () => {
     poller.stop();
 
     poller.refreshConfig();
+    poller.resume();
     await poller.pollNow();
-    expect(activeTimers).toBe(1);
-    expect(fetchCalls).toBe(2);
-    expect(intervals).toEqual([DESKTOP_NOTIFICATION_POLL_MS, DESKTOP_NOTIFICATION_POLL_MS]);
+    expect(activeTimers).toBe(0);
+    expect(fetchCalls).toBe(1);
+    expect(intervals).toEqual([DESKTOP_NOTIFICATION_POLL_MS]);
     poller.stop();
 
     // 2. Invalid pollIntervalMs (0, -5, NaN, Infinity) must fall back to DESKTOP_NOTIFICATION_POLL_MS.
