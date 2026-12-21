@@ -44805,6 +44805,7 @@ export const en = {
         analytics: 'View deal pipeline conversion funnel and lost-reason analytics',
         board: 'View the deal board',
         bookings: 'List the bookings linked to a deal',
+        bulk_update: 'Bulk update deals (move stage, reassign owner, or set expected close date)',
         conversations: 'List the conversations of a deal',
         create: 'Create a deal',
         create_from_lead: 'Automatically open a first-stage deal from a Meta Lead Ads submission',

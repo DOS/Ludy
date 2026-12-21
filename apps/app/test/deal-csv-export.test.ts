@@ -85,11 +85,13 @@ describe('deal-csv-export (#11030)', () => {
     expect(neutralizeCsvFormula('Gói dịch vụ chuẩn')).toBe('Gói dịch vụ chuẩn');
   });
 
-  it('escapes commas, double quotes, and embedded newlines per RFC 4180 after neutralizing formulas', () => {
+  it('quotes every cell per RFC 4180 (including semicolon and tab dialects) after neutralizing formulas', () => {
     expect(escapeCsvCell('=1+1, "evil"')).toBe('"\'=1+1, ""evil"""');
     expect(escapeCsvCell('Line 1\nLine 2')).toBe('"Line 1\nLine 2"');
     expect(escapeCsvCell('\r=2+2')).toBe('"\'\r=2+2"');
-    expect(escapeCsvCell('An toàn')).toBe('An toàn');
+    expect(escapeCsvCell('text;=1+1;tail')).toBe('"text;=1+1;tail"');
+    expect(escapeCsvCell('text\t=1+1')).toBe('"text\t=1+1"');
+    expect(escapeCsvCell('An toàn')).toBe('"An toàn"');
   });
 
   it('formats VND amounts as exact decimal strings via decimal.js without floating-point precision loss', () => {
@@ -125,13 +127,14 @@ describe('deal-csv-export (#11030)', () => {
     expect(csv.startsWith(DEAL_CSV_UTF8_BOM)).toBe(true);
     const lines = csv.slice(1).split('\r\n');
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toBe('Tên cơ hội,Khách hàng,Giai đoạn,Trạng thái,Giá trị,Tiền tệ,Ngày dự kiến chốt,Người phụ trách,Lý do thua,Ngày đóng,Ngày tạo');
-    expect(lines[1]).toBe('Gói tư vấn thuế quý IV,Công ty TNHH Hòa Phát,Báo giá,Đang mở,15000000,VND,2026-12-31,Nguyễn Minh Quân,,,2026-12-01');
+    expect(lines[0]).toBe(
+      '"Tên cơ hội","Khách hàng","Giai đoạn","Trạng thái","Giá trị","Tiền tệ","Ngày dự kiến chốt","Người phụ trách","Lý do thua","Ngày đóng","Ngày tạo"',
+    );
+    expect(lines[1]).toBe(
+      '"Gói tư vấn thuế quý IV","Công ty TNHH Hòa Phát","Báo giá","Đang mở","15000000","VND","2026-12-31","Nguyễn Minh Quân","","","2026-12-01"',
+    );
     expect(lines[2]).toBe(
-      '\'=SUM(A1:A9),"\'+84901234567, Công ty ""ABC""",Thua,Thua,987654321098765432.25,VND,,,\'@IMPORTXML("http://bad"),2026-12-10,2026-12-01'.replace(
-        '\'@IMPORTXML("http://bad")',
-        '"\'@IMPORTXML(""http://bad"")"',
-      ),
+      '"\'=SUM(A1:A9)","\'+84901234567, Công ty ""ABC""","Thua","Thua","987654321098765432.25","VND","","","\'@IMPORTXML(""http://bad"")","2026-12-10","2026-12-01"',
     );
   });
 

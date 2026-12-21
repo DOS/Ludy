@@ -42,10 +42,9 @@ export function neutralizeCsvFormula(raw: string): string {
 
 export function escapeCsvCell(raw: string): string {
   const safe = neutralizeCsvFormula(raw);
-  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
-    return `"${safe.replaceAll('"', '""')}"`;
-  }
-  return safe;
+  // Always quote every cell so locale-specific spreadsheet delimiters (e.g. semicolon or tab)
+  // cannot split embedded payloads such as `text;=1+1` into a new formula cell.
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 export function formatDealCsvAmount(amount: string): string {

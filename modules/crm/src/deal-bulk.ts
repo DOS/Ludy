@@ -163,7 +163,7 @@ export const dealBulkUpdate = defineCommand({
             await sql`
               UPDATE ludy_crm.deal AS d
               SET sort_key = v.sort_key
-              FROM pg_catalog.unnest(${existingIds}::uuid[], ${existingKeys}::text[]) AS v(id, sort_key)
+              FROM unnest(${existingIds}::uuid[], ${existingKeys}::text[]) AS v(id, sort_key)
               WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
             `.execute(ctx.trx);
           }
@@ -197,7 +197,7 @@ export const dealBulkUpdate = defineCommand({
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
-            FROM pg_catalog.unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
             WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
           `.execute(ctx.trx);
         } else {
@@ -210,7 +210,7 @@ export const dealBulkUpdate = defineCommand({
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
-            FROM pg_catalog.unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
             WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
           `.execute(ctx.trx);
         }

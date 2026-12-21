@@ -44830,6 +44830,7 @@ export const vi = {
         analytics: 'Xem phễu chuyển đổi và phân tích lý do thua deal',
         board: 'Xem bảng deal bán hàng',
         bookings: 'Xem các lịch hẹn liên kết với một deal bán hàng',
+        bulk_update: 'Cập nhật hàng loạt deal bán hàng (chuyển giai đoạn, đổi người phụ trách hoặc đặt ngày dự kiến chốt)',
         conversations: 'Xem các hội thoại của một deal bán hàng',
         create: 'Tạo deal bán hàng',
         create_from_lead: 'Tự động tạo deal bán hàng ở giai đoạn đầu từ biểu mẫu khách để lại thông tin',
