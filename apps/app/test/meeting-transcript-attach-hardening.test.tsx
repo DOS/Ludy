@@ -59,7 +59,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { TranscriptAttach, resolveTranscriptAttachOrgScope, safeTranscriptFileBytes } = await import(
+const { TranscriptAttach, resolveTranscriptAttachOrgScope, safeTranscriptFileBytes, sameTranscriptAttachScope } = await import(
   '../src/components/meeting-transcript-attach.tsx'
 );
 
@@ -159,6 +159,36 @@ describe('TranscriptAttach hardening (#10932)', () => {
     expect(safeTranscriptFileBytes(Number.POSITIVE_INFINITY)).toBeNull();
     expect(safeTranscriptFileBytes(-1)).toBeNull();
     expect(safeTranscriptFileBytes('12')).toBeNull();
+  });
+
+  it('treats a scope made before the org was known as the same meeting scope, never another org', () => {
+    expect(sameTranscriptAttachScope('org-a\u0000m1', 'org-a\u0000m1')).toBe(true);
+    expect(sameTranscriptAttachScope('\u0000m1', 'org-a\u0000m1')).toBe(true);
+    expect(sameTranscriptAttachScope('\u0000m1', 'org-a\u0000m2')).toBe(false);
+    expect(sameTranscriptAttachScope('org-a\u0000m1', 'org-b\u0000m1')).toBe(false);
+    expect(sameTranscriptAttachScope('org-a\u0000m1', '\u0000m1')).toBe(false);
+  });
+
+  it('the org answer arriving late keeps the picked file and still refreshes after the attach', async () => {
+    const pending = deferred<unknown>();
+    apiMock.attachImpl = () => pending.promise;
+    const key = ['meetings', 'transcript', 'get', { meetingId: 'm1' }];
+    apiMock.client.setQueryData(key, { seeded: true });
+    const { container } = await mount();
+    await pickTxt(container);
+    await click(submitButton(container));
+    expect(apiMock.attachCalls).toHaveLength(1);
+
+    await act(async () => {
+      apiMock.client.setQueryData(ORG_KEY, { orgId: 'org-a' });
+      await flush();
+    });
+    await act(async () => {
+      pending.resolve({ meetingId: 'm1', segmentCount: 2 });
+      await flush();
+    });
+    expect(apiMock.client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(container.querySelector('[data-testid="transcript-attach-done"]')).not.toBeNull();
   });
 
   it('a double click sends one attach while the first is in flight', async () => {

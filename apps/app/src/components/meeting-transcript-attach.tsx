@@ -49,6 +49,14 @@ export function safeTranscriptFileBytes(size: unknown): number | null {
   return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? Math.floor(size) : null;
 }
 
+// Two scope keys name the same scope when equal, or when the stored one was made before the org was known (empty org) for the same
+// meeting: the cached org answer arriving late must neither wipe a picked file nor skip the refresh after an attach.
+export function sameTranscriptAttachScope(stored: string, current: string): boolean {
+  if (stored === current) return true;
+  const cut = stored.indexOf('\u0000');
+  return cut === 0 && stored.slice(1) === current.slice(current.indexOf('\u0000') + 1);
+}
+
 export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; orgSlug?: string | undefined }) {
   const t = useTranslations('meetings');
   const { locale } = useLocaleSetting();
@@ -92,7 +100,7 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
       }),
     onSuccess: (_data, vars) => {
       // A late answer for a scope the screen has left must not refresh the new org's cache; that scope reloads on its own when opened.
-      if (!mountedRef.current || vars.scopeKey !== latestScopeRef.current) return;
+      if (!mountedRef.current || !sameTranscriptAttachScope(vars.scopeKey, latestScopeRef.current)) return;
       const input = { meetingId: vars.meetingId };
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key({ input }) });
@@ -110,8 +118,9 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
   attachResetRef.current = attach.reset;
 
   useEffect(() => {
-    if (lastScopeRef.current !== scopeKey) {
-      lastScopeRef.current = scopeKey;
+    const previous = lastScopeRef.current;
+    lastScopeRef.current = scopeKey;
+    if (!sameTranscriptAttachScope(previous, scopeKey)) {
       pickSeq.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
@@ -124,12 +133,12 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
     }
   }, [scopeKey]);
 
-  const picked = pickedState?.scopeKey === scopeKey ? pickedState.file : null;
-  const pickedBytes = pickedState?.scopeKey === scopeKey ? pickedState.rawBytes : null;
-  const problem = problemState?.scopeKey === scopeKey ? problemState.problem : null;
-  const reading = readingScope === scopeKey;
-  const extracting = extractingScope === scopeKey;
-  const attachMatches = attach.variables?.scopeKey === scopeKey;
+  const picked = pickedState !== null && sameTranscriptAttachScope(pickedState.scopeKey, scopeKey) ? pickedState.file : null;
+  const pickedBytes = pickedState !== null && sameTranscriptAttachScope(pickedState.scopeKey, scopeKey) ? pickedState.rawBytes : null;
+  const problem = problemState !== null && sameTranscriptAttachScope(problemState.scopeKey, scopeKey) ? problemState.problem : null;
+  const reading = readingScope !== null && sameTranscriptAttachScope(readingScope, scopeKey);
+  const extracting = extractingScope !== null && sameTranscriptAttachScope(extractingScope, scopeKey);
+  const attachMatches = attach.variables !== undefined && sameTranscriptAttachScope(attach.variables.scopeKey, scopeKey);
   const attachPending = attach.isPending && attachMatches;
   const attachSuccess = attach.isSuccess && attachMatches;
   const attachError = attachMatches && attach.isError ? attach.error : null;
@@ -195,10 +204,10 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
       setExtractingScope(targetScope);
       try {
         const extracted = await extractMeetingTranscriptDocx(file, { signal: controller.signal });
-        if (!mountedRef.current || seq !== pickSeq.current || latestScopeRef.current !== targetScope) return;
+        if (!mountedRef.current || seq !== pickSeq.current || !sameTranscriptAttachScope(targetScope, latestScopeRef.current)) return;
         read = parseExtractedTranscriptText(file.name, extracted.text, defaultSpeaker);
       } catch (error) {
-        if (!mountedRef.current || seq !== pickSeq.current || controller.signal.aborted || latestScopeRef.current !== targetScope) {
+        if (!mountedRef.current || seq !== pickSeq.current || controller.signal.aborted || !sameTranscriptAttachScope(targetScope, latestScopeRef.current)) {
           return;
         }
         read = { ok: false, problem: transcriptExtractProblemOf(error) };
@@ -209,12 +218,12 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
       setReadingScope(targetScope);
       try {
         read = await readTranscriptFile(file, defaultSpeaker);
-        if (!mountedRef.current || seq !== pickSeq.current || latestScopeRef.current !== targetScope) return;
+        if (!mountedRef.current || seq !== pickSeq.current || !sameTranscriptAttachScope(targetScope, latestScopeRef.current)) return;
       } catch {
         read = { ok: false, problem: 'read' };
       }
     }
-    if (!mountedRef.current || seq !== pickSeq.current || latestScopeRef.current !== targetScope) return;
+    if (!mountedRef.current || seq !== pickSeq.current || !sameTranscriptAttachScope(targetScope, latestScopeRef.current)) return;
     setReadingScope(null);
     setExtractingScope(null);
     if (read.ok) setPickedState({ scopeKey: targetScope, file: read.file, rawBytes: safeTranscriptFileBytes(file.size) });
