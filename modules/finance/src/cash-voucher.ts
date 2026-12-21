@@ -48,7 +48,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
-import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
@@ -288,8 +288,9 @@ async function voucherChecks(
     if (dupFlag) checks.push(dupFlag);
   }
   if (type !== 'cash_payment' && type !== 'bank_debit') return checks;
+  const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
   if (partyId !== null) {
-    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
+    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment', bookCurrency);
     if (flag) checks.push(flag);
   }
   // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
@@ -303,11 +304,11 @@ async function voucherChecks(
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
     if (payrollFlag) checks.push(payrollFlag);
-    if (type === 'cash_payment') {
+    if (type === 'cash_payment' && localizationPack === 'vn') {
       const lineMatches = lines.some((l) => isSupplierCashAccount(l.account));
       const atOrAboveThreshold = money(total).greaterThanOrEqualTo(money(nonCashThreshold(date).amount));
       const supplier = !lineMatches && atOrAboveThreshold && partyGroupId !== null ? await isSupplierParty(ctx, partyGroupId, legalEntityId) : false;
-      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines });
+      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines }, undefined, localizationPack);
       if (supplierCashFlag) checks.push(supplierCashFlag);
     }
   }

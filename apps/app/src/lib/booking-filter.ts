@@ -58,11 +58,12 @@ function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, 
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
-/** True when a booking still needs staff confirmation for an unverified contact or unproven Zalo ZNS consent. */
-export function bookingNeedsReview(booking: BookingItem): boolean {
+/** True when a booking still needs staff confirmation for an unverified contact or (when enabled) unproven Zalo ZNS consent. */
+export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean }): boolean {
+  const znsVisible = options?.znsVisible ?? true;
   const unverifiedContact = Boolean(booking.partyId && booking.partyUnverified);
   const unprovenZns = Boolean(
-    booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
+    znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
   );
   return unverifiedContact || unprovenZns;
 }
@@ -87,6 +88,7 @@ export function filterBookings(
   bookings: readonly BookingItem[],
   filter: BookingFilterState,
   hostNameOf?: (userId: string) => string | null,
+  options?: { znsVisible?: boolean },
 ): BookingItem[] {
   return bookings.filter((booking) => {
     if (filter.status !== '' && booking.status !== filter.status) return false;
@@ -94,7 +96,7 @@ export function filterBookings(
     if (filter.deal === 'linked' && booking.deal === null) return false;
     if (filter.deal === 'suggested' && (booking.deal !== null || booking.dealSuggestions.length === 0)) return false;
     if (filter.deal === 'unlinked' && booking.deal !== null) return false;
-    if (filter.review === 'needs_review' && !bookingNeedsReview(booking)) return false;
+    if (filter.review === 'needs_review' && !bookingNeedsReview(booking, options)) return false;
     if (filter.search.trim() !== '') {
       const hosts = hostNameOf
         ? booking.hostUserIds

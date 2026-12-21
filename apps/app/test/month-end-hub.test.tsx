@@ -320,11 +320,15 @@ async function renderHub(opts: {
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
   capGuard?: CapitalizationGuardReport | null;
+  localizationPack?: 'vn' | 'global' | undefined;
   today?: Date | undefined;
 }): Promise<string> {
   recordedQueries.length = 0;
   cache.current.clear();
-  cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
+  cache.current.setQueryData(['org', 'get'], {
+    role: opts.role ?? 'owner',
+    ...(opts.localizationPack ? { localizationPack: opts.localizationPack } : {}),
+  });
   cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
   cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], SAMPLE_AUDIT);
   cache.current.setQueryData(['financeMonthEnd', 'managerialPnl'], SAMPLE_PNL);
@@ -735,5 +739,37 @@ describe('MonthEndHubView rendering', () => {
     });
     expect(crossAuditHtml).toContain('id="month-end-tab-dossier"');
     expect(crossAuditHtml).not.toContain('data-testid="tb-supporting-dossier-panel"');
+  });
+
+  it('gates Vietnam HTKK/CIT month-end hub with VnOnlyRouteNotice for Global orgs while keeping Vietnam orgs unchanged (#11156)', async () => {
+    const globalHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'global',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(globalHtml).toContain('data-testid="vn-only-route-notice"');
+    expect(globalHtml).not.toContain('data-testid="month-end-stat-strip"');
+    expect(globalHtml).not.toContain('data-testid="month-end-hard-blockers"');
+
+    // No Vietnam HTKK/CIT queries fire for Global orgs.
+    const gatedQueries = recordedQueries.filter(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] !== 'org' && q.queryKey[0] !== 'ai',
+    );
+    expect(gatedQueries.length).toBeGreaterThan(0);
+    for (const q of gatedQueries) {
+      expect(q.enabled).toBe(false);
+    }
+
+    const vnHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'vn',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(vnHtml).not.toContain('data-testid="vn-only-route-notice"');
+    expect(vnHtml).toContain('data-testid="month-end-stat-strip"');
   });
 });

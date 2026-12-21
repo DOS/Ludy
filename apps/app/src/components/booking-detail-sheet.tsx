@@ -45,6 +45,7 @@ export interface BookingDetailSheetProps {
   zone: string;
   userId?: string | null | undefined;
   editor: boolean;
+  znsVisible?: boolean;
   nameOf: (userId: string) => string | null;
   initialTab?: BookingDetailTab;
   onClose: () => void;
@@ -59,6 +60,7 @@ export function BookingDetailSheet({
   zone,
   userId,
   editor,
+  znsVisible = true,
   nameOf,
   initialTab = 'prep',
   onClose,
@@ -93,7 +95,7 @@ export function BookingDetailSheet({
   const showSecurity = Boolean(
     booking &&
       ((booking.partyId && booking.partyUnverified) ||
-        (booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded)),
+        (znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded)),
   );
 
   return (
@@ -276,7 +278,7 @@ export function BookingDetailSheet({
                         {confirmContact.error && <ErrorText>{errorMessage(confirmContact.error)}</ErrorText>}
                       </div>
                     )}
-                    {booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && (
+                    {znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && (
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {booking.znsConsent.proven ? (

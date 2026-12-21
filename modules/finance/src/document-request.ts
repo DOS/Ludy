@@ -36,6 +36,8 @@ import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { bankLineStates, bankVoucherType, findBankLine } from './bank-match.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import {
   DOCUMENT_REQUEST_EXTENDED_DATE_DAYS,
   buildDocumentRequestReminderDraft,
@@ -1001,9 +1003,17 @@ export const documentRequestApproveMatch = defineCommand({
       throw bankLineInvalidError();
     }
 
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
     const lineAbs = money(line.amount).abs();
-    if (!lineAbs.isInteger() || lineAbs.greaterThanOrEqualTo('1e15') || lineAbs.isZero()) {
-      throw new DomainError('BANK_LINE_AMOUNT_INVALID', 422, 'Dòng sao kê phải là số đồng chẵn dương để lập phiếu tự động');
+    if (lineAbs.decimalPlaces() > scale || lineAbs.greaterThanOrEqualTo('1e15') || lineAbs.isZero()) {
+      throw new DomainError(
+        'BANK_LINE_AMOUNT_INVALID',
+        422,
+        bookCurrency === 'VND'
+          ? 'Dòng sao kê phải là số đồng chẵn dương để lập phiếu tự động'
+          : `Dòng sao kê phải là số dương đúng độ chính xác của ${bookCurrency} để lập phiếu tự động`,
+      );
     }
 
     const type = bankVoucherType(line.amount);
@@ -1017,19 +1027,20 @@ export const documentRequestApproveMatch = defineCommand({
     const canAllocateDoc =
       doc !== null &&
       isControlAccount &&
-      doc.currency.trim().toUpperCase() === 'VND' &&
+      doc.currency.trim().toUpperCase() === bookCurrency &&
       doc.direction === (inflow ? 'sale' : 'purchase') &&
       doc.invoice_date <= line.date &&
       money(doc.total).greaterThanOrEqualTo(lineAbs);
 
+    const amountStr = canonical(lineAbs);
     const voucherRequest: CashVoucherRequest = {
       type,
       date: line.date,
       cashAccount: line.bankAccount,
       ...(doc ? { partyId: doc.party_id } : {}),
       description,
-      lines: [{ account: counterAccount, amount: lineAbs.toFixed(0) }],
-      ...(canAllocateDoc && doc ? { invoiceAllocations: [{ documentId: doc.id, amount: lineAbs.toFixed(0) }] } : {}),
+      lines: [{ account: counterAccount, amount: amountStr }],
+      ...(canAllocateDoc && doc ? { invoiceAllocations: [{ documentId: doc.id, amount: amountStr }] } : {}),
       bankLineId: line.id,
       matchedBy: { kind: 'manual' },
       legalEntityId,

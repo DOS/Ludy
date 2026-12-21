@@ -8,7 +8,8 @@ import {
   zFinanceAdInvoicePostingStatusRequest,
   type FinanceAdInvoicePostingStatusResult,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { money } from '@ludy/l10n-vn';
+import { orgBookCurrency, roundBookAmount } from './book-currency.ts';
 import { booksOn } from './books.ts';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -26,17 +27,16 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Ad invoice not found');
   }
 
-  // Converts vnd = money(amount).times(rate).toDecimalPlaces(0, ROUND_HALF_UP) for foreign currencies (always 1 for VND);
-  // non-VND without rate -> AD_INVOICE_RATE_REQUIRED (422).
-  if (source.currency !== 'VND' && rate === undefined) {
+  const bookCurrency = await orgBookCurrency(ctx);
+  const sourceCurrency = source.currency.trim().toUpperCase();
+  // Converts amount * rate rounded half-up to the org's book currency minor units for foreign currencies (1 for book currency);
+  // non-book currency without rate -> AD_INVOICE_RATE_REQUIRED (422).
+  if (sourceCurrency !== bookCurrency && rate === undefined) {
     throw new DomainError('AD_INVOICE_RATE_REQUIRED', 422, 'A foreign currency ad invoice requires an exchange rate.');
   }
 
-  const multiplier = source.currency === 'VND' ? 1 : money(rate!);
-  const vndAmount = money(source.amount)
-    .times(multiplier)
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
-    .toFixed(0);
+  const multiplier = sourceCurrency === bookCurrency ? 1 : money(rate!);
+  const vndAmount = roundBookAmount(money(source.amount).times(multiplier), bookCurrency);
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
   const entryDate = source.issueDate ?? lastDayOf(source.month);
