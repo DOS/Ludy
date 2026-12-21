@@ -610,16 +610,22 @@ export function checkEnhanced(
   const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || dayWordsIn(text).some((d) => !heldDayWords.has(d));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
-  // The lines of a moment: the ones that cover the cited second, then the lines the cited line's scope takes in besides (#11291: the same speaker's contiguous neighbours that are no instruction), each one once (a line that is both
+  // The lines of a moment: the ones that cover the cited second, and the lines the cited line's scope takes in besides (#11291: the same speaker's contiguous neighbours that are no instruction), none twice (a line that is both
   // covering and in the scope would be read twice: the amount pairing counts the figures of the source and the negation check counts the clauses of it).
-  const linesAround = (second: number): SummarySegment[] => {
+  const linesAround = (second: number): { covering: SummarySegment[]; extra: SummarySegment[] } => {
     const covering = segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds));
     const held = new Set<SummarySegment>(covering);
-    return [...covering, ...scopeAt(second).lines.filter((line) => !held.has(line))];
+    return { covering, extra: scopeAt(second).lines.filter((line) => !held.has(line)) };
   };
-  // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
-  const swappedAmountAt = (seconds: number, text: string): boolean =>
-    swappedAmountGuard([...linesAround(seconds).map((s) => s.text), ...notes].join('\n'))(text);
+  // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes, as on dev, and then
+  // against those and the other lines of the scope. The second reading may only ground (an amount of a neighbour): the pairing of a currency named away from its figure counts the bare figures of the source, so a figure of a
+  // neighbour must not switch it off, which the first reading (the lines of the moment alone) keeps; and a bar between the lines keeps a sum from reading its decimals across a line ("2 triệu" and a "5" of the next line).
+  const swappedAmountAt = (seconds: number, text: string): boolean => {
+    const { covering, extra } = linesAround(seconds);
+    const own = [...covering.map((s) => s.text), ...notes].join('\n');
+    if (swappedAmountGuard(own)(text)) return true;
+    return extra.length > 0 && swappedAmountGuard([own, ...extra.map((s) => s.text)].join('\n|\n'))(text);
+  };
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
@@ -627,8 +633,7 @@ export function checkEnhanced(
   // The covering lines as before (joined by a blank), then each other line of the scope on a line of its own: a new line ends a clause for the negation check, so a neighbour's clause never merges with the cited one.
   const textWithScope = (second: number): string => {
     const covering = textAt(second);
-    const extra = linesAround(second).filter((line) => !(second >= Math.floor(line.startSeconds) && second <= Math.ceil(line.endSeconds)));
-    return [covering, ...extra.map((line) => line.text)].join('\n');
+    return [covering, ...linesAround(second).extra.map((line) => line.text)].join('\n');
   };
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));

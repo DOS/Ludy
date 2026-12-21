@@ -83,4 +83,11 @@ describe('enhanced notes: another speaker\'s neighbour, or one after a pause, do
     expect(added([seg(0, 20, 'Nam', 'Khách không đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 5)).toEqual([]);
     expect(added([seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')], 'Khách đồng ý mức 120 triệu', 10)).toEqual([]);
   });
+  it('drops a currency swap when the next segment holds a bare figure (the figure of a neighbour does not switch the pairing of a currency named away from its figure off), and a sum read across two lines', () => {
+    const currency = [seg(10, 20, 'Nam', 'Giá 120 triệu, trả bằng đô la'), seg(20, 30, 'Nam', 'trong 3 tuần')];
+    expect(added(currency, 'Giá 120 triệu đồng', 10)).toEqual([]);
+    expect(added([...currency].reverse().map((line, i) => ({ ...line, startSeconds: 10 + i * 10, endSeconds: 20 + i * 10 })), 'Giá 120 triệu đồng', 20)).toEqual([]);
+    const sum = [seg(10, 20, 'Nam', 'Chi phí khoảng 2 triệu'), seg(20, 30, 'Nam', '5 người đi cùng')];
+    for (const text of ['Chi phí khoảng 2,5 triệu', 'Chi phí khoảng 2.500.000 đồng']) expect(added(sum, text, 10), text).toEqual([]);
+  });
 });

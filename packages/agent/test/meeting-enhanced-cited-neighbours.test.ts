@@ -97,6 +97,12 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     }
   });
 
+  it('judges a claim that mixes the figures of the cited line and of its neighbour as it judges the same words in one segment (the widening is no looser than a segment that holds both)', () => {
+    const same = [seg(10, 20, 'Nam', 'Chi phí khoảng 2 triệu, 5 người đi cùng')];
+    const two = [seg(10, 20, 'Nam', 'Chi phí khoảng 2 triệu'), seg(20, 30, 'Nam', '5 người đi cùng')];
+    for (const text of ['Chi phí khoảng 2 triệu 5', 'Chi phí khoảng 2,5 triệu', 'Chi phí khoảng 2.500.000 đồng', 'Chi phí khoảng 2 triệu cho 5 người']) expect(added(two, text, 10), text).toEqual(added(same, text, 10));
+  });
+
   it('keeps the clauses of the cited line and of its neighbour apart: a negation in the neighbour does not cancel the negation of the cited line', () => {
     const talk = [seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')];
     expect(added(talk, 'Khách không đồng ý mức 120 triệu', 10)).toEqual(['Khách không đồng ý mức 120 triệu']);
