@@ -368,7 +368,7 @@ function CardPanel({
                   <TableCell className="tabular-nums">{f.date(m.date)}</TableCell>
                   <TableCell>{m.isOpening ? t('openingSource') : t(`sources.${m.source}`)}</TableCell>
                   <TableCell className={NUM}>{m.quantity}</TableCell>
-                  <TableCell className={NUM}>{m.value === null ? '' : f.money(m.value, 'VND')}</TableCell>
+                  <TableCell className={NUM}>{m.value === null ? '' : f.money(m.value)}</TableCell>
                   <TableCell className={NUM}>{m.balance}</TableCell>
                 </TableRow>
               ))}
@@ -391,9 +391,9 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
   const warning = check.data?.applies ? (
     <Alert className="mb-4" data-testid="stock-close-1381">
       <AlertDescription className="flex items-center gap-1.5">
-        <span>{t('close1381Warning', { amount: f.money(check.data.balance1381, 'VND') })}</span>
+        <span>{t('close1381Warning', { amount: f.money(check.data.balance1381) })}</span>
         <InfoPopover label={`${t('closeSubmit')} (1381)`} side="top" align="start">
-          {t('close1381WarningInfo', { amount: f.money(check.data.balance1381, 'VND') })}
+          {t('close1381WarningInfo', { amount: f.money(check.data.balance1381) })}
         </InfoPopover>
       </AlertDescription>
     </Alert>
@@ -614,13 +614,13 @@ function ReportSection({
                 )}
               </TableCell>
               <TableCell className={NUM}>{r.openingQuantity}</TableCell>
-              <TableCell className={NUM}>{f.money(r.openingValue, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(r.openingValue)}</TableCell>
               <TableCell className={NUM}>{r.inQuantity}</TableCell>
-              <TableCell className={NUM}>{f.money(r.inValue, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(r.inValue)}</TableCell>
               <TableCell className={NUM}>{r.outQuantity}</TableCell>
-              <TableCell className={NUM}>{f.money(r.outValue, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(r.outValue)}</TableCell>
               <TableCell className={NUM}>{r.closingQuantity}</TableCell>
-              <TableCell className={NUM}>{f.money(r.closingValue, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(r.closingValue)}</TableCell>
               <TableCell className={NUM}>{r.unitCost === null ? '' : f.decimal(r.unitCost, 6)}</TableCell>
               <TableCell className="text-right">
                 <Button variant="ghost" size="sm" onClick={() => setCardOf({ id: r.itemId, name: r.name, unit: r.unit })} data-testid="stock-report-card">

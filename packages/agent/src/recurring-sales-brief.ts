@@ -7,6 +7,7 @@
 // unhedged statements, or excess length. When AI is off, exhausted, busy, or refused, recurringSalesBriefFallbackText
 // provides a 100% deterministic summary so the core screen works completely without AI.
 import { CASH_FORECAST_CHECKS } from './cash-forecast.ts';
+import { formatNonVndAgentAmount, normalizeAgentCurrency } from './currency.ts';
 import { amountText, statedFiguresProblem } from './overview.ts';
 
 export const RECURRING_SALES_BRIEF_MAX = 480;
@@ -24,6 +25,7 @@ export interface RecurringSalesBriefFacts {
   unissuedDraftTotal: string;
   overdueUnissuedDraftCount: number;
   failedRunCount: number;
+  currency?: string | undefined;
 }
 
 export type RecurringSalesBriefResult =
@@ -81,17 +83,20 @@ export function recurringSalesBriefFallbackText(facts: RecurringSalesBriefFacts)
 /** Aggregate-only prompt facts (zero PII, zero buyer names/tax codes, zero schedule names). */
 export function recurringSalesBriefFactsText(facts: RecurringSalesBriefFacts): string {
   const vi = facts.language === 'vi';
-  const dong = vi ? 'đồng' : 'dong';
+  const currency = normalizeAgentCurrency(facts.currency);
+  const unit = currency === 'VND' ? (vi ? 'đồng' : 'dong') : currency;
+  const fmt = (raw: string) =>
+    currency === 'VND' ? amountText(raw, facts.language) : formatNonVndAgentAmount(raw, currency, facts.language);
   return [
     vi
       ? `Tổng hợp lịch hóa đơn bán ra định kỳ tính đến ${facts.asOfDate} (khung ${facts.horizonDays} ngày):`
       : `Recurring sales invoice billing summary as of ${facts.asOfDate} (${facts.horizonDays}-day horizon):`,
     vi
-      ? `- Số lịch đang chạy: ${facts.activeScheduleCount}; đến hạn hôm nay: ${facts.dueTodayCount}; đến hạn trong khung: ${facts.dueWithinHorizonCount} (ước tính ${amountText(facts.dueWithinHorizonTotal, facts.language)} ${dong})`
-      : `- Active schedules: ${facts.activeScheduleCount}; due today: ${facts.dueTodayCount}; due within horizon: ${facts.dueWithinHorizonCount} (estimated ${amountText(facts.dueWithinHorizonTotal, facts.language)} ${dong})`,
+      ? `- Số lịch đang chạy: ${facts.activeScheduleCount}; đến hạn hôm nay: ${facts.dueTodayCount}; đến hạn trong khung: ${facts.dueWithinHorizonCount} (ước tính ${fmt(facts.dueWithinHorizonTotal)} ${unit})`
+      : `- Active schedules: ${facts.activeScheduleCount}; due today: ${facts.dueTodayCount}; due within horizon: ${facts.dueWithinHorizonCount} (estimated ${fmt(facts.dueWithinHorizonTotal)} ${unit})`,
     vi
-      ? `- Bản nháp chưa phát hành: ${facts.unissuedDraftCount} (tổng ${amountText(facts.unissuedDraftTotal, facts.language)} ${dong}), trong đó quá ngày lập: ${facts.overdueUnissuedDraftCount}`
-      : `- Unissued drafts awaiting review: ${facts.unissuedDraftCount} (total ${amountText(facts.unissuedDraftTotal, facts.language)} ${dong}), of which past invoice date: ${facts.overdueUnissuedDraftCount}`,
+      ? `- Bản nháp chưa phát hành: ${facts.unissuedDraftCount} (tổng ${fmt(facts.unissuedDraftTotal)} ${unit}), trong đó quá ngày lập: ${facts.overdueUnissuedDraftCount}`
+      : `- Unissued drafts awaiting review: ${facts.unissuedDraftCount} (total ${fmt(facts.unissuedDraftTotal)} ${unit}), of which past invoice date: ${facts.overdueUnissuedDraftCount}`,
     vi
       ? `- Lượt chạy lỗi gần đây: ${facts.failedRunCount}`
       : `- Recent failed generation runs: ${facts.failedRunCount}`,
