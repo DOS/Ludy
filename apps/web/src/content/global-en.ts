@@ -56,7 +56,7 @@ export const globalEn: Dictionary = {
       ...en.modules.finance,
       body: 'Core Multi-Currency Finance for solo founders and small businesses: purchase and sales invoices, double-entry general journal and ledgers, draft financial statements, bank statements imported from Excel or CSV, fixed assets and monthly period locks. Non-VND book-currency Finance is rolling out next.',
       points: [
-        'Operational apps (CRM, Marketing, Teamwork, HR, eSign) and Vy unlock immediately at signup; non-VND book-currency Finance is rolling out next',
+        `Operational apps (CRM, Marketing, Teamwork, HR, eSign) and ${N.gm} unlock immediately at signup; non-VND book-currency Finance is rolling out next`,
         'Double-entry general journal, AR/AP ledgers and draft financial statements from one source',
         'Import bank statements from Excel or CSV, reconcile cash flow and lock closed months',
         'Export clean Excel journals, ledgers and yearly archive packages anytime',
@@ -111,12 +111,12 @@ export const accountingGlobalEn: AccountingCopy = {
   meta: {
     title: 'Ludy Finance: Core Multi-Currency Finance drafted by AI, posted only on approval',
     description:
-      'Ludy Finance drafts double-entry books with fixed rules and 2FA approval. Global Mode unlocks all operational apps and Vy at signup; non-VND book-currency Finance is rolling out next.',
+      `Ludy Finance drafts double-entry books with fixed rules and 2FA approval. Global Mode unlocks all operational apps and ${N.gm} at signup; non-VND book-currency Finance is rolling out next.`,
   },
   hero: {
     ...accountingEn.hero,
     title: 'Double-entry books drafted cleanly. You approve before posting.',
-    lead: 'Core Multi-Currency Finance for solo founders and small teams. Global Mode unlocks operational apps and Vy at signup; non-VND book-currency Finance is rolling out next.',
+    lead: `Core Multi-Currency Finance for solo founders and small teams. Global Mode unlocks operational apps and ${N.gm} at signup; non-VND book-currency Finance is rolling out next.`,
   },
   how: {
     ...accountingEn.how,
