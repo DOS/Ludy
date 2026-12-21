@@ -194,7 +194,15 @@ function createHarness(
         }
         if (normalized.includes('from ludy_meetings.live_line')) {
           events.push('select_live_lines');
-          return { rows: (state.liveLines ?? []) as R[] };
+          const rows = state.liveLines ?? [];
+          const limitMatch = /\blimit\s+\$(\d+)\b/.exec(normalized);
+          if (limitMatch) {
+            const limitParam = compiled.parameters[Number(limitMatch[1]) - 1];
+            if (typeof limitParam === 'number' && Number.isFinite(limitParam) && limitParam >= 0) {
+              return { rows: rows.slice(0, limitParam) as R[] };
+            }
+          }
+          return { rows: rows as R[] };
         }
         if (normalized.includes('from ludy_meetings.meeting_result')) {
           events.push('select_meeting_result');
@@ -467,6 +475,21 @@ describe('meetings live-run hardening (#11377)', () => {
     expect(lineQuery).toBeDefined();
     expect(lineQuery!.sql.toLowerCase()).toContain('limit');
     expect(lineQuery!.parameters).toContain(LIVE_STATUS_LINES_MAX);
+    expect(LIVE_STATUS_LINES_MAX).toBe(1000);
+
+    // Long meetings (> 500 lines) with an early silent line keep nextAfterSeq pinned at 0 without truncating later lines.
+    const longLines: MockLiveLineRow[] = Array.from({ length: 600 }, (_, seq) => ({
+      id: `00000000-0000-7000-8000-${String(seq).padStart(12, '0')}`,
+      seq,
+      start_seconds: seq * 15,
+      end_seconds: (seq + 1) * 15,
+      text: seq === 1 ? '' : `Line ${seq}`,
+    }));
+    const hLong = createHarness({ liveLines: longLines });
+    const longOut = await liveStatus.handler(hLong.queryCtx, { meetingId: MEETING_ID });
+    expect(longOut.nextAfterSeq).toBe(0);
+    expect(longOut.lines).toHaveLength(599);
+    expect(longOut.lines.at(-1)).toMatchObject({ seq: 599, text: 'Line 599' });
   });
 
   it('bounds meeting_result and action_item reads in notesInput, tolerates corrupt decisions JSON, and validates finite since dates', async () => {

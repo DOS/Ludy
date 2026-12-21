@@ -20,6 +20,7 @@
 import { sql } from 'kysely';
 import {
   ITEMS_PER_MEETING_MAX,
+  LIVE_CHUNK_MAX_COUNT,
   LIVE_WINDOW_PIECES,
   zLiveNotesAsk,
   zLiveNotesInput,
@@ -41,8 +42,8 @@ import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 export const LIVE_NOTES_FEATURE = 'meetings.live_notes';
 // The running notes are a run of their own (a member's Vy has one live run per feature, and a window may be running): one model call, in the foreground.
 export const LIVE_SUMMARY_FEATURE = 'meetings.live_summary';
-// Bounded batch cap per liveStatus poll: preserves contiguous nextAfterSeq cursor advancement across pages without unbounded memory reads.
-export const LIVE_STATUS_LINES_MAX = 500;
+// Upper bound per liveStatus poll matching LIVE_CHUNK_MAX_COUNT (seq 0..999 is unique per meeting), keeping the read bounded without truncating past a silent line or on stopped-meeting reloads.
+export const LIVE_STATUS_LINES_MAX = LIVE_CHUNK_MAX_COUNT;
 // Bounded draft meeting_result scan in notesInput (schema allows one draft per meeting; cap defensively).
 export const LIVE_NOTES_DRAFTS_MAX = 10;
 // Bounded draft action_item scan in notesInput matching the per-meeting action-item cap.
