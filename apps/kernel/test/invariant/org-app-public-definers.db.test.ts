@@ -70,6 +70,7 @@ const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   // #10094 (Stage 38B S38B-1): all 8 ludy_hr sealed rotating QR & kiosk PIN definers graduated to EXEMPT below.
   // #10370 (External Email API v1.1 Slice 3): all 8 ludy_email.webhook_* sealed definers graduated to EXEMPT below.
+  // #11135 (Stage 39D S39D-1, Step 0 #11143 -> S39D-1): ludy_hr.manager_headcount_budget_slots(uuid,integer) graduated to EXEMPT below.
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -124,11 +125,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_hr.manager_headcount_budget_slots(uuid,integer)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)',
-    { reason: '#11135 (Stage 39D S39D-1 salary-isolated manager headcount budget slots definer, Step 1 PR pending)', expires: '2027-07-31' },
   ],
 ];
 
@@ -422,6 +418,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.lock_active_department_l1_actor(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_active_department_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_shift_employee_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.manager_headcount_budget_slots(uuid,integer)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)'],
   ['ludy_hr.okr_department_owner_allowed(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_in_department(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_is_erased(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

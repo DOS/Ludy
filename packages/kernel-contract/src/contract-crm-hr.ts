@@ -102,6 +102,22 @@ import {
   zHrSelfCommissionStatementList,
   zHrSelfCommissionStatementListResult,
 } from './hr-stage39c.ts';
+import {
+  zHrBudgetPlanActionResult,
+  zHrBudgetPlanList,
+  zHrBudgetPlanListResult,
+  zHrBudgetPlanRef,
+  zHrBudgetPlanSeedBaseline,
+  zHrBudgetPlanSeedBaselineResult,
+  zHrBudgetPlanUpsert,
+  zHrHeadcountLineActionResult,
+  zHrHeadcountLineList,
+  zHrHeadcountLineListResult,
+  zHrHeadcountLineRef,
+  zHrHeadcountLineUpsert,
+  zHrHeadcountSlotList,
+  zHrHeadcountSlotListResult,
+} from './hr-stage39d.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -2026,6 +2042,20 @@ export const hrContract = {
     syncPayroll: oc.input(zHrCommissionSyncPayroll).output(zHrCommissionSyncPayrollResult),
     exportXlsx: oc.input(zHrCommissionExportXlsxAsk).output(zHrCommissionExportXlsxResult),
     brief: oc.input(zHrCommissionBriefAsk).output(zHrCommissionBriefResult),
+  },
+  budget: {
+    plan: {
+      list: oc.input(zHrBudgetPlanList).output(zHrBudgetPlanListResult),
+      upsert: oc.input(zHrBudgetPlanUpsert).output(zHrBudgetPlanActionResult),
+      archive: oc.input(zHrBudgetPlanRef).output(zHrBudgetPlanActionResult),
+      seedBaseline: oc.input(zHrBudgetPlanSeedBaseline).output(zHrBudgetPlanSeedBaselineResult),
+    },
+    headcount: {
+      list: oc.input(zHrHeadcountLineList).output(zHrHeadcountLineListResult),
+      upsert: oc.input(zHrHeadcountLineUpsert).output(zHrHeadcountLineActionResult),
+      archive: oc.input(zHrHeadcountLineRef).output(zHrHeadcountLineActionResult),
+      slots: oc.input(zHrHeadcountSlotList).output(zHrHeadcountSlotListResult),
+    },
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
