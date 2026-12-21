@@ -20592,6 +20592,7 @@ export const en = {
       for: 'For {party}, from the deal "{deal}".',
       readOnly: 'A sent quote is what the customer received, so it cannot be edited. To change it, make a revision.',
       buyer: 'Buyer on the sent quote: {name}',
+      currency: 'Currency',
       validUntil: 'Valid until',
       copyFrom: 'Copy lines from an earlier quote',
       copyPick: 'Pick a quote of this customer',
@@ -45322,6 +45323,9 @@ export const en = {
       TEMPLATE_API_SLUG_FORBIDDEN: 'Only custom transactional templates can define an API slug.',
       TEMPLATE_API_SLUG_REQUIRED: 'A custom transactional template needs an API slug or system slot.',
       TEMPLATE_SLOT_API_SLUG_CONFLICT: 'A template cannot set both a system slot and a custom API slug.',
+      EINVOICE_CURRENCY_UNSUPPORTED: 'Vietnamese e-invoices only support orders denominated in VND.',
+      PROJECT_BUDGET_CURRENCY_UNSUPPORTED: 'This quote currency is not supported for project budgets.',
+      SHIPPING_CURRENCY_UNSUPPORTED: 'GHN shipping only supports orders denominated in VND.',
     },
     rules: {
       org_create_busy: 'You are creating several organizations at once. Try again later.',

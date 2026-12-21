@@ -2,6 +2,7 @@
 // Deterministic decimal.js quote table engine for eSign repeating .docx tables (#6721).
 // Never uses JS floating-point arithmetic; neutralizes {{ and }} in text cells to block signing-tag injection.
 import {
+  CURRENCY_MINOR_UNITS,
   SIGN_QUOTE_TABLE_MAX_ROWS,
   type SignQuoteTableRowInput,
   type SignQuoteTableTotals,
@@ -88,7 +89,7 @@ export function computeSignQuoteTable(input: {
   if (!CURRENCY_CODE_RE.test(currency)) {
     throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, 'Quote currency must be a 3-letter ISO code');
   }
-  const scale = currency === 'VND' ? 0 : 2;
+  const scale = CURRENCY_MINOR_UNITS[currency] ?? 2;
 
   let subtotalAcc = new Decimal(0);
   let vatAcc = new Decimal(0);

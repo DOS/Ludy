@@ -302,4 +302,45 @@ describe("a sent quote's public page (#2694)", () => {
     expect(acceptedHtml).toContain('10/11/2026');
     expect(acceptedHtml).toContain('Không chọn');
   });
+
+  it('formats USD amounts, hides Zalo CTA, and hides zero VAT rows for global org quotes (#11194)', () => {
+    const globalDoc = doc({
+      currency: 'USD',
+      localizationPack: 'global',
+      subtotal: '2501.00',
+      vatAmount: '0.00',
+      total: '2501.00',
+      seller: {
+        name: 'Acme Global LLC',
+        taxCode: null,
+        address: '548 Market St, San Francisco, CA',
+        phone: '0912 345 678',
+        email: 'sales@acme.test',
+        bankNote: null,
+      },
+      buyer: { name: 'Northwind Inc.', taxCode: null, address: '100 Main St' },
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Advisory retainer',
+          unit: 'month',
+          quantity: '2',
+          unitPrice: '1250.50',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '2501.00',
+          vatAmount: '0.00',
+        },
+      ],
+    });
+    const html = render('en', globalDoc);
+    expect(html).toContain('$2,501.00');
+    expect(html).toContain('Unit price (USD)');
+    expect(html).toContain('1,250.5');
+    expect(html).not.toContain('₫');
+    expect(html).not.toContain('zalo.me');
+    expect(html).not.toContain('>VAT<');
+    expect(html).not.toContain('Tax ID');
+  });
 });

@@ -311,10 +311,9 @@ export async function loadSalesWeekSummary(
   const baseCurrency = activityRow?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
   // Query 3: Confirmed sales orders in the week, count + decimal total grouped by order currency.
-  // Sales orders currently store amounts copied from VND quotes until #11194 adds per-order currency.
-  const orderRows = await sql<{ currency: string; n: number; total: string }>`
+  const orderRows = await sql<{ currency: string | null; n: number; total: string }>`
     SELECT
-      'VND'::text AS currency,
+      o.currency,
       pg_catalog.count(*)::int AS n,
       COALESCE(pg_catalog.sum(o.total), 0)::text AS total
     FROM ludy_crm.sales_order o
@@ -322,14 +321,18 @@ export async function loadSalesWeekSummary(
       AND o.status = 'confirmed'
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
+    GROUP BY o.currency
     HAVING pg_catalog.count(*) > 0
+    ORDER BY o.currency ASC
   `.execute(ctx.trx);
 
   let ordersCount = 0;
   const orderValueByCurrency: Record<string, string> = {};
   for (const row of orderRows.rows) {
     ordersCount += row.n;
-    orderValueByCurrency[row.currency] = canonicalMoney(row.total);
+    const cur = row.currency ?? baseCurrency;
+    const prev = orderValueByCurrency[cur] !== undefined ? money(orderValueByCurrency[cur]) : money('0');
+    orderValueByCurrency[cur] = canonicalMoney(prev.plus(money(row.total)).toFixed());
   }
 
   // Query 4: Open deals grouped by pipeline stage and currency (current pipeline snapshot).
