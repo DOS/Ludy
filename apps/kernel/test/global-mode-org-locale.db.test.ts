@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Global Mode v1 Slice 1 (#11155): org country_code, localization_pack, and base_currency onboarding,
-// CHECK constraints, owner/admin RBAC guard, base_currency ledger lock, and org.get DTOs on PostgreSQL 17.
+// CHECK constraints, owner/admin RBAC guard, post-creation base_currency immutability, and audit enforcement.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -118,6 +118,15 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       baseCurrency: 'AUD',
     });
 
+    // Rejects unsupported currency at creation
+    await expect(
+      createOrg(runtime, asUser(ownerId), 'Bad Currency Co', randomUUID(), 'solo', {
+        countryCode: 'US',
+        localizationPack: 'global',
+        baseCurrency: 'XXX',
+      }),
+    ).rejects.toBeInstanceOf(DomainError);
+
     const detail = await runtime.query<{ countryCode: string; localizationPack: string; baseCurrency: string; taxCode: string | null }>(
       'kernel.org.get',
       {},
@@ -147,8 +156,12 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     ).rejects.toThrow(/tenant_localization_pack_check/);
   });
 
-  it('allows owner/admin to update org locale, refuses member/viewer, and locks base_currency after ledger posting', async () => {
-    const org = await createOrg(runtime, asUser(ownerId), 'RBAC Locale Org', randomUUID());
+  it('allows owner/admin to update org locale, refuses member/viewer, and enforces audit & base_currency immutability', async () => {
+    const org = await createOrg(runtime, asUser(ownerId), 'RBAC Locale Org', randomUUID(), 'team', {
+      countryCode: 'SG',
+      localizationPack: 'global',
+      baseCurrency: 'SGD',
+    });
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
@@ -156,21 +169,21 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       );
     });
 
-    // Owner updates to Global / SG / SGD
+    // Owner updates to GB / global (baseCurrency stays SGD)
     const byOwner = await runtime.execute<{ countryCode: string; localizationPack: string; baseCurrency: string }>(
       'kernel.org.set_locale',
-      { countryCode: 'SG', localizationPack: 'global', baseCurrency: 'SGD' },
+      { countryCode: 'GB', localizationPack: 'global' },
       { actor: asUser(ownerId), orgId: org.orgId },
     );
-    expect(byOwner).toEqual({ countryCode: 'SG', localizationPack: 'global', baseCurrency: 'SGD' });
+    expect(byOwner).toEqual({ countryCode: 'GB', localizationPack: 'global', baseCurrency: 'SGD' });
 
-    // Admin updates country to GB and currency to GBP
+    // Admin updates country to US
     const byAdmin = await runtime.execute<{ countryCode: string; localizationPack: string; baseCurrency: string }>(
       'kernel.org.set_locale',
-      { countryCode: 'GB', baseCurrency: 'GBP' },
+      { countryCode: 'US' },
       { actor: asUser(adminId), orgId: org.orgId },
     );
-    expect(byAdmin).toEqual({ countryCode: 'GB', localizationPack: 'global', baseCurrency: 'GBP' });
+    expect(byAdmin).toEqual({ countryCode: 'US', localizationPack: 'global', baseCurrency: 'SGD' });
 
     // Member and viewer are refused
     await expect(
@@ -180,11 +193,6 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     await expect(
       runtime.execute('kernel.org.set_locale', { countryCode: 'VN' }, { actor: asUser(viewerId), orgId: org.orgId }),
     ).rejects.toMatchObject({ status: 403 });
-
-    // Unsupported currency is refused with 422
-    await expect(
-      runtime.execute('kernel.org.set_locale', { baseCurrency: 'XXX' }, { actor: asUser(ownerId), orgId: org.orgId }),
-    ).rejects.toBeInstanceOf(DomainError);
 
     // Direct SQL update as member is refused by tenant_locale_guard
     const memberClient = new pg.Client({ connectionString: appUrl });
@@ -200,36 +208,24 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       await memberClient.end();
     }
 
-    // Post a journal entry in this org, then verify base_currency is locked while countryCode remains editable
-    const appClient = new pg.Client({ connectionString: appUrl });
-    await appClient.connect();
+    // Direct SQL update of base_currency as owner after creation is refused by tenant_locale_guard
+    const ownerClient = new pg.Client({ connectionString: appUrl });
+    await ownerClient.connect();
     try {
-      await appClient.query('BEGIN');
-      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);
-      await appClient.query(
-        `SELECT ludy_finance.post_journal_entry('2026-10-01', 'locale', 'lock test', $1::uuid, $2::jsonb)`,
-        [
-          randomUUID(),
-          JSON.stringify([
-            { line_no: 1, account_code: '6422', debit: '10.00', credit: '0' },
-            { line_no: 2, account_code: '331', debit: '0', credit: '10.00' },
-          ]),
-        ],
-      );
-      await appClient.query('COMMIT');
+      await ownerClient.query('BEGIN');
+      await ownerClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);
+      await expect(
+        ownerClient.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [org.orgId]),
+      ).rejects.toThrow(/BASE_CURRENCY_IMMUTABLE/);
+      await ownerClient.query('ROLLBACK');
+
+      // Direct SQL update of country_code as owner without audit row fails at COMMIT via tenant_locale_requires_audit
+      await ownerClient.query('BEGIN');
+      await ownerClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);
+      await ownerClient.query(`UPDATE ludy_kernel.tenant SET country_code = 'VN' WHERE org_id = $1`, [org.orgId]);
+      await expect(ownerClient.query('COMMIT')).rejects.toThrow(/ORG_LOCALE_AUDIT_REQUIRED/);
     } finally {
-      await appClient.end();
+      await ownerClient.end();
     }
-
-    await expect(
-      runtime.execute('kernel.org.set_locale', { baseCurrency: 'USD' }, { actor: asUser(ownerId), orgId: org.orgId }),
-    ).rejects.toMatchObject({ code: 'BASE_CURRENCY_LOCKED', status: 409 });
-
-    const countryOnly = await runtime.execute<{ countryCode: string; localizationPack: string; baseCurrency: string }>(
-      'kernel.org.set_locale',
-      { countryCode: 'US' },
-      { actor: asUser(ownerId), orgId: org.orgId },
-    );
-    expect(countryOnly).toEqual({ countryCode: 'US', localizationPack: 'global', baseCurrency: 'GBP' });
   });
 });

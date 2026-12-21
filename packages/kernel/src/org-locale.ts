@@ -1,24 +1,79 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Org localization settings (Global Mode v1 Slice 1, #11155): country_code (ISO 3166-1 alpha-2),
-// localization_pack ('vn' or 'global'), and base_currency (validated against ludy_kernel.currency).
-// Owners and admins update these settings; tenant_locale_guard enforces RBAC, active-org status,
-// and base_currency lock once journal entries exist in PostgreSQL.
+// localization_pack ('vn' or 'global'), and base_currency (validated against ludy_kernel.currency,
+// set at org creation and immutable thereafter). Owners and admins update country_code and
+// localization_pack; tenant_locale_guard and tenant_locale_requires_audit enforce the rules in PostgreSQL.
+import type { LocalizationPack } from '@ludy/db';
 import { zOrgLocaleSetInput, type OrgLocaleSetResult } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 
-function mapLocaleUpdateError(error: unknown): never {
+export function mapLocaleUpdateError(error: unknown): never {
   const pgErr = error as { code?: unknown; message?: unknown } | null;
-  if (pgErr?.code === '22023' && typeof pgErr.message === 'string' && pgErr.message.includes('BASE_CURRENCY_LOCKED')) {
+  if (pgErr?.code === '22023' && typeof pgErr.message === 'string' && pgErr.message.includes('BASE_CURRENCY_IMMUTABLE')) {
     throw new DomainError(
-      'BASE_CURRENCY_LOCKED',
+      'BASE_CURRENCY_IMMUTABLE',
       409,
-      'Cannot change base currency after journal entries have been posted',
+      'Base currency can only be set when the organization is created',
     );
   }
   if (pgErr?.code === '22023' && typeof pgErr.message === 'string' && pgErr.message.includes('UNKNOWN_CURRENCY')) {
     throw new DomainError('UNKNOWN_CURRENCY', 422, 'Unsupported base currency');
   }
   throw error;
+}
+
+export async function applyOrgCreateLocale(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  input: {
+    countryCode?: string | undefined;
+    localizationPack?: LocalizationPack | undefined;
+    baseCurrency?: string | undefined;
+  },
+): Promise<OrgLocaleSetResult> {
+  const current = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['country_code', 'localization_pack', 'base_currency'])
+    .where('org_id', '=', ctx.orgId)
+    .forUpdate()
+    .executeTakeFirstOrThrow();
+
+  const nextCountryCode = input.countryCode ?? current.country_code;
+  const nextLocalizationPack: LocalizationPack = input.localizationPack ?? current.localization_pack;
+  const nextBaseCurrency = input.baseCurrency ?? current.base_currency;
+
+  if (nextBaseCurrency !== current.base_currency) {
+    const currencyRow = await ctx.trx
+      .selectFrom('ludy_kernel.currency')
+      .select('code')
+      .where('code', '=', nextBaseCurrency)
+      .executeTakeFirst();
+    if (!currencyRow) {
+      throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
+    }
+  }
+
+  if (
+    nextCountryCode !== current.country_code ||
+    nextLocalizationPack !== current.localization_pack ||
+    nextBaseCurrency !== current.base_currency
+  ) {
+    await ctx.trx
+      .updateTable('ludy_kernel.tenant')
+      .set({
+        country_code: nextCountryCode,
+        localization_pack: nextLocalizationPack,
+        base_currency: nextBaseCurrency,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .execute()
+      .catch(mapLocaleUpdateError);
+  }
+
+  return {
+    countryCode: nextCountryCode,
+    localizationPack: nextLocalizationPack,
+    baseCurrency: nextBaseCurrency,
+  };
 }
 
 export const setOrgLocale = defineCommand({
@@ -37,23 +92,9 @@ export const setOrgLocale = defineCommand({
 
     const nextCountryCode = input.countryCode ?? before.country_code;
     const nextLocalizationPack = input.localizationPack ?? before.localization_pack;
-    const nextBaseCurrency = input.baseCurrency ?? before.base_currency;
-
-    if (nextBaseCurrency !== before.base_currency) {
-      const currencyRow = await ctx.trx
-        .selectFrom('ludy_kernel.currency')
-        .select('code')
-        .where('code', '=', nextBaseCurrency)
-        .executeTakeFirst();
-      if (!currencyRow) {
-        throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
-      }
-    }
-
     const changed =
       nextCountryCode !== before.country_code ||
-      nextLocalizationPack !== before.localization_pack ||
-      nextBaseCurrency !== before.base_currency;
+      nextLocalizationPack !== before.localization_pack;
 
     if (changed) {
       await ctx.trx
@@ -61,7 +102,6 @@ export const setOrgLocale = defineCommand({
         .set({
           country_code: nextCountryCode,
           localization_pack: nextLocalizationPack,
-          base_currency: nextBaseCurrency,
         })
         .where('org_id', '=', ctx.orgId)
         .execute()
@@ -70,7 +110,7 @@ export const setOrgLocale = defineCommand({
         'kernel.tenant',
         ctx.orgId,
         'org.locale_changed',
-        `Updated organization locale (${nextLocalizationPack}, ${nextCountryCode}, ${nextBaseCurrency})`,
+        `Updated organization locale (${nextLocalizationPack}, ${nextCountryCode})`,
       );
     }
 
@@ -78,12 +118,10 @@ export const setOrgLocale = defineCommand({
       previous: {
         countryCode: before.country_code,
         localizationPack: before.localization_pack,
-        baseCurrency: before.base_currency,
       },
       current: {
         countryCode: nextCountryCode,
         localizationPack: nextLocalizationPack,
-        baseCurrency: nextBaseCurrency,
       },
       changed,
     });
@@ -91,7 +129,7 @@ export const setOrgLocale = defineCommand({
     return {
       countryCode: nextCountryCode,
       localizationPack: nextLocalizationPack,
-      baseCurrency: nextBaseCurrency,
+      baseCurrency: before.base_currency,
     };
   },
 });

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Global Mode v1 Slice 1 (#11155): add country_code and localization_pack to ludy_kernel.tenant,
 -- extend ludy_kernel.currency with AUD and CAD, and guard locale/currency updates on tenant under
--- owner/admin RBAC, active-org status, ledger base-currency lock, and audit-row enforcement.
+-- owner/admin RBAC, active-org status, post-creation base_currency immutability, and audit enforcement.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -33,7 +33,6 @@ ALTER TABLE ludy_kernel.tenant VALIDATE CONSTRAINT tenant_localization_pack_chec
 -- ---------------------------------------------------------------------------
 -- 3. Guard tenant locale and base_currency updates under owner/admin RBAC
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #11155: checks ludy_finance.journal_entry to prevent re-denominating posted ledger balances when changing tenant.base_currency
 CREATE OR REPLACE FUNCTION ludy_kernel.tenant_locale_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -76,13 +75,15 @@ BEGIN
   END IF;
 
   IF NEW.base_currency IS DISTINCT FROM OLD.base_currency THEN
+    -- Base currency is immutable after the org-creation transaction commits, preventing any race with
+    -- concurrent ledger posting or silent re-denomination of drafts, vouchers, and journal balances.
+    IF OLD.created_at IS DISTINCT FROM pg_catalog.now() THEN
+      RAISE EXCEPTION 'BASE_CURRENCY_IMMUTABLE' USING ERRCODE = '22023',
+        DETAIL = 'base_currency can only be set when the organization is created';
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM ludy_kernel.currency c WHERE c.code = NEW.base_currency) THEN
       RAISE EXCEPTION 'UNKNOWN_CURRENCY' USING ERRCODE = '22023',
         DETAIL = 'base_currency must exist in ludy_kernel.currency';
-    END IF;
-    IF EXISTS (SELECT 1 FROM ludy_finance.journal_entry je WHERE je.org_id = NEW.org_id) THEN
-      RAISE EXCEPTION 'BASE_CURRENCY_LOCKED' USING ERRCODE = '22023',
-        DETAIL = 'base_currency cannot be changed after journal entries have been posted';
     END IF;
   END IF;
 
@@ -113,7 +114,7 @@ BEGIN
   IF NEW.country_code IS NOT DISTINCT FROM OLD.country_code
      AND NEW.localization_pack IS NOT DISTINCT FROM OLD.localization_pack
      AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency THEN
-    RETURN NEW;
+    RETURN NULL;
   END IF;
 
   SELECT r.rolsuper
@@ -121,22 +122,25 @@ BEGIN
     INTO v_staff
   FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
   IF COALESCE(v_staff, false) THEN
-    RETURN NEW;
+    RETURN NULL;
   END IF;
 
   IF NOT EXISTS (
     SELECT 1
       FROM ludy_kernel.audit_event a
+      JOIN ludy_kernel.tenant_member m
+        ON m.org_id = a.org_id AND m.user_id = a.actor_id AND m.role IN ('owner', 'admin')
      WHERE a.org_id = NEW.org_id
        AND a.command IN ('kernel.org.create', 'kernel.org.set_locale')
        AND a.outcome = 'ok'
-       AND a.xact_id = pg_catalog.pg_current_xact_id()
+       AND a.actor_type = 'user'
+       AND a.occurred_at = pg_catalog.now()
   ) THEN
     RAISE EXCEPTION 'ORG_LOCALE_AUDIT_REQUIRED' USING ERRCODE = '42501',
       DETAIL = 'tenant locale changes must run through kernel.org.create or kernel.org.set_locale';
   END IF;
 
-  RETURN NEW;
+  RETURN NULL;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_kernel.tenant_locale_requires_audit()

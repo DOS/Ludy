@@ -849,10 +849,9 @@ export const zOrgLocaleSetInput = z
   .object({
     countryCode: zCountryCode.optional(),
     localizationPack: zLocalizationPack.optional(),
-    baseCurrency: zBaseCurrency.optional(),
   })
   .refine(
-    (v) => v.countryCode !== undefined || v.localizationPack !== undefined || v.baseCurrency !== undefined,
+    (v) => v.countryCode !== undefined || v.localizationPack !== undefined,
     'at least one locale field is required',
   );
 export type OrgLocaleSetInput = z.infer<typeof zOrgLocaleSetInput>;

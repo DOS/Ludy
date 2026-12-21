@@ -12,6 +12,7 @@ import {
   type OrgKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { applyOrgCreateLocale } from './org-locale.ts';
 
 export interface VerifiedIdentity {
   issuer: string;
@@ -151,51 +152,13 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow();
 
-      let localeResult: { countryCode: string; localizationPack: LocalizationPack; baseCurrency: string } | null = null;
-      if (hasLocaleInput) {
-        const currentLocale = await ctx.trx
-          .selectFrom('ludy_kernel.tenant')
-          .select(['country_code', 'localization_pack', 'base_currency'])
-          .where('org_id', '=', ctx.orgId)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
-
-        const nextCountryCode = input.countryCode ?? currentLocale.country_code;
-        const nextLocalizationPack: LocalizationPack = input.localizationPack ?? currentLocale.localization_pack;
-        const nextBaseCurrency = input.baseCurrency ?? currentLocale.base_currency;
-
-        if (nextBaseCurrency !== currentLocale.base_currency) {
-          const currencyRow = await ctx.trx
-            .selectFrom('ludy_kernel.currency')
-            .select('code')
-            .where('code', '=', nextBaseCurrency)
-            .executeTakeFirst();
-          if (!currencyRow) {
-            throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
-          }
-        }
-
-        if (
-          nextCountryCode !== currentLocale.country_code ||
-          nextLocalizationPack !== currentLocale.localization_pack ||
-          nextBaseCurrency !== currentLocale.base_currency
-        ) {
-          await ctx.trx
-            .updateTable('ludy_kernel.tenant')
-            .set({
-              country_code: nextCountryCode,
-              localization_pack: nextLocalizationPack,
-              base_currency: nextBaseCurrency,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .execute();
-        }
-        localeResult = {
-          countryCode: nextCountryCode,
-          localizationPack: nextLocalizationPack,
-          baseCurrency: nextBaseCurrency,
-        };
-      }
+      const localeResult = hasLocaleInput
+        ? await applyOrgCreateLocale(ctx, {
+            countryCode: input.countryCode,
+            localizationPack: input.localizationPack,
+            baseCurrency: input.baseCurrency,
+          })
+        : null;
 
       // The modules this type switches off that the build ships. With no type, or a type that switches nothing (team), nothing more is read: the old query only.
       const wanted = (input.kind ? ORG_KIND_APPS_OFF[input.kind] : []).filter((module) => !options.shipped || options.shipped.includes(module));

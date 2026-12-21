@@ -16,7 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ORG_BASE_CURRENCIES, ORG_COUNTRIES, countryLabel } from '../../lib/org-locale.ts';
+import { ORG_COUNTRIES, countryLabel } from '../../lib/org-locale.ts';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
@@ -784,11 +784,9 @@ export function OrgLocaleField({
   const locale = useLocale();
   const packId = useId();
   const countryId = useId();
-  const currencyId = useId();
   const [editing, setEditing] = useState(false);
   const [nextPack, setNextPack] = useState<LocalizationPack>(localizationPack);
   const [nextCountry, setNextCountry] = useState(countryCode);
-  const [nextCurrency, setNextCurrency] = useState(baseCurrency);
 
   const save = useMutation(
     orpc.org.setLocale.mutationOptions({
@@ -802,18 +800,11 @@ export function OrgLocaleField({
     }),
   );
 
-  const unchanged =
-    nextPack === localizationPack &&
-    nextCountry === countryCode &&
-    nextCurrency === baseCurrency;
+  const unchanged = nextPack === localizationPack && nextCountry === countryCode;
 
   const countryOptions = ORG_COUNTRIES.some((c) => c.code === nextCountry)
     ? ORG_COUNTRIES
     : [{ code: nextCountry, labelEn: nextCountry, labelVi: nextCountry }, ...ORG_COUNTRIES];
-
-  const currencyOptions = ORG_BASE_CURRENCIES.includes(nextCurrency)
-    ? ORG_BASE_CURRENCIES
-    : [nextCurrency, ...ORG_BASE_CURRENCIES];
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -821,7 +812,6 @@ export function OrgLocaleField({
     save.mutate({
       localizationPack: nextPack,
       countryCode: nextCountry,
-      baseCurrency: nextCurrency,
     });
   };
 
@@ -870,24 +860,15 @@ export function OrgLocaleField({
                 </NativeSelect>
               </div>
               <div className="space-y-1">
-                <label htmlFor={currencyId} className="block text-xs text-muted-foreground">
-                  {t('orgLocaleCurrency')}
-                </label>
-                <NativeSelect
-                  id={currencyId}
-                  size="sm"
-                  value={nextCurrency}
-                  disabled={save.isPending}
-                  onChange={(e) => setNextCurrency(e.target.value)}
-                  className="min-h-11 w-full sm:min-h-9"
-                  data-testid="org-locale-currency-select"
-                >
-                  {currencyOptions.map((code) => (
-                    <NativeSelectOption key={code} value={code}>
-                      {code}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                <span className="block text-xs text-muted-foreground">{t('orgLocaleCurrency')}</span>
+                <Input
+                  readOnly
+                  aria-readonly="true"
+                  aria-label={t('orgLocaleCurrency')}
+                  value={baseCurrency}
+                  className="min-h-11 w-full cursor-default bg-muted/50 font-mono text-foreground sm:min-h-9"
+                  data-testid="org-locale-currency-readonly"
+                />
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -911,7 +892,6 @@ export function OrgLocaleField({
                   setEditing(false);
                   setNextPack(localizationPack);
                   setNextCountry(countryCode);
-                  setNextCurrency(baseCurrency);
                   save.reset();
                 }}
               >
@@ -941,7 +921,6 @@ export function OrgLocaleField({
               onClick={() => {
                 setNextPack(localizationPack);
                 setNextCountry(countryCode);
-                setNextCurrency(baseCurrency);
                 save.reset();
                 setEditing(true);
               }}
