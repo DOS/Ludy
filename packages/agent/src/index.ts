@@ -63,6 +63,7 @@ export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';
+export { agentCurrencyMinorUnits, normalizeAgentCurrency, normalizeAgentDecimalToken } from './currency.ts';
 export * from './working-capital-commentary.ts';
 export * from './inventory-health-commentary.ts';
 export * from './statement-variance-commentary.ts';

@@ -670,6 +670,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const coworkerNames = useCoworkerNames();
   const f = useFormat();
   const bookCurrency = useOrgCurrency();
+  // While the file is being read again, poll until the new reading (or its failure) arrives; with the invalidation
   // stream up, its extraction hint refreshes the page instead.
   const live = useStreamLive();
   const detail = useQuery({

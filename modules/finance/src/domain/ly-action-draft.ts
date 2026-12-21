@@ -3,6 +3,7 @@
 // (Wave 68a, issue #8065). Pure, side-effect-free, works 100% with AI OFF.
 // All VND amount normalization uses decimal.js via @ludy/l10n-vn (zero JS float arithmetic).
 // ZERO write tools: only returns a validated LyActionDraft for human review on existing screens.
+import { agentCurrencyMinorUnits, normalizeAgentCurrency, normalizeAgentDecimalToken } from '@ludy/agent';
 import { vietnamToday } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 
@@ -71,12 +72,6 @@ const MAX_MEMO_CHARS = 200;
 const MAX_PARTY_QUERY_CHARS = 120;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_VND_DIGITS = 15;
-const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
-
-function normalizeDraftCurrency(currency?: string): string {
-  const trimmed = currency?.trim().toUpperCase();
-  return trimmed && ISO_CURRENCY_RE.test(trimmed) ? trimmed : 'VND';
-}
 
 function formatDecimalAmount(value: DecimalValue, minorUnits: number): string | null {
   if (!value.isFinite() || value.lte(0) || value.gt(TEN_THOUSAND_BILLION)) {
@@ -90,16 +85,21 @@ function formatDecimalAmount(value: DecimalValue, minorUnits: number): string | 
 }
 
 function extractNonVndAmountFromPrompt(prompt: string, currency: string): ExtractedAmountResult {
-  const symbolPrefix = currency === 'USD' ? '\\$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '';
+  const minor = agentCurrencyMinorUnits(currency);
+  const symbolPrefix =
+    currency === 'USD' ? '\\$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'JPY' ? '¥' : '';
   const codeEsc = currency.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const numPattern = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)';
+  const numPattern =
+    minor === 0
+      ? '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)'
+      : `(?:\\d{1,3}(?:,\\d{3})+\\.\\d{1,${minor}}|\\d{1,3}(?:\\.\\d{3})+,\\d{1,${minor}}|\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d{1,${minor}})?)`;
   const patterns: RegExp[] = [];
   if (symbolPrefix) {
-    patterns.push(new RegExp(`(?<![\\p{L}\\p{N}-])(-?)${symbolPrefix}\\s*(${numPattern})(?![\\p{L}\\p{N}.])`, 'giu'));
+    patterns.push(new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)${symbolPrefix}\\s*(${numPattern})(?![\\p{L}\\p{N}.,])`, 'giu'));
   }
   patterns.push(
-    new RegExp(`(?<![\\p{L}\\p{N}-])(-?)(${numPattern})\\s*${codeEsc}(?![\\p{L}\\p{N}])`, 'giu'),
-    new RegExp(`(?<![\\p{L}\\p{N}-])(-?)${codeEsc}\\s*(${numPattern})(?![\\p{L}\\p{N}.])`, 'giu'),
+    new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)(${numPattern})\\s*${codeEsc}(?![\\p{L}\\p{N}])`, 'giu'),
+    new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)${codeEsc}\\s*(${numPattern})(?![\\p{L}\\p{N}.,])`, 'giu'),
   );
   for (const re of patterns) {
     for (const match of prompt.matchAll(re)) {
@@ -108,12 +108,17 @@ function extractNonVndAmountFromPrompt(prompt: string, currency: string): Extrac
       const rawNum = match[2];
       if (!matchedText || !rawNum) continue;
       if (neg) return { kind: 'ambiguous_or_invalid', matchedText };
-      const cleaned = rawNum.replace(/,/g, '');
-      const formatted = formatDecimalAmount(money(cleaned), 2);
+      const normalized = normalizeAgentDecimalToken(rawNum);
+      const formatted = formatDecimalAmount(money(normalized), minor);
       return formatted
         ? { kind: 'parsed', amount: formatted, matchedText }
         : { kind: 'ambiguous_or_invalid', matchedText };
     }
+  }
+  // Never fall back to the VND scaled-unit parser for non-VND books (prevents "5 triệu" becoming 5,000,000 USD).
+  const vndCandidate = extractAmountFromPrompt(prompt);
+  if (vndCandidate.kind !== 'none') {
+    return { kind: 'ambiguous_or_invalid', matchedText: vndCandidate.matchedText };
   }
   return { kind: 'none' };
 }
@@ -571,7 +576,7 @@ export function parseLyActionDraftDeterministic(
   const prompt = cleanText(rawPrompt, MAX_PROMPT_CHARS);
   if (prompt.length < 3) return null;
 
-  const bookCurrency = normalizeDraftCurrency(currency);
+  const bookCurrency = normalizeAgentCurrency(currency);
   const folded = stripDiacritics(prompt).toLowerCase();
   if (isAnalyticalQuestion(prompt, folded)) return null;
   const ref = parseReferenceDate(todayIso);
@@ -581,8 +586,10 @@ export function parseLyActionDraftDeterministic(
   const isBankCredit = /\b(?:bao\s+co|bank\s+credit)\b/.test(folded);
   const isExplicitCashReceipt = /\b(?:phieu\s+thu|thu\s+tien\s+mat|cash\s+receipt|receipt\s+voucher)\b/.test(folded);
   const isExplicitCashPayment = /\b(?:phieu\s+chi|chi\s+tien\s+mat|cash\s+payment|payment\s+voucher|expense\s+voucher)\b/.test(folded);
-  const nonVndAmountResult = bookCurrency !== 'VND' ? extractNonVndAmountFromPrompt(prompt, bookCurrency) : { kind: 'none' as const };
-  const amountResult = nonVndAmountResult.kind !== 'none' ? nonVndAmountResult : extractAmountFromPrompt(prompt);
+  const amountResult =
+    bookCurrency === 'VND'
+      ? extractAmountFromPrompt(prompt)
+      : extractNonVndAmountFromPrompt(prompt, bookCurrency);
   const extractedAmount = amountResult.kind === 'parsed' ? amountResult : null;
   const hasExplicitAmountCandidate = amountResult.kind !== 'none';
   const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+-?\d/.test(folded);

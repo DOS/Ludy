@@ -102,7 +102,7 @@ describe('OrgCurrencyContext (#11184)', () => {
       'routes/stock.tsx',
       'components/proposal-detail.tsx',
     ];
-    const pinnedVndCall = /(?:formatMoney|formatDeltaMoney|f\.money)\([^)]*,\s*'VND'\)/;
+    const pinnedVndCall = /(?:formatMoney|formatDeltaMoney|f\.money)\((?!activeThresholdVnd\b)[^)]*,\s*'VND'\)/;
     for (const rel of files) {
       const source = readFileSync(resolve(appSrc, rel), 'utf8');
       expect(pinnedVndCall.test(source), `${rel} should not pin 'VND' in money formatting`).toBe(false);

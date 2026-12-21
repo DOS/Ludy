@@ -264,7 +264,8 @@ export function RiskControlView({ slug }: { slug: string }) {
   const activeThresholdVnd =
     summary?.highValueThresholdVnd ??
     (isLegacyPeriod ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND);
-  const formattedThreshold = formatMoney(activeThresholdVnd, locale, bookCurrency);
+  // Statutory Vietnam Decree 181/2025/ND-CP non-cash threshold is denominated in VND; never relabel as another currency.
+  const formattedThreshold = formatMoney(activeThresholdVnd, locale, 'VND');
 
   const combinedHighCount =
     !hasSummaryError && !hasAuditError && summary && audit

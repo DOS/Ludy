@@ -8,7 +8,15 @@
 // member's calls are too frequent, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen shows the facts alone. An answer is kept for a while by its facts,
 // so reopening the screen does not pay for the same line twice. A failure is named, never quoted: neither the facts nor the model's answer is logged.
 import { Decimal } from '@ludy/l10n-vn';
-import { AiBudgetExhaustedError, supplierPayableLineFactsText, supplierPayableLineHasNews, type InboxReader, type SupplierPayableLineFacts } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  agentCurrencyMinorUnits,
+  normalizeAgentCurrency,
+  supplierPayableLineFactsText,
+  supplierPayableLineHasNews,
+  type InboxReader,
+  type SupplierPayableLineFacts,
+} from '@ludy/agent';
 import type { SupplierPayableFacts, SupplierPayableLine, SupplierPayableList } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -27,25 +35,17 @@ export function supplierPayableLineAi(reader: SupplierPayableLineAi['reader'], b
   return { reader, budget, kept: new Map() };
 }
 
-const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
-const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'CLP', 'IDR', 'PYG', 'RWF', 'UGX', 'VUV', 'XAF', 'XOF', 'XPF']);
-
-function normalizeBookCurrency(currency: string | undefined): string {
-  const trimmed = currency?.trim().toUpperCase();
-  return trimmed && ISO_CURRENCY_RE.test(trimmed) ? trimmed : 'VND';
-}
-
 /** The facts of the list, by code. Null when there is no line to give: nothing waits, the list was cut short (a total or an oldest date would not be the books' own) or an invoice is not in the book currency.
  * The invoice suggested first is the one with the oldest invoice date among those a person can ask for now (the supplier has one active account); ties go to the lower id, so the answer is stable. */
 export function supplierPayableFacts(list: SupplierPayableList, currency: string = 'VND'): SupplierPayableFacts | null {
   const items = list.items;
-  const bookCurrency = normalizeBookCurrency(currency);
+  const bookCurrency = normalizeAgentCurrency(currency);
   if (items.length === 0 || list.more || items.some((i) => i.currency.trim().toUpperCase() !== bookCurrency)) return null;
   const older = (a: (typeof items)[number], b: (typeof items)[number]) => a.invoiceDate < b.invoiceDate || (a.invoiceDate === b.invoiceDate && a.purchaseDocumentId < b.purchaseDocumentId);
   const oldest = items.reduce((best, i) => (older(i, best) ? i : best));
   const askable = items.filter((i) => i.account === 'ready');
   const first = askable.length === 0 ? null : askable.reduce((best, i) => (older(i, best) ? i : best));
-  const minor = ZERO_DECIMAL_CURRENCIES.has(bookCurrency) ? 0 : 2;
+  const minor = agentCurrencyMinorUnits(bookCurrency);
   return {
     invoices: items.length,
     total: items.reduce((sum, i) => sum.plus(i.amount), new Decimal(0)).toFixed(minor),
@@ -61,7 +61,7 @@ export function supplierPayableLineFacts(
   language: 'vi' | 'en',
   currency: string = 'VND',
 ): SupplierPayableLineFacts {
-  const bookCurrency = normalizeBookCurrency(currency);
+  const bookCurrency = normalizeAgentCurrency(currency);
   return {
     language,
     invoices: facts.invoices,
@@ -81,7 +81,7 @@ export async function explainSupplierPayableLine(
   now: () => number = Date.now,
   currency: string = 'VND',
 ): Promise<SupplierPayableLine> {
-  const bookCurrency = normalizeBookCurrency(currency);
+  const bookCurrency = normalizeAgentCurrency(currency);
   const facts = supplierPayableFacts(list, bookCurrency);
   const answer = (state: SupplierPayableLine['ai'], text: string | null = null): SupplierPayableLine => ({ facts, ai: state, text });
   if (facts === null) return answer('none');
