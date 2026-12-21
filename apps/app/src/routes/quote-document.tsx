@@ -120,7 +120,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const [nameMissing, setNameMissing] = useState(false);
   const [confirmed, setConfirmed] = useState<QuotePublicAcceptResult | null>(null);
   const [submitKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qa_${Date.now()}`));
-  const money = (value: string) => f.money(value, 'VND');
+  const quoteCurrency = doc?.currency ?? 'VND';
+  const isGlobalPack = doc?.localizationPack === 'global';
+  const money = (value: string) => f.money(value, quoteCurrency);
   const pc = doc?.paymentCollection ?? null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
@@ -131,7 +133,6 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   // Discount and tax columns only when some line has one (#3644); the text lines span what is left.
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
-  const hasVat = items.some((l) => l.vatRate !== null);
   const hasOptional = items.some((l) => l.optional === true);
   const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed);
   const docKey = doc ? `${token ?? ''}:${doc.number}:${doc.revision}:${doc.status}` : '';
@@ -156,8 +157,16 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       : doc
         ? { subtotal: doc.subtotal, vatAmount: doc.vatAmount, total: doc.total }
         : { subtotal: '0', vatAmount: '0', total: '0' };
+  const hasPositiveVatAmount = !decMoney(displayTotals.vatAmount).isZero();
+  const hasVat = isGlobalPack
+    ? hasPositiveVatAmount || items.some((l) => l.vatRate !== null && l.vatRate !== '0%' && l.vatRate !== 'KCT' && l.vatRate !== 'KKKNT')
+    : items.some((l) => l.vatRate !== null);
+  const showVatTotalRow = !isGlobalPack || hasVat || hasPositiveVatAmount;
   const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
-  const pendingPcMatchesTotal = pc?.status !== 'pending' || decMoney(displayTotals.total).equals(decMoney(pc.amount));
+  const pendingPcMatchesTotal =
+    pc?.status !== 'pending' ||
+    (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
+      (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
   const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
 
   const acceptMutation = useMutation({
@@ -200,7 +209,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       acceptedNote: acceptedNote.trim() || null,
     });
   };
-  // "2 gói × 1.500.000": the quantity with its unit, times the unit price, whichever of them the line has.
+  // "2 gói × 1.500.000": the quantity with its unit, times the full-precision unit price (up to 8 decimals), whichever of them the line has.
   const sum = (l: QuoteDocument['lines'][number]): string =>
     [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)].filter(Boolean).join(' × ');
   const columns = 6 + (hasDiscount ? 1 : 0) + (hasVat ? 1 : 0);
@@ -292,7 +301,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   <th className="py-2 pr-2 font-medium">{t('columns.description')}</th>
                   <th className="py-2 pr-2 text-right font-medium">{t('columns.quantity')}</th>
                   <th className="py-2 pr-2 font-medium">{t('columns.unit')}</th>
-                  <th className="py-2 pr-2 text-right font-medium">{t('columns.unitPrice')}</th>
+                  <th className="py-2 pr-2 text-right font-medium">
+                    {quoteCurrency === 'VND' ? t('columns.unitPrice') : `${t('columns.unitPrice')} (${quoteCurrency})`}
+                  </th>
                   {hasDiscount && <th className="py-2 pr-2 text-right font-medium">{t('columns.discount')}</th>}
                   {hasVat && <th className="py-2 pr-2 text-right font-medium">{t('columns.vat')}</th>}
                   <th className="py-2 text-right font-medium">{t('columns.amount')}</th>
@@ -395,9 +406,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                     </p>
                   </div>
                   {sum(l) !== '' && <p className="tabular-nums text-muted-foreground">{sum(l)}</p>}
-                  {(hasPercent(l.discountPercent) || l.vatRate) && (
+                  {(hasPercent(l.discountPercent) || (hasVat && l.vatRate)) && (
                     <p className="text-xs tabular-nums text-muted-foreground">
-                      {[hasPercent(l.discountPercent) ? `${t('columns.discount')} ${plain(l.discountPercent)}%` : '', l.vatRate ? `${t('columns.vat')} ${l.vatRate}` : ''].filter(Boolean).join(' · ')}
+                      {[hasPercent(l.discountPercent) ? `${t('columns.discount')} ${plain(l.discountPercent)}%` : '', hasVat && l.vatRate ? `${t('columns.vat')} ${l.vatRate}` : ''].filter(Boolean).join(' · ')}
                     </p>
                   )}
                 </li>
@@ -408,8 +419,12 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-x-4 gap-y-1 tabular-nums print:break-inside-avoid" data-testid="quote-document-totals">
             <dt className="text-muted-foreground">{t('subtotal')}</dt>
             <dd className="text-right">{money(displayTotals.subtotal)}</dd>
-            <dt className="text-muted-foreground">{t('vatAmount')}</dt>
-            <dd className="text-right">{money(displayTotals.vatAmount)}</dd>
+            {showVatTotalRow && (
+              <>
+                <dt className="text-muted-foreground">{t('vatAmount')}</dt>
+                <dd className="text-right">{money(displayTotals.vatAmount)}</dd>
+              </>
+            )}
             <dt className="font-semibold text-foreground">{t('total')}</dt>
             <dd className="text-right font-semibold text-foreground" data-testid="quote-document-grand-total">{money(displayTotals.total)}</dd>
           </dl>
@@ -514,7 +529,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                     {t('answer.call', { phone: doc.seller.phone ?? '' })}
                   </a>
                 )}
-                {zaloOf(doc.seller.phone ?? '') && (
+                {!isGlobalPack && zaloOf(doc.seller.phone ?? '') && (
                   <a href={`https://zalo.me/${zaloOf(doc.seller.phone ?? '')}`} target="_blank" rel="noopener noreferrer" className={buttonVariants({ size: 'sm', variant: 'outline' })}>
                     {t('answer.zalo')}
                   </a>
@@ -585,7 +600,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-muted-foreground">{t('paymentCollection.amountLabel')}</dt>
-                  <dd className="font-semibold tabular-nums text-foreground">{money(pc.amount)}</dd>
+                  <dd className="font-semibold tabular-nums text-foreground">{f.money(pc.amount, pc.currency ?? quoteCurrency)}</dd>
                 </div>
                 {pc.bankCode && (
                   <div className="flex items-center justify-between gap-2">

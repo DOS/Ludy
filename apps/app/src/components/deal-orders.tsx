@@ -503,6 +503,7 @@ type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' |
 function OrderRow({
   order,
   canEdit,
+  fallbackCurrency = 'VND',
   held,
   settlement,
   signEnabled,
@@ -516,6 +517,7 @@ function OrderRow({
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
+  fallbackCurrency?: string | undefined;
   held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
   settlement: SalesOrderSettlementItem | null;
   signEnabled: boolean;
@@ -587,7 +589,7 @@ function OrderRow({
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <MoneyText className="text-sm font-semibold text-foreground" data-testid="order-row-total">
-            {formatMoney(order.total, locale, 'VND')}
+            {formatMoney(order.total, locale, order.currency ?? fallbackCurrency)}
           </MoneyText>
           <div className="flex flex-wrap items-center gap-1.5">
             {confirmed && canEdit && reviewAsk && reviewLinks.length > 0 && (
@@ -735,13 +737,17 @@ function OrderRow({
 export function DealOrders({
   dealId,
   canEdit,
+  fallbackCurrency,
   quoteEnvelopesByQuoteId,
 }: {
   dealId: string;
   canEdit: boolean;
+  fallbackCurrency?: string | undefined;
   quoteEnvelopesByQuoteId?: ReadonlyMap<string, SignEnvelopeBySourceItem> | undefined;
 }) {
   const t = useTranslations('quotes.orders');
+  const org = useQuery(orpc.org.get.queryOptions());
+  const defaultCurrency = fallbackCurrency ?? org.data?.baseCurrency ?? 'VND';
   const signEnabled = useSignAppEnabled(true);
   const znsVisible = useZaloZnsVisible();
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
@@ -825,6 +831,7 @@ export function DealOrders({
               key={o.id}
               order={o}
               canEdit={canEdit}
+              fallbackCurrency={defaultCurrency}
               held={heldOf(o.id)}
               settlement={settlements.itemsByOrderId.get(o.id) ?? null}
               signEnabled={signEnabled}

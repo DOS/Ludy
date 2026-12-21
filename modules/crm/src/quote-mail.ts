@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The mail of a sent quote (#2694, template crm.quote): crm.quote.send stored the facts as the mail's merge data and the worker renders them here, with the link to the
+// The mail of a sent quote (#2694, #11194, template crm.quote): crm.quote.send stored the facts as the mail's merge data and the worker renders them here, with the link to the
 // quote's page. The merge data names the quote and holds no token: the template asks crm.quote.mail_data for a new link when it sends the mail (the booking mails'
 // pattern), so the queue and its retention never hold a secret; the link opens only the one quote and expires with it.
-// The words are Vietnamese (the quote itself is; a second language is a translation of these strings, not a rebuild).
 import { z } from 'zod';
-import { QUOTE_PAGE_PATH, QUOTE_TOKEN_PATTERN } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, QUOTE_PAGE_PATH, QUOTE_TOKEN_PATTERN } from '@ludy/kernel-contract';
+import { formatPdfDate, formatPdfNumber } from './pdf/quote-document.ts';
 
 export const QUOTE_MAIL_TEMPLATE = 'crm.quote';
 export const QUOTE_MAIL_SOURCE = 'crm.quote.send';
 
 // The merge data of the mail, as stored on its row (mail_message.payload).
 export const zQuoteMail = z.strictObject({
-  lang: z.literal('vi'),
+  lang: z.enum(['vi', 'en']),
   org: z.string().min(1).max(200),
   number: z.string().min(1).max(30),
   revision: z.number().int().min(1),
   total: z.string().regex(/^\d{1,18}(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   quoteId: z.uuid(),
 });
@@ -37,10 +38,15 @@ function oneLine(value: string, max = 200): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-// 1980000 -> "1.980.000 đồng"; the quote is in VND only.
-function dong(value: string): string {
-  const whole = value.split('.')[0] ?? '0';
-  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')} đồng`;
+function formatMailAmount(value: string, currency: string, lang: 'vi' | 'en'): string {
+  const code = currency.trim().toUpperCase();
+  if (lang === 'vi' && code === 'VND') {
+    const whole = value.split('.')[0] ?? '0';
+    return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')} đồng`;
+  }
+  const minDecimals = CURRENCY_MINOR_UNITS[code] ?? (code === 'VND' ? 0 : 2);
+  const formatted = formatPdfNumber(value, lang, minDecimals);
+  return lang === 'en' ? `${code} ${formatted}` : `${formatted} ${code}`;
 }
 
 function dateVi(value: string): string {
@@ -60,8 +66,41 @@ export function renderQuoteMail(raw: unknown, context: { publicUrl: string; repl
   while (base.endsWith('/')) base = base.slice(0, -1);
   const url = `${base}${QUOTE_PAGE_PATH}#${context.token}`;
   const label = mail.revision > 1 ? `${mail.number}-R${mail.revision}` : mail.number;
+  const currency = mail.currency ?? 'VND';
   const attached = context.pdfAttached === true;
-  const lead = `${org} gửi Quý khách báo giá số ${label}, tổng cộng ${dong(mail.total)}, có hiệu lực đến ngày ${dateVi(mail.validUntil)}.`;
+
+  if (mail.lang === 'en') {
+    const amount = formatMailAmount(mail.total, currency, 'en');
+    const validUntil = formatPdfDate(mail.validUntil, 'en');
+    const lead = `${org} sent you quote ${label}, total ${amount}, valid until ${validUntil}.`;
+    const text = [
+      'Hello,',
+      '',
+      lead,
+      '',
+      ...(attached ? ['A PDF copy of this quote is attached to this email.', ''] : []),
+      attached ? 'You can also view this quote online:' : 'View the full quote (you can print or save it as PDF):',
+      url,
+      '',
+      'Best regards,',
+      org,
+      '',
+      `Sent via ${brand}. You can reply directly to this email.`,
+    ].join('\n');
+    const html = `<!doctype html>
+<html lang="en"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
+<p>Hello,</p>
+<p>${escapeHtml(lead)}</p>
+${attached ? '<p>A PDF copy of this quote is attached to this email.</p>\n' : ''}<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:10px 16px;background:#0b5fff;color:#ffffff;text-decoration:none;border-radius:6px">View quote ${escapeHtml(label)}</a></p>
+<p style="font-size:13px;color:#57606a">If the button does not open, paste this link into your browser:<br>${escapeHtml(url)}</p>
+<p>Best regards,<br>${escapeHtml(org)}</p>
+<p style="font-size:13px;color:#57606a">${escapeHtml(`Sent via ${brand}. You can reply directly to this email.`)}</p>
+</body></html>`;
+    return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
+  }
+
+  const amount = formatMailAmount(mail.total, currency, 'vi');
+  const lead = `${org} gửi Quý khách báo giá số ${label}, tổng cộng ${amount}, có hiệu lực đến ngày ${dateVi(mail.validUntil)}.`;
   const text = [
     'Kính gửi Quý khách,',
     '',
