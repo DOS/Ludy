@@ -7,7 +7,16 @@ import { sameFilter, sameSort } from '../src/lib/view-filter.ts';
 describe('contact filter (CRM K4)', () => {
   it('turns the bar into conditions of the crm.party scope, and nothing for an empty bar', () => {
     expect(contactFilterToAst(EMPTY_CONTACT_FILTER)).toEqual({ v: 1, all: [] });
-    const ast = contactFilterToAst({ search: '  nguyen ', kind: 'person', email: 'yes', phone: 'no', taxCode: '', rest: [] });
+    const ast = contactFilterToAst({
+      search: '  nguyen ',
+      kind: 'person',
+      email: 'yes',
+      phone: 'no',
+      taxCode: '',
+      lifecycleStage: 'target',
+      targetTier: 'a',
+      rest: [],
+    });
     expect(ast).toEqual({
       v: 1,
       all: [
@@ -15,10 +24,13 @@ describe('contact filter (CRM K4)', () => {
         { field: 'kind', op: 'is', value: 'person' },
         { field: 'has_email', op: 'is', value: true },
         { field: 'has_phone', op: 'is', value: false },
+        { field: 'lifecycle_stage', op: 'is', value: 'target' },
+        { field: 'target_tier', op: 'is', value: 'a' },
       ],
     });
     // What the bar draws is always a filter the registry accepts.
     expect(filterIssues('crm.party', ast)).toEqual([]);
+    expect(astToContactFilter(ast)).toMatchObject({ lifecycleStage: 'target', targetTier: 'a' });
   });
 
   it('reads a stored view back into the bar, keeping the conditions it cannot draw', () => {

@@ -37,7 +37,7 @@ import { z } from 'zod';
 import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
-import type { Config } from './config.ts';
+import { isAllowedAppOrigin, type Config } from './config.ts';
 
 const SUBJECT_MAX_LEN = 256;
 const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -141,14 +141,7 @@ function assertAllowedBrowserOrigin(c: Context, config: Config): void {
   const origin = c.req.header('origin');
   if (origin !== undefined) {
     const reqOrigin = new URL(c.req.url).origin;
-    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
-    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
-    const permitted =
-      origin === reqOrigin ||
-      origin === publicOrigin ||
-      origin === appOrigin ||
-      config.CORS_ALLOWED_ORIGINS.includes(origin);
-    if (!permitted) {
+    if (!isAllowedAppOrigin(origin, config, reqOrigin)) {
       throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu không hợp lệ');
     }
     return;
@@ -448,6 +441,23 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
       }
       const title = sanitizeCoworkerThreadTitle(parsed.data.title);
+      let localeMetadata: Record<string, string> | undefined;
+      try {
+        const org = await runtime.query<{ countryCode?: string; localizationPack?: string; baseCurrency?: string }>(
+          'kernel.org.get',
+          {},
+          { actor, orgId },
+        );
+        if (org?.countryCode && org?.localizationPack && org?.baseCurrency) {
+          localeMetadata = {
+            countryCode: org.countryCode,
+            localizationPack: org.localizationPack,
+            baseCurrency: org.baseCurrency,
+          };
+        }
+      } catch {
+        // Non-fatal: external agent can still inspect locale via MCP ludy_about.
+      }
       const session = await externalAgentChat.createSession({
         agentId: entitlement.externalAgentId,
         scope: {
@@ -455,6 +465,7 @@ export function mountCoworkerChatRoutes(
           memberId: verified.subject,
         },
         ...(title !== null ? { title } : {}),
+        ...(localeMetadata ? { metadata: localeMetadata } : {}),
         signal: c.req.raw.signal,
       });
       const thread = await runtime.execute<CoworkerThreadView>(

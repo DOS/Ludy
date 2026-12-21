@@ -21,6 +21,7 @@ import {
 import { chartAccounts } from './accounts.ts';
 import { learnedAccount } from './bank-account-rules.ts';
 import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { booksOn, isTt133Books } from './books.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -36,8 +37,9 @@ export const bankAccountSuggestion = defineQuery({
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const state = (await bankLineStates(ctx, [line.id])).get(line.id) ?? { status: 'open' as const };
     if (state.status !== 'open') return NOTHING;
+    const bookCurrency = await orgBookCurrency(ctx);
     const amount = new Decimal(line.amount);
-    if (amount.isZero() || !amount.isInteger()) return NOTHING;
+    if (amount.isZero() || amount.decimalPlaces() > minorUnits(bookCurrency)) return NOTHING;
     const direction = amount.isNegative() ? 'out' : 'in';
     // The same matcher the voucher form reads, without its costliest reason (the open-balance aggregate over journal_line, which the form's own finance.bank.line_voucher has just run): a line that names a party, or has
     // candidates by the text, an invoice or a learned rule, is a settlement, not an account to guess. A line whose only candidate is a balance has been shown with it by the form, which then does not ask here.

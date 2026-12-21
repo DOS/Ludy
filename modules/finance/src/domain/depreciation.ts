@@ -8,7 +8,7 @@
 // (Circular 45/2013/TT-BTC with its amendments, and the TT99 equivalent) could not be read on 2026-12-06 (vbpl.vn and thuvienphapluat.vn refused the cloud network), so no article is cited here and the point is
 // on #61 for the accountant. It is a safe default: the schedule adds up to the cost exactly, and a different split changes only the monthly amount, never the total.
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
-import { canonical } from './money.ts';
+import { canonical, minorUnits } from './money.ts';
 
 export interface ScheduledAsset {
   cost: Money;
@@ -43,8 +43,8 @@ export function lastMonth(asset: Pick<ScheduledAsset, 'startMonth' | 'months'>):
   return addMonths(asset.startMonth, asset.months - 1);
 }
 
-function regular(amount: Money, months: number): DecimalValue {
-  return money(amount).dividedBy(months).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+function regular(amount: Money, months: number, scale = 0): DecimalValue {
+  return money(amount).dividedBy(months).toDecimalPlaces(scale, Decimal.ROUND_DOWN);
 }
 
 // The months of use behind the books' start, which the schedule skips (0 for an asset with nothing brought forward).
@@ -55,14 +55,15 @@ export const firstScheduledMonth = (asset: Pick<ScheduledAsset, 'startMonth' | '
 
 // The amount of the asset for a month, or '0' outside its schedule. With a brought-forward amount (an asset carried in with the opening balances, #6763) the months already used are skipped and the cost less
 // what was depreciated is spread over the months left, the last one taking the remainder: the schedule still adds up to the cost exactly (brought forward plus every month posted).
-export function monthAmount(asset: ScheduledAsset, month: string): Money {
+export function monthAmount(asset: ScheduledAsset, month: string, bookCurrency = 'VND'): Money {
   const index = monthsBetween(asset.startMonth, month);
   const used = broughtMonths(asset);
   if (index < used || index >= asset.months) return '0';
   if (asset.endedMonth !== null && month > asset.endedMonth) return '0';
   const left = asset.months - used;
   const toSpread = money(asset.cost).minus(money(asset.broughtForwardAmount ?? '0'));
-  const base = regular(canonical(toSpread), left);
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
+  const base = regular(canonical(toSpread), left, scale);
   if (index < asset.months - 1) return canonical(base);
   return canonical(toSpread.minus(base.times(left - 1)));
 }

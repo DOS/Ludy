@@ -6,33 +6,114 @@
 // against the meeting's own date, and a link, email address or phone number in a title is flagged. Nothing is shared by this; the recorder's publish does that.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { CHAPTERS_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
+import { CHAPTERS_MAX, RESULT_SUMMARY_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { itemFlags, recorderMeeting } from './results.ts';
+import { itemFlags } from './results.ts';
 import { NOTES_MINUTES_FEATURE, loadNotesMinutesState, notesFingerprint } from './notes-minutes.ts';
 import { PROCEDURE_FEATURE, loadProcedureLines, procedureTranscriptHash } from './procedure.ts';
 import { plainName } from './plain-name.ts';
-import { attendeeNames, draftLabels } from './speaker.ts';
-import { vnDay } from './retention.ts';
+import { SPEAKER_ATTENDEE_READERS_MAX, SPEAKER_MEMBER_PROFILES_BATCH, attendeeNames, draftLabels } from './speaker.ts';
+import { dayText, vnDay } from './retention.ts';
 import { parseWhen } from './when.ts';
 import { CHAPTERS_FEATURE } from './chapters-run.ts';
 import { SUMMARY_FEATURE as FEATURE, isSummaryEnabled } from './summary-run.ts';
-import { ROLES, currentSourceKey, lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, currentSourceKey, isValidAnchorSecond, openMeeting, userOf } from './transcript.ts';
 
-export { plainName, parseWhen };
+export { clockNow, plainName, parseWhen };
+
+/** Maximum meeting_reader rows loaded when resolving attendees in summaryCopyResult. */
+export const SUMMARY_READERS_MAX = SPEAKER_ATTENDEE_READERS_MAX;
+/** Maximum user UUIDs queried per ludy_kernel.member_profiles batch in summaryCopyResult. */
+export const SUMMARY_PROFILES_BATCH = SPEAKER_MEMBER_PROFILES_BATCH;
+
+/** Counts Unicode code points (matching PostgreSQL pg_catalog.char_length). */
+export function codePointLength(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    count += 1;
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+  }
+  return count;
+}
+
+/** Filters and deduplicates chapter start seconds to non-negative PostgreSQL int4 safe integers ([0, 2_147_483_647]). */
+export function validChapterSeconds(seconds: readonly number[]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const s of seconds) {
+    if (!isValidAnchorSecond(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
 
 /**
  * The one attendee a said name belongs to, or null: the whole name or one word of it (a Vietnamese is often called by the last word) of exactly one
- * attendee. Two attendees who answer to it, or none, leave the item for a person to name.
+ * attendee. Two attendees who answer to it, or none, leave the item for a person to name. Duplicate entries for the same userId are collapsed first.
  */
 export function matchAttendee(who: string, people: ReadonlyArray<{ userId: string; name: string }>): string | null {
   const said = plainName(who);
   if (said === '') return null;
-  const hits = people.filter((p) => {
+  const seenUserIds = new Set<string>();
+  const uniquePeople: Array<{ userId: string; name: string }> = [];
+  for (const p of people) {
+    const key = p.userId.trim().toLowerCase();
+    if (key === '' || seenUserIds.has(key)) continue;
+    seenUserIds.add(key);
+    uniquePeople.push(p);
+  }
+  const hits = uniquePeople.filter((p) => {
     const name = plainName(p.name);
     return name === said || name.split(' ').includes(said);
   });
   return hits.length === 1 ? (hits[0] as { userId: string }).userId : null;
+}
+
+// Acquires FOR NO KEY UPDATE on the meeting row and re-verifies active text retention against vnDay(now)
+// and recorder ownership under the lock (#11083). When meeting_update RLS returns 0 rows, re-reads unlocked
+// to distinguish a non-recorder or concurrent recorder transfer on a readable unexpired meeting from deletion/expiry (404).
+async function lockRecorderMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  now: Date,
+  forbiddenMessage: string,
+) {
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select([
+      'id',
+      'recorder_user_id',
+      'started_at',
+      'summary_template',
+      'minutes_template_sections',
+      'minutes_template_hash',
+      sql<string | null>`text_retention_date::text`.as('text_day'),
+    ])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!row) {
+    const readable = await openMeeting(trx, orgId, meetingId, now);
+    if (readable.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, forbiddenMessage);
+    }
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  if (row.text_day !== null && dayText(row.text_day) <= vnDay(now)) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  if (row.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+    throw new DomainError('FORBIDDEN', 403, forbiddenMessage);
+  }
+  return row;
 }
 
 // The recorder's own finished summary run of this meeting, read in the recorder's own context (the row is sealed to its member) and read back strictly: the body is the model's, checked once
@@ -48,11 +129,20 @@ async function readRunBody(ctx: CommandContext | QueryContext, meetingId: string
     });
   if (found.status !== 'ok') throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No summary result for this meeting');
   const result = found.value;
-  if (result.feature !== feature || result.subjectType !== 'meeting' || result.subjectId !== meetingId) {
+  if (
+    result.feature !== feature ||
+    result.subjectType !== 'meeting' ||
+    typeof result.subjectId !== 'string' ||
+    result.subjectId.toLowerCase() !== meetingId.toLowerCase()
+  ) {
     throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No summary result for this meeting');
   }
-  // An answer past its expiry is gone for the member, as the kernel's own read treats it: it is not copied into a draft.
-  if (new Date(result.expiresAt).getTime() <= now.getTime()) throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No summary result for this meeting');
+  // An answer past its expiry (or with an unparseable/non-finite expiresAt) fails closed as gone, as the kernel's own read treats it: it is not copied into a draft.
+  const expiresMs = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : Number.NaN;
+  const nowMs = now.getTime();
+  if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs <= nowMs) {
+    throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No summary result for this meeting');
+  }
   if (result.status !== 'ready' || result.body === null) throw new DomainError('SUMMARY_RESULT_NOT_READY', 409, 'The summary is not finished');
   return result.body;
 }
@@ -92,23 +182,25 @@ export const summaryCopyResult = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Summaries by Vy are not turned on here; type the summary by hand');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its summary');
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its summary');
     // Lock the meeting row first (the order redact and personal_erase take), before reading the private result, so a concurrent
     // redaction drops the private result before it can be read and a template change serializes (#4415, #3578).
-    const row = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['started_at', 'summary_template', 'minutes_template_sections', 'minutes_template_hash'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    const body = await readRunResult(ctx, input.meetingId, input.runId, ctx.now);
+    const row = await lockRecorderMeeting(
+      ctx.trx,
+      ctx.orgId,
+      input.meetingId,
+      userId,
+      now,
+      'Only the meeting recorder can copy its summary',
+    );
+    const body = await readRunResult(ctx, input.meetingId, input.runId, now);
     if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, body.enhanced !== undefined)) throw sourceChanged();
     // The meeting's day and who may be named: the recorder and the attendees, by the names the org knows them by (member_profiles answers for members only).
-    const meetingDay = vnDay(row.started_at ?? new Date());
+    const startedAt = row.started_at instanceof Date && Number.isFinite(row.started_at.getTime()) ? row.started_at : now;
+    const meetingDay = vnDay(startedAt);
     // A4 (#3162): a run was asked for one template; if the recorder picked another since, its sections would not fit the headings they now type under, so it is not copied.
     // #3578: on a custom template the run is tied to the copy of the sections it was asked to fill (its hash), so another org template, or the same one edited and picked again, is refused too.
     if (body.template !== row.summary_template || (row.summary_template === 'custom' && (body.templateHash ?? null) !== row.minutes_template_hash)) {
@@ -123,11 +215,9 @@ export const summaryCopyResult = defineCommand({
       : defs.length === 0
         ? body.summary
         : sectionsToText(body.template, body.sections.filter((x) => defs.some((d) => d.key === x.key)), copy);
-    if (body.enhanced && (summaryText === '' || summaryText.length > 8000)) throw new DomainError('SUMMARY_RESULT_INVALID', 422, 'The summary result cannot be read');
-    const readers = await ctx.trx.selectFrom('ludy_meetings.meeting_reader').select('user_id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
-    const ids = [userId, ...readers.map((r) => r.user_id)];
-    const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${ids}::uuid[])`.execute(ctx.trx);
-    const people = profiles.map((p) => ({ userId: p.user_id, name: p.display_name ?? p.email.split('@')[0] ?? '' }));
+    if ((body.enhanced && summaryText === '') || codePointLength(summaryText) > RESULT_SUMMARY_MAX) {
+      throw new DomainError('SUMMARY_RESULT_INVALID', 422, 'The summary result cannot be read');
+    }
 
     // One copy of a run: a run already copied (its rows carry its id, read or not) is not copied again, which would duplicate its items.
     const already = await ctx.trx
@@ -139,11 +229,23 @@ export const summaryCopyResult = defineCommand({
       .unionAll(ctx.trx.selectFrom('ludy_meetings.meeting_result').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId))
       .executeTakeFirst();
     if (already) throw new DomainError('SUMMARY_ALREADY_COPIED', 409, 'This summary was already copied into the draft');
+    // Check for any recorder-owned (non-tainted) summary draft before deleting earlier model-written drafts.
+    const hasSummaryPayload = summaryText !== '' || body.decisions.length > 0;
+    if (hasSummaryPayload) {
+      const mine = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_result')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'draft')
+        .where('tainted', '=', false)
+        .limit(1)
+        .executeTakeFirst();
+      if (mine) throw new DomainError('DRAFT_SUMMARY_EXISTS', 409, 'You already have a summary draft; share it or save over it before copying Vy\'s');
+    }
     // The earlier model-written drafts go (the recorder asked for a new run); what the recorder typed, or read and kept, stays, and a summary of theirs that is
     // still there is not replaced: they share it or save over it first.
     await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).execute();
-    const mine = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').executeTakeFirst();
-    if (mine && (summaryText !== '' || body.decisions.length > 0)) throw new DomainError('DRAFT_SUMMARY_EXISTS', 409, 'You already have a summary draft; share it or save over it before copying Vy\'s');
     // The items a summary run suggested are replaced by a new summary run; an expansion of the notes has none and leaves them.
     if (!body.enhanced) {
       await ctx.trx
@@ -157,7 +259,7 @@ export const summaryCopyResult = defineCommand({
         .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`)
         .execute();
     }
-    if (summaryText !== '' || body.decisions.length > 0) {
+    if (hasSummaryPayload) {
       // A second click at the same moment waits on the first's row and then meets the one draft a meeting may hold: the same answer as a draft that is there.
       await ctx.trx
         .insertInto('ludy_meetings.meeting_result')
@@ -178,31 +280,70 @@ export const summaryCopyResult = defineCommand({
           throw error;
         });
     }
-    const kept = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(sql<number>`count(*)::int`.as('n'))
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
-    const room = Math.max(0, ITEMS_PER_MEETING_MAX - kept.n);
+    const keptCount =
+      body.items.length > 0
+        ? (
+            await ctx.trx
+              .selectFrom('ludy_meetings.action_item')
+              .select(sql<number>`count(*)::int`.as('n'))
+              .where('org_id', '=', ctx.orgId)
+              .where('meeting_id', '=', input.meetingId)
+              .executeTakeFirstOrThrow()
+          ).n
+        : 0;
+    const room = Math.max(0, ITEMS_PER_MEETING_MAX - keptCount);
     const items = body.items.slice(0, room);
-    for (const item of items) {
+    if (items.length > 0) {
+      const readers = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_reader')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(SUMMARY_READERS_MAX)
+        .execute();
+      const seenIds = new Set<string>();
+      const ids: string[] = [];
+      const pushId = (raw: string | null | undefined) => {
+        if (typeof raw !== 'string') return;
+        const trimmed = raw.trim();
+        const key = trimmed.toLowerCase();
+        if (key === '' || seenIds.has(key)) return;
+        seenIds.add(key);
+        ids.push(trimmed);
+      };
+      pushId(userId);
+      for (const r of readers) pushId(r.user_id);
+      const peopleById = new Map<string, { userId: string; name: string }>();
+      for (let i = 0; i < ids.length; i += SUMMARY_PROFILES_BATCH) {
+        const chunk = ids.slice(i, i + SUMMARY_PROFILES_BATCH);
+        const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${chunk}::uuid[])`.execute(ctx.trx);
+        for (const p of profiles) {
+          const key = p.user_id.trim().toLowerCase();
+          if (key === '' || peopleById.has(key)) continue;
+          peopleById.set(key, { userId: p.user_id, name: p.display_name ?? p.email.split('@')[0] ?? '' });
+        }
+      }
+      const people = [...peopleById.values()];
       await ctx.trx
         .insertInto('ludy_meetings.action_item')
-        .values({
-          org_id: ctx.orgId,
-          meeting_id: input.meetingId,
-          title: item.title,
-          who_drafted: itemFlags(item.who).length > 0 ? '' : item.who,
-          who_parsed: matchAttendee(item.who, people),
-          when_drafted: itemFlags(item.when).length > 0 ? '' : item.when,
-          when_parsed: parseWhen(item.when, meetingDay),
-          transcript_seconds: item.seconds,
-          stage: 'draft',
-          flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
-          tainted: true,
-          source_run_id: input.runId,
-        })
+        .values(
+          items.map((item) => ({
+            org_id: ctx.orgId,
+            meeting_id: input.meetingId,
+            title: item.title,
+            who_drafted: itemFlags(item.who).length > 0 ? '' : item.who,
+            who_parsed: matchAttendee(item.who, people),
+            when_drafted: itemFlags(item.when).length > 0 ? '' : item.when,
+            when_parsed: parseWhen(item.when, meetingDay),
+            transcript_seconds: item.seconds,
+            stage: 'draft' as const,
+            flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
+            tainted: true,
+            source_run_id: input.runId,
+          })),
+        )
         .execute();
     }
     ctx.audit({ meetingId: input.meetingId, runId: input.runId, decisionCount: body.decisions.length, itemCount: items.length, dropped: body.dropped });
@@ -220,9 +361,10 @@ export const notesPreview = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesPreview> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
-    const body = await readRunResult(ctx, input.meetingId, input.runId, new Date());
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
+    const body = await readRunResult(ctx, input.meetingId, input.runId, now);
     if (!body.enhanced) throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No expansion of the notes for this meeting');
     if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, true)) throw sourceChanged();
     return zNotesPreview.parse({ meetingId: input.meetingId, runId: input.runId, template: body.template, enhanced: body.enhanced, dropped: body.dropped });
@@ -238,8 +380,9 @@ export const summaryAttendees = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<{ meetingId: string; names: string[] }> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
     return { meetingId: input.meetingId, names: (await attendeeNames(ctx, input.meetingId, userId)).map((p) => p.name) };
   },
 });
@@ -254,9 +397,10 @@ export const speakerSuggestions = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<SpeakerSuggestions> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
-    const body = await readRunResult(ctx, input.meetingId, input.runId, new Date());
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
+    const body = await readRunResult(ctx, input.meetingId, input.runId, now);
     if (body.speakers.length === 0) return zSpeakerSuggestions.parse({ meetingId: input.meetingId, runId: input.runId, suggestions: [] });
     const labels = await draftLabels(ctx, input.meetingId);
     const people = new Set((await attendeeNames(ctx, input.meetingId, userId)).map((p) => p.name));
@@ -277,13 +421,21 @@ export const chaptersCopyResult = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the chapters by hand');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its chapters');
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its chapters');
     // The meeting row is held first (before reading the private result), so a copy, a save, a publish, a redaction and an erase of the same meeting
     // serialize, and a concurrent redaction drops the private result before it can be read (#4415).
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const raw = await readRunBody(ctx, input.meetingId, input.runId, ctx.now, CHAPTERS_FEATURE);
+    await lockRecorderMeeting(
+      ctx.trx,
+      ctx.orgId,
+      input.meetingId,
+      userId,
+      now,
+      'Only the meeting recorder can copy its chapters',
+    );
+    const raw = await readRunBody(ctx, input.meetingId, input.runId, now, CHAPTERS_FEATURE);
     let body: { chapters: Array<{ title: string; startSeconds: number }>; dropped: number; sourceKey?: string | undefined };
     try {
       body = zChaptersResult.parse(JSON.parse(raw));
@@ -293,23 +445,34 @@ export const chaptersCopyResult = defineCommand({
     if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, false)) throw new DomainError('CHAPTERS_STALE', 409, 'The transcript changed since Vy wrote these chapters; ask Vy again');
     const already = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
     if (already) throw new DomainError('CHAPTERS_ALREADY_COPIED', 409, 'These chapters were already copied into the draft');
-    // The anchors again, against the transcript as it is at the copy.
-    const seconds = body.chapters.map((c) => c.startSeconds);
+    // The anchors again, against the transcript as it is at the copy. Short-circuit cleanly before SQL when no valid non-negative int4 start seconds remain.
+    const candidates = body.chapters.filter((c) => isValidAnchorSecond(c.startSeconds) && chapterTitleProblem(c.title) === null);
+    const seconds = validChapterSeconds(candidates.map((c) => c.startSeconds));
+    if (seconds.length === 0) throw new DomainError('CHAPTERS_STALE', 409, 'No chapter of this run starts at a line of the transcript any more; ask Vy again');
     const found = await sql<{ second: number }>`
       SELECT DISTINCT pg_catalog.floor(s.start_seconds)::int AS second
         FROM ludy_meetings.transcript_segment s
        WHERE s.org_id = ${ctx.orgId}::uuid AND s.meeting_id = ${input.meetingId}::uuid AND pg_catalog.floor(s.start_seconds)::int = ANY(${sql.val(seconds)}::int[])`.execute(ctx.trx);
-    const anchored = new Set(found.rows.map((r) => r.second));
+    const anchored = new Set(found.rows.map((r) => Number(r.second)));
     const seen = new Set<number>();
-    const kept = body.chapters
-      .filter((c) => anchored.has(c.startSeconds) && chapterTitleProblem(c.title) === null && !seen.has(c.startSeconds) && seen.add(c.startSeconds))
+    const kept = candidates
+      .filter((c) => anchored.has(c.startSeconds) && !seen.has(c.startSeconds) && seen.add(c.startSeconds))
       .sort((a, b) => a.startSeconds - b.startSeconds)
       .slice(0, CHAPTERS_MAX);
     if (kept.length === 0) throw new DomainError('CHAPTERS_STALE', 409, 'No chapter of this run starts at a line of the transcript any more; ask Vy again');
+    // Check for any recorder-owned (non-tainted) draft chapters before deleting earlier model-written drafts.
+    const mine = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_chapter')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('tainted', '=', false)
+      .limit(1)
+      .executeTakeFirst();
+    if (mine) throw new DomainError('DRAFT_CHAPTERS_EXIST', 409, 'You already have a chapters draft; clear it or share it before copying Vy\'s');
     // The earlier model-written draft goes (the recorder asked for a new run); what the recorder typed, or read and kept, stays and blocks the copy.
     await ctx.trx.deleteFrom('ludy_meetings.meeting_chapter').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).execute();
-    const mine = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').executeTakeFirst();
-    if (mine) throw new DomainError('DRAFT_CHAPTERS_EXIST', 409, 'You already have a chapters draft; clear it or share it before copying Vy\'s');
     await ctx.trx
       .insertInto('ludy_meetings.meeting_chapter')
       .values(kept.map((c, i) => ({ org_id: ctx.orgId, meeting_id: input.meetingId, stage: 'draft' as const, position: i + 1, title: c.title, start_seconds: c.startSeconds, tainted: true, source_run_id: input.runId })))
@@ -352,7 +515,12 @@ export const notesMinutesApply = defineCommand({
   input: zNotesMinutesApply,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesMinutesApplied> => {
-    await recorderMeeting(ctx, input.meetingId, 'apply minutes drafted from notes');
+    const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
+    const preMeeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (preMeeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can apply minutes drafted from notes');
+    }
     // The Vy switch and the recorder's right to work with Vy, asked again at the click as the other copies of a Vy result do (a switch turned off, or a permission taken back, since the run). Applying is no
     // model call, so a paused module or a spent budget does not stop it (#5884 review).
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the minutes by hand');
@@ -360,15 +528,14 @@ export const notesMinutesApply = defineCommand({
     if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
     // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply. action_item.create and action_item.edit do not take it,
     // and draft_review (which clears a taint) does not either, so the draft rows are locked one by one below, where they are read.
-    const row = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['summary_template', 'minutes_template_sections'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    // A meeting deleted since the check above is gone, not a server error.
-    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const row = await lockRecorderMeeting(
+      ctx.trx,
+      ctx.orgId,
+      input.meetingId,
+      userId,
+      now,
+      'Only the meeting recorder can apply minutes drafted from notes',
+    );
     // The meeting row is locked: from here a redaction or an erase has dropped the private result or waits for this transaction. The start command's guards, asked again now: the notes
     // may have been edited or redacted, a transcript recorded, the minutes published, since Vy was asked.
     const state = await loadNotesMinutesState(ctx, input.meetingId, false);
@@ -376,7 +543,7 @@ export const notesMinutesApply = defineCommand({
     if (state.noteLines.length === 0) throw new DomainError('NOTES_MINUTES_NO_NOTES', 422, 'Add typed notes before drafting minutes');
     if (state.redacted) throw new DomainError('NOTES_MINUTES_REDACTED', 422, 'Meeting notes contain redacted details');
     if (state.published) throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
-    const proposal = await readNotesMinutesResult(ctx, input.meetingId, input.runId, ctx.now);
+    const proposal = await readNotesMinutesResult(ctx, input.meetingId, input.runId, now);
     if (proposal.notesHash !== notesFingerprint(state.noteLines)) throw new DomainError('NOTES_MINUTES_STALE', 409, 'The notes changed since Vy wrote this; ask Vy again');
     // What the proposal brings, as text: blank decisions and untitled items dropped, each trimmed (the screen showed the same proposal from the run's answer).
     const given = {
@@ -391,6 +558,9 @@ export const notesMinutesApply = defineCommand({
     if (lead === '' && given.items.length === 0) throw new DomainError('NOTES_MINUTES_EMPTY', 422, 'There is nothing to apply');
     const summary = lead === '' ? '' : defs.length === 0 ? lead : sectionsToText(row.summary_template, defs.map((d, i) => ({ key: d.key, text: i === 0 ? lead : '' })), copy);
     if (lead !== '' && summary === '') throw new DomainError('SUMMARY_REQUIRED', 422, 'Write at least one section');
+    if (codePointLength(summary) > RESULT_SUMMARY_MAX) {
+      throw new DomainError('NOTES_MINUTES_RESULT_INVALID', 422, 'The suggestion cannot be read; ask Vy again');
+    }
     // An item the recorder drafted from a cue spoken to Vy (#4807) is not part of this and stays.
     const items = given.items.map((i) => ({ title: i.title, who: itemFlags(i.who).length > 0 ? '' : i.who, when: itemFlags(i.when).length > 0 ? '' : i.when }));
     // Read WITH A ROW LOCK: a concurrent edit (it renames, and clears the taint through draft_review) or a delete waits for this transaction, so what is read is what is
@@ -528,15 +698,27 @@ export const procedureSave = defineCommand({
   input: zProcedureSave,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<ProcedureSaved> => {
-    await recorderMeeting(ctx, input.meetingId, 'save a procedure from the meeting');
+    const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
+    const preMeeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (preMeeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can save a procedure from the meeting');
+    }
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
     const vyAllowed = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
     if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
     // The meeting row first: from here a redaction or an erase has dropped the private result or waits for this transaction.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    await lockRecorderMeeting(
+      ctx.trx,
+      ctx.orgId,
+      input.meetingId,
+      userId,
+      now,
+      'Only the meeting recorder can save a procedure from the meeting',
+    );
     const lines = await loadProcedureLines(ctx, input.meetingId, true);
     if (lines.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to check the procedure against');
-    const stored = await readProcedureResult(ctx, input.meetingId, input.runId, ctx.now);
+    const stored = await readProcedureResult(ctx, input.meetingId, input.runId, now);
     if (stored.transcriptHash !== procedureTranscriptHash(lines)) throw new DomainError('PROCEDURE_STALE', 409, 'The transcript changed since Vy wrote this; ask Vy again');
     const heading = procedureClean(stored.title);
     const steps = stored.steps.map((step) => ({ text: procedureClean(step.text), who: step.who, cites: step.cites }));

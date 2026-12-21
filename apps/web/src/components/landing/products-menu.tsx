@@ -1,39 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use client';
 
-import { ArrowRight, BriefcaseBusiness, Calculator, ChevronDown, FilePenLine, Megaphone, MessageSquareText, UsersRound, type LucideIcon } from 'lucide-react';
+import { ArrowRight, ChevronDown, Sparkles } from 'lucide-react';
 import { type FocusEvent, type PointerEvent as ReactPointerEvent, useEffect, useId, useRef, useState } from 'react';
 import { appPagePath, type AppPageKey } from '../../content/site';
+import type { Dictionary } from '../../content/vi';
+import { APP_LOGOS } from './app-logos';
 
-export interface ProductMenuItem {
-  key: AppPageKey;
-  name: string;
-  summary: string;
-  coworker: string;
-}
-
-const ICONS: Record<AppPageKey, LucideIcon> = {
-  teamwork: UsersRound,
-  finance: Calculator,
-  crm: MessageSquareText,
-  marketing: Megaphone,
-  hr: BriefcaseBusiness,
-  sign: FilePenLine,
-};
-
-// Desktop header Products disclosure submenu: supports click, keyboard (Enter/Space/Tab/Escape),
-// and mouse hover with a short grace delay. Closes on Escape (returning focus to the trigger),
-// outside pointerdown, focus leaving the menu, or link click.
 export function ProductsMenu({
   label,
-  items,
+  mega,
+  apps,
+  signUpHref,
   allHref,
-  allLabel,
 }: {
   label: string;
-  items: readonly ProductMenuItem[];
+  mega: Dictionary['nav']['mega'];
+  apps: Dictionary['appCards']['apps'];
+  signUpHref: string;
   allHref: string;
-  allLabel: string;
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -112,10 +97,10 @@ export function ProductsMenu({
     setOpen((o) => !o);
   }
 
+  // Use starting-style for smooth entry animation
   return (
     <div
       ref={root}
-      className="relative"
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       onBlur={handleBlur}
@@ -126,13 +111,13 @@ export function ProductsMenu({
         aria-expanded={open}
         aria-controls={panelId}
         onClick={handleTriggerClick}
-        className={`inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm transition-colors ${
-          open ? 'bg-surface-2 text-fg' : 'text-muted hover:text-fg'
+        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+          open ? 'bg-accent-soft text-fg' : 'text-muted hover:text-fg hover:bg-surface-2'
         }`}
       >
         <span>{label}</span>
         <ChevronDown
-          className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`size-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
           aria-hidden="true"
         />
       </button>
@@ -140,45 +125,78 @@ export function ProductsMenu({
       <div
         id={panelId}
         hidden={!open}
-        // Opaque panel stacked over main page content; test/a11y.spec.ts measures its contrast directly (#8826).
         data-header-menu=""
-        className="absolute top-full left-0 z-50 w-[560px] max-w-[calc(100vw-2rem)] pt-2"
+        className={`absolute inset-x-0 top-full z-50 w-full pt-2 pb-6 px-5 sm:px-6 transition-all duration-200 ease-out motion-reduce:transition-none ${open ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2 pointer-events-none'}`}
+        style={open ? { '@startingStyle': { opacity: 0, transform: 'translateY(-8px)' } } as any : {}}
       >
-        <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-lg">
-          <ul className="grid grid-cols-2 gap-1 p-2">
-            {items.map((item) => {
-              const Icon = ICONS[item.key];
+        <div className="mx-auto max-w-6xl overflow-hidden rounded-2xl border border-line bg-surface shadow-lg">
+          {/* Header Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-7 py-5">
+            <div>
+              <div className="text-base font-semibold tracking-tight text-fg">{mega.title}</div>
+              <div className="mt-0.5 text-sm text-muted">{mega.subtitle}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href={signUpHref}
+                onClick={() => setOpen(false)}
+                className="rounded-lg border border-line-strong px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-2 transition-colors"
+              >
+                {mega.btnFree}
+              </a>
+              <a
+                href={allHref}
+                onClick={() => setOpen(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent-soft px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent hover:text-accent-fg transition-colors"
+              >
+                <span>{mega.btnAll}</span><ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+
+          {/* 3x2 Grid */}
+          <ul className="grid grid-cols-1 gap-1.5 p-4 sm:grid-cols-2 lg:grid-cols-3">
+            {apps.map((app) => {
+              const Logo = APP_LOGOS[app.key as keyof typeof APP_LOGOS] || Sparkles;
               return (
-                <li key={item.key}>
+                <li key={app.key}>
                   <a
-                    href={appPagePath(item.key)}
+                    href={appPagePath(app.key as AppPageKey)}
                     onClick={() => setOpen(false)}
-                    className="group flex items-start gap-2.5 rounded-lg bg-surface p-2.5 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
+                    className="group flex items-start gap-3.5 rounded-xl p-3.5 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
                   >
-                    <Icon className="mt-0.5 size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-                    <span className="block min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-medium text-fg">{item.name}</span>
-                        <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[11px] leading-none font-medium text-accent-ink">
-                          {item.coworker}
-                        </span>
+                    <span className="mt-0.5 shrink-0"><Logo className="size-6" /></span>
+                    <span className="block min-w-0">
+                      <span className="block text-sm font-semibold text-fg">{app.name}</span>
+                      <span className="mt-1 block text-[13px] leading-snug text-muted">{app.short}</span>
+                      <span className="mt-2 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
+                        {mega.cta}
                       </span>
-                      <span className="mt-0.5 block text-xs leading-snug text-muted">{item.summary}</span>
                     </span>
                   </a>
                 </li>
               );
             })}
           </ul>
-          <div className="border-t border-line bg-surface-2 px-3 py-2">
-            <a
-              href={allHref}
-              onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-accent-ink underline-offset-4 hover:underline"
-            >
-              <span>{allLabel}</span>
-              <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
-            </a>
+
+          {/* Bottom Strip */}
+          <div className="grid grid-cols-1 gap-4 border-t border-line bg-surface-2 px-7 py-5 sm:grid-cols-3">
+            {mega.footer.map((item) => (
+              <a
+                key={item.title}
+                href={item.target}
+                onClick={() => setOpen(false)}
+                className="group flex items-start gap-3 rounded-lg p-1.5 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-fg group-hover:text-accent transition-colors">{item.title}</div>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">{item.desc}</p>
+                  <span className="mt-1.5 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
+                    {item.link}
+                  </span>
+                </div>
+              </a>
+            ))}
           </div>
         </div>
       </div>

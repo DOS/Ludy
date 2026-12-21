@@ -453,4 +453,63 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
     );
     expect(latest.rows[0]).toEqual({ status: 'failed', error_code: 'CATCH_UP_REDACTED' });
   });
+
+  it('gates the facts query like the start, fails closed on NFD and dismissed marks, and leaves dismissed items out (#10350)', async () => {
+    const query = <O = unknown>(who: string, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
+    const { meetingId, itemById } = await seedMeeting();
+
+    // 1. The facts query keeps the start's Vy gate: Vy off, vy.use revoked, and a kill switch refuse with the same codes and statuses.
+    setSummaryEnabled(false);
+    expect(await refuses(query('reader', 'meetings.catch_up.facts', { meetingId }))).toMatchObject({ code: 'CATCH_UP_OFF', status: 422 });
+    expect(await refuses(exec('reader', 'meetings.catch_up.start', { meetingId }))).toMatchObject({ code: 'CATCH_UP_OFF', status: 422 });
+    setSummaryEnabled(true);
+    await runtime.execute('kernel.member.permission.set', { userId: users.reader, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(query('reader', 'meetings.catch_up.facts', { meetingId }))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+    } finally {
+      await runtime.execute('kernel.member.permission.set', { userId: users.reader, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+    }
+    const engaged = await runtime.execute<{ killSwitchId: string }>('kernel.agent.kill_switch.engage', { scope: 'module', target: 'meetings' }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(query('reader', 'meetings.catch_up.facts', { meetingId }))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+    } finally {
+      await runtime.execute('kernel.agent.kill_switch.release', { id: engaged.killSwitchId }, { actor: asMfa('owner'), orgId });
+    }
+
+    // 2. A dismissed item is not in the facts, and isYours still marks the reader's own active item.
+    const dismissedId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, dismissed_by, dismissed_at)
+       VALUES ($1, $2, $3, 'Việc đã bỏ qua', 'Văn Hùng', $4, 'mai', 'published', 'dismissed', null, false, 5, $5, now())`,
+      [orgId, dismissedId, meetingId, users.reader, users.recorder],
+    );
+    const facts = await query<{ items: { id: string; isYours: boolean }[] }>('reader', 'meetings.catch_up.facts', { meetingId });
+    expect(facts.items.some((i) => i.id === dismissedId)).toBe(false);
+    expect(facts.items.find((i) => i.id === itemById)?.isYours).toBe(true);
+
+    // 3. A redaction mark in a dismissed item still refuses the catch-up (status, start and facts).
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET title = $3 WHERE org_id = $1 AND id = $2`, [orgId, dismissedId, `Gọi ${REDACTION_MARK_BY_KIND.email}`]);
+    expect(await catchUpStatusOf(deps(), orgId, asUser('reader'), meetingId)).toMatchObject({ available: false, reason: 'redacted' });
+    expect(await refuses(query('reader', 'meetings.catch_up.facts', { meetingId }))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
+    expect(await refuses(exec('reader', 'meetings.catch_up.start', { meetingId }))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
+
+    // 4. A mark written in NFD in the summary refuses too.
+    const nfd = await seedMeeting();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET summary = $3 WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [
+      orgId,
+      nfd.meetingId,
+      `Liên hệ ${REDACTION_MARK_BY_KIND.email}`.normalize('NFD'),
+    ]);
+    expect(await catchUpStatusOf(deps(), orgId, asUser('reader'), nfd.meetingId)).toMatchObject({ available: false, reason: 'redacted' });
+    expect(await refuses(query('reader', 'meetings.catch_up.facts', { meetingId: nfd.meetingId }))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
+
+    // 5. Two starts of one reader on one meeting run one after the other under the advisory lock; both finish (no deadlock, no 500).
+    const plain = await seedMeeting();
+    const both = await Promise.allSettled([exec('reader', 'meetings.catch_up.start', { meetingId: plain.meetingId }), exec('reader', 'meetings.catch_up.start', { meetingId: plain.meetingId })]);
+    expect(both.some((r) => r.status === 'fulfilled')).toBe(true);
+    for (const r of both) {
+      if (r.status === 'rejected') expect((r.reason as { status?: number }).status).not.toBe(500);
+    }
+    expect(modelCalls).toBe(0);
+  });
 });

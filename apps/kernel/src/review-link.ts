@@ -1,25 +1,38 @@
-// The public side of client review links (#589): the review page sends the link's token and gets the post as each
-// channel shows it, or records the client's answer. Both run the migration's definers on the control plane as the
-// API login role; the token is the only credential, and nothing else of the org comes back.
+// SPDX-License-Identifier: AGPL-3.0-only
+// The public side of client review links (#589, #9796): the review page sends the link's token and gets the post as
+// each channel shows it, or records the client's answer (optionally pinned to an image coordinate or video timestamp).
+// All calls run the migration's definers on the control plane as the API login role; the token is the only credential,
+// and nothing else of the org comes back.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed } from './public-page-gate.ts';
+import type { RateLimiter } from './rate-limit.ts';
 import type { PageBrand } from './report-link.ts';
 
 export const REVIEW_VIEWS_PER_MINUTE = 60;
 export const REVIEW_ANSWERS_PER_MINUTE = 10;
+export const REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE = 20;
 // The post's files on the review page (#624): a page of five images asks five times, so its own, larger budget.
 export const REVIEW_FILES_PER_MINUTE = 120;
 // The largest file the page gets through the API when the store hands out no download URL (local disk): a whole
 // file is read to check its hash, so a larger video shows as a count, as before.
 export const REVIEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const REVIEW_PIN_MAX_TIMESTAMP_MS = 86_400_000;
 
 const zToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const zView = z.strictObject({ token: zToken });
 const zFile = z.strictObject({ token: zToken, fileId: z.string().uuid() });
 // No NUL: PostgreSQL text cannot hold it, and it would end as a server error rather than a refusal.
 const zText = (max: number) => z.string().trim().max(max).refine((s) => !s.includes('\u0000'), 'NUL is not allowed');
+const zPinCoord = z.number().finite().min(0).max(1);
+// Optional media pin (#9796): either an image coordinate (x, y in [0, 1]) or a video timestamp (timestampMs >= 0 int),
+// never both and never neither.
+export const zReviewPin = z.union([
+  z.strictObject({ mediaId: z.string().uuid(), x: zPinCoord, y: zPinCoord }),
+  z.strictObject({ mediaId: z.string().uuid(), timestampMs: z.number().int().min(0).max(REVIEW_PIN_MAX_TIMESTAMP_MS) }),
+]);
 const zAnswer = z.strictObject({
   token: zToken,
   // The post answered on a plan link (#902); a single-post link's answer names none.
@@ -27,12 +40,24 @@ const zAnswer = z.strictObject({
   name: zText(100).pipe(z.string().min(1)),
   verdict: z.enum(['approved', 'changes_requested', 'comment']),
   body: zText(2000).optional(),
+  pin: zReviewPin.optional(),
 });
 
 // signature (#1190): the variant's signature, sent after the body, or null; the page appends it as effectiveContent does.
 type ReviewChannel = { provider: string; channel: string; status: string; body: string; signature: string | null; title: string | null; linkUrl: string | null };
+export type ReviewAnswerPin = { fileId: string; x: number | null; y: number | null; timestampMs: number | null };
 // reply (#1301): the team's reply under the answer, which the page signs with the org's name, or null.
-type ReviewAnswer = { name: string; verdict: string; body: string | null; at: string; reply: { body: string; at: string } | null };
+// pin & resolvedAt (#9796): optional media pin and resolution timestamp (never member name or id).
+type ReviewAnswer = {
+  id: string;
+  name: string;
+  verdict: string;
+  body: string | null;
+  at: string;
+  reply: { body: string; at: string } | null;
+  pin: ReviewAnswerPin | null;
+  resolvedAt: string | null;
+};
 export interface ReviewPostPage {
   kind?: undefined;
   org: string;
@@ -40,6 +65,7 @@ export interface ReviewPostPage {
   brand: PageBrand | null;
   expiresAt: string;
   changed: boolean;
+  acceptsFeedback: boolean;
   channels: (ReviewChannel & { mediaCount: number })[];
   feedback: ReviewAnswer[];
 }
@@ -59,6 +85,7 @@ export interface ReviewPlanPage {
         gone: false;
         at: string | null;
         changed: boolean;
+        acceptsFeedback: boolean;
         body: string | null;
         channels: (Omit<ReviewChannel, 'body'> & { body: string | null; media: { id: string; type: string }[] })[];
         answers: number;
@@ -67,6 +94,10 @@ export interface ReviewPlanPage {
   )[];
 }
 export type ReviewPage = ReviewPostPage | ReviewPlanPage;
+
+function tokenBucketKey(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
 
 // null: a malformed body, or a token that names no live link (the same answer either way).
 export async function reviewView(runtime: Runtime, body: unknown): Promise<ReviewPage | null> {
@@ -114,29 +145,74 @@ export async function reviewFile(
   return { bytes: await readVerified(store as BlobStore, ref), type: meta.type, filename: meta.filename };
 }
 
-export async function reviewAnswer(runtime: Runtime, body: unknown): Promise<{ recorded: true } | null> {
+export async function reviewAnswer(
+  runtime: Runtime,
+  body: unknown,
+  options?: { tokenLimit?: RateLimiter },
+): Promise<{ recorded: true } | null> {
+  const rawToken = typeof body === 'object' && body !== null ? (body as { token?: unknown }).token : undefined;
+  const tokenValid = zToken.safeParse(rawToken);
+  if (tokenValid.success && options?.tokenLimit) {
+    const decision = options.tokenLimit.take(tokenBucketKey(tokenValid.data));
+    if (!decision.allowed) {
+      throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', { retryAfterSeconds: decision.retryAfterSeconds });
+    }
+  }
   const parsed = zAnswer.safeParse(body);
   if (!parsed.success) {
-    if (typeof body === 'object' && body !== null && zToken.safeParse((body as { token?: unknown }).token).success) {
+    if (tokenValid.success) {
+      const pinIssue = parsed.error.issues.some((issue) => issue.path[0] === 'pin');
+      if (pinIssue) throw new DomainError('REVIEW_PIN_INVALID', 422, 'Vị trí hoặc thời điểm ghim không hợp lệ');
       throw new DomainError('REVIEW_ANSWER_INVALID', 422, 'Hãy nhập tên của bạn; một bình luận cần có nội dung');
     }
     return null;
   }
-  const { token, postId, name, verdict } = parsed.data;
+  const { token, postId, name, verdict, pin } = parsed.data;
   const text = parsed.data.body ? parsed.data.body : null;
-  if (verdict === 'comment' && !text) throw new DomainError('REVIEW_ANSWER_INVALID', 422, 'Hãy nhập tên của bạn; một bình luận cần có nội dung');
+  if ((verdict === 'comment' || pin !== undefined) && !text) {
+    throw new DomainError('REVIEW_ANSWER_INVALID', 422, 'Hãy nhập tên của bạn; một bình luận cần có nội dung');
+  }
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'review_link' }, token))) return null;
   return runtime.orgless(async (db) => {
     try {
+      if (pin) {
+        const pinX = 'x' in pin ? pin.x : null;
+        const pinY = 'y' in pin ? pin.y : null;
+        const timestampMs = 'timestampMs' in pin ? pin.timestampMs : null;
+        const { rows } = postId
+          ? await sql<{ done: { recorded: true } | null }>`SELECT ludy_social.review_plan_feedback_add_pinned(${token}, ${postId}::uuid, ${name}, ${verdict}, ${text}, ${pin.mediaId}::uuid, ${pinX}::real, ${pinY}::real, ${timestampMs}::integer) AS done`.execute(db)
+          : await sql<{ done: { recorded: true } | null }>`SELECT ludy_social.review_feedback_add_pinned(${token}, ${name}, ${verdict}, ${text}, ${pin.mediaId}::uuid, ${pinX}::real, ${pinY}::real, ${timestampMs}::integer) AS done`.execute(db);
+        return rows[0]?.done ?? null;
+      }
       const { rows } = postId
         ? await sql<{ done: { recorded: true } | null }>`SELECT ludy_social.review_plan_feedback_add(${token}, ${postId}::uuid, ${name}, ${verdict}, ${text}) AS done`.execute(db)
         : await sql<{ done: { recorded: true } | null }>`SELECT ludy_social.review_feedback_add(${token}, ${name}, ${verdict}, ${text}) AS done`.execute(db);
       return rows[0]?.done ?? null;
     } catch (error) {
-      const code = (error as { code?: unknown }).code;
+      const err = error as { code?: unknown; message?: unknown };
+      const code = err.code;
+      const msg = typeof err.message === 'string' ? err.message : '';
       if (code === '54000') throw new DomainError('REVIEW_ANSWER_LIMIT', 429, 'Liên kết này đã nhận đủ số ý kiến tối đa');
-      if (code === '55000') throw new DomainError('REVIEW_POST_GONE', 409, 'Bài này không còn trong kế hoạch');
-      if (code === '22023' || code === '22021' || code === '22P05') throw new DomainError('REVIEW_ANSWER_INVALID', 422, 'Hãy nhập tên của bạn; một bình luận cần có nội dung');
+      if (code === '55000') {
+        if (msg.includes('REVIEW_POST_PUBLISHED')) {
+          throw new DomainError('REVIEW_POST_PUBLISHED', 409, 'Bài đăng này đã được xuất bản và không còn nhận ý kiến mới');
+        }
+        throw new DomainError('REVIEW_POST_GONE', 409, 'Bài này không còn trong kế hoạch');
+      }
+      if (code === '22023') {
+        if (msg.includes('REVIEW_PIN_FILE_NOT_IN_POST')) {
+          throw new DomainError('REVIEW_PIN_FILE_NOT_IN_POST', 422, 'Ảnh hoặc video được ghim không thuộc bài đăng này');
+        }
+        if (msg.includes('REVIEW_PIN_KIND_MISMATCH')) {
+          throw new DomainError('REVIEW_PIN_KIND_MISMATCH', 422, 'Ghim một vị trí trên ảnh, hoặc một thời điểm trên video');
+        }
+        if (msg.includes('REVIEW_PIN_INVALID')) {
+          throw new DomainError('REVIEW_PIN_INVALID', 422, 'Vị trí hoặc thời điểm ghim không hợp lệ');
+        }
+      }
+      if (code === '22023' || code === '22021' || code === '22P05') {
+        throw new DomainError('REVIEW_ANSWER_INVALID', 422, 'Hãy nhập tên của bạn; một bình luận cần có nội dung');
+      }
       throw error;
     }
   });

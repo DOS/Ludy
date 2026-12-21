@@ -501,6 +501,11 @@ describe('cross-app queue aggregation and AI coworker attribution', () => {
     expect(inferCoworkerKeyFromKind('email.campaign_schedule')).toBe('marketing');
     // The Email send ask is decided on the phone (#6556): its card carries the two warnings.
     expect(isSupportedMobileInboxKind('email.campaign_schedule')).toBe(true);
+    for (const kind of ['email.sequence_create', 'email.sequence_pause', 'email.campaign_pause'] as const) {
+      expect(inferCoworkerKeyFromKind(kind), kind).toBe('marketing');
+      expect(isEngageProposalKind(kind), kind).toBe(true);
+      expect(isSupportedMobileInboxKind(kind), kind).toBe(true);
+    }
     expect(todayCoworkerKeyForApp('conversations')).toBe('sales');
     expect(resolveCoworkerName({}, 'gm')).toBe('Vy');
     expect(isEngageProposalKind('ads.pause_all')).toBe(true);
@@ -1094,5 +1099,53 @@ describe('queue filtering, localized Today notices, directional accounts and det
     expect(formatTodayNoticeTitle(notice('meetings.nextToday', { time: '15:00', count: 2 }, 'deadline'), 'vi')).toBe('Cuộc họp tiếp theo của bạn hôm nay lúc 15:00, hôm nay còn 2 cuộc');
     // The app has a name of its own for a title key this app does not know yet.
     expect(formatTodayNoticeTitle(notice('meetings.somethingNew', { count: 1 }, 'flag'), 'en')).toContain('Meetings');
+  });
+
+  it('formats projects.marginThin in both Vietnamese and English (#10648)', () => {
+    const projectNotice = {
+      key: 'proj-margin-thin',
+      kind: 'flag' as const,
+      app: 'projects' as const,
+      id: 'margin-thin',
+      titleKey: 'projects.marginThin',
+      titleParams: { count: 2 },
+      amount: null,
+      currency: null,
+      count: 2,
+      dueAt: null,
+      severity: 'warn' as const,
+      webPath: '/projects?view=profitability',
+      aiCoworkerLabel: 'Vy',
+    };
+    expect(formatTodayNoticeTitle(projectNotice, 'vi')).toBe(
+      '2 dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
+    );
+    expect(formatTodayNoticeTitle(projectNotice, 'en')).toBe(
+      '2 active project(s) have a thin profit margin under 20%',
+    );
+  });
+
+  it('formats projects.triageReadyToNotify in both Vietnamese and English (#10805)', () => {
+    const notice = {
+      key: 'proj-triage-ready',
+      kind: 'flag' as const,
+      app: 'projects' as const,
+      id: 'triage-ready-to-notify',
+      titleKey: 'projects.triageReadyToNotify',
+      titleParams: { count: 2 },
+      amount: null,
+      currency: null,
+      count: 2,
+      dueAt: null,
+      severity: 'warn' as const,
+      webPath: '/projects?tab=triage&notify=pending',
+      aiCoworkerLabel: 'Vy',
+    };
+    expect(formatTodayNoticeTitle(notice, 'vi')).toBe(
+      '2 yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
+    );
+    expect(formatTodayNoticeTitle(notice, 'en')).toBe(
+      '2 client conversation request(s) finished work and are ready to report back to the client',
+    );
   });
 });

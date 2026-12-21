@@ -8,6 +8,7 @@
 import { Link } from '@tanstack/react-router';
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,12 +26,14 @@ import {
   type PublicHoliday,
   type TodoPriority,
   type TodoSummary,
+  type WorkingHours,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
@@ -49,23 +52,36 @@ import {
   TIMEBOX_DURATION_PILLS,
   TIMEBOX_END_HOUR,
   TIMEBOX_HOURS,
+  TIMEBOX_MIN_UNOBSCURED_TARGET_PX,
   TIMEBOX_RESIZE_STEP_MINUTES,
   TIMEBOX_SLOTS,
+  TIMEBOX_SLOT_MINUTES,
   TIMEBOX_START_HOUR,
   TIMEBOX_START_MIN,
   TIMEBOX_TOTAL_MIN,
   TIMEBOX_TRAY_QUICK_DURATIONS,
+  computeDayCapacityMetrics,
+  computeObscuredTimeboxSlotTimes,
+  computeWeeklyCapacitySummary,
   currentTimeIndicatorPosition,
   detectTimeboxConflicts,
   durationFromResizeDeltaPx,
+  findNextFreeTimeboxSlot,
+  formatCapacityHoursNumber,
+  hasUnobscuredTargetArea,
   layoutDayTimeboxBlocks,
   parseTimeboxDragPayload,
   serializeTimeboxDragPayload,
   snapDurationMinutes,
   sumPlannedMinutes,
   vietnamHolidaysForDays,
+  workingWindowsForDay,
+  type BoxRect,
+  type DayCapacityMetrics,
+  type MinuteInterval,
   type MyWorkCalendarLayout,
   type PlannedMinutesSummary,
+  type SmartFreeSlotResult,
   type TimeboxConflictInfo,
   type TimeboxDragPayload,
   type TimeboxPositionedBlock,
@@ -80,6 +96,7 @@ const PRIORITY_BADGE_VARIANT: Record<TodoPriority, 'destructive' | 'warning' | '
 };
 
 const DEFAULT_HOUR_HEIGHT_PX = 88; // 44px per 30-min slot (h-11)
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface MyWorkTimeboxCalendarProps {
   slug: string;
@@ -93,6 +110,7 @@ export interface MyWorkTimeboxCalendarProps {
   itemsByDay: Readonly<Record<string, readonly MyWorkCalendarItem[]>>;
   unscheduledTodos: readonly TodoSummary[];
   teamTasks?: readonly MyWorkTask[] | undefined;
+  workingHours?: WorkingHours | null | undefined;
   writer: boolean;
   projectsActive: boolean;
   timeblockPending: boolean;
@@ -117,6 +135,8 @@ export interface MyWorkTimeboxCalendarProps {
   onOpenEditTimeblock: (todo: TodoSummary, fallbackDay: string, fallbackTime: string) => void;
   onScheduleTeamTask: (item: MyWorkCalendarItem) => void;
   onOpenMeetingPrep: (item: MyWorkCalendarItem) => void;
+  onOpenVyPlanner?: (() => void) | undefined;
+  onNoFreeSlot?: (() => void) | undefined;
 }
 
 function formatPlannedSummary(
@@ -146,33 +166,106 @@ function DayHeaderBadges({
   isToday,
   holiday,
   planned,
+  capacity,
   t,
 }: {
   day: string;
   isToday: boolean;
   holiday: PublicHoliday | undefined;
   planned: PlannedMinutesSummary;
+  capacity: DayCapacityMetrics;
   t: ReturnType<typeof useTranslations<'myWork'>>;
 }) {
+  const usedHours = formatCapacityHoursNumber(capacity.totalLoadMinutes);
+  const totalHours = formatCapacityHoursNumber(capacity.workingMinutes);
+  const barWidthPct = Math.min(100, Math.max(0, capacity.utilizationPct));
+  const barToneClass =
+    capacity.status === 'overloaded'
+      ? 'bg-destructive'
+      : capacity.status === 'tight'
+        ? 'bg-warning'
+        : 'bg-primary';
+
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {isToday && <Badge variant="brand">{t('calendar.today')}</Badge>}
-      {holiday && (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-1">
+        {isToday && <Badge variant="brand">{t('calendar.today')}</Badge>}
+        {holiday && (
+          <Badge
+            variant="warning"
+            data-testid={`calendar-holiday-badge-${day}`}
+            className="max-w-full truncate"
+          >
+            {holiday.name}
+          </Badge>
+        )}
+        {capacity.status === 'off_day' && (
+          <Badge
+            variant="outline"
+            data-testid={`calendar-capacity-off-${day}`}
+          >
+            {holiday ? t('calendar.capacityHolidayOff') : t('calendar.capacityDayOff')}
+          </Badge>
+        )}
         <Badge
-          variant="warning"
-          data-testid={`calendar-holiday-badge-${day}`}
-          className="max-w-full truncate"
+          variant="secondary"
+          data-testid={`calendar-planned-meter-${day}`}
+          className="tabular-nums"
         >
-          {holiday.name}
+          {formatPlannedSummary(planned, t)}
         </Badge>
+      </div>
+      {capacity.status !== 'off_day' && (
+        <div
+          data-testid={`calendar-capacity-meter-${day}`}
+          data-capacity-status={capacity.status}
+          className="space-y-1 pt-0.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+            <span
+              data-testid={`calendar-capacity-ratio-${day}`}
+              className={cn(
+                'tabular-nums font-medium',
+                capacity.status === 'overloaded'
+                  ? 'text-destructive'
+                  : capacity.status === 'tight'
+                    ? 'text-warning'
+                    : 'text-subtle-foreground',
+              )}
+            >
+              {t('calendar.capacityRatio', { used: usedHours, total: totalHours })}
+            </span>
+            {capacity.status === 'overloaded' && (
+              <Badge
+                variant="destructive"
+                data-testid={`calendar-overload-badge-${day}`}
+              >
+                {t('calendar.capacityOverloaded')}
+              </Badge>
+            )}
+          </div>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={barWidthPct}
+            aria-label={t('calendar.capacityMeterAria', {
+              day,
+              used: usedHours,
+              total: totalHours,
+              pct: String(capacity.utilizationPct),
+            })}
+            data-testid={`calendar-capacity-bar-${day}`}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              data-testid={`calendar-capacity-fill-${day}`}
+              className={cn('h-full rounded-full transition-all motion-reduce:transition-none', barToneClass)}
+              style={{ width: `${barWidthPct}%` }}
+            />
+          </div>
+        </div>
       )}
-      <Badge
-        variant="secondary"
-        data-testid={`calendar-planned-meter-${day}`}
-        className="tabular-nums"
-      >
-        {formatPlannedSummary(planned, t)}
-      </Badge>
     </div>
   );
 }
@@ -182,6 +275,7 @@ export function UnscheduledTodoSlotPicker({
   todo,
   days,
   defaultDay,
+  getSuggestedSlot,
   locale,
   pending,
   onConfirm,
@@ -189,6 +283,7 @@ export function UnscheduledTodoSlotPicker({
   todo: TodoSummary;
   days: readonly string[];
   defaultDay: string;
+  getSuggestedSlot?: (() => SmartFreeSlotResult | null) | undefined;
   locale: Locale;
   pending: boolean;
   onConfirm: (input: {
@@ -202,20 +297,30 @@ export function UnscheduledTodoSlotPicker({
   const t = useTranslations('myWork');
   const isBlocked = pending || isOptimisticTodoId(todo.id);
   const [open, setOpen] = useState(false);
-  const initialDay = todo.dueOn && days.includes(todo.dueOn) ? todo.dueOn : defaultDay;
-  const [selectedDay, setSelectedDay] = useState(initialDay);
+  const fallbackDay = todo.dueOn && days.includes(todo.dueOn) ? todo.dueOn : defaultDay;
+  const [selectedDay, setSelectedDay] = useState(fallbackDay);
   const [selectedTime, setSelectedTime] = useState(todo.dueTime ?? '09:00');
   const [durationMinutes, setDurationMinutes] = useState(
     todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
   );
 
-  useEffect(() => {
-    if (open) {
-      setSelectedDay(todo.dueOn && days.includes(todo.dueOn) ? todo.dueOn : defaultDay);
-      setSelectedTime(todo.dueTime ?? '09:00');
+  const handleOpenChange = (nextOpen: boolean) => {
+    const allowedOpen = nextOpen && !isBlocked;
+    if (allowedOpen && !open) {
+      // Seed day and time from one consistent source only when transitioning closed -> open,
+      // so background clock ticks or query refetches never overwrite active user edits.
+      if (todo.dueTime) {
+        setSelectedDay(fallbackDay);
+        setSelectedTime(todo.dueTime);
+      } else {
+        const suggested = getSuggestedSlot?.() ?? null;
+        setSelectedDay(suggested?.day ?? fallbackDay);
+        setSelectedTime(suggested?.startTime ?? '09:00');
+      }
       setDurationMinutes(todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES);
     }
-  }, [open, todo.dueOn, todo.dueTime, todo.durationMinutes, days, defaultDay]);
+    setOpen(allowedOpen);
+  };
 
   const dayOptions = useMemo(() => {
     const list = [...days];
@@ -247,7 +352,7 @@ export function UnscheduledTodoSlotPicker({
   };
 
   return (
-    <Popover open={open} onOpenChange={(nextOpen) => setOpen(nextOpen && !isBlocked)}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         render={
           <Button
@@ -531,6 +636,7 @@ export function MyWorkTimeboxCalendar({
   itemsByDay,
   unscheduledTodos,
   teamTasks = [],
+  workingHours,
   writer,
   projectsActive,
   timeblockPending,
@@ -544,11 +650,14 @@ export function MyWorkTimeboxCalendar({
   onOpenEditTimeblock,
   onScheduleTeamTask,
   onOpenMeetingPrep,
+  onOpenVyPlanner,
+  onNoFreeSlot,
 }: MyWorkTimeboxCalendarProps) {
   const t = useTranslations('myWork');
   const [layout, setLayout] = useState<MyWorkCalendarLayout>(defaultLayout);
   const [dragOverSlot, setDragOverSlot] = useState<{ day: string; time: string } | null>(null);
   const [activeSlotPopover, setActiveSlotPopover] = useState<{ day: string; time: string } | null>(null);
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const [resizing, setResizing] = useState<{
     todoId: string;
     durationMinutes: number;
@@ -567,7 +676,10 @@ export function MyWorkTimeboxCalendar({
     latestDuration: number;
   } | null>(null);
   const gridRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const dayHeaderRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const slotButtonRefs = useRef<Record<string, HTMLElement | null>>({});
+  const hourlyBodyRef = useRef<HTMLDivElement | null>(null);
+  const [domObscuredSlotKeys, setDomObscuredSlotKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const closeSlotPopover = (restoreKey?: string) => {
     setActiveSlotPopover(null);
@@ -590,6 +702,11 @@ export function MyWorkTimeboxCalendar({
     return () => window.clearInterval(timer);
   }, [nowMs]);
 
+  const daysKey = days.join(',');
+  useEffect(() => {
+    setFocusedDay(null);
+  }, [daysKey]);
+
   const holidaysByDay = useMemo(() => vietnamHolidaysForDays(days), [days]);
 
   const dayComputations = useMemo(() => {
@@ -598,21 +715,189 @@ export function MyWorkTimeboxCalendar({
       {
         items: readonly MyWorkCalendarItem[];
         layout: ReturnType<typeof layoutDayTimeboxBlocks>;
+        obscuredSlotTimes: ReadonlySet<string>;
         conflicts: Record<string, TimeboxConflictInfo>;
         planned: PlannedMinutesSummary;
+        workWindows: readonly MinuteInterval[];
+        capacity: DayCapacityMetrics;
       }
     > = {};
     for (const day of days) {
       const items = itemsByDay[day] ?? [];
+      const holiday = holidaysByDay[day];
+      const dayLayout = layoutDayTimeboxBlocks(items);
       out[day] = {
         items,
-        layout: layoutDayTimeboxBlocks(items),
+        layout: dayLayout,
+        obscuredSlotTimes: computeObscuredTimeboxSlotTimes(dayLayout.blocks, { writer }),
         conflicts: detectTimeboxConflicts(items),
         planned: sumPlannedMinutes(items),
+        workWindows: workingWindowsForDay(day, workingHours, holiday, timeZone),
+        capacity: computeDayCapacityMetrics(day, items, workingHours, holiday, timeZone),
       };
     }
     return out;
-  }, [days, itemsByDay]);
+  }, [days, itemsByDay, workingHours, holidaysByDay, timeZone, writer]);
+
+  // Measure actual rendered block cards against slot buttons so cards whose content grows
+  // taller than their scheduled slot (e.g. wrapped week headers, conflict badges, or mobile
+  // touch targets) also disable any underlying slot left with < 24px unobscured area.
+  useIsomorphicLayoutEffect(() => {
+    if (layout !== 'timegrid') {
+      setDomObscuredSlotKeys((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+
+    const minClearTargetPx = TIMEBOX_MIN_UNOBSCURED_TARGET_PX + 1;
+    const measure = () => {
+      const next = new Set<string>();
+      for (const day of days) {
+        const gridEl = gridRefs.current[day];
+        if (!gridEl || typeof gridEl.querySelectorAll !== 'function') continue;
+        const cardNodes = gridEl.querySelectorAll('[data-timebox-block-card]');
+        if (cardNodes.length === 0) continue;
+
+        // Require stacked layout geometry so constant stub rects in headless test DOMs do not mark every slot obscured.
+        const firstSlot = TIMEBOX_SLOTS[0];
+        const secondSlot = TIMEBOX_SLOTS[1];
+        const firstEl = firstSlot ? slotButtonRefs.current[`${day}|${firstSlot.time}`] : null;
+        const secondEl = secondSlot ? slotButtonRefs.current[`${day}|${secondSlot.time}`] : null;
+        if (
+          !firstEl
+          || !secondEl
+          || typeof firstEl.getBoundingClientRect !== 'function'
+          || typeof secondEl.getBoundingClientRect !== 'function'
+        ) {
+          continue;
+        }
+        const firstRect = firstEl.getBoundingClientRect();
+        const secondRect = secondEl.getBoundingClientRect();
+        if (firstRect.height <= 0 || secondRect.top <= firstRect.top) continue;
+
+        const cardRects: BoxRect[] = [];
+        for (const cardNode of cardNodes) {
+          if (typeof cardNode.getBoundingClientRect !== 'function') continue;
+          const rect = cardNode.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            cardRects.push(rect);
+          }
+        }
+        if (cardRects.length === 0) continue;
+
+        for (const slot of TIMEBOX_SLOTS) {
+          const slotKey = `${day}|${slot.time}`;
+          const slotEl = slotButtonRefs.current[slotKey];
+          if (!slotEl || typeof slotEl.getBoundingClientRect !== 'function') continue;
+          const slotRect = slotEl.getBoundingClientRect();
+          if (slotRect.width <= 0 || slotRect.height <= 0) continue;
+          if (!hasUnobscuredTargetArea(slotRect, cardRects, minClearTargetPx)) {
+            next.add(slotKey);
+          }
+        }
+      }
+
+      setDomObscuredSlotKeys((prev) => {
+        if (prev.size === next.size) {
+          let same = true;
+          for (const key of next) {
+            if (!prev.has(key)) {
+              same = false;
+              break;
+            }
+          }
+          if (same) return prev;
+        }
+        return next;
+      });
+    };
+
+    measure();
+
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => {
+      measure();
+    });
+    const bodyEl = hourlyBodyRef.current;
+    if (bodyEl) observer.observe(bodyEl);
+    for (const day of days) {
+      const gridEl = gridRefs.current[day];
+      if (!gridEl || typeof gridEl.querySelectorAll !== 'function') continue;
+      for (const cardNode of gridEl.querySelectorAll('[data-timebox-block-card]')) {
+        observer.observe(cardNode);
+      }
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [layout, calendarMode, days, dayComputations, writer, resizing]);
+
+  const weeklyCapacity = useMemo(() => {
+    const map: Record<string, DayCapacityMetrics | undefined> = {};
+    for (const day of days) {
+      map[day] = dayComputations[day]?.capacity;
+    }
+    return computeWeeklyCapacitySummary(days, map);
+  }, [days, dayComputations]);
+
+  const defaultSmartMinDay = days.includes(today) ? today : (days[0] ?? calendarAnchor);
+
+  const resolveSmartSlot = (
+    durationMinutes: number,
+    preferredDay: string | null | undefined,
+    effectiveNowMs: number | null,
+  ): SmartFreeSlotResult | null => {
+    const preferredMinDay =
+      preferredDay && days.includes(preferredDay) ? preferredDay : defaultSmartMinDay;
+    const primary = findNextFreeTimeboxSlot(
+      days,
+      itemsByDay,
+      workingHours,
+      holidaysByDay,
+      durationMinutes,
+      preferredMinDay,
+      effectiveNowMs,
+      timeZone,
+    );
+    if (primary || preferredMinDay === defaultSmartMinDay) return primary;
+    return findNextFreeTimeboxSlot(
+      days,
+      itemsByDay,
+      workingHours,
+      holidaysByDay,
+      durationMinutes,
+      defaultSmartMinDay,
+      effectiveNowMs,
+      timeZone,
+    );
+  };
+
+  const suggestedTeamTaskSlot = useMemo(
+    () =>
+      findNextFreeTimeboxSlot(
+        days,
+        itemsByDay,
+        workingHours,
+        holidaysByDay,
+        TIMEBOX_DEFAULT_DURATION_MINUTES,
+        defaultSmartMinDay,
+        liveNowMs,
+        timeZone,
+      ),
+    [days, itemsByDay, workingHours, holidaysByDay, defaultSmartMinDay, liveNowMs, timeZone],
+  );
+
+  const focusDayColumn = (day: string) => {
+    setFocusedDay(day);
+    const el = dayHeaderRefs.current[day];
+    if (el) {
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+      if (typeof el.focus === 'function') {
+        el.focus();
+      }
+    }
+  };
 
   const allTodosById = useMemo(() => {
     const map = new Map<string, TodoSummary>();
@@ -1068,6 +1353,7 @@ export function MyWorkTimeboxCalendar({
         className="pointer-events-auto absolute z-10 px-0.5 py-0.5 hover:z-20 focus-within:z-20"
       >
         <div
+          data-timebox-block-card=""
           className={cn(
             'relative flex min-h-full min-w-0 max-w-full flex-col justify-between overflow-x-hidden rounded-md border bg-card px-2 py-1 text-xs shadow-xs',
             item.source === 'todo'
@@ -1286,6 +1572,72 @@ export function MyWorkTimeboxCalendar({
         </div>
       </div>
 
+      {/* Weekly Capacity Summary Strip (Week Mode) */}
+      {calendarMode === 'week' && (
+        <section
+          data-testid="calendar-week-capacity-strip"
+          aria-label={t('calendar.weekCapacityLabel')}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">{t('calendar.weekCapacityLabel')}</span>
+            <Badge variant="secondary" data-testid="calendar-week-planned" className="tabular-nums">
+              {t('calendar.weekCapacityPlanned', {
+                hours: formatCapacityHoursNumber(weeklyCapacity.totalPlannedTodoMinutes),
+              })}
+            </Badge>
+            <Badge variant="outline" data-testid="calendar-week-busy" className="tabular-nums">
+              {t('calendar.weekCapacityBusy', {
+                hours: formatCapacityHoursNumber(weeklyCapacity.totalBusyMinutes),
+              })}
+            </Badge>
+            <Badge
+              variant={weeklyCapacity.totalFreeFocusMinutes > 0 ? 'brand' : 'warning'}
+              data-testid="calendar-week-free"
+              className="tabular-nums"
+            >
+              {t('calendar.weekCapacityFree', {
+                hours: formatCapacityHoursNumber(weeklyCapacity.totalFreeFocusMinutes),
+              })}
+            </Badge>
+            {weeklyCapacity.overloadedDays.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1" data-testid="calendar-week-overloaded-chips">
+                {weeklyCapacity.overloadedDays.map((overloadedDay) => {
+                  const dayShort = `${formatDayBucketWeekday(overloadedDay, locale)} ${formatDayBucketShort(overloadedDay, locale)}`;
+                  return (
+                    <Button
+                      key={overloadedDay}
+                      type="button"
+                      size="xs"
+                      variant="destructive"
+                      aria-label={t('calendar.weekOverloadJumpAria', { day: dayShort })}
+                      data-testid={`calendar-overload-jump-${overloadedDay}`}
+                      onClick={() => focusDayColumn(overloadedDay)}
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.weekOverloadJump', { day: dayShort })}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {writer && onOpenVyPlanner && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onOpenVyPlanner}
+              data-testid="calendar-week-vy-planner"
+              className="shrink-0 gap-1.5 max-md:min-h-11"
+            >
+              <NavIcon name="appAi" className="text-proposal" />
+              <span>{t('calendar.weekVyPlannerButton')}</span>
+            </Button>
+          )}
+        </section>
+      )}
+
       {/* Main calendar canvas + Unscheduled Work Tray */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_18.5rem]">
         <div className="min-w-0">
@@ -1312,10 +1664,15 @@ export function MyWorkTimeboxCalendar({
                       return (
                         <div
                           key={day}
+                          ref={(el) => {
+                            dayHeaderRefs.current[day] = el;
+                          }}
+                          tabIndex={-1}
                           data-testid={`calendar-day-header-${day}`}
                           className={cn(
-                            'min-w-0 space-y-1 border-r border-border px-2 py-2 last:border-r-0',
+                            'min-w-0 space-y-1 border-r border-border px-2 py-2 last:border-r-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                             isToday && 'bg-primary/5',
+                            focusedDay === day && 'ring-2 ring-destructive/60 ring-inset',
                           )}
                         >
                           <h2 className="truncate text-xs font-semibold text-foreground">
@@ -1326,6 +1683,9 @@ export function MyWorkTimeboxCalendar({
                             isToday={isToday}
                             holiday={holiday}
                             planned={computed?.planned ?? { totalMinutes: 0, todoCount: 0, hours: 0, remainingMinutes: 0 }}
+                            capacity={
+                              computed?.capacity ?? computeDayCapacityMetrics(day, [], workingHours, holiday, timeZone)
+                            }
                             t={t}
                           />
                         </div>
@@ -1370,6 +1730,7 @@ export function MyWorkTimeboxCalendar({
 
                   {/* Hourly grid body */}
                   <div
+                    ref={hourlyBodyRef}
                     data-testid="calendar-hourly-body"
                     className={cn(
                       'grid',
@@ -1396,6 +1757,7 @@ export function MyWorkTimeboxCalendar({
                       const computed = dayComputations[day];
                       const blocks = computed?.layout.blocks ?? [];
                       const conflicts = computed?.conflicts ?? {};
+                      const workWindows = computed?.workWindows ?? [];
                       const showCurrentLine = currentTime !== null && currentTime.day === day;
 
                       return (
@@ -1417,10 +1779,18 @@ export function MyWorkTimeboxCalendar({
                             <div>
                               {TIMEBOX_SLOTS.map((slot) => {
                                 const slotKey = `${day}|${slot.time}`;
+                                const slotEnd = slot.minutes + TIMEBOX_SLOT_MINUTES;
+                                const withinWorkingHours = workWindows.some(
+                                  (w) => w.start <= slot.minutes && slotEnd <= w.end,
+                                );
                                 const isDropActive =
                                   dragOverSlot?.day === day && dragOverSlot?.time === slot.time;
                                 const isSlotOpen =
                                   activeSlotPopover?.day === day && activeSlotPopover?.time === slot.time;
+                                const isSlotObscured =
+                                  (computed?.obscuredSlotTimes.has(slot.time) ?? false)
+                                  || domObscuredSlotKeys.has(slotKey);
+                                const isSlotDisabled = !writer || (isSlotObscured && !isSlotOpen);
                                 const slotButton = (
                                   <Button
                                     ref={(el) => {
@@ -1428,13 +1798,22 @@ export function MyWorkTimeboxCalendar({
                                     }}
                                     type="button"
                                     variant="ghost"
-                                    disabled={!writer}
+                                    disabled={isSlotDisabled}
                                     data-testid={`timebox-slot-${day}-${slot.time}`}
+                                    data-working-hour={withinWorkingHours ? 'true' : 'false'}
+                                    data-slot-obscured={isSlotObscured ? 'true' : undefined}
                                     data-drop-active={isDropActive ? 'true' : undefined}
-                                    aria-label={t('calendar.slotAria', {
-                                      day: formatDayBucketShort(day, locale),
-                                      time: slot.time,
-                                    })}
+                                    aria-label={
+                                      withinWorkingHours
+                                        ? t('calendar.slotAria', {
+                                            day: formatDayBucketShort(day, locale),
+                                            time: slot.time,
+                                          })
+                                        : t('calendar.slotOffHoursAria', {
+                                            day: formatDayBucketShort(day, locale),
+                                            time: slot.time,
+                                          })
+                                    }
                                     onDragOver={(e) => handleSlotDragOver(e, day, slot.time)}
                                     onDragLeave={() => {
                                       if (dragOverSlot?.day === day && dragOverSlot?.time === slot.time) {
@@ -1446,14 +1825,16 @@ export function MyWorkTimeboxCalendar({
                                       isSlotOpen
                                         ? undefined
                                         : () => {
-                                            if (!writer) return;
+                                            if (!writer || isSlotObscured) return;
                                             setActiveSlotPopover({ day, time: slot.time });
                                           }
                                     }
                                     className={cn(
                                       'block h-11 w-full rounded-none border-b p-0 text-left',
                                       slot.isHour ? 'border-border/30 border-dashed' : 'border-border/70',
-                                      writer && 'hover:bg-primary/5',
+                                      !withinWorkingHours && !isDropActive && 'bg-muted/35',
+                                      writer && !isSlotObscured && 'hover:bg-primary/5',
+                                      isSlotObscured && writer && 'disabled:opacity-100',
                                       isDropActive && 'bg-primary/15 ring-2 ring-primary/60 ring-inset',
                                     )}
                                   >
@@ -1466,6 +1847,11 @@ export function MyWorkTimeboxCalendar({
                                     <div
                                       key={slot.time}
                                       onDragOver={(e) => handleSlotDragOver(e, day, slot.time)}
+                                      onDragLeave={() => {
+                                        if (dragOverSlot?.day === day && dragOverSlot?.time === slot.time) {
+                                          setDragOverSlot(null);
+                                        }
+                                      }}
                                       onDrop={(e) => handleSlotDrop(e, day, slot.time)}
                                     >
                                       {slotButton}
@@ -1559,8 +1945,16 @@ export function MyWorkTimeboxCalendar({
                 return (
                   <Card
                     key={day}
+                    ref={(el) => {
+                      dayHeaderRefs.current[day] = el;
+                    }}
+                    tabIndex={-1}
                     data-testid={`calendar-day-${day}`}
-                    className={cn('flex flex-col gap-2 p-3', isToday && 'border-primary/50')}
+                    className={cn(
+                      'flex flex-col gap-2 p-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      isToday && 'border-primary/50',
+                      focusedDay === day && 'ring-2 ring-destructive/60',
+                    )}
                   >
                     <div className="space-y-1 border-b border-border pb-2">
                       <h2 className="text-xs font-semibold text-foreground">
@@ -1571,6 +1965,9 @@ export function MyWorkTimeboxCalendar({
                         isToday={isToday}
                         holiday={holiday}
                         planned={computed?.planned ?? { totalMinutes: 0, todoCount: 0, hours: 0, remainingMinutes: 0 }}
+                        capacity={
+                          computed?.capacity ?? computeDayCapacityMetrics(day, [], workingHours, holiday, timeZone)
+                        }
                         t={t}
                       />
                     </div>
@@ -1657,6 +2054,35 @@ export function MyWorkTimeboxCalendar({
                       </div>
                       {writer && (
                         <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            disabled={timeblockPending || isOptimistic}
+                            aria-label={t('calendar.smartScheduleTodoAria', { title: todo.title })}
+                            data-testid={`calendar-smart-schedule-todo-${todo.id}`}
+                            onClick={() => {
+                              if (timeblockPending || isOptimistic) return;
+                              const duration = todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES;
+                              const slot = resolveSmartSlot(duration, todo.dueOn, nowMs ?? Date.now());
+                              if (slot) {
+                                onTimeblockTodo({
+                                  todoId: todo.id,
+                                  revision: todo.revision,
+                                  dueOn: slot.day,
+                                  dueTime: slot.startTime,
+                                  durationMinutes: slot.durationMinutes,
+                                });
+                              } else {
+                                onNoFreeSlot?.();
+                                onOpenEditTimeblock(todo, todo.dueOn ?? calendarAnchor, '09:00');
+                              }
+                            }}
+                            className="gap-1 max-md:min-h-11"
+                          >
+                            <ProjectIcon name="clock" className="size-3.5" />
+                            <span>{t('calendar.smartScheduleButton')}</span>
+                          </Button>
                           {TIMEBOX_TRAY_QUICK_DURATIONS.map((minutes) => (
                             <Button
                               key={minutes}
@@ -1668,11 +2094,46 @@ export function MyWorkTimeboxCalendar({
                               data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
                               onClick={() => {
                                 if (timeblockPending || isOptimistic) return;
+                                const effectiveNowMs = nowMs ?? Date.now();
+                                if (todo.dueTime) {
+                                  onTimeblockTodo({
+                                    todoId: todo.id,
+                                    revision: todo.revision,
+                                    dueOn: todo.dueOn ?? calendarAnchor,
+                                    dueTime: todo.dueTime,
+                                    durationMinutes: minutes,
+                                  });
+                                  return;
+                                }
+                                if (todo.dueOn) {
+                                  // Keep an explicit due date intact: only search that day when visible.
+                                  const sameDaySlot = days.includes(todo.dueOn)
+                                    ? findNextFreeTimeboxSlot(
+                                        [todo.dueOn],
+                                        itemsByDay,
+                                        workingHours,
+                                        holidaysByDay,
+                                        minutes,
+                                        todo.dueOn,
+                                        effectiveNowMs,
+                                        timeZone,
+                                      )
+                                    : null;
+                                  onTimeblockTodo({
+                                    todoId: todo.id,
+                                    revision: todo.revision,
+                                    dueOn: todo.dueOn,
+                                    dueTime: sameDaySlot?.startTime ?? '09:00',
+                                    durationMinutes: minutes,
+                                  });
+                                  return;
+                                }
+                                const slot = resolveSmartSlot(minutes, null, effectiveNowMs);
                                 onTimeblockTodo({
                                   todoId: todo.id,
                                   revision: todo.revision,
-                                  dueOn: todo.dueOn ?? calendarAnchor,
-                                  dueTime: todo.dueTime ?? '09:00',
+                                  dueOn: slot?.day ?? calendarAnchor,
+                                  dueTime: slot?.startTime ?? '09:00',
                                   durationMinutes: minutes,
                                 });
                               }}
@@ -1685,6 +2146,13 @@ export function MyWorkTimeboxCalendar({
                             todo={todo}
                             days={days}
                             defaultDay={calendarAnchor}
+                            getSuggestedSlot={() =>
+                              resolveSmartSlot(
+                                todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
+                                todo.dueOn,
+                                nowMs ?? Date.now(),
+                              )
+                            }
                             locale={locale}
                             pending={timeblockPending || isOptimistic}
                             onConfirm={onTimeblockTodo}
@@ -1714,11 +2182,11 @@ export function MyWorkTimeboxCalendar({
                     id: `task:${task.id}`,
                     source: 'team_task',
                     kind: 'team_task',
-                    day: calendarAnchor,
-                    startTime: '09:00',
-                    endTime: '09:30',
-                    startMin: 9 * 60,
-                    endMin: 9 * 60 + TIMEBOX_DEFAULT_DURATION_MINUTES,
+                    day: suggestedTeamTaskSlot?.day ?? calendarAnchor,
+                    startTime: suggestedTeamTaskSlot?.startTime ?? '09:00',
+                    endTime: suggestedTeamTaskSlot?.endTime ?? '09:30',
+                    startMin: suggestedTeamTaskSlot?.startMin ?? 9 * 60,
+                    endMin: suggestedTeamTaskSlot?.endMin ?? 9 * 60 + TIMEBOX_DEFAULT_DURATION_MINUTES,
                     durationMinutes: TIMEBOX_DEFAULT_DURATION_MINUTES,
                     title,
                     task,
@@ -1739,12 +2207,12 @@ export function MyWorkTimeboxCalendar({
                       }}
                       onDragEnd={handleDragEnd}
                       className={cn(
-                        'flex items-center justify-between gap-2 px-3 py-2',
+                        'space-y-1.5 px-3 py-2',
                         writer && !timeblockPending && 'cursor-grab active:cursor-grabbing',
                         timeblockPending && 'opacity-70',
                       )}
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="min-w-0 space-y-0.5">
                         <p className="truncate text-xs font-medium text-foreground">{title}</p>
                         {projectsActive && task.project && (
                           <Badge variant="outline" className="max-w-36 truncate">
@@ -1752,19 +2220,52 @@ export function MyWorkTimeboxCalendar({
                           </Badge>
                         )}
                       </div>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={timeblockPending}
-                        aria-label={t('calendar.scheduleTeamTaskAria', { title })}
-                        data-testid={`calendar-quick-schedule-task-${task.id}`}
-                        onClick={() => !timeblockPending && onScheduleTeamTask(syntheticItem)}
-                        className="shrink-0 gap-1 max-md:min-h-11"
-                      >
-                        <ProjectIcon name="calendar" className="size-3" />
-                        <span>{t('calendar.scheduleTeamTask')}</span>
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={timeblockPending}
+                          aria-label={t('calendar.smartScheduleTaskAria', { title })}
+                          data-testid={`calendar-smart-schedule-task-${task.id}`}
+                          onClick={() => {
+                            if (timeblockPending) return;
+                            const slot = resolveSmartSlot(
+                              TIMEBOX_DEFAULT_DURATION_MINUTES,
+                              null,
+                              nowMs ?? Date.now(),
+                            );
+                            if (slot) {
+                              onCreateTimeblockedTodo({
+                                title: title.slice(0, TODO_TITLE_MAX),
+                                dueOn: slot.day,
+                                dueTime: slot.startTime,
+                                durationMinutes: slot.durationMinutes,
+                              });
+                            } else {
+                              onNoFreeSlot?.();
+                              onScheduleTeamTask(syntheticItem);
+                            }
+                          }}
+                          className="shrink-0 gap-1 max-md:min-h-11"
+                        >
+                          <ProjectIcon name="clock" className="size-3" />
+                          <span>{t('calendar.smartScheduleButton')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={timeblockPending}
+                          aria-label={t('calendar.scheduleTeamTaskAria', { title })}
+                          data-testid={`calendar-quick-schedule-task-${task.id}`}
+                          onClick={() => !timeblockPending && onScheduleTeamTask(syntheticItem)}
+                          className="shrink-0 gap-1 max-md:min-h-11"
+                        >
+                          <ProjectIcon name="calendar" className="size-3" />
+                          <span>{t('calendar.scheduleTeamTask')}</span>
+                        </Button>
+                      </div>
                     </li>
                   );
                 })}

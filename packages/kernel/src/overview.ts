@@ -17,7 +17,7 @@
 // read (an error, the statement timeout) is one error row, not a failed screen (#495).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { nextVatDeadline, vietnamToday, type TaxDueView, type VatDeadline, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { isGlobalPack, nextVatDeadline, vietnamToday, type TaxDueView, type VatDeadline, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { countRecentFailedFiles } from './file-status.ts';
@@ -80,6 +80,7 @@ export function orgOverviewQuery(options: { now?: () => Date; contributions?: re
         .selectFrom('ludy_kernel.tenant as t')
         .select([
           't.vat_filing_period',
+          't.localization_pack',
           't.apps_off',
           sql<string>`(
             SELECT count(*)
@@ -97,7 +98,8 @@ export function orgOverviewQuery(options: { now?: () => Date; contributions?: re
         .where('t.org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow();
 
-      const period = summary.vat_filing_period;
+      const isGlobal = isGlobalPack(summary);
+      const period = isGlobal ? null : summary.vat_filing_period;
       const today = vietnamToday(now());
       const offSet = new Set(summary.apps_off ?? []);
 
@@ -116,7 +118,7 @@ export function orgOverviewQuery(options: { now?: () => Date; contributions?: re
         lastActivityAt: summary.last_at ? new Date(summary.last_at).toISOString() : null,
         vatFilingPeriod: period,
         vatDeadline: period ? nextVatDeadline(period, today) : null,
-        taxDues: await taxDuesOf(ctx, period, today),
+        taxDues: isGlobal ? [] : await taxDuesOf(ctx, period, today, summary.localization_pack),
         modules,
       };
     },

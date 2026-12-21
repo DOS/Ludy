@@ -49,8 +49,10 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import { learnedParties, learnedPartiesBatch } from './bank-rules.ts';
 import { remindedParties, remindedPartiesBatch } from './reminder-memo.ts';
 import {
@@ -268,6 +270,14 @@ export const bankLineView = (line: StoredBankLine, state: BankLineState): BankLi
 // The voucher type a line makes: a báo Có for money in, a báo Nợ for money out.
 export const bankVoucherType = (amount: string): VoucherType => (new Decimal(amount).isPositive() ? 'bank_credit' : 'bank_debit');
 
+// Formats a positive bank-line amount when it fits the org's book currency minor-unit scale and zVoucherAmount (< 1e15);
+// returns null when fractional precision exceeds the book currency's minor units (e.g. fractional dong or foreign-currency account).
+function bookVoucherAmount(absAmount: DecimalValue, bookCurrency: string): string | null {
+  if (absAmount.lessThanOrEqualTo(0) || absAmount.greaterThanOrEqualTo('1e15')) return null;
+  if (absAmount.decimalPlaces() > minorUnits(bookCurrency)) return null;
+  return canonical(absAmount);
+}
+
 // Refuses a voucher that does not follow its line, or a line already settled; with pendingToo, a line already
 // proposed as well (asking for a voucher; posting the proposal that names it is the point). The line is read as the
 // org has it; with legalEntityId, only a line of that legal entity (#1280) is found.
@@ -420,6 +430,7 @@ export async function lineMatchFor(
   parties: readonly PartyRow[],
   withBalances = true,
 ): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string; currency: string }>; truncated: boolean }> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const amount = new Decimal(line.amount).abs();
   const type = bankVoucherType(line.amount);
   const inflow = type === 'bank_credit';
@@ -505,17 +516,18 @@ export async function lineMatchFor(
     return [{ party: { id: party.id, name: party.name, taxCode: party.tax_code }, reason: c.reason, ...(c.invoice ? { invoice: c.invoice } : {}) }];
   };
   const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
+  const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
   const made: BankLineVoucher = {
     bankAccount: line.bankAccount,
     line: bankLineView(line, state),
-    // A voucher holds whole dong, at most 15 digits; a line with fractions of a dong (a foreign currency account) makes
-    // none.
+    // A voucher holds amounts at the org's book-currency minor-unit scale, at most 15 integer digits; a line with finer
+    // fractions (e.g. fractional dong or an unscaled foreign account) makes none.
     voucher:
-      amount.isInteger() && amount.lessThan('1e15')
+      formattedVoucherAmount !== null
         ? {
             type,
             date: line.date,
-            amount: amount.toFixed(0),
+            amount: formattedVoucherAmount,
             description: description || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
             counterAccount: defaultCounterAccount(type),
           }
@@ -551,6 +563,7 @@ export async function lineMatchesFor(
 ): Promise<Map<string, LineMatchResult>> {
   const results = new Map<string, LineMatchResult>();
   if (lines.length === 0) return results;
+  const bookCurrency = await orgBookCurrency(ctx);
 
   const preparedParties = prepareMatchParties(parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })));
   const partyById = new Map(parties.map((p) => [p.id, p]));
@@ -694,15 +707,16 @@ export async function lineMatchesFor(
         remindedHits,
       );
       const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
+      const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
       const made: BankLineVoucher = {
         bankAccount: line.bankAccount,
         line: bankLineView(line, { status: 'open' }),
         voucher:
-          amount.isInteger() && amount.lessThan('1e15')
+          formattedVoucherAmount !== null
             ? {
                 type,
                 date: line.date,
-                amount: amount.toFixed(0),
+                amount: formattedVoucherAmount,
                 description: description || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
                 counterAccount: defaultCounterAccount(type),
               }
@@ -1185,6 +1199,7 @@ export async function internalTransferMatchesForLines(
 ): Promise<Map<string, BankInternalTransferMatch>> {
   const out = new Map<string, BankInternalTransferMatch>();
   if (openLines.length === 0) return out;
+  const bookCurrency = await orgBookCurrency(ctx);
 
   const byEntity = new Map<string, StoredBankLine[]>();
   for (const line of openLines) {
@@ -1196,7 +1211,7 @@ export async function internalTransferMatchesForLines(
   for (const [legalEntityId, entityLines] of byEntity) {
     const wholeLines = entityLines.filter((l) => {
       const amt = money(l.amount).abs();
-      return !amt.isZero() && amt.isInteger() && amt.lessThan('1e15');
+      return bookVoucherAmount(amt, bookCurrency) !== null;
     });
     for (const line of entityLines) {
       out.set(line.id.toLowerCase(), { bankLineId: line.id, pairs: [], cashTransfer: null });
@@ -1258,7 +1273,7 @@ export async function internalTransferMatchesForLines(
         counterBankAccountName: chart.get(p.counterBankAccount)?.name ?? p.counterBankAccount,
         counterDate: p.counterDate,
         counterDescription: p.counterDescription,
-        amount: money(p.amount).toFixed(0),
+        amount: canonical(money(p.amount)),
         daysApart: p.daysApart,
       }));
       const cashHint = detectCashBankTransfer(line);
@@ -1268,7 +1283,7 @@ export async function internalTransferMatchesForLines(
               kind: cashHint.kind,
               counterAccount: cashAcc.code,
               counterAccountName: cashAcc.name,
-              amount: money(line.amount).abs().toFixed(0),
+              amount: canonical(money(line.amount).abs()),
             }
           : null;
       out.set(line.id.toLowerCase(), { bankLineId: line.id, pairs, cashTransfer });

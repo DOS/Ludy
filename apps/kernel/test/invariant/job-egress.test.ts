@@ -172,6 +172,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The notify handler hands published-minutes wake-ups to the delivery queue; each exists only for a company grant whose receiver an owner or admin set through kernel.mcp.wake.set, which
   // declares the external effect (ADR-0051 decision 4, #3803, owner approval #3803#issuecomment-7048558859).
   [otherSendKey(`${QUEUES.notify} handler`, QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
+  // The Dy bundle evaluator (#9313, graduated from OTHER_SENDS_PENDING in Step 1) hands real-time deal-inbound wake-ups to the delivery queue for active external sales grants whose receiver an owner or admin set through kernel.mcp.wake.set (R2 external).
+  [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
   // The notify handler queues browser push jobs only for PUSH_EVENTS notifications written by their R2 external notice commands (#3736, #4873).
   [otherSendKey(`${QUEUES.notify} handler`, QUEUES.kernelPush)]: { commands: ['meetings.summary.ready_notice', 'meetings.tracker.alert_notice'] },
   // The sweep (every minute) hands the minutes-webhook deliveries to the delivery queue; each exists only for an address a member set through meetings.hook.set, which declares the
@@ -223,12 +225,17 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', QUEUES.crmOrderShipmentTrack)]: { command: 'crm.order.shipment_create' },
   // GHN fee quote sweep (#8195; graduated from step 0 #8232): relay pass enqueuing pending 'quoting' rows inserted by crm.mcp.order_shipment_quote (R1 internal) so Dy gets a server-owned GHN fee quote; GHN credentials exist only through kernel.channel.connect (R2 external).
   [otherSendKey('relay', QUEUES.crmOrderShipmentQuote)]: { command: 'kernel.channel.connect' },
+  // The sweep (every minute) hands queued External Email API outbound webhook deliveries to email-hook-deliver; each exists only for an endpoint an owner or admin configured through email.webhook.create,
+  // which declares the external effect (External Email API v1.1 Slice 3, #10370).
+  [otherSendKey(`${QUEUES.emailHookSweep} handler`, QUEUES.emailHookDeliver)]: { command: 'email.webhook.create' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1 and email-hook-sweep -> email-hook-deliver in #10370 Step 1.
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

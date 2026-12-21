@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// One URL per page in both languages (#2360, DESIGN.md 6.4 and 8). The pages stay static, one tree per language
-// ((vi) at the public paths, (en) under /en); this proxy picks the tree for each request:
+// One URL per page in both languages (#2360, DESIGN.md 6.4 and 8), host-aware for ludy.vn and ludy.so (#11157).
+// Each language has its own route tree ((vi) at the public paths, (en) under /en); this proxy picks the tree for each request:
 //   - an old `/en...` link is redirected (301) to the public address and the English choice is remembered;
 //   - the address of a retired page (/engage, split into /crm and /marketing) is redirected (301) to the page that replaced it;
 //   - `?lang=vi|en`, the header toggle, remembers the choice in a cookie and goes back to the same address (302);
 //   - otherwise the cookie, else the browser's language, decides, and English is a rewrite to the page's /en route.
-// The answer depends on the Cookie and Accept-Language headers, so every response says so in `Vary`.
+// The answer depends on the Cookie, Accept-Language and Host headers, so every response says so in `Vary`.
 import { NextResponse, type NextRequest } from 'next/server';
+import { editionFromRequest } from './lib/edition';
 import { chooseLanguage, englishRoute, isLang, LANG_COOKIE, LANG_COOKIE_MAX_AGE, LANG_PARAM, publicPathOfLegacy, retiredTarget, type Lang } from './lib/language';
 
 function remember(response: NextResponse, request: NextRequest, lang: Lang): NextResponse {
@@ -20,7 +21,7 @@ function remember(response: NextResponse, request: NextRequest, lang: Lang): Nex
 }
 
 function varied(response: NextResponse): NextResponse {
-  response.headers.append('Vary', 'Cookie, Accept-Language');
+  response.headers.append('Vary', 'Cookie, Accept-Language, Host, X-Forwarded-Host');
   return response;
 }
 
@@ -50,7 +51,8 @@ export function proxy(request: NextRequest): NextResponse {
     return varied(response);
   }
 
-  const lang = chooseLanguage(request.cookies.get(LANG_COOKIE)?.value, request.headers.get('accept-language'));
+  const edition = editionFromRequest(request);
+  const lang = chooseLanguage(request.cookies.get(LANG_COOKIE)?.value, request.headers.get('accept-language'), edition);
   const route = lang === 'en' ? englishRoute(pathname) : null;
   if (route === null) return varied(NextResponse.next());
   const target = request.nextUrl.clone();

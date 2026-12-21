@@ -10,7 +10,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Spinner as SpinnerIcon } from '@ludy/ui/components/spinner';
 import { Table, TableBody, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
@@ -504,7 +504,7 @@ const STACKED =
   'max-sm:[&_td[data-label]:not(:empty)]:before:mr-1 max-sm:[&_td[data-label]:not(:empty)]:before:text-xs max-sm:[&_td[data-label]:not(:empty)]:before:text-subtle-foreground max-sm:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)] ' +
   'max-sm:[&_td:not([colspan])_button]:min-h-11 max-sm:[&_td:not([colspan])_select]:min-h-11 max-sm:[&_td:not([colspan])>a]:inline-flex max-sm:[&_td:not([colspan])>a]:min-h-11 max-sm:[&_td:not([colspan])>a]:items-center';
 
-export function DataTable({ head, numeric = [], foot, stacked = false, stickyFirstCol = false, fit = false, scrollFade = false, children }: { head: string[]; numeric?: number[]; foot?: ReactNode; stacked?: boolean; stickyFirstCol?: boolean; fit?: boolean; scrollFade?: boolean; children: ReactNode }) {
+export function DataTable({ head, numeric = [], foot, stacked = false, stickyFirstCol = false, fit = false, scrollFade = false, children }: { head: ReactNode[]; numeric?: number[]; foot?: ReactNode; stacked?: boolean; stickyFirstCol?: boolean; fit?: boolean; scrollFade?: boolean; children: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   // The header row is pinned inside the scroll box: a row the keyboard focuses stops below it (#1575).
   const header = useRef<HTMLTableSectionElement>(null);
@@ -649,6 +649,7 @@ export interface PeekSheetProps {
   description?: ReactNode | undefined;
   badges?: ReactNode | undefined;
   closeLabel?: string | undefined;
+  finalFocus?: ComponentProps<typeof SheetContent>['finalFocus'] | undefined;
   positionLabel?: string | undefined;
   canPrevious?: boolean | undefined;
   canNext?: boolean | undefined;
@@ -674,6 +675,7 @@ export function PeekSheet({
   description,
   badges,
   closeLabel,
+  finalFocus,
   positionLabel,
   canPrevious = false,
   canNext = false,
@@ -697,6 +699,7 @@ export function PeekSheet({
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
       <SheetContent
         closeLabel={resolvedClose}
+        {...(finalFocus === undefined ? {} : { finalFocus })}
         data-peek-sheet={peekId}
         data-size={size}
         data-testid={testId}

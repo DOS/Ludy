@@ -112,6 +112,16 @@ suite('finance.sales_order.settlement (#9130)', () => {
       await c.query('COMMIT');
     });
   }
+  // An undated 131 debit (for example an unallocated opening balance or manual journal): Dr 131 the customer / Cr 511.
+  async function undatedReceivable(o: Org, customer: string, date: string, amount: string): Promise<void> {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const entry = randomUUID();
+      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'số dư đầu kỳ', 'finance.journal_voucher', $4, $5)`, [o.orgId, entry, date, randomUUID(), o.entity]);
+      await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`, [o.orgId, entry, amount, customer, o.entity]);
+      await c.query('COMMIT');
+    });
+  }
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -234,6 +244,32 @@ suite('finance.sales_order.settlement (#9130)', () => {
     const other = await org();
     const s = await settlement(other, [order]);
     expect(s.items).toEqual([{ orderId: order, invoiced: 'none', issuedTotal: '0', openAmount: '0', state: 'not_invoiced', dueDate: null }]);
+  });
+
+  it('exposes estimated and undatedAmount when the customer carries an undated 131 balance, without double-counting multiple documents (#9257)', async () => {
+    const o = await org();
+    const d = await party(o, 'Khách D');
+    const order = randomUUID();
+    await draft(o, d, order, [1, 2], 'issued');
+    await sale(o, d, order, '10', day(-20), '400');
+    await sale(o, d, order, '11', day(-10), '600');
+    await undatedReceivable(o, d, day(-40), '250');
+
+    const s = await settlement(o, [order]);
+    expect(s.items).toEqual([
+      {
+        orderId: order,
+        invoiced: 'issued',
+        issuedTotal: '1000',
+        openAmount: '1000',
+        state: 'unpaid',
+        dueDate: day(10),
+        estimated: true,
+        undatedAmount: '250',
+      },
+    ]);
+    const ag = await aging(o);
+    expect(ag.undated).toBe('250');
   });
 
   it('reads at most 100 orders', async () => {

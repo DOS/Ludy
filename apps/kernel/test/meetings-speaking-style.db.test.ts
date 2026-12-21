@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -163,5 +163,57 @@ suite('How each speaker spoke (#4919)', () => {
     const audit = await sqlAdmin<{ row: string }>(`SELECT audit_event::text AS row FROM ludy_kernel.audit_event WHERE org_id = $1 AND audit_event::text LIKE '%meetings.speaking_style.get%' AND audit_event::text LIKE $2`, [orgId, `%${id}%`]);
     expect(audit.rows.length).toBeGreaterThan(0);
     expect(audit.rows.map((r) => r.row).join('\n')).not.toContain('Zorbaxx');
+  });
+
+  it('honors the caller clock at the Vietnam midnight text retention boundary (#10613)', async () => {
+    const id = await meeting({ title: 'Họp mốc lưu trữ', readers: ['lan'], textDay: `'2026-12-25'::date` });
+    await line(id, 0, 12, 'Hà', 'một hai ba bốn năm sáu', 'published');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 2026-12-24 23:59:59.999+07:00 (still before 2026-12-25 in Vietnam): allowed for both reader and recorder.
+      vi.setSystemTime(new Date('2026-12-24T16:59:59.999Z'));
+      expect((await style('lan', id)).speakers).toHaveLength(1);
+      expect((await style('rec', id)).speakers).toHaveLength(1);
+
+      // 2026-12-25 00:00:00.000+07:00 (Vietnam day reaches text_retention_date): 404 MEETING_NOT_FOUND.
+      vi.setSystemTime(new Date('2026-12-24T17:00:00.000Z'));
+      expect(await refuses(style('lan', id))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(style('rec', id))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('merges NFD/NFC and bidi-padded speaker labels and keeps stage-filtered reads isolated (#10613)', async () => {
+    const id = await meeting({ title: 'Họp chuẩn hoá tên', readers: ['lan'] });
+    const nfd = 'Nguy\u0065\u0302\u0303n Ha\u0300';
+    // Published lines use NFD and NFC + bidi/spaces and zero-width inside a Vietnamese filler.
+    await line(id, 0, 5, nfd, 'một hai ừ\u200Bm', 'published');
+    await line(id, 6, 12, '  \u202ENguyễn  Hà\u200B ', 'ba bốn năm sáu', 'published');
+    // Draft lines exist simultaneously with a different speaker and filler count.
+    await line(id, 0, 10, 'Minh', 'ờ ờ ờ một hai', 'draft');
+
+    const readerRes = await style('lan', id);
+    expect(readerRes.stage).toBe('published');
+    expect(readerRes.speakers).toHaveLength(1);
+    expect(readerRes.speakers[0]).toMatchObject({
+      speaker: 'Nguyễn Hà',
+      seconds: 11,
+      words: 7,
+      fillerWords: 1,
+      longestStretchSeconds: 12,
+    });
+    expect(readerRes.speakers[0]?.fillerTop).toEqual([{ word: 'ừm', count: 1 }]);
+
+    const recorderRes = await style('rec', id);
+    expect(recorderRes.stage).toBe('draft');
+    expect(recorderRes.speakers).toHaveLength(1);
+    expect(recorderRes.speakers[0]).toMatchObject({
+      speaker: 'Minh',
+      seconds: 10,
+      words: 5,
+      fillerWords: 3,
+    });
   });
 });

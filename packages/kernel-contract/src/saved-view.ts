@@ -6,6 +6,7 @@
 // view cannot name a field the server does not know. The server turns an AST into a `where` (saved-view-filter.ts in
 // @ludy/kernel), so a view only ever narrows what row-level security already lets the member read.
 import { z } from 'zod';
+import { zPartyLifecycleStage, zTargetAccountTier } from './crm-targets.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 export const FILTER_AST_VERSION = 1;
@@ -34,8 +35,8 @@ interface FieldSpec {
   ops: Readonly<Record<string, z.ZodType | null>>;
 }
 
-// Deals (crm plan 4.3): the sixth field is the date a deal is expected to close, which "overdue" and "within next N days"
-// read on open deals only.
+// Deals (crm plan 4.3): the sixth field is the date a deal is expected to close, which "overdue", "within next N days",
+// and "this month" read on open deals only; `needs_followup` filters by active open follow-up reminders.
 const DEAL_FIELDS = {
   search: { label: 'Tìm kiếm', ops: { contains: text } },
   stage: { label: 'Giai đoạn', ops: { in: ids } },
@@ -43,7 +44,11 @@ const DEAL_FIELDS = {
   owner: { label: 'Người phụ trách', ops: { is: zId, is_me: none, is_empty: none } },
   party: { label: 'Liên hệ', ops: { is: zId } },
   amount: { label: 'Giá trị', ops: { gte: amount, lte: amount } },
-  expected_close: { label: 'Dự kiến chốt', ops: { before: zLocalDate, after: zLocalDate, overdue: none, within_next_days: days, is_empty: none } },
+  expected_close: {
+    label: 'Dự kiến chốt',
+    ops: { before: zLocalDate, after: zLocalDate, overdue: none, within_next_days: days, this_month: none, is_empty: none },
+  },
+  needs_followup: { label: 'Cần theo dõi', ops: { is: yesNo } },
   created: { label: 'Ngày tạo', ops: { within_last_days: days } },
 } as const satisfies Record<string, FieldSpec>;
 
@@ -56,6 +61,9 @@ const PARTY_FIELDS = {
   has_open_deal: { label: 'Có cơ hội đang mở', ops: { is: yesNo } },
   // The company a person works at (#2438): one company (a merged one reads as the company kept), or none.
   company: { label: 'Công ty', ops: { is: zId, is_empty: none } },
+  // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2, stored in ludy_crm.party_profile).
+  lifecycle_stage: { label: 'Giai đoạn khách hàng', ops: { is: zPartyLifecycleStage } },
+  target_tier: { label: 'Hạng khách mục tiêu', ops: { is: zTargetAccountTier } },
   created: { label: 'Ngày tạo', ops: { within_last_days: days } },
 } as const satisfies Record<string, FieldSpec>;
 

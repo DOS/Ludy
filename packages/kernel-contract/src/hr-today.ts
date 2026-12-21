@@ -34,6 +34,16 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'unreturned_offboarding_assets',
   'pending_pit_forms',
   'pli_01_window',
+  'shift_understaffed',
+  'overtime_cap_risk',
+  'kiosk_offline_pending',
+  'kiosk_anomaly_review',
+  'chuyen_can_near_miss',
+  'branch_cost_spike',
+  'staff_expense_pending',
+  'petty_cash_cap_warning',
+  'commission_pending_approval',
+  'commission_clawback_review',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -56,6 +66,16 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'unreturned-offboarding-assets',
   'pending-pit-forms',
   'pli-01-window',
+  'shift-understaffed',
+  'overtime-cap-risk',
+  'kiosk-offline-pending',
+  'kiosk-anomaly-review',
+  'chuyen-can-near-miss',
+  'branch-cost-spike',
+  'staff-expense-pending',
+  'petty-cash-cap-warning',
+  'commission-pending-approval',
+  'commission-clawback-review',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -78,6 +98,16 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'unreturnedOffboardingAssets',
   'pendingPitForms',
   'pli01Window',
+  'shiftUnderstaffed',
+  'overtimeCapRisk',
+  'kioskOfflinePending',
+  'kioskAnomalyReview',
+  'chuyenCanNearMiss',
+  'branchCostSpike',
+  'staffExpensePending',
+  'pettyCashCapWarning',
+  'commissionPendingApproval',
+  'commissionClawbackReview',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

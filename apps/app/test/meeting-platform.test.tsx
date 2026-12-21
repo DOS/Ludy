@@ -564,6 +564,61 @@ describe('PlatformRecordings (Meetings tab)', () => {
     client.current.setQueryData(KEYS.recordings, [recording({ status: 'failed', errorCode: 'a_code_from_a_newer_server' })]);
     expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).toContain(esc(en.meetings.platform.errors.unknown));
   });
+
+  it('renders non-zero status bucket chips (All default), multi-provider chips, title search at >= 4 rows, manual Refresh when connected, and 44px phone targets (#9838)', () => {
+    reset();
+    client.current.setQueryData(KEYS.connections, [connection()]);
+    client.current.setQueryData(KEYS.recordings, [
+      recording({ id: 'r-ready', provider: 'zoom', title: 'Họp tuần 1' }),
+      recording({ id: 'r-prog', provider: 'google_meet', title: 'Họp tuần 2', status: 'importing', meetingId: 'm1' }),
+      recording({ id: 'r-done', provider: 'zoom', title: 'Họp tuần 3', status: 'imported', meetingId: 'm2' }),
+      recording({ id: 'r-fail', provider: 'microsoft_teams', title: 'Họp tuần 4', status: 'failed', errorCode: 'download_failed' }),
+    ]);
+    const html = renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />));
+    expect(html).toContain('data-testid="meeting-recordings-refresh"');
+    expect(html).toContain('data-testid="meeting-recordings-filters"');
+    const allBtn = /<button[^>]*data-testid="meeting-recordings-filter-all"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(allBtn).toContain('aria-pressed="true"');
+    expect(allBtn).toContain('max-md:min-h-11');
+    expect(html).toContain('data-testid="meeting-recordings-filter-ready"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-in_progress"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-imported"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-failed"');
+    // Zero-count blocked bucket is hidden.
+    expect(html).not.toContain('data-testid="meeting-recordings-filter-blocked"');
+    // Multi-provider chips and search input appear.
+    expect(html).toContain('data-testid="meeting-recordings-provider-filters"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-zoom"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-google_meet"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-microsoft_teams"');
+    expect(html).toContain('data-testid="meeting-recordings-search"');
+    // Import and Retry carry >= 44px phone targets.
+    const importBtn = /<button[^>]*data-testid="meeting-recording-import"[^>]*>/.exec(html)?.[0] ?? '';
+    const retryBtn = /<button[^>]*data-testid="meeting-recording-retry"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(importBtn).toContain('max-md:min-h-11');
+    expect(retryBtn).toContain('max-md:min-h-11');
+
+    // Single provider + fewer than 4 rows hides provider chips and search; no connection hides Refresh.
+    client.current.setQueryData(KEYS.connections, []);
+    client.current.setQueryData(KEYS.recordings, [recording({ id: 'only', provider: 'zoom' })]);
+    const single = renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />));
+    expect(single).not.toContain('data-testid="meeting-recordings-refresh"');
+    expect(single).not.toContain('data-testid="meeting-recordings-provider-filters"');
+    expect(single).not.toContain('data-testid="meeting-recordings-search"');
+
+    // Viewers, unknown org role, and expired-only connections hide Refresh (kernel refresh requires editor role + active connection).
+    client.current.setQueryData(KEYS.connections, [connection({ status: 'active' })]);
+    client.current.setQueryData(['org', 'get'], { role: 'viewer' });
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+    client.current.removeQueries({ queryKey: ['org', 'get'] });
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+    client.current.setQueryData(['org', 'get'], { role: 'member' });
+    client.current.setQueryData(KEYS.connections, [connection({ status: 'expired' })]);
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+
+    // VI/EN i18n key parity for recordings.
+    expect(Object.keys(viMessages.meetings.platform.recordings).sort()).toEqual(Object.keys(en.meetings.platform.recordings).sort());
+  });
 });
 
 describe('ImportForm (the "Nhập" dialog)', () => {
@@ -581,33 +636,21 @@ describe('ImportForm (the "Nhập" dialog)', () => {
     expect(form()).not.toContain('meeting-import-cost');
   });
 
-  it('shows the import notice of the active language, what Ludy does and does not copy, the consent method select defaulting to platform_notice, the one consent box, and a submit that waits for the tick', () => {
+  it('under default standard policy, hides the consent box and enables 1-click submit while keeping copy terms, template, and visibility (#9908)', () => {
     reset();
     const html = form();
     expect(html).toContain('value="Họp khách A"');
-    expect(html).toContain(esc(IMPORT_NOTICE.text.en));
-    expect(html).not.toContain(esc(IMPORT_NOTICE.text.vi));
     for (const line of [en.meetings.platform.dialog.copyAudio, en.meetings.platform.dialog.keepOriginal, en.meetings.platform.dialog.noParticipants, en.meetings.platform.dialog.ownTranscript]) expect(html).toContain(esc(line));
-    const select = /<select[^>]*id="import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
-    expect(select).toContain('value="platform_notice"');
-    expect(select).toContain('value="in_invite"');
-    expect(select).toContain('value="in_writing"');
-    expect(select).not.toContain('told_at_start');
-    expect(select).not.toContain('in_call_chat');
-    expect(select).toContain(esc(en.meetings.platform.dialog.consentMethodPlatform));
-    expect(select).toContain(esc(en.meetings.form.inInvite));
-    expect(select).toContain(esc(en.meetings.form.inWriting));
-    expect(html).toContain(en.meetings.platform.dialog.consent);
-    expect(count(html, 'id="import-consent"')).toBe(1);
-    expect(disabledSubmit(html)).toMatch(/ disabled=/);
+    expect(html).not.toContain('data-testid="meeting-import-consent-method"');
+    expect(html).not.toContain('data-testid="meeting-import-consent"');
+    expect(html).not.toContain('data-testid="meeting-import-notice"');
     expect(html).not.toContain('meeting-import-strict');
-    expect(/<[^>]*data-slot="checkbox"[^>]*>/.exec(html)?.[0]).not.toMatch(/ data-disabled| disabled=/);
+    expect(disabledSubmit(html)).not.toMatch(/ disabled=/);
     expect(html).toContain(en.meetings.templates.label);
     expect(html).toContain(en.meetings.form.visibility);
     const vn = form('vi');
-    expect(vn).toContain(esc(IMPORT_NOTICE.text.vi));
-    expect(vn).toContain('Nền tảng đã hiện thông báo ghi hình của chính họ cho mọi người trong cuộc họp, và tôi xác nhận điều đó.');
-    expect(vn).toContain(viMessages.meetings.platform.dialog.noticeDraft);
+    expect(vn).not.toContain('data-testid="meeting-import-consent"');
+    expect(disabledSubmit(vn)).not.toMatch(/ disabled=/);
   });
 
   it('under strict policy, hides platform_notice, offers in_invite and in_writing with the written confirmation box enabled and submit disabled until chosen and ticked (#3289)', () => {
@@ -618,7 +661,7 @@ describe('ImportForm (the "Nhập" dialog)', () => {
       const html = form(locale);
       expect(html, locale).toContain('data-testid="meeting-import-strict"');
       expect(html, locale).toContain(esc(messages.meetings.platform.dialog.strict));
-      const select = /<select[^>]*id="import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
+      const select = /<select[^>]*data-testid="meeting-import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
       expect(select, locale).not.toContain('platform_notice');
       expect(select, locale).toContain('value="in_invite"');
       expect(select, locale).toContain('value="in_writing"');

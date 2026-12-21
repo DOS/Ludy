@@ -198,7 +198,7 @@ describe('HrOkrPanel SSR, i18n, and helpers (#4529 Stage 6D)', () => {
     cache.current.setQueryData(['hr', 'okr', 'tree', { quarter: q }], sampleTree);
     const mgrHtml = renderPanel('manager');
     expect(mgrHtml).toContain('data-testid="hr-okr-panel"');
-    expect(mgrHtml).toContain('Ludy Công tác đang bật');
+    expect(mgrHtml).toContain('Ludy Cộng tác đang bật');
     expect(mgrHtml).toContain('Tăng trưởng quý hiện tại');
     expect(mgrHtml).toContain('Ludy Core: 2/3 việc xong');
     expect(mgrHtml).toContain('data-testid="hr-okr-checkin-open-kr-1"');
@@ -223,8 +223,8 @@ describe('HrOkrPanel SSR, i18n, and helpers (#4529 Stage 6D)', () => {
       ],
     });
     const selfHtml = renderPanel('self');
-    expect(selfHtml).toContain('Ludy Công tác đang tắt');
-    expect(selfHtml).toContain('Công tác đang tắt: cập nhật tiến độ thủ công');
+    expect(selfHtml).toContain('Ludy Cộng tác đang tắt');
+    expect(selfHtml).toContain('Cộng tác đang tắt: cập nhật tiến độ thủ công');
     expect(selfHtml).toContain('data-testid="hr-okr-checkin-open-kr-1"');
     expect(selfHtml).not.toContain('hr-okr-new-objective-btn');
   });

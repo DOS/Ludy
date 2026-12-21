@@ -109,7 +109,7 @@ export async function startFakeLudy(): Promise<FakeLudy> {
           bytes: body.length,
           stopReason: url.searchParams.get('stopReason'),
         });
-        return json({ fileId: 'f1' });
+        return json({ fileId: '44444444-4444-4444-8444-444444444444' });
       }
       return json({ code: 'NOT_FOUND' }, 404);
     })();

@@ -31,13 +31,24 @@ import {
   type ContractAlert,
 } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
+import { computeNearMissCountForEntity } from './attendance-pay.ts';
+import { loadBranchStaffingGaps } from './branch-gaps.ts';
+import { computeBranchCostSpikeCountForEntity } from './branch-payroll-cost.ts';
 import { legalEntityScopeSql, userOf, workPermitAlertsFor } from './employees.ts';
 import { evaluateAnnualOvertimeCap, loadEmployeeYtdOvertimeTotals } from './overtime.ts';
+import {
+  evaluateLaborCodeArt107Caps,
+  loadOrgAnnualOvertimeCap,
+  shiftTemplateNetHours,
+} from './overtime-caps.ts';
 import { isoDate } from './payroll-dates.ts';
 import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
 import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
+import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
+import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
+import { loadManagedLocationSet } from './work-locations.ts';
 
 /**
  * HR Today read (`hr.today`) for Vy's Home feed (Stage 5A, #4444).
@@ -1595,6 +1606,16 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'unreturned-offboarding-assets': 'unreturnedOffboardingAssets',
   'pending-pit-forms': 'pendingPitForms',
   'pli-01-window': 'pli01Window',
+  'shift-understaffed': 'shiftUnderstaffed',
+  'overtime-cap-risk': 'overtimeCapRisk',
+  'kiosk-offline-pending': 'kioskOfflinePending',
+  'kiosk-anomaly-review': 'kioskAnomalyReview',
+  'chuyen-can-near-miss': 'chuyenCanNearMiss',
+  'branch-cost-spike': 'branchCostSpike',
+  'staff-expense-pending': 'staffExpensePending',
+  'petty-cash-cap-warning': 'pettyCashCapWarning',
+  'commission-pending-approval': 'commissionPendingApproval',
+  'commission-clawback-review': 'commissionClawbackReview',
 };
 
 function buildActionFeedBrief(
@@ -2277,7 +2298,562 @@ async function hrActionFeedForManager(
     });
   }
 
+  // Stage 38A S38A-2 (#9862) + Stage 38B S38B-2 (#10095): Deterministic branch understaffing (next 7d),
+  // Art. 107 OT cap risk, and kiosk offline queue / anomaly watches (llmCost: 0).
+  await Promise.all([
+    appendBranchUnderstaffingWatch(ctx, items, todayVn, {
+      isAdmin: true,
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
+    appendOvertimeCapRiskWatch(ctx, items, todayVn, legalEntityId),
+    appendKioskOperationalWatches(ctx, items, todayVn, {
+      isAdmin: true,
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
+    // Stage 39A S39A-2 (#10360): Owner/admin-only deterministic attendance bonus near-miss & branch payroll cost spike watches (llmCost: 0).
+    appendAttendancePayAndBranchCostWatches(ctx, items, todayVn, legalEntityId),
+    // Stage 39B S39B-2 (#10651): Deterministic staff expense pending & branch petty-cash soft-cap watches (llmCost: 0).
+    appendStaffExpenseWatches(ctx, items, todayVn, {
+      isAdmin: true,
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
+    // Stage 39C S39C-2 (#10856): Deterministic content-free commission approval & clawback review watches (llmCost: 0).
+    appendCommissionWatches(ctx, items, {
+      isAdmin: true,
+      managedDepartmentIds: new Set<string>(),
+      legalEntityId,
+    }),
+  ]);
+
   return { items, pliPeriod };
+}
+
+async function appendBranchUnderstaffingWatch(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  if (!opts.isAdmin && opts.managedLocationIds.size === 0) return;
+
+  let entityQ = ctx.trx
+    .selectFrom('ludy_hr.shift_staffing_target')
+    .select('legal_entity_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('archived_at', 'is', null)
+    .where(leFilterSql('legal_entity_id', opts.legalEntityId));
+  if (!opts.isAdmin) {
+    entityQ = entityQ.where('work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+  const entityRows = await entityQ.limit(20).execute();
+  if (entityRows.length === 0) return;
+
+  const dateTo = addDaysLocalDate(todayVn, 6);
+  const gapResults = await Promise.all(
+    entityRows.map((row) =>
+      loadBranchStaffingGaps(ctx.trx, ctx.orgId, {
+        legalEntityId: row.legal_entity_id,
+        isAdmin: opts.isAdmin,
+        managedLocationIds: opts.managedLocationIds,
+        managedDeptIds: new Set<string>(),
+        dateFrom: todayVn,
+        dateTo,
+        includeCandidates: false,
+      }),
+    ),
+  );
+
+  let totalGaps = 0;
+  let criticalCount = 0;
+  let earliestGapDate: string | null = null;
+  for (const res of gapResults) {
+    totalGaps += res.totalGaps;
+    criticalCount += res.criticalCount;
+    for (const gap of res.gaps) {
+      earliestGapDate = minDate(earliestGapDate, gap.workDate);
+    }
+  }
+  if (totalGaps === 0) return;
+
+  const days = daysRemainingFromToday(todayVn, earliestGapDate);
+  items.push({
+    id: 'shift-understaffed',
+    category: 'shift_understaffed',
+    bucket: 'within_7d',
+    count: totalGaps,
+    dueDate: earliestGapDate,
+    daysRemaining: days,
+    href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
+    tabHint: 'shifts',
+    severity: criticalCount > 0 ? 'critical' : 'warn',
+  });
+}
+
+async function appendOvertimeCapRiskWatch(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  legalEntityId?: string,
+): Promise<void> {
+  const year = todayVn.slice(0, 4);
+  const month = todayVn.slice(0, 7);
+  const fromMonth = `${year}-01`;
+  const toMonth = `${year}-12`;
+
+  const [annualCapHours, { rows: otRows }] = await Promise.all([
+    loadOrgAnnualOvertimeCap(ctx.trx, ctx.orgId),
+    sql<{
+      employee_id: string;
+      month_hours: string;
+      ytd_hours: string;
+    }>`
+      SELECT
+        ot.employee_id,
+        COALESCE(SUM(CASE WHEN ot.month = ${month} THEN ot.hours::numeric ELSE 0 END), 0)::text AS month_hours,
+        COALESCE(SUM(ot.hours::numeric), 0)::text AS ytd_hours
+      FROM ludy_hr.overtime_request ot
+      JOIN ludy_hr.payroll_employee e
+        ON e.org_id = ot.org_id
+       AND e.id = ot.employee_id
+      WHERE ot.org_id = ${ctx.orgId}::uuid
+        AND ot.month >= ${fromMonth}
+        AND ot.month <= ${toMonth}
+        AND ot.status IN ('pending_l1', 'pending_final', 'approved')
+        AND e.erased_at IS NULL
+        AND e.status = 'active'
+        AND ${leFilterSql('ot.legal_entity_id', legalEntityId)}
+      GROUP BY ot.employee_id
+      LIMIT 1000
+    `.execute(ctx.trx),
+  ]);
+
+  if (otRows.length === 0) return;
+
+  const atRiskEmpIds = new Set<string>();
+  let hasExceeded = false;
+  const monthActiveEmpIds: string[] = [];
+
+  for (const row of otRows) {
+    if (money(row.month_hours || '0').gt(0)) {
+      monthActiveEmpIds.push(row.employee_id);
+    }
+    const capEval = evaluateLaborCodeArt107Caps({
+      normalShiftHoursToday: '0',
+      existingDailyOtHours: '0',
+      additionalOtHours: '0',
+      existingMonthlyOtHours: row.month_hours || '0',
+      existingAnnualOtHours: row.ytd_hours || '0',
+      annualCapHours,
+    });
+    if (capEval.exceedsMonthlyCap || capEval.exceedsAnnualCap) {
+      hasExceeded = true;
+      atRiskEmpIds.add(row.employee_id);
+    } else if (capEval.nearMonthlyCap || capEval.nearAnnualCap) {
+      atRiskEmpIds.add(row.employee_id);
+    }
+  }
+
+  // Also check daily combined normal shift + OT > 12h (Art. 107(2)(b)) in current month.
+  if (monthActiveEmpIds.length > 0) {
+    const dailyOtRows = await ctx.trx
+      .selectFrom('ludy_hr.overtime_request as ot')
+      .select([
+        'ot.employee_id',
+        'ot.work_date',
+        sql<string>`COALESCE(SUM(ot.hours::numeric), 0)::text`.as('day_ot_hours'),
+      ])
+      .where('ot.org_id', '=', ctx.orgId)
+      .where('ot.month', '=', month)
+      .where('ot.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+      .where('ot.employee_id', 'in', monthActiveEmpIds)
+      .where(leFilterSql('ot.legal_entity_id', legalEntityId))
+      .groupBy(['ot.employee_id', 'ot.work_date'])
+      .limit(2000)
+      .execute();
+
+    if (dailyOtRows.length > 0) {
+      const workDates = [...new Set(dailyOtRows.map((r) => isoDate(r.work_date)))];
+      const shiftRows = await ctx.trx
+        .selectFrom('ludy_hr.shift_assignment as a')
+        .innerJoin('ludy_hr.shift_template as t', (join) =>
+          join
+            .onRef('t.org_id', '=', 'a.org_id')
+            .onRef('t.legal_entity_id', '=', 'a.legal_entity_id')
+            .onRef('t.id', '=', 'a.shift_template_id'),
+        )
+        .select([
+          'a.employee_id',
+          'a.work_date',
+          't.start_minute',
+          't.end_minute',
+          't.break_minutes',
+          't.crosses_midnight',
+        ])
+        .where('a.org_id', '=', ctx.orgId)
+        .where('a.employee_id', 'in', monthActiveEmpIds)
+        .where('a.work_date', 'in', workDates)
+        .where(leFilterSql('a.legal_entity_id', legalEntityId))
+        .limit(20000)
+        .execute();
+
+      const shiftHoursByEmpDate = new Map<string, ReturnType<typeof money>>();
+      for (const s of shiftRows) {
+        const key = `${s.employee_id}|${isoDate(s.work_date)}`;
+        const net = shiftTemplateNetHours(s);
+        const prev = shiftHoursByEmpDate.get(key) ?? money(0);
+        shiftHoursByEmpDate.set(key, prev.plus(net));
+      }
+
+      for (const d of dailyOtRows) {
+        const key = `${d.employee_id}|${isoDate(d.work_date)}`;
+        const normalH = shiftHoursByEmpDate.get(key) ?? money(0);
+        const dailyEval = evaluateLaborCodeArt107Caps({
+          normalShiftHoursToday: normalH,
+          existingDailyOtHours: d.day_ot_hours || '0',
+          additionalOtHours: '0',
+          existingMonthlyOtHours: '0',
+          existingAnnualOtHours: '0',
+          annualCapHours,
+        });
+        if (dailyEval.exceedsDailyCombinedCap) {
+          hasExceeded = true;
+          atRiskEmpIds.add(d.employee_id);
+        }
+      }
+    }
+  }
+
+  if (atRiskEmpIds.size === 0) return;
+
+  items.push({
+    id: 'overtime-cap-risk',
+    category: 'overtime_cap_risk',
+    bucket: hasExceeded ? 'overdue' : 'attention',
+    count: atRiskEmpIds.size,
+    dueDate: null,
+    daysRemaining: null,
+    href: '/hr/attendance',
+    tabHint: 'overtime',
+    severity: hasExceeded ? 'critical' : 'warn',
+  });
+}
+
+async function appendKioskOperationalWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  if (!opts.isAdmin && opts.managedLocationIds.size === 0) return;
+
+  let entityQ = ctx.trx
+    .selectFrom('ludy_hr.kiosk_device')
+    .select('legal_entity_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where(leFilterSql('legal_entity_id', opts.legalEntityId));
+  if (!opts.isAdmin) {
+    entityQ = entityQ.where('work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+  const entityRows = await entityQ.limit(20).execute();
+  if (entityRows.length === 0) return;
+
+  let pendingQ = ctx.trx
+    .selectFrom('ludy_hr.kiosk_offline_punch as op')
+    .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+      join
+        .onRef('d.org_id', '=', 'op.org_id')
+        .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+        .onRef('d.id', '=', 'op.kiosk_device_id'),
+    )
+    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+    .where('op.org_id', '=', ctx.orgId)
+    .where('op.review_status', '=', 'pending')
+    .where(leFilterSql('op.legal_entity_id', opts.legalEntityId));
+  if (!opts.isAdmin) {
+    pendingQ = pendingQ.where('d.work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+
+  const fromDate = addDaysLocalDate(todayVn, -30);
+  let lockedTotal = 0;
+  let anomalyTotal = 0;
+  let pendingTotal = 0;
+
+  if (opts.isAdmin) {
+    const [pendingRow, statsList] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      Promise.all(
+        entityRows.map((row) =>
+          sql<{
+            locked_count: number;
+            elevated_failure_count: number;
+            offline_high_skew_count: number;
+          }>`
+            SELECT locked_count, elevated_failure_count, offline_high_skew_count
+              FROM ludy_hr.kiosk_pin_anomaly_stats(
+                ${ctx.orgId}::uuid,
+                ${row.legal_entity_id}::uuid,
+                ${fromDate}::date,
+                ${todayVn}::date
+              )
+          `.execute(ctx.trx),
+        ),
+      ),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    for (const res of statsList) {
+      const row = res.rows[0];
+      if (!row) continue;
+      const locked = Number(row.locked_count ?? 0);
+      const elevated = Number(row.elevated_failure_count ?? 0);
+      const skew = Number(row.offline_high_skew_count ?? 0);
+      lockedTotal += locked;
+      anomalyTotal += Math.max(locked, elevated) + skew;
+    }
+  } else {
+    // Non-admin branch managers see anomaly counts strictly scoped to their managed branches.
+    const branchSkewQ = ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('op.org_id', '=', ctx.orgId)
+      .where('op.review_status', '<>', 'rejected')
+      .where(leFilterSql('op.legal_entity_id', opts.legalEntityId))
+      .where('d.work_location_id', 'in', [...opts.managedLocationIds])
+      .where(sql<boolean>`pg_catalog.abs(op.clock_skew_seconds) > 300`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${fromDate}::date`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${todayVn}::date`);
+
+    const [pendingRow, branchSkewRow] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      branchSkewQ.executeTakeFirst(),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    anomalyTotal = Number(branchSkewRow?.total ?? 0);
+  }
+
+  if (pendingTotal > 0) {
+    items.push({
+      id: 'kiosk-offline-pending',
+      category: 'kiosk_offline_pending',
+      bucket: 'attention',
+      count: pendingTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
+      tabHint: 'kiosk_offline',
+      severity: 'warn',
+    });
+  }
+
+  if (anomalyTotal > 0) {
+    items.push({
+      id: 'kiosk-anomaly-review',
+      category: 'kiosk_anomaly_review',
+      bucket: 'attention',
+      count: anomalyTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
+      tabHint: 'kiosk_anomalies',
+      severity: lockedTotal > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
+function priorMonthOfYm(month: string): string {
+  const [yStr, mStr] = month.split('-');
+  const y = Number.parseInt(yStr ?? '2026', 10);
+  const m = Number.parseInt(mStr ?? '1', 10);
+  if (m <= 1) return `${String(y - 1).padStart(4, '0')}-12`;
+  return `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
+}
+
+async function appendAttendancePayAndBranchCostWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  legalEntityId?: string,
+): Promise<void> {
+  const month = todayVn.slice(0, 7);
+  const prevMonth = priorMonthOfYm(month);
+
+  // 1. Chuyen can near-miss watch: only inspect entities with both an active policy and a draft run for this month.
+  // 2. Branch cost spike watch: only inspect entities with active branches, a current run, and a prior non-draft run.
+  // Cap per-request fanout at 5 entities on the Home path.
+  const [policyEntities, branchRunEntities] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .innerJoin('ludy_hr.attendance_bonus_policy as p', (join) =>
+        join.onRef('p.org_id', '=', 'r.org_id').onRef('p.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
+      .select('r.legal_entity_id')
+      .distinct()
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.month', '=', month)
+      .where('r.status', '=', 'draft')
+      .where('p.active', '=', true)
+      .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .limit(5)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .innerJoin('ludy_hr.work_location as wl', (join) =>
+        join.onRef('wl.org_id', '=', 'r.org_id').onRef('wl.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
+      .innerJoin('ludy_hr.payroll_run as prev', (join) =>
+        join.onRef('prev.org_id', '=', 'r.org_id').onRef('prev.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
+      .select('r.legal_entity_id')
+      .distinct()
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.month', '=', month)
+      .where('wl.archived_at', 'is', null)
+      .where('prev.month', '=', prevMonth)
+      .where('prev.status', '<>', 'draft')
+      .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .limit(5)
+      .execute(),
+  ]);
+
+  const [nearMissCounts, branchSpikeCounts] = await Promise.all([
+    policyEntities.length > 0
+      ? Promise.all(policyEntities.map((row) => computeNearMissCountForEntity(ctx, row.legal_entity_id, month)))
+      : Promise.resolve([]),
+    branchRunEntities.length > 0
+      ? Promise.all(branchRunEntities.map((row) => computeBranchCostSpikeCountForEntity(ctx, row.legal_entity_id, month)))
+      : Promise.resolve([]),
+  ]);
+
+  const nearMissTotal = nearMissCounts.reduce((acc, n) => acc + n, 0);
+  if (nearMissTotal > 0) {
+    items.push({
+      id: 'chuyen-can-near-miss',
+      category: 'chuyen_can_near_miss',
+      bucket: 'attention',
+      count: nearMissTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'attendance_pay',
+      severity: 'warn',
+    });
+  }
+
+  const branchSpikeTotal = branchSpikeCounts.reduce((acc, n) => acc + n, 0);
+  if (branchSpikeTotal > 0) {
+    items.push({
+      id: 'branch-cost-spike',
+      category: 'branch_cost_spike',
+      bucket: 'attention',
+      count: branchSpikeTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'branch_cost',
+      severity: 'warn',
+    });
+  }
+}
+
+async function appendStaffExpenseWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  const watches = await loadStaffExpenseWatchesForScope(ctx, todayVn, opts);
+  const href = opts.isAdmin ? '/hr/employees' : '/hr/my';
+
+  if (watches.pendingCount > 0) {
+    items.push({
+      id: 'staff-expense-pending',
+      category: 'staff_expense_pending',
+      bucket: 'attention',
+      count: watches.pendingCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'staff_expenses',
+      severity: 'warn',
+    });
+  }
+
+  if (watches.softCapAlertCount > 0) {
+    items.push({
+      id: 'petty-cash-cap-warning',
+      category: 'petty_cash_cap_warning',
+      bucket: 'attention',
+      count: watches.softCapAlertCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'staff_expenses',
+      severity: watches.softCapExceededCount > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
+async function appendCommissionWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  opts: {
+    isAdmin: boolean;
+    managedDepartmentIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  const watches = await loadCommissionWatchesForScope(ctx, opts);
+  const href = opts.isAdmin ? '/hr/employees' : '/hr/my';
+
+  if (watches.pendingApprovalCount > 0) {
+    items.push({
+      id: 'commission-pending-approval',
+      category: 'commission_pending_approval',
+      bucket: 'attention',
+      count: watches.pendingApprovalCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'commissions',
+      severity: 'warn',
+    });
+  }
+
+  if (watches.clawbackReviewCount > 0) {
+    items.push({
+      id: 'commission-clawback-review',
+      category: 'commission_clawback_review',
+      bucket: 'attention',
+      count: watches.clawbackReviewCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'commissions',
+      severity: 'warn',
+    });
+  }
 }
 
 async function hrActionFeedForL1Manager(
@@ -2287,102 +2863,143 @@ async function hrActionFeedForL1Manager(
   windowDays: number,
   legalEntityId?: string,
 ): Promise<{ isL1Manager: boolean; items: HrActionFeedItem[] }> {
-  const managedDepts = await ctx.trx
-    .selectFrom('ludy_hr.department')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('manager_user_id', '=', userId)
-    .where('archived_at', 'is', null)
-    .where(leFilterSql('legal_entity_id', legalEntityId))
-    .execute();
-  if (managedDepts.length === 0) {
+  const [managedDepts, managedLocationRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('manager_user_id', '=', userId)
+      .where('archived_at', 'is', null)
+      .where(leFilterSql('legal_entity_id', legalEntityId))
+      .execute(),
+    loadManagedLocationSet(ctx.trx, ctx.orgId, userId),
+  ]);
+  const managedLocationIds = new Set(
+    managedLocationRows
+      .filter((loc) => !legalEntityId || loc.legal_entity_id === legalEntityId)
+      .map((loc) => loc.id),
+  );
+  if (managedDepts.length === 0 && managedLocationIds.size === 0) {
     return { isL1Manager: false, items: [] };
   }
 
   const managedDeptIds = managedDepts.map((d) => d.id);
   const items: HrActionFeedItem[] = [];
 
-  // Query each operational approval table directly via SECURITY DEFINER non-erased helpers
-  // and managed-department probation/contract deadlines via SECURITY DEFINER aggregate summary
-  // so member L1 managers never hit owner/admin-only RLS on payroll_employee or payroll_employment.
-  const [l1Counts, lifecycleSummaryRes] = await Promise.all([
-    Promise.all([
-      countL1DeptPendingRows(ctx, 'ludy_hr.leave_request', ['pending_l1'], legalEntityId, managedDeptIds),
-      countL1DeptPendingRows(ctx, 'ludy_hr.overtime_request', ['pending_l1'], legalEntityId, managedDeptIds),
-      countL1DeptPendingRows(
-        ctx,
-        'ludy_hr.attendance_correction_request',
-        ['pending', 'pending_l1'],
-        legalEntityId,
-        managedDeptIds,
-      ),
-      countL1DeptPendingRows(ctx, 'ludy_hr.shift_swap_request', ['pending'], legalEntityId, managedDeptIds),
-      countL1DeptPendingRows(ctx, 'ludy_hr.salary_advance_request', ['pending_l1'], legalEntityId, managedDeptIds),
-      countL1DeptPendingRows(ctx, 'ludy_hr.business_trip_request', ['pending_l1'], legalEntityId, managedDeptIds),
-    ]),
-    sql<{
-      probation_overdue_count: number;
-      probation_overdue_earliest: Date | string | null;
-      probation_upcoming_count: number;
-      probation_upcoming_earliest: Date | string | null;
-      contract_expired_count: number;
-      contract_expired_earliest: Date | string | null;
-      contract_upcoming_count: number;
-      contract_upcoming_earliest: Date | string | null;
-    }>`
-      SELECT
-        probation_overdue_count,
-        probation_overdue_earliest,
-        probation_upcoming_count,
-        probation_upcoming_earliest,
-        contract_expired_count,
-        contract_expired_earliest,
-        contract_upcoming_count,
-        contract_upcoming_earliest
-      FROM ludy_hr.l1_managed_probation_contract_summary(
-        ${ctx.orgId}::uuid,
-        ${legalEntityId ?? null}::uuid,
-        ${todayVn}::date,
-        ${windowDays}::int
-      )
-    `.execute(ctx.trx),
-  ]);
+  if (managedDeptIds.length > 0) {
+    // Query each operational approval table directly via SECURITY DEFINER non-erased helpers
+    // and managed-department probation/contract deadlines via SECURITY DEFINER aggregate summary
+    // so member L1 managers never hit owner/admin-only RLS on payroll_employee or payroll_employment.
+    const [l1Counts, lifecycleSummaryRes] = await Promise.all([
+      Promise.all([
+        countL1DeptPendingRows(ctx, 'ludy_hr.leave_request', ['pending_l1'], legalEntityId, managedDeptIds),
+        countL1DeptPendingRows(ctx, 'ludy_hr.overtime_request', ['pending_l1'], legalEntityId, managedDeptIds),
+        countL1DeptPendingRows(
+          ctx,
+          'ludy_hr.attendance_correction_request',
+          ['pending', 'pending_l1'],
+          legalEntityId,
+          managedDeptIds,
+        ),
+        countL1DeptPendingRows(ctx, 'ludy_hr.shift_swap_request', ['pending'], legalEntityId, managedDeptIds),
+        countL1DeptPendingRows(ctx, 'ludy_hr.salary_advance_request', ['pending_l1'], legalEntityId, managedDeptIds),
+        countL1DeptPendingRows(ctx, 'ludy_hr.business_trip_request', ['pending_l1'], legalEntityId, managedDeptIds),
+      ]),
+      sql<{
+        probation_overdue_count: number;
+        probation_overdue_earliest: Date | string | null;
+        probation_upcoming_count: number;
+        probation_upcoming_earliest: Date | string | null;
+        contract_expired_count: number;
+        contract_expired_earliest: Date | string | null;
+        contract_upcoming_count: number;
+        contract_upcoming_earliest: Date | string | null;
+      }>`
+        SELECT
+          probation_overdue_count,
+          probation_overdue_earliest,
+          probation_upcoming_count,
+          probation_upcoming_earliest,
+          contract_expired_count,
+          contract_expired_earliest,
+          contract_upcoming_count,
+          contract_upcoming_earliest
+        FROM ludy_hr.l1_managed_probation_contract_summary(
+          ${ctx.orgId}::uuid,
+          ${legalEntityId ?? null}::uuid,
+          ${todayVn}::date,
+          ${windowDays}::int
+        )
+      `.execute(ctx.trx),
+    ]);
 
-  const lifecycleSummary = lifecycleSummaryRes.rows[0];
-  if (lifecycleSummary) {
-    const toOptIso = (d: Date | string | null | undefined): string | null =>
-      d === null || d === undefined ? null : isoDate(d);
-    appendLifecycleActionItems(
-      items,
-      todayVn,
-      windowDays,
-      {
-        probationOverdueCount: Number(lifecycleSummary.probation_overdue_count ?? 0),
-        probationOverdueEarliest: toOptIso(lifecycleSummary.probation_overdue_earliest),
-        probationEndingCount: Number(lifecycleSummary.probation_upcoming_count ?? 0),
-        probationEarliest: toOptIso(lifecycleSummary.probation_upcoming_earliest),
-        contractExpiredCount: Number(lifecycleSummary.contract_expired_count ?? 0),
-        contractExpiredEarliest: toOptIso(lifecycleSummary.contract_expired_earliest),
-        contractExpiringCount: Number(lifecycleSummary.contract_upcoming_count ?? 0),
-        contractExpiringEarliest: toOptIso(lifecycleSummary.contract_upcoming_earliest),
-      },
-      { probation: '/hr/my', contract: '/hr/my' },
-    );
+    const lifecycleSummary = lifecycleSummaryRes.rows[0];
+    if (lifecycleSummary) {
+      const toOptIso = (d: Date | string | null | undefined): string | null =>
+        d === null || d === undefined ? null : isoDate(d);
+      appendLifecycleActionItems(
+        items,
+        todayVn,
+        windowDays,
+        {
+          probationOverdueCount: Number(lifecycleSummary.probation_overdue_count ?? 0),
+          probationOverdueEarliest: toOptIso(lifecycleSummary.probation_overdue_earliest),
+          probationEndingCount: Number(lifecycleSummary.probation_upcoming_count ?? 0),
+          probationEarliest: toOptIso(lifecycleSummary.probation_upcoming_earliest),
+          contractExpiredCount: Number(lifecycleSummary.contract_expired_count ?? 0),
+          contractExpiredEarliest: toOptIso(lifecycleSummary.contract_expired_earliest),
+          contractExpiringCount: Number(lifecycleSummary.contract_upcoming_count ?? 0),
+          contractExpiringEarliest: toOptIso(lifecycleSummary.contract_upcoming_earliest),
+        },
+        { probation: '/hr/my', contract: '/hr/my' },
+      );
+    }
+
+    const totalL1Approvals = l1Counts.reduce((acc, n) => acc + n, 0);
+    if (totalL1Approvals > 0) {
+      items.push({
+        id: 'pending-approvals-l1',
+        category: 'pending_approvals',
+        bucket: 'attention',
+        count: totalL1Approvals,
+        dueDate: null,
+        daysRemaining: null,
+        href: '/hr/my',
+        tabHint: 'my_approvals',
+        severity: 'warn',
+      });
+    }
+
+    // Stage 39C S39C-2 (#10856): L1 department managers see content-free commission approval
+    // and clawback review watches strictly for their managed departments (zero salary/VND data).
+    await appendCommissionWatches(ctx, items, {
+      isAdmin: false,
+      managedDepartmentIds: new Set(managedDeptIds),
+      legalEntityId,
+    });
   }
 
-  const totalL1Approvals = l1Counts.reduce((acc, n) => acc + n, 0);
-  if (totalL1Approvals > 0) {
-    items.push({
-      id: 'pending-approvals-l1',
-      category: 'pending_approvals',
-      bucket: 'attention',
-      count: totalL1Approvals,
-      dueDate: null,
-      daysRemaining: null,
-      href: '/hr/my',
-      tabHint: 'my_approvals',
-      severity: 'warn',
-    });
+  // Stage 38A S38A-2 (#9862) + Stage 38B S38B-2 (#10095): Branch managers see understaffing
+  // and kiosk operational watches strictly for their active managed branches.
+  if (managedLocationIds.size > 0) {
+    await Promise.all([
+      appendBranchUnderstaffingWatch(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+      appendKioskOperationalWatches(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+      // Stage 39B S39B-2 (#10651): Branch managers see expense pending & petty-cash cap watches strictly for their managed branches (zero salary/payroll watches).
+      appendStaffExpenseWatches(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+    ]);
   }
 
   return { isL1Manager: true, items };

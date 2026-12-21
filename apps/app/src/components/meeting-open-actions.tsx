@@ -8,9 +8,9 @@
 // `{gm}` assignee suggestion when AI is available.
 import { hashKey, keepPreviousData, useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   ITEM_TITLE_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
@@ -41,7 +41,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { MeetingActionTimebox } from './meeting-action-timebox.tsx';
-import { MeetingAsk } from './meeting-ask.tsx';
+import { isAiStatusError, MeetingAsk } from './meeting-ask.tsx';
 import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingOpenFocus } from './meeting-open-focus.tsx';
 import { memberLabel } from './meeting-results.tsx';
@@ -51,28 +51,44 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
+import {
+  EMPTY_OPEN_ACTIONS_FILTERS,
+  OPEN_ACTIONS_GROUP_MODES,
+  clearOrgScopedOpenActionsFilters,
+  copyPlainText,
+  formatOpenActionsChecklistPlainText,
+  hasActiveOpenActionsFilter,
+  parseOpenActionsFilterUrl,
+  syncOpenActionsFilterUrl,
+  type OpenActionsFilters,
+  type OpenActionsGroupMode,
+} from '../lib/open-actions-filters.ts';
 import { markMatches } from '../lib/search-fold.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import '../styles/meetings-open-actions-ux.css';
 
-export interface OpenActionsFilters {
-  ownerScope: OpenActionOwnerScope;
-  overdueOnly: boolean;
-  partyId: string;
-  dealId: string;
-  projectId: string;
-  q: string;
+export { EMPTY_OPEN_ACTIONS_FILTERS, OPEN_ACTIONS_GROUP_MODES, type OpenActionsFilters, type OpenActionsGroupMode };
+
+function readWindowSearch(): string {
+  if (typeof window === 'undefined' || !window.location) return '';
+  try {
+    return window.location.search ?? '';
+  } catch {
+    return '';
+  }
 }
 
-export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
-  ownerScope: 'all',
-  overdueOnly: false,
-  partyId: '',
-  dealId: '',
-  projectId: '',
-  q: '',
-};
+function nonSearchSyncKey(filters: OpenActionsFilters, groupBy: OpenActionsGroupMode): string {
+  return JSON.stringify([
+    filters.ownerScope,
+    filters.overdueOnly,
+    filters.partyId,
+    filters.dealId,
+    filters.projectId,
+    groupBy,
+  ]);
+}
 
 /**
  * Whether the page can turn forward: there is a next page AND the page on screen is the one asked for. While the next page loads the screen keeps showing the previous one (`keepPreviousData`, `isPlaceholderData`):
@@ -80,6 +96,64 @@ export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
  */
 export function canTurnNext(input: { hasMore: boolean; isPlaceholderData: boolean }): boolean {
   return input.hasMore && !input.isPlaceholderData;
+}
+
+/**
+ * Whether the page can turn backward: not on page 0 AND the page on screen is settled (not placeholder data).
+ */
+export function canTurnPrevious(input: { page: number; isPlaceholderData: boolean }): boolean {
+  return input.page > 0 && !input.isPlaceholderData;
+}
+
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz\s]|$)/;
+const MAX_JS_DATE_MS = 8.64e15;
+
+function isValidIsoDay(value: string): boolean {
+  const match = ISO_DAY_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const time = Date.UTC(year, month - 1, day);
+  const probe = new Date(time);
+  return (
+    Number.isFinite(time) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+/**
+ * Validates and formats an ISO calendar day or ISO timestamp via `formatDateFn`, returning `null`
+ * instead of throwing or rendering a rolled-over/corrupt date on invalid input (#11149).
+ */
+export function safeFormatOpenActionDate(
+  formatDateFn: (value: string) => string,
+  value: unknown,
+): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.trim();
+  if (clean === '') return null;
+  if (ISO_DAY_RE.test(clean)) {
+    if (!isValidIsoDay(clean)) return null;
+  } else {
+    const prefixMatch = ISO_DATETIME_DATE_PREFIX_RE.exec(clean);
+    if (prefixMatch && !isValidIsoDay(prefixMatch[1]!)) return null;
+    const ms = Date.parse(clean);
+    if (!Number.isFinite(ms) || Math.abs(ms) > MAX_JS_DATE_MS) return null;
+  }
+  try {
+    const formatted = formatDateFn(clean);
+    if (typeof formatted !== 'string') return null;
+    const trimmed = formatted.trim();
+    if (trimmed === '' || trimmed.toLowerCase() === 'invalid date') return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 // The filters of the tab as the read takes them, with no paging: the list reads a page of them, and "what to do first" picks among the first rows of the same list.
@@ -110,8 +184,7 @@ interface MemberItem {
   email: string;
 }
 
-export const OPEN_ACTIONS_GROUP_MODES = ['none', 'meeting', 'owner'] as const;
-export type OpenActionsGroupMode = (typeof OPEN_ACTIONS_GROUP_MODES)[number];
+const EMPTY_MEMBERS: readonly MemberItem[] = [];
 
 export interface OpenActionMeetingGroup {
   key: string;
@@ -782,7 +855,7 @@ export function findOpenActionsFocusTarget(
 
   if (sectionEl && typeof sectionEl.querySelectorAll === 'function') {
     const sectionControls = sectionEl.querySelectorAll(
-      '[data-testid="open-actions-clear"], #open-actions-group-by, [data-testid="open-actions-ask-toggle"], #open-actions-q',
+      '[data-testid="open-actions-clear"], [data-testid="open-actions-group-select"], #open-actions-group-by, [data-testid="open-actions-ask-toggle"], [data-testid="open-actions-search-input"], #open-actions-q',
     );
     for (let i = 0; i < sectionControls.length; i += 1) {
       const ctrl = sectionControls[i];
@@ -816,6 +889,11 @@ interface AcceptOpenActionVariables {
   seatHolderUserId: string | null | undefined;
   fromForm: boolean;
   draft?: OpenActionAcceptDraft;
+}
+
+interface InternalAcceptOpenActionVariables extends AcceptOpenActionVariables {
+  reqSlug: string;
+  lockKey: string;
 }
 
 function SmoothDisclosure({
@@ -909,11 +987,13 @@ function SmoothDisclosure({
   );
 }
 
-function OpenActionAskAssignee({
+export function OpenActionAskAssignee({
+  slug,
   itemId,
   answer,
   onAnswer,
 }: {
+  slug: string;
   itemId: string;
   answer: AssigneeAnswer | null;
   onAnswer: (answer: AssigneeAnswer) => void;
@@ -924,11 +1004,156 @@ function OpenActionAskAssignee({
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   });
-  const ask = useMutation({
-    mutationFn: (): Promise<AssigneeAnswer> => orpc.meetings.assignee.suggest.call({ itemId }),
-    onSuccess: onAnswer,
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const inFlightSeqRef = useRef<number | null>(null);
+  const requestSeqRef = useRef(0);
+  const activeSlugRef = useRef(slug);
+  const activeItemIdRef = useRef(itemId);
+  const onAnswerRef = useRef(onAnswer);
+  useEffect(() => {
+    onAnswerRef.current = onAnswer;
+  }, [onAnswer]);
+  const [isPendingReq, setIsPendingReq] = useState(false);
+  const [askError, setAskError] = useState<unknown>(null);
+  const [trackedScope, setTrackedScope] = useState({ slug, itemId });
+
+  if (trackedScope.slug !== slug || trackedScope.itemId !== itemId) {
+    setTrackedScope({ slug, itemId });
+    setIsPendingReq(false);
+    setAskError(null);
+  }
+
+  useEffect(() => {
+    if (activeSlugRef.current !== slug || activeItemIdRef.current !== itemId) {
+      activeSlugRef.current = slug;
+      activeItemIdRef.current = itemId;
+      requestSeqRef.current += 1;
+      inFlightSeqRef.current = null;
+      inFlightRef.current = false;
+    }
+  }, [slug, itemId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      inFlightSeqRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  const invalidateAssigneeAiStatus = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.assignee.status.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.ai.meter.key() });
+  };
+
+  const ask = useMutation<AssigneeAnswer, unknown, { itemId: string; reqSlug: string; seq: number }>({
+    mutationFn: async ({ itemId: reqItemId, reqSlug, seq }): Promise<AssigneeAnswer> => {
+      try {
+        return await orpc.meetings.assignee.suggest.call({ itemId: reqItemId });
+      } finally {
+        if (
+          inFlightSeqRef.current === seq &&
+          activeSlugRef.current === reqSlug &&
+          activeItemIdRef.current === reqItemId
+        ) {
+          inFlightSeqRef.current = null;
+          inFlightRef.current = false;
+        }
+      }
+    },
+    onSuccess: (data, vars) => {
+      if (
+        mountedRef.current &&
+        activeSlugRef.current === vars.reqSlug &&
+        data.state === 'failed' &&
+        (data.errorCode === 'AI_BUDGET_EXHAUSTED' || data.errorCode === 'AI_STOPPED')
+      ) {
+        invalidateAssigneeAiStatus();
+      }
+      if (
+        !mountedRef.current ||
+        requestSeqRef.current !== vars.seq ||
+        activeSlugRef.current !== vars.reqSlug ||
+        activeItemIdRef.current !== vars.itemId
+      ) {
+        return;
+      }
+      setIsPendingReq(false);
+      setAskError(null);
+      onAnswerRef.current(data);
+    },
+    onError: (error, vars) => {
+      if (mountedRef.current && activeSlugRef.current === vars.reqSlug && isAiStatusError(error)) {
+        invalidateAssigneeAiStatus();
+      }
+      if (
+        !mountedRef.current ||
+        requestSeqRef.current !== vars.seq ||
+        activeSlugRef.current !== vars.reqSlug ||
+        activeItemIdRef.current !== vars.itemId
+      ) {
+        return;
+      }
+      setIsPendingReq(false);
+      setAskError(error);
+    },
+    onSettled: (_data, _error, vars) => {
+      if (
+        inFlightSeqRef.current === vars.seq &&
+        activeSlugRef.current === vars.reqSlug &&
+        activeItemIdRef.current === vars.itemId
+      ) {
+        inFlightSeqRef.current = null;
+        inFlightRef.current = false;
+      }
+      if (
+        mountedRef.current &&
+        requestSeqRef.current === vars.seq &&
+        activeSlugRef.current === vars.reqSlug &&
+        activeItemIdRef.current === vars.itemId
+      ) {
+        setIsPendingReq(false);
+      }
+    },
   });
+
   if (status.data?.enabled !== true) return null;
+
+  const handleAsk = () => {
+    if (!mountedRef.current || inFlightRef.current || isPendingReq || status.data?.enabled !== true) return;
+    inFlightRef.current = true;
+    const seq = ++requestSeqRef.current;
+    inFlightSeqRef.current = seq;
+    const reqSlug = slug;
+    const reqItemId = itemId;
+    setIsPendingReq(true);
+    setAskError(null);
+    try {
+      ask.mutate({ itemId: reqItemId, reqSlug, seq });
+    } catch (error) {
+      if (
+        inFlightSeqRef.current === seq &&
+        activeSlugRef.current === reqSlug &&
+        activeItemIdRef.current === reqItemId
+      ) {
+        inFlightSeqRef.current = null;
+        inFlightRef.current = false;
+      }
+      if (
+        mountedRef.current &&
+        requestSeqRef.current === seq &&
+        activeSlugRef.current === reqSlug &&
+        activeItemIdRef.current === reqItemId
+      ) {
+        setIsPendingReq(false);
+        setAskError(error);
+      }
+    }
+  };
+
   const code = answer?.errorCode ?? null;
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="open-action-assignee-ask">
@@ -938,26 +1163,28 @@ function OpenActionAskAssignee({
           size="sm"
           variant="ghost"
           className="max-md:min-h-11"
-          loading={ask.isPending}
-          disabled={ask.isPending}
-          onClick={() => ask.mutate()}
+          loading={isPendingReq}
+          disabled={isPendingReq}
+          onClick={handleAsk}
           data-testid="open-action-ask-assignee"
         >
           {t('askVy')}
         </Button>
       )}
       <span aria-live="polite" className="min-w-0 break-words text-xs text-muted-foreground">
-        {ask.isPending && t('askVyRunning')}
+        {isPendingReq && t('askVyRunning')}
         {answer?.state === 'none' && t('askVyNone')}
         {answer?.state === 'failed' &&
           `${t('askVyFailed')} ${t(`askVyCodes.${code === 'AI_BUDGET_EXHAUSTED' || code === 'AI_STOPPED' || code === 'ASSIGNEE_BUSY' ? code : 'default'}`)}`}
       </span>
-      {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
+      {askError !== null && <ErrorText>{errorMessage(askError)}</ErrorText>}
     </div>
   );
 }
 
 function OpenActionAcceptForm({
+  slug,
+  formId,
   row,
   aiOff,
   acceptPending,
@@ -965,6 +1192,8 @@ function OpenActionAcceptForm({
   initialDraft,
   onSubmitAccept,
 }: {
+  slug: string;
+  formId: string;
   row: OpenActionItemRow;
   aiOff: boolean;
   acceptPending: boolean;
@@ -973,6 +1202,7 @@ function OpenActionAcceptForm({
   onSubmitAccept: (vars: AcceptOpenActionVariables) => void;
 }) {
   const t = useTranslations('meetings.openActions.accept');
+  const formIdPrefix = useId();
   const chart = useQuery({
     ...orpc.chart.get.queryOptions(),
     staleTime: 60_000,
@@ -991,24 +1221,55 @@ function OpenActionAcceptForm({
         : '',
   );
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
+  const [trackedFormScope, setTrackedFormScope] = useState({ slug, itemId: row.id });
+  if (trackedFormScope.slug !== slug || trackedFormScope.itemId !== row.id) {
+    setTrackedFormScope({ slug, itemId: row.id });
+    const nextPositions = row.positions ?? [];
+    setTitle(row.title);
+    setDue(row.whenDate ?? '');
+    setSeat(nextPositions.length === 1 ? (nextPositions[0] as { id: string }).id : '');
+    setVy(null);
+  }
 
   // Resynchronize form inputs whenever the server row changes (e.g. redaction or concurrent edit after DRAFT_STALE)
   // so a retry never resubmits stale/redacted text under a newer `basedOn` stamp (#5926, #6000).
-  const prevServerRef = useRef({ updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate });
+  const prevServerRef = useRef({
+    slug,
+    itemId: row.id,
+    updatedAt: row.updatedAt,
+    title: row.title,
+    whenDate: row.whenDate,
+  });
   useEffect(() => {
+    if (prevServerRef.current.slug !== slug || prevServerRef.current.itemId !== row.id) {
+      prevServerRef.current = {
+        slug,
+        itemId: row.id,
+        updatedAt: row.updatedAt,
+        title: row.title,
+        whenDate: row.whenDate,
+      };
+      return;
+    }
     if (
       prevServerRef.current.updatedAt !== row.updatedAt ||
       prevServerRef.current.title !== row.title ||
       prevServerRef.current.whenDate !== row.whenDate
     ) {
-      prevServerRef.current = { updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate };
+      prevServerRef.current = {
+        slug,
+        itemId: row.id,
+        updatedAt: row.updatedAt,
+        title: row.title,
+        whenDate: row.whenDate,
+      };
       const nextPositions = row.positions ?? [];
       setTitle(row.title);
       setDue(row.whenDate ?? '');
       setSeat(nextPositions.length === 1 ? (nextPositions[0] as { id: string }).id : '');
       setVy(null);
     }
-  }, [row.updatedAt, row.title, row.whenDate, row.positions]);
+  }, [slug, row.id, row.updatedAt, row.title, row.whenDate, row.positions]);
 
   const suggested = row.whoUserId === null ? (vy?.suggestion ?? null) : null;
   const offered = suggested ? suggested.positions : (row.positions ?? []);
@@ -1045,13 +1306,13 @@ function OpenActionAcceptForm({
     });
   };
 
-  const titleId = `open-action-title-${row.id}`;
-  const seatId = `open-action-seat-${row.id}`;
-  const dueId = `open-action-due-${row.id}`;
+  const titleId = `${formIdPrefix}-open-action-title-${row.id}`;
+  const seatId = `${formIdPrefix}-open-action-seat-${row.id}`;
+  const dueId = `${formIdPrefix}-open-action-due-${row.id}`;
 
   return (
     <form
-      id={`open-action-accept-form-${row.id}`}
+      id={formId}
       onSubmit={handleSubmit}
       className="min-w-0 max-w-full space-y-3 rounded-md border border-border bg-muted/30 p-3"
       data-testid="open-action-accept-form"
@@ -1118,6 +1379,7 @@ function OpenActionAcceptForm({
 
       {!aiOff && row.whoUserId === null && row.who.trim() !== '' && (
         <OpenActionAskAssignee
+          slug={slug}
           itemId={row.id}
           answer={vy}
           onAnswer={(answer) => {
@@ -1208,6 +1470,7 @@ function OpenActionCard({
   const tFilters = useTranslations('meetings.filters');
   const tSeries = useTranslations('meetings.series');
   const f = useFormat();
+  const cardIdPrefix = useId();
 
   const isAssigned = row.assigned || acceptedExternally;
   const isClosed = isAssigned || dismissedExternally;
@@ -1215,7 +1478,7 @@ function OpenActionCard({
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
   // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
   const canQuickAccept = !isClosed && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
-  const formId = `open-action-accept-form-${row.id}`;
+  const formId = `${cardIdPrefix}-open-action-accept-form-${row.id}`;
   const cardStyle = {
     ['viewTransitionName' as string]: openActionViewTransitionName(row.id),
   } as CSSProperties;
@@ -1223,7 +1486,10 @@ function OpenActionCard({
   const whoDisplay = row.whoUserId
     ? memberLabel(members, row.whoUserId, row.who)
     : (row.assigneeSeat ?? row.who);
-  const dueDisplay = row.whenDate !== null ? f.date(row.whenDate) : row.when.trim() !== '' ? row.when : null;
+  const formattedWhenDate = safeFormatOpenActionDate(f.date, row.whenDate);
+  const dueDisplay =
+    formattedWhenDate ?? (typeof row.when === 'string' && row.when.trim() !== '' ? row.when.trim() : null);
+  const heldAtDisplay = safeFormatOpenActionDate(f.date, row.heldAt);
 
   return (
     <li
@@ -1323,9 +1589,11 @@ function OpenActionCard({
 
       {showMeetingMeta && (
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <time dateTime={row.heldAt} className="tabular-nums">
-            {f.date(row.heldAt)}
-          </time>
+          {heldAtDisplay !== null && (
+            <time dateTime={row.heldAt} className="tabular-nums">
+              {heldAtDisplay}
+            </time>
+          )}
           <Link
             to="/$slug/meetings/$id"
             params={{ slug, id: row.meetingId }}
@@ -1410,6 +1678,8 @@ function OpenActionCard({
           )}
           <SmoothDisclosure open={formOpen}>
             <OpenActionAcceptForm
+              slug={slug}
+              formId={formId}
               row={row}
               aiOff={aiOff}
               acceptPending={acceptPending}
@@ -1478,13 +1748,30 @@ function OpenActionGroupSection({
 export function MeetingOpenActions({ slug }: { slug: string }) {
   const root = useTranslations();
   const t = useTranslations('meetings.openActions');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
-  const [filters, setFilters] = useState<OpenActionsFilters>(EMPTY_OPEN_ACTIONS_FILTERS);
-  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>('none');
+  const idPrefix = useId();
+  const titleId = `${idPrefix}-open-actions-title`;
+  const askPanelId = `${idPrefix}-open-actions-ask-panel`;
+  const searchId = `${idPrefix}-open-actions-q`;
+  const ownerId = `${idPrefix}-open-actions-owner`;
+  const partyId = `${idPrefix}-open-actions-party`;
+  const dealId = `${idPrefix}-open-actions-deal`;
+  const projectId = `${idPrefix}-open-actions-project`;
+  const overdueId = `${idPrefix}-open-actions-overdue`;
+  const groupById = `${idPrefix}-open-actions-group-by`;
+  const [initialUrlState] = useState(() => parseOpenActionsFilterUrl(readWindowSearch()));
+  const [filters, setFilters] = useState<OpenActionsFilters>(() => initialUrlState.filters);
+  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>(() => initialUrlState.groupBy);
   const [scheduleTarget, setScheduleTarget] = useState<{ meetingId: string; meetingTitle: string } | null>(null);
-  const [typed, setTyped] = useState('');
+  const [typed, setTyped] = useState<string>(() => initialUrlState.filters.q);
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [acceptedIds, setAcceptedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1500,28 +1787,97 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [pendingBulkDismissCount, setPendingBulkDismissCount] = useState(0);
   const [bulkError, setBulkError] = useState<unknown>(null);
   const bulkRunningRef = useRef(false);
+  const acceptInFlightRef = useRef<Set<string>>(new Set());
+  const orgEpochRef = useRef(0);
   const activeSlugRef = useRef(slug);
-  activeSlugRef.current = slug;
   const acceptedIdsRef = useRef<Set<string>>(new Set());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const itemDraftsRef = useRef<Map<string, OpenActionAcceptDraft>>(new Map());
   const mountedRef = useRef(true);
   const sectionRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const lastSyncedUrlRef = useRef<{ search: string; rest: string }>({
+    search: initialUrlState.filters.q.trim(),
+    rest: nonSearchSyncKey(initialUrlState.filters, initialUrlState.groupBy),
+  });
+  const searchSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }, []);
+
+  // Synchronously clear all org-scoped UI state, refs, and timers on org switch so zero Org A state leaks into Org B (#11149).
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setFilters((cur) => {
+      const next = clearOrgScopedOpenActionsFilters(cur);
+      return next.q === '' ? next : { ...next, q: '' };
+    });
+    setTyped('');
+    setPage(0);
+    setScheduleTarget(null);
+    setAskOpen(false);
+    setBulkConfirmOpen(false);
+    setDismissConfirmOpen(false);
+    setBulkAccepting(false);
+    setPendingBulkAcceptCount(0);
+    setBulkDismissing(false);
+    setPendingBulkDismissCount(0);
+    setBulkError(null);
+    setAcceptedIds(new Set());
+    setDismissedIds(new Set());
+    setSelectedIds(new Set());
+    setOpenFormIds(new Set());
+    setPendingAcceptIds(new Set());
+    setItemAcceptErrors(new Map());
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      acceptInFlightRef.current.clear();
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (searchSyncTimerRef.current !== null) {
+        clearTimeout(searchSyncTimerRef.current);
+        searchSyncTimerRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
+    const switchedOrg = activeSlugRef.current !== slug;
     activeSlugRef.current = slug;
     ACTIVE_SLUG_BY_CLIENT.set(queryClient, slug);
     const currentWave = WAVE_BY_CLIENT.get(queryClient);
     if (currentWave && currentWave.slug !== slug) {
       WAVE_BY_CLIENT.delete(queryClient);
+    }
+    if (switchedOrg) {
+      orgEpochRef.current += 1;
+      acceptInFlightRef.current.clear();
+      acceptedIdsRef.current.clear();
+      dismissedIdsRef.current.clear();
+      itemDraftsRef.current.clear();
+      if (searchSyncTimerRef.current !== null) {
+        clearTimeout(searchSyncTimerRef.current);
+        searchSyncTimerRef.current = null;
+      }
     }
     bulkRunningRef.current = false;
     setBulkAccepting(false);
@@ -1529,18 +1885,113 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setBulkDismissing(false);
     setPendingBulkDismissCount(0);
     setBulkError(null);
-  }, [slug]);
+    clearCopyFeedback();
+  }, [slug, clearCopyFeedback]);
+
+  useEffect(() => {
+    const effectSlug = slug;
+    const nextSearch = typed.trim();
+    const nextRest = nonSearchSyncKey(filters, groupBy);
+    const prev = lastSyncedUrlRef.current;
+    if (nextSearch === prev.search && nextRest === prev.rest) return;
+    if (searchSyncTimerRef.current !== null) {
+      clearTimeout(searchSyncTimerRef.current);
+      searchSyncTimerRef.current = null;
+    }
+    const searchOnlyChange = nextRest === prev.rest && nextSearch !== '';
+    if (searchOnlyChange) {
+      let cancelled = false;
+      searchSyncTimerRef.current = setTimeout(() => {
+        searchSyncTimerRef.current = null;
+        if (cancelled || !mountedRef.current || activeSlugRef.current !== effectSlug) return;
+        syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+        lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+        if (nextSearch !== filters.q.trim()) {
+          clearCopyFeedback();
+          runOpenActionsTransition(() => {
+            setFilters((current) => (current.q.trim() === nextSearch ? current : { ...current, q: typed }));
+            setPage(0);
+            setSelectedIds(new Set());
+            setBulkError(null);
+          });
+        }
+      }, 150);
+      return () => {
+        cancelled = true;
+        if (searchSyncTimerRef.current !== null) {
+          clearTimeout(searchSyncTimerRef.current);
+          searchSyncTimerRef.current = null;
+        }
+      };
+    }
+    syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+    lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    return undefined;
+  }, [slug, filters, groupBy, typed, clearCopyFeedback]);
+
+  const flushSearchUrlSync = () => {
+    if (searchSyncTimerRef.current !== null) {
+      clearTimeout(searchSyncTimerRef.current);
+      searchSyncTimerRef.current = null;
+    }
+    const nextSearch = typed.trim();
+    const nextRest = nonSearchSyncKey(filters, groupBy);
+    if (nextSearch !== lastSyncedUrlRef.current.search || nextRest !== lastSyncedUrlRef.current.rest) {
+      syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+      lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    }
+    if (nextSearch !== filters.q.trim()) {
+      clearCopyFeedback();
+      runOpenActionsTransition(() => {
+        setFilters((current) => (current.q.trim() === nextSearch ? current : { ...current, q: typed }));
+        setPage(0);
+        setSelectedIds(new Set());
+        setBulkError(null);
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onPopState = () => {
+      const nextUrlState = parseOpenActionsFilterUrl(readWindowSearch());
+      lastSyncedUrlRef.current = {
+        search: nextUrlState.filters.q.trim(),
+        rest: nonSearchSyncKey(nextUrlState.filters, nextUrlState.groupBy),
+      };
+      clearCopyFeedback();
+      setFilters(nextUrlState.filters);
+      setTyped(nextUrlState.filters.q);
+      setGroupBy(nextUrlState.groupBy);
+      setPage(0);
+      setSelectedIds(new Set());
+      setBulkError(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [clearCopyFeedback]);
 
   useModulesVersion();
   const notesOn = hasNotesModule();
   const ai = useAiAvailability('meetings');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const members = orgQuery.data?.members ?? [];
+  const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
   const canAccept = orgQuery.data?.role !== undefined && orgQuery.data.role !== 'viewer';
   const canSchedule = orgQuery.data?.role !== 'viewer';
 
+  const activeFilters =
+    trackedSlug === slug
+      ? filters
+      : (() => {
+          const next = clearOrgScopedOpenActionsFilters(filters);
+          return next.q === '' ? next : { ...next, q: '' };
+        })();
+  const activePage = trackedSlug === slug ? page : 0;
+
   const query = useQuery({
-    ...orpc.meetings.actionItems.openList.queryOptions({ input: openActionsInput(filters, page) }),
+    ...orpc.meetings.actionItems.openList.queryOptions({ input: openActionsInput(activeFilters, activePage) }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -1553,8 +2004,13 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
 
   const change = (patch: Partial<OpenActionsFilters>) => {
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
-      setFilters((current) => ({ ...current, ...patch }));
+      setFilters((current) => ({
+        ...current,
+        ...(patch.q === undefined && typed.trim() !== current.q.trim() ? { q: typed } : {}),
+        ...patch,
+      }));
       setPage(0);
       setSelectedIds(new Set());
       setBulkError(null);
@@ -1563,10 +2019,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    flushSearchUrlSync();
     change({ q: typed });
   };
 
   const clear = () => {
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
       setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
       setTyped('');
@@ -1576,15 +2034,60 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     });
   };
 
-  const filtered =
-    filters.ownerScope !== 'all' ||
-    filters.overdueOnly ||
-    filters.partyId !== '' ||
-    filters.dealId !== '' ||
-    filters.projectId !== '' ||
-    filters.q.trim() !== '';
+  const filtered = hasActiveOpenActionsFilter(filters);
+
+  const visibleRows = useMemo(
+    () => (!query.error && data ? data.rows.filter((row) => !dismissedIds.has(row.id)) : []),
+    [query.error, data, dismissedIds],
+  );
+  const unassignedOwnerLabel = t('group.unassignedOwner');
+  const checklistText = useMemo(() => {
+    try {
+      return formatOpenActionsChecklistPlainText(visibleRows, {
+        groupBy,
+        locale,
+        members,
+        unassignedLabel: unassignedOwnerLabel,
+      });
+    } catch {
+      return '';
+    }
+  }, [visibleRows, groupBy, locale, members, unassignedOwnerLabel]);
+
+  const handleCopyChecklist = () => {
+    if (visibleRows.length === 0 || query.isPlaceholderData || checklistText === '') return;
+    const seq = ++copyRequestSeqRef.current;
+    const count = visibleRows.length;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(checklistText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyChecklistStatus', { count }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopied(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyChecklistFailed'));
+      }
+    });
+  };
 
   const turn = (delta: -1 | 1) => {
+    if (query.isPlaceholderData) return;
+    if (delta === -1 && page === 0) return;
+    if (delta === 1 && !data?.hasMore) return;
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
       setPage((p) => Math.max(0, p + delta));
       setSelectedIds(new Set());
@@ -1594,7 +2097,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const showAiToggle = ai.status !== 'off';
   // The click of "what to do first" reads the first rows of the list with these filters; a result belongs to the filters it was made with, so it is dropped (the component remounts) when they change.
-  const focusAsk = openActionsFilterInput(filters);
+  const focusAsk = openActionsFilterInput(activeFilters);
   const eligibleCleanRows = (data?.rows ?? []).filter(
     (row) => !acceptedIds.has(row.id) && !dismissedIds.has(row.id) && isCleanBulkAcceptable(row),
   );
@@ -1872,7 +2375,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   };
 
   const singleAccept = useMutation({
-    mutationFn: ({ row, title, due, positionId }: AcceptOpenActionVariables) =>
+    mutationFn: ({ row, title, due, positionId }: InternalAcceptOpenActionVariables) =>
       orpc.meetings.actionItems.accept.call({
         itemId: row.id,
         confirmed: true,
@@ -1882,6 +2385,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
       }),
     onMutate: (vars) => {
+      if (activeSlugRef.current !== vars.reqSlug) {
+        return { wave: null as OptimisticWave | null };
+      }
       if (vars.draft) itemDraftsRef.current.set(vars.row.id, vars.draft);
       if (mountedRef.current) {
         setPendingAcceptIds((prev) => {
@@ -1954,6 +2460,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       toast(errorMessage(error), 'error');
     },
     onSettled: (_data, _error, vars, context) => {
+      acceptInFlightRef.current.delete(vars.lockKey);
       const wave = context?.wave ?? null;
       if (mountedRef.current && wave && activeSlugRef.current === wave.slug) {
         setPendingAcceptIds((prev) => {
@@ -1970,11 +2477,22 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   });
 
   const handleSubmitAccept = (vars: AcceptOpenActionVariables) => {
+    if (!mountedRef.current || bulkRunningRef.current) return;
+    if (acceptedIdsRef.current.has(vars.row.id) || dismissedIdsRef.current.has(vars.row.id)) return;
+    const reqSlug = activeSlugRef.current;
+    const lockKey = `${orgEpochRef.current}:${reqSlug}:${vars.row.id}`;
+    if (acceptInFlightRef.current.has(lockKey)) return;
     const wave = WAVE_BY_CLIENT.get(queryClient);
     if (wave && !wave.settled && isWaveLive(wave) && wave.pendingIds.has(vars.row.id)) {
       return;
     }
-    singleAccept.mutate(vars);
+    acceptInFlightRef.current.add(lockKey);
+    try {
+      singleAccept.mutate({ ...vars, reqSlug, lockKey });
+    } catch (error) {
+      acceptInFlightRef.current.delete(lockKey);
+      throw error;
+    }
   };
 
   const toggleSelect = (itemId: string, nextChecked: boolean) => {
@@ -2185,7 +2703,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     >
       {rows.map((row) => (
         <OpenActionCard
-          key={row.id}
+          key={`${slug}:${row.id}`}
           slug={slug}
           row={row}
           typed={filters.q}
@@ -2200,7 +2718,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           formOpen={openFormIds.has(row.id)}
           acceptPending={pendingAcceptIds.has(row.id)}
           acceptError={itemAcceptErrors.get(row.id) ?? null}
-          initialDraft={itemDraftsRef.current.get(row.id)}
+          initialDraft={trackedSlug === slug ? itemDraftsRef.current.get(row.id) : undefined}
           showMeetingMeta={opts.showMeetingMeta}
           showScheduleAction={opts.showScheduleAction}
           onScheduleFollowup={setScheduleTarget}
@@ -2216,12 +2734,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     <section
       ref={sectionRef}
       className="meeting-open-actions-root space-y-4"
-      aria-labelledby="open-actions-title"
+      aria-labelledby={titleId}
       data-testid="meeting-open-actions"
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
-          <h2 id="open-actions-title" className="text-base font-semibold text-foreground">
+          <h2 id={titleId} className="text-base font-semibold text-foreground">
             {t('title')}
           </h2>
           <p className="text-sm text-muted-foreground">{t('hint')}</p>
@@ -2233,7 +2751,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             size="sm"
             className="shrink-0 max-md:min-h-11"
             aria-expanded={askOpen}
-            aria-controls="open-actions-ask-panel"
+            aria-controls={askPanelId}
             data-testid="open-actions-ask-toggle"
             onClick={() => setAskOpen((open) => !open)}
           >
@@ -2340,7 +2858,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         </div>
       )}
 
-      {data && data.rows.length > 0 && <MeetingOpenFocus key={JSON.stringify(focusAsk)} slug={slug} ask={focusAsk} />}
+      {data && data.rows.length > 0 && <MeetingOpenFocus key={`${slug}:${JSON.stringify(focusAsk)}`} slug={slug} ask={focusAsk} />}
       {bulkError !== null && (
         <div data-testid="open-actions-bulk-error">
           <ErrorText>{errorMessage(bulkError)}</ErrorText>
@@ -2348,27 +2866,33 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       )}
 
       {showAiToggle && (
-        <SmoothDisclosure open={askOpen}>
-          <div id="open-actions-ask-panel" className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
+        <SmoothDisclosure key={slug} open={askOpen}>
+          <div id={askPanelId} className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
             <MeetingAsk slug={slug} />
           </div>
         </SmoothDisclosure>
       )}
 
-      <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={submit} role="search">
-        <div className="space-y-1 sm:col-span-2 lg:col-span-3">
-          <Label htmlFor="open-actions-q">{t('searchLabel')}</Label>
+      <form className="space-y-3" onSubmit={submit} role="search">
+        <div className="space-y-1">
+          <Label htmlFor={searchId}>{t('searchLabel')}</Label>
           <div className="flex min-w-0 gap-2">
             <Input
-              id="open-actions-q"
+              id={searchId}
+              data-testid="open-actions-search-input"
               type="search"
               maxLength={200}
               placeholder={t('searchPlaceholder')}
               value={typed}
-              onChange={(e) => setTyped(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTyped(next);
+                if (next.trim() === '' && filters.q.trim() !== '') change({ q: '' });
+              }}
+              onBlur={flushSearchUrlSync}
               className="min-w-0 flex-1 max-md:min-h-11"
             />
-            <Button type="submit" className="shrink-0 max-md:min-h-11">
+            <Button type="submit" variant="outline" className="shrink-0 max-md:min-h-11">
               {t('searchSubmit')}
             </Button>
           </div>
@@ -2379,125 +2903,199 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           )}
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor="open-actions-owner">{t('ownerLabel')}</Label>
-          <NativeSelect
-            id="open-actions-owner"
-            value={filters.ownerScope}
-            onChange={(e) => change({ ownerScope: e.target.value as OpenActionOwnerScope })}
-            className="w-full [&_select]:max-md:min-h-11"
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+            role="group"
+            aria-label={t('presets.group')}
+            data-testid="open-actions-quick-triage"
           >
-            <NativeSelectOption value="all">{t('ownerAll')}</NativeSelectOption>
-            <NativeSelectOption value="mine">{t('ownerMine')}</NativeSelectOption>
-            <NativeSelectOption value="unassigned">{t('ownerUnassigned')}</NativeSelectOption>
-          </NativeSelect>
-        </div>
-
-        {(partyOptions.length > 0 || filters.partyId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-party">{t('party')}</Label>
-            <NativeSelect
-              id="open-actions-party"
-              value={filters.partyId}
-              onChange={(e) => change({ partyId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.ownerScope === 'mine' ? 'secondary' : 'outline'}
+              aria-pressed={filters.ownerScope === 'mine'}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-mine"
+              onClick={() => change({ ownerScope: filters.ownerScope === 'mine' ? 'all' : 'mine' })}
             >
-              <NativeSelectOption value="">{t('anyParty')}</NativeSelectOption>
-              {filters.partyId !== '' && !partyOptions.some((p) => p.id === filters.partyId) && (
-                <NativeSelectOption value={filters.partyId}>{filters.partyId}</NativeSelectOption>
-              )}
-              {partyOptions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        {(dealOptions.length > 0 || filters.dealId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-deal">{t('deal')}</Label>
-            <NativeSelect
-              id="open-actions-deal"
-              value={filters.dealId}
-              onChange={(e) => change({ dealId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
-            >
-              <NativeSelectOption value="">{t('anyDeal')}</NativeSelectOption>
-              {filters.dealId !== '' && !dealOptions.some((d) => d.id === filters.dealId) && (
-                <NativeSelectOption value={filters.dealId}>{filters.dealId}</NativeSelectOption>
-              )}
-              {dealOptions.map((d) => (
-                <NativeSelectOption key={d.id} value={d.id}>
-                  {d.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        {(projectOptions.length > 0 || filters.projectId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-project">{t('project')}</Label>
-            <NativeSelect
-              id="open-actions-project"
-              value={filters.projectId}
-              onChange={(e) => change({ projectId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
-            >
-              <NativeSelectOption value="">{t('anyProject')}</NativeSelectOption>
-              {filters.projectId !== '' && !projectOptions.some((p) => p.id === filters.projectId) && (
-                <NativeSelectOption value={filters.projectId}>{filters.projectId}</NativeSelectOption>
-              )}
-              {projectOptions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        <div className="flex max-md:min-h-11 items-center gap-2 self-end">
-          <Checkbox
-            id="open-actions-overdue"
-            checked={filters.overdueOnly}
-            onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked) })}
-          />
-          <Label htmlFor="open-actions-overdue" className="cursor-pointer max-md:min-h-11">
-            {t('overdueOnly')}
-          </Label>
-        </div>
-
-        {filtered && (
-          <div className="flex items-end">
-            <Button type="button" variant="ghost" onClick={clear} className="max-md:min-h-11" data-testid="open-actions-clear">
-              {t('clear')}
+              {t('presets.mine')}
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.ownerScope === 'unassigned' ? 'secondary' : 'outline'}
+              aria-pressed={filters.ownerScope === 'unassigned'}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-unassigned"
+              onClick={() => change({ ownerScope: filters.ownerScope === 'unassigned' ? 'all' : 'unassigned' })}
+            >
+              {t('presets.unassigned')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.overdueOnly ? 'secondary' : 'outline'}
+              aria-pressed={filters.overdueOnly}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-overdue"
+              onClick={() => change({ overdueOnly: !filters.overdueOnly })}
+            >
+              {t('presets.overdue')}
+            </Button>
+            {filtered && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={clear}
+                className="max-md:min-h-11"
+                data-testid="open-actions-clear"
+              >
+                {t('clear')}
+              </Button>
+            )}
           </div>
-        )}
-      </form>
-
-      <div className="flex min-w-0 max-w-full flex-wrap items-end justify-between gap-2" data-testid="open-actions-view-controls">
-        <div className="min-w-0 w-full space-y-1 sm:w-56">
-          <Label htmlFor="open-actions-group-by">{t('group.label')}</Label>
-          <NativeSelect
-            id="open-actions-group-by"
-            value={groupBy}
-            onChange={(e) => {
-              const nextMode = e.target.value as OpenActionsGroupMode;
-              runOpenActionsTransition(() => setGroupBy(nextMode));
-            }}
-            className="w-full [&_select]:max-md:min-h-11"
-            data-testid="open-actions-group-select"
-          >
-            <NativeSelectOption value="none">{t('group.none')}</NativeSelectOption>
-            <NativeSelectOption value="meeting">{t('group.meeting')}</NativeSelectOption>
-            <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
-          </NativeSelect>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:ms-auto">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={visibleRows.length === 0 || query.isPlaceholderData}
+              onClick={handleCopyChecklist}
+              className="max-md:min-h-11"
+              data-testid="open-actions-copy-checklist"
+            >
+              {copied ? t('copiedChecklist') : t('copyChecklist')}
+            </Button>
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="open-actions-copy-status"
+              className={copyFailed ? 'text-xs text-destructive' : copyStatus ? 'text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {copyStatus ?? ''}
+            </span>
+          </div>
         </div>
-      </div>
+
+        <div className="flex min-w-0 flex-wrap items-end gap-3" data-testid="open-actions-filters-row">
+          <div className="min-w-0 w-full space-y-1 sm:w-44">
+            <Label htmlFor={ownerId}>{t('ownerLabel')}</Label>
+            <NativeSelect
+              id={ownerId}
+              value={filters.ownerScope}
+              onChange={(e) => change({ ownerScope: e.target.value as OpenActionOwnerScope })}
+              className="w-full [&_select]:max-md:min-h-11"
+              data-testid="open-actions-owner-select"
+            >
+              <NativeSelectOption value="all">{t('ownerAll')}</NativeSelectOption>
+              <NativeSelectOption value="mine">{t('ownerMine')}</NativeSelectOption>
+              <NativeSelectOption value="unassigned">{t('ownerUnassigned')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          {(partyOptions.length > 0 || filters.partyId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor={partyId}>{t('party')}</Label>
+              <NativeSelect
+                id={partyId}
+                value={filters.partyId}
+                onChange={(e) => change({ partyId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+                data-testid="open-actions-party-select"
+              >
+                <NativeSelectOption value="">{t('anyParty')}</NativeSelectOption>
+                {filters.partyId !== '' && !partyOptions.some((p) => p.id === filters.partyId) && (
+                  <NativeSelectOption value={filters.partyId}>{filters.partyId}</NativeSelectOption>
+                )}
+                {partyOptions.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {(dealOptions.length > 0 || filters.dealId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor={dealId}>{t('deal')}</Label>
+              <NativeSelect
+                id={dealId}
+                value={filters.dealId}
+                onChange={(e) => change({ dealId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+                data-testid="open-actions-deal-select"
+              >
+                <NativeSelectOption value="">{t('anyDeal')}</NativeSelectOption>
+                {filters.dealId !== '' && !dealOptions.some((d) => d.id === filters.dealId) && (
+                  <NativeSelectOption value={filters.dealId}>{filters.dealId}</NativeSelectOption>
+                )}
+                {dealOptions.map((d) => (
+                  <NativeSelectOption key={d.id} value={d.id}>
+                    {d.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {(projectOptions.length > 0 || filters.projectId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor={projectId}>{t('project')}</Label>
+              <NativeSelect
+                id={projectId}
+                value={filters.projectId}
+                onChange={(e) => change({ projectId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+                data-testid="open-actions-project-select"
+              >
+                <NativeSelectOption value="">{t('anyProject')}</NativeSelectOption>
+                {filters.projectId !== '' && !projectOptions.some((p) => p.id === filters.projectId) && (
+                  <NativeSelectOption value={filters.projectId}>{filters.projectId}</NativeSelectOption>
+                )}
+                {projectOptions.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          <div className="flex min-h-8 max-md:min-h-11 items-center gap-2">
+            <Checkbox
+              id={overdueId}
+              checked={filters.overdueOnly}
+              onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked) })}
+              data-testid="open-actions-overdue-checkbox"
+            />
+            <Label htmlFor={overdueId} className="cursor-pointer max-md:min-h-11">
+              {t('overdueOnly')}
+            </Label>
+          </div>
+
+          <div className="min-w-0 w-full space-y-1 sm:w-44" data-testid="open-actions-view-controls">
+            <Label htmlFor={groupById}>{t('group.label')}</Label>
+            <NativeSelect
+              id={groupById}
+              value={groupBy}
+              onChange={(e) => {
+                const nextMode = e.target.value as OpenActionsGroupMode;
+                clearCopyFeedback();
+                runOpenActionsTransition(() => setGroupBy(nextMode));
+              }}
+              className="w-full [&_select]:max-md:min-h-11"
+              data-testid="open-actions-group-select"
+            >
+              <NativeSelectOption value="none">{t('group.none')}</NativeSelectOption>
+              <NativeSelectOption value="meeting">{t('group.meeting')}</NativeSelectOption>
+              <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+        </div>
+      </form>
 
       <p role="status" className="sr-only">
         {data ? t('status', { count: f.number(data.rows.length) }) : ''}
@@ -2519,55 +3117,60 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           />
         ) : groupBy === 'meeting' ? (
           <div className="space-y-4" data-testid="open-actions-grouped-meeting">
-            {groupOpenActionsByMeeting(data.rows).map((group) => (
-              <OpenActionGroupSection
-                key={group.key}
-                headingId={`open-actions-meeting-group-${group.meetingId}`}
-                testId="open-actions-meeting-group"
-                meetingId={group.meetingId}
-                title={
-                  <Link
-                    to="/$slug/meetings/$id"
-                    params={{ slug, id: group.meetingId }}
-                    className={`break-words underline-offset-2 hover:underline focus-visible:underline ${PHONE_TARGET}`}
-                    data-testid="open-actions-group-meeting-link"
-                  >
-                    {group.meetingTitle}
-                  </Link>
-                }
-                meta={
-                  <time dateTime={group.heldAt} className="text-xs text-muted-foreground tabular-nums" data-testid="open-actions-group-date">
-                    {f.date(group.heldAt)}
-                  </time>
-                }
-                itemCount={group.rows.length}
-                overdueCount={group.rows.filter((r) => r.overdue).length}
-                action={
-                  canSchedule && group.isRecorder ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0 max-md:min-h-11"
-                      onClick={() => setScheduleTarget({ meetingId: group.meetingId, meetingTitle: group.meetingTitle })}
-                      data-testid="open-actions-schedule-followup"
-                      data-meeting-id={group.meetingId}
+            {groupOpenActionsByMeeting(data.rows).map((group) => {
+              const groupHeldAt = safeFormatOpenActionDate(f.date, group.heldAt);
+              return (
+                <OpenActionGroupSection
+                  key={group.key}
+                  headingId={`${idPrefix}-open-actions-meeting-group-${group.meetingId}`}
+                  testId="open-actions-meeting-group"
+                  meetingId={group.meetingId}
+                  title={
+                    <Link
+                      to="/$slug/meetings/$id"
+                      params={{ slug, id: group.meetingId }}
+                      className={`break-words underline-offset-2 hover:underline focus-visible:underline ${PHONE_TARGET}`}
+                      data-testid="open-actions-group-meeting-link"
                     >
-                      {t('schedule.button')}
-                    </Button>
-                  ) : null
-                }
-              >
-                {renderRowList(group.rows, { showMeetingMeta: false, showScheduleAction: false })}
-              </OpenActionGroupSection>
-            ))}
+                      {group.meetingTitle}
+                    </Link>
+                  }
+                  meta={
+                    groupHeldAt !== null ? (
+                      <time dateTime={group.heldAt} className="text-xs text-muted-foreground tabular-nums" data-testid="open-actions-group-date">
+                        {groupHeldAt}
+                      </time>
+                    ) : undefined
+                  }
+                  itemCount={group.rows.length}
+                  overdueCount={group.rows.filter((r) => r.overdue).length}
+                  action={
+                    canSchedule && group.isRecorder ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0 max-md:min-h-11"
+                        onClick={() => setScheduleTarget({ meetingId: group.meetingId, meetingTitle: group.meetingTitle })}
+                        data-testid="open-actions-schedule-followup"
+                        data-meeting-id={group.meetingId}
+                      >
+                        {t('schedule.button')}
+                      </Button>
+                    ) : null
+                  }
+                >
+                  {renderRowList(group.rows, { showMeetingMeta: false, showScheduleAction: false })}
+                </OpenActionGroupSection>
+              );
+            })}
           </div>
         ) : groupBy === 'owner' ? (
           <div className="space-y-4" data-testid="open-actions-grouped-owner">
             {groupOpenActionsByOwner(data.rows, members, t('group.unassignedOwner')).map((group, idx) => (
               <OpenActionGroupSection
                 key={group.key}
-                headingId={`open-actions-owner-group-${idx}`}
+                headingId={`${idPrefix}-open-actions-owner-group-${idx}`}
                 testId="open-actions-owner-group"
                 title={
                   <span className="break-words" data-testid="open-actions-group-owner-name">
@@ -2596,9 +3199,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={page === 0}
+              disabled={!canTurnPrevious({ page, isPlaceholderData: query.isPlaceholderData })}
               onClick={() => turn(-1)}
               className="max-md:min-h-11"
+              data-testid="open-actions-prev"
             >
               {t('previous')}
             </Button>
@@ -2610,6 +3214,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               disabled={!canTurnNext({ hasMore: data.hasMore, isPlaceholderData: query.isPlaceholderData })}
               onClick={() => turn(1)}
               className="max-md:min-h-11"
+              data-testid="open-actions-next"
             >
               {t('next')}
             </Button>

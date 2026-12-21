@@ -7,7 +7,7 @@ export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
 export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
 export type EngageAdsSubItem = 'figures' | 'campaigns';
-export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages';
+export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages' | 'api';
 
 export const ENGAGE_SIDEBAR_EXPANDED_KEYS: Record<EngageSidebarGroup, string> = {
   inbox: 'ludy:engage:sidebar-inbox-expanded',
@@ -139,7 +139,7 @@ export function activeEngageEmailItem(
         ? new URLSearchParams(window.location.search).get('tab')
         : null;
   if (raw === 'audiences' || raw === 'contacts' || raw === 'import') return 'audiences';
-  if (raw === 'templates' || raw === 'topics' || raw === 'domains' || raw === 'messages') return raw;
+  if (raw === 'templates' || raw === 'topics' || raw === 'domains' || raw === 'messages' || raw === 'api') return raw;
   if (raw === 'campaigns' || raw === 'sequences') return 'campaigns';
   return 'campaigns';
 }

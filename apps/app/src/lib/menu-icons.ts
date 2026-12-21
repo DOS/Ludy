@@ -3,6 +3,7 @@ import type { NavIconName } from '@ludy/ui/components/nav-icon';
 import type { AppId, NavLabel, SettingsLabel } from './apps.ts';
 
 export const APP_ICON: Record<AppId, NavIconName> = {
+  messenger: 'messenger',
   teamwork: 'appTeamwork',
   finance: 'appAccounting',
   crm: 'appCrm',
@@ -10,7 +11,7 @@ export const APP_ICON: Record<AppId, NavIconName> = {
   hr: 'appHr',
   sign: 'journal',
   analytics: 'appAnalytics',
-  ai: 'appAi',
+  ai: 'agents',
 };
 
 // A menu item's icon is the one named like its label (packages/ui nav-icon.tsx), and no two items of the menus share one (#3588,

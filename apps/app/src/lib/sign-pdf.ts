@@ -9,10 +9,20 @@ export interface PdfPageSize {
   readonly height: number;
 }
 
+export interface PdfRenderPageOptions {
+  readonly skipImageCheck?: boolean | undefined;
+}
+
 export interface PdfDocumentHandle {
   readonly pageCount: number;
   getPageSize(pageNumber: number): Promise<PdfPageSize>;
-  renderPage(pageNumber: number, canvas: HTMLCanvasElement, scale: number, signal?: AbortSignal): Promise<PdfPageSize>;
+  renderPage(
+    pageNumber: number,
+    canvas: HTMLCanvasElement,
+    scale: number,
+    signal?: AbortSignal,
+    options?: PdfRenderPageOptions,
+  ): Promise<PdfPageSize>;
   getPageText?: (pageNumber: number) => Promise<string[]>;
   destroy(): Promise<void>;
 }
@@ -216,32 +226,82 @@ export async function extractPdfPagesText(
   }
 }
 
-export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promise<PdfDocumentHandle> {
-  const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
-  if (!looksLikePdfBytes(bytes)) {
-    throw new Error('INVALID_PDF_HEADER');
-  }
-  if (hasUnsupportedPdfImageFilter(bytes)) {
-    throw new Error(PDF_UNSUPPORTED_IMAGE_DECODER_ERROR);
-  }
-  const { pdfjs, loadingTask, doc } = await openPdfDocument(bytes);
+type OpenedPdfDocument = Awaited<ReturnType<typeof openPdfDocument>>;
+
+interface CachedPdfDocumentEntry {
+  readonly promise: Promise<OpenedPdfDocument>;
+  readonly pageActiveCounts: Map<number, number>;
+  refs: number;
+  destroyed: boolean;
+}
+
+const sharedPdfDocumentCache = new WeakMap<Uint8Array, CachedPdfDocumentEntry>();
+
+export function getSharedPdfCacheRefCount(bytes: Uint8Array): number {
+  return sharedPdfDocumentCache.get(bytes)?.refs ?? 0;
+}
+
+function createPdfDocumentHandle(
+  opened: OpenedPdfDocument,
+  pageActiveCounts: Map<number, number>,
+  onRelease: () => Promise<void>,
+): PdfDocumentHandle {
+  const { pdfjs, doc } = opened;
+  let released = false;
+
+  const acquirePage = async (pageNumber: number) => {
+    if (released) {
+      throw new Error('PDF_DOCUMENT_DESTROYED');
+    }
+    const next = (pageActiveCounts.get(pageNumber) ?? 0) + 1;
+    pageActiveCounts.set(pageNumber, next);
+    try {
+      return await doc.getPage(pageNumber);
+    } catch (error) {
+      const remaining = (pageActiveCounts.get(pageNumber) ?? 1) - 1;
+      if (remaining <= 0) {
+        pageActiveCounts.delete(pageNumber);
+      } else {
+        pageActiveCounts.set(pageNumber, remaining);
+      }
+      throw error;
+    }
+  };
+
+  const releasePage = (pageNumber: number, page: { cleanup?: () => void }) => {
+    const remaining = (pageActiveCounts.get(pageNumber) ?? 1) - 1;
+    if (remaining <= 0) {
+      pageActiveCounts.delete(pageNumber);
+      if (!released) {
+        page.cleanup?.();
+      }
+    } else {
+      pageActiveCounts.set(pageNumber, remaining);
+    }
+  };
 
   return {
     pageCount: doc.numPages,
 
     async getPageSize(pageNumber: number): Promise<PdfPageSize> {
-      const page = await doc.getPage(pageNumber);
+      const page = await acquirePage(pageNumber);
       try {
         const viewport = page.getViewport({ scale: 1 });
         return { width: viewport.width, height: viewport.height };
       } finally {
-        page.cleanup?.();
+        releasePage(pageNumber, page);
       }
     },
 
-    async renderPage(pageNumber: number, canvas: HTMLCanvasElement, scale: number, signal?: AbortSignal): Promise<PdfPageSize> {
+    async renderPage(
+      pageNumber: number,
+      canvas: HTMLCanvasElement,
+      scale: number,
+      signal?: AbortSignal,
+      options?: PdfRenderPageOptions,
+    ): Promise<PdfPageSize> {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const page = await doc.getPage(pageNumber);
+      const page = await acquirePage(pageNumber);
       try {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const viewport = page.getViewport({ scale });
@@ -282,23 +342,25 @@ export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promi
           signal?.removeEventListener('abort', onAbort);
         }
 
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const operatorList = await page.getOperatorList();
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (!options?.skipImageCheck) {
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          const operatorList = await page.getOperatorList();
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-        const imageOps = new Set<number>([
-          pdfjs.OPS.paintImageXObject,
-          pdfjs.OPS.paintImageXObjectRepeat,
-          pdfjs.OPS.paintImageMaskXObject,
-          pdfjs.OPS.paintImageMaskXObjectRepeat,
-        ]);
-        if (hasUnresolvedImageOperators(operatorList, imageOps, page)) {
-          throw new Error(PDF_UNSUPPORTED_IMAGE_DECODER_ERROR);
+          const imageOps = new Set<number>([
+            pdfjs.OPS.paintImageXObject,
+            pdfjs.OPS.paintImageXObjectRepeat,
+            pdfjs.OPS.paintImageMaskXObject,
+            pdfjs.OPS.paintImageMaskXObjectRepeat,
+          ]);
+          if (hasUnresolvedImageOperators(operatorList, imageOps, page)) {
+            throw new Error(PDF_UNSUPPORTED_IMAGE_DECODER_ERROR);
+          }
         }
 
         return { width: viewport.width, height: viewport.height };
       } finally {
-        page.cleanup();
+        releasePage(pageNumber, page);
       }
     },
 
@@ -306,18 +368,84 @@ export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promi
       if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > doc.numPages) {
         return [];
       }
-      const page = await doc.getPage(pageNumber);
+      const page = await acquirePage(pageNumber);
       try {
         const textContent = await page.getTextContent();
         return groupPdfTextItemsToParagraphs(textContent.items);
       } finally {
-        page.cleanup();
+        releasePage(pageNumber, page);
       }
     },
 
     async destroy(): Promise<void> {
-      await doc.cleanup();
-      await loadingTask.destroy();
+      if (released) return;
+      released = true;
+      await onRelease();
     },
   };
+}
+
+export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promise<PdfDocumentHandle> {
+  if (rawBytes instanceof Uint8Array) {
+    let entry = sharedPdfDocumentCache.get(rawBytes);
+    if (!entry) {
+      if (!looksLikePdfBytes(rawBytes)) {
+        throw new Error('INVALID_PDF_HEADER');
+      }
+      if (hasUnsupportedPdfImageFilter(rawBytes)) {
+        throw new Error(PDF_UNSUPPORTED_IMAGE_DECODER_ERROR);
+      }
+      entry = {
+        promise: openPdfDocument(rawBytes),
+        pageActiveCounts: new Map(),
+        refs: 0,
+        destroyed: false,
+      };
+      sharedPdfDocumentCache.set(rawBytes, entry);
+    }
+
+    const activeEntry = entry;
+    activeEntry.refs += 1;
+    let opened: OpenedPdfDocument;
+    try {
+      opened = await activeEntry.promise;
+    } catch (error) {
+      activeEntry.refs -= 1;
+      if (activeEntry.refs <= 0 && sharedPdfDocumentCache.get(rawBytes) === activeEntry) {
+        sharedPdfDocumentCache.delete(rawBytes);
+      }
+      throw error;
+    }
+
+    return createPdfDocumentHandle(opened, activeEntry.pageActiveCounts, async () => {
+      activeEntry.refs -= 1;
+      if (activeEntry.refs <= 0 && !activeEntry.destroyed) {
+        activeEntry.destroyed = true;
+        if (sharedPdfDocumentCache.get(rawBytes) === activeEntry) {
+          sharedPdfDocumentCache.delete(rawBytes);
+        }
+        try {
+          await opened.doc.cleanup();
+        } finally {
+          await opened.loadingTask.destroy();
+        }
+      }
+    });
+  }
+
+  const bytes = new Uint8Array(rawBytes);
+  if (!looksLikePdfBytes(bytes)) {
+    throw new Error('INVALID_PDF_HEADER');
+  }
+  if (hasUnsupportedPdfImageFilter(bytes)) {
+    throw new Error(PDF_UNSUPPORTED_IMAGE_DECODER_ERROR);
+  }
+  const opened = await openPdfDocument(bytes);
+  return createPdfDocumentHandle(opened, new Map(), async () => {
+    try {
+      await opened.doc.cleanup();
+    } finally {
+      await opened.loadingTask.destroy();
+    }
+  });
 }

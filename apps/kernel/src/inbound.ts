@@ -14,6 +14,7 @@ import {
   CONVERSATION_BODY_MAX,
   EMAIL_REFS_MAX,
   EMAIL_SUBJECT_MAX,
+  hasAutoReplyHeaders,
   isMailAddress,
   MAX_EMAIL_ARCHIVES,
   MAX_UPLOAD_BYTES,
@@ -24,6 +25,7 @@ import type { UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import { BlobConflictError, DomainError, fileKey, inboundKey, newInboundBlobId, putFile, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { readLookupHints, type LookupHint } from '@ludy/l10n-vn';
 import { isCsvName, safeFilename, sniffType } from './sniff.ts';
+import type { MailEventResult } from './mail-events.ts';
 import { mailFilesNote, readMailFiles, type MailImage } from './conversation-mail-files.ts';
 import {
   getConfiguredUnsubscribeKeyRing,
@@ -184,6 +186,8 @@ export interface InboundProcessDeps {
   authservId?: string | undefined;
   // Optional unsubscribe HMAC key ring override for tests; defaults to the configured deployment key ring (#543).
   unsubscribeKeyRing?: UnsubscribeKeyRing | undefined;
+  // When true (production worker), enqueue Dy voice-note transcript / document summary after storing audio/file attachments (#9833).
+  attachmentAiEnabled?: boolean;
 }
 
 // A message kept for later because its org is over a daily limit (#675): the worker queues it again for retryAt and
@@ -344,6 +348,7 @@ const CLOCK_SKEW_MS = 5 * 60_000;
 const MESSAGE_ID = /^<[^<>\s]{1,298}>$/;
 const NO_TEXT = '[Thư không có nội dung chữ]';
 const NO_TEXT_IMAGES = '[Thư không có chữ, chỉ có ảnh đính kèm]';
+const NO_TEXT_ATTACHMENTS = '[Thư không có chữ, chỉ có tệp đính kèm]';
 // A mail dated further ahead than this is dated now: a clock set wrong must not put a thread's newest message in the future.
 
 export type ConversationMail = { event: ConversationEvent; images: MailImage[] } | { ignored: 'automated' | 'own_address' | 'no_sender' };
@@ -369,7 +374,8 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   const written = (email.text ?? '').trim();
   const files = readMailFiles(email.attachments, storeImages);
   const note = mailFilesNote(files.lines);
-  const body = written === '' ? (files.images.length > 0 ? NO_TEXT_IMAGES : NO_TEXT) : written;
+  const onlyImages = files.images.length > 0 && files.images.every((item) => item.mediaKind === 'image');
+  const body = written === '' ? (files.images.length > 0 ? (onlyImages ? NO_TEXT_IMAGES : NO_TEXT_ATTACHMENTS) : NO_TEXT) : written;
   const text = `${body.slice(0, CONVERSATION_BODY_MAX - note.length - 2)}${note === '' ? '' : `\n\n${note}`}`;
   const sent = email.sentAt ? Date.parse(email.sentAt) : Number.NaN;
   // The sender's clock is trusted a few minutes ahead at most; backdated mail keeps its date (the core dates the thread's activity itself).
@@ -379,6 +385,19 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   const subject = (email.subject ?? '').replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, EMAIL_SUBJECT_MAX);
   // oxlint-disable-next-line no-control-regex
   const name = (email.fromName ?? '').replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, 200);
+  const mailAttachments = files.images.map((item) => ({
+    mediaKind: item.mediaKind,
+    ...(item.fileName ? { fileName: item.fileName } : {}),
+  }));
+  const autoReplyHeaders = (email.autoReplyHeaders ?? [])
+    .slice(0, 12)
+    .map((h) => ({
+      key: h.key,
+      // oxlint-disable-next-line no-control-regex
+      value: h.value.replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, 120),
+    }))
+    .filter((h) => h.value !== '');
+  const isAutoReply = hasAutoReplyHeaders(autoReplyHeaders);
   return {
     images: files.images,
     event: {
@@ -392,7 +411,15 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
       ...(subject ? { subject } : {}),
       ...(refs.length > 0 ? { refs } : {}),
       verified: senderVerified(email.authResults ?? [], authservId, sender.slice(sender.lastIndexOf('@') + 1)),
-      ...(files.images.length > 0 ? { mailImages: files.images.length, mailImageBytes: files.images.reduce((sum, i) => sum + i.bytes.byteLength, 0) } : {}),
+      ...(autoReplyHeaders.length > 0 ? { autoReplyHeaders } : {}),
+      ...(isAutoReply ? { isAutoReply: true } : {}),
+      ...(files.images.length > 0
+        ? {
+            mailImages: files.images.length,
+            mailImageBytes: files.images.reduce((sum, i) => sum + i.bytes.byteLength, 0),
+            mailAttachments,
+          }
+        : {}),
     },
   };
 }
@@ -577,11 +604,28 @@ async function storeMailImages(
       await deps.runtime.execute('kernel.conversation.attachment_record', { outcome: 'failed', attachmentId: slot.attachmentId, retry: false, code: 'STORE_CONFLICT' }, options);
       continue;
     }
-    await deps.runtime.execute(
+    const recorded = await deps.runtime.execute<{ recorded: boolean }>(
       'kernel.conversation.attachment_record',
-      { outcome: 'stored', attachmentId: slot.attachmentId, sha256: image.sha256, sizeBytes: image.bytes.byteLength, contentType: image.contentType, generation, width: image.width, height: image.height },
+      {
+        outcome: 'stored',
+        attachmentId: slot.attachmentId,
+        mediaKind: image.mediaKind,
+        fileName: image.fileName,
+        sha256: image.sha256,
+        sizeBytes: image.bytes.byteLength,
+        contentType: image.contentType,
+        generation,
+        width: image.width,
+        height: image.height,
+      },
       options,
     );
+    if (recorded.recorded && deps.attachmentAiEnabled && (image.mediaKind === 'audio' || image.mediaKind === 'file')) {
+      await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: slot.attachmentId }, options).catch((err) => {
+        const code = err instanceof DomainError ? err.code : 'UNKNOWN';
+        console.warn(`[inbound] attachment_ai_enqueue failed (${code})`);
+      });
+    }
   }
 }
 
@@ -634,7 +678,8 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
   const recipient = report.recipients.find((r) => OUTCOMES.has(r.action));
   if (!recipient) throw new DomainError('UNREADABLE_BOUNCE', 422, 'Không đọc được báo cáo trạng thái gửi thư');
   const kind = bounceKind(recipient);
-  await deps.runtime.execute(
+  const occurredAt = new Date().toISOString();
+  const recorded = await deps.runtime.execute<MailEventResult>(
     'kernel.mail.event.record',
     {
       messageId: mail.message_id,
@@ -642,7 +687,7 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
       // The report itself: a redelivered report is the same event.
       providerEventId: `dsn:${rawSha256}`,
       kind,
-      occurredAt: new Date().toISOString(),
+      occurredAt,
       detail: recipient.status ? { status: recipient.status } : {},
     },
     { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
@@ -657,6 +702,28 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
       .catch((error: unknown) =>
         console.error(`[email.campaign] dsn event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
       );
+    if ('recorded' in recorded && recorded.recorded && kind !== 'deferred') {
+      await deps.runtime
+        .execute(
+          'email.webhook.enqueue_mail_event',
+          { messageId: mail.message_id, kind, occurredAt },
+          { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+        )
+        .catch((error: unknown) =>
+          console.error(`[email.webhook] dsn enqueue_mail_event ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+        );
+      if (kind === 'bounce_hard') {
+        await deps.runtime
+          .execute(
+            'email.api_guard.evaluate',
+            { messageId: mail.message_id, kind },
+            { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+          )
+          .catch((error: unknown) =>
+            console.error(`[email.api_guard] dsn evaluate ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+          );
+      }
+    }
   }
   return { duplicate: false, fileIds: [], bounce: kind };
 }

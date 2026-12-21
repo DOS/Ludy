@@ -21,10 +21,14 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { toast } from '../lib/toast.ts';
+import { HrKeyValuePanelSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, ErrorText } from './ui.tsx';
 
 // A sensitive read leaves an audit row each time: fetch once on demand and refresh only after an explicit load or mutation.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const PHONE_TARGET = 'max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DAYS_RE = /^\d{1,3}(\.\d{1,2})?$/;
 
@@ -68,12 +72,24 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
 
   const saveEntry = useMutation({
     mutationFn: () => client.hr.payroll.leave.set({ employeeId, month, kind, days, approved }),
-    onSuccess: refreshLeave,
+    onSuccess: async () => {
+      await refreshLeave();
+      toast(t('toast.leaveEntrySaved'), 'success');
+    },
+    onError: (err) => {
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   const deleteEntry = useMutation({
     mutationFn: (entryId: string) => client.hr.payroll.leave.delete({ entryId }),
-    onSuccess: refreshLeave,
+    onSuccess: async () => {
+      await refreshLeave();
+      toast(t('toast.leaveEntryDeleted'), 'success');
+    },
+    onError: (err) => {
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   const parsedYear = Number(yearInput);
@@ -104,7 +120,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
           <Label htmlFor={`hr-leave-year-${employeeId}`}>{t('leave.year')}</Label>
           <Input
             id={`hr-leave-year-${employeeId}`}
-            className="w-24"
+            className={`w-24 ${PHONE_TARGET}`}
             inputMode="numeric"
             value={yearInput}
             onChange={(ev) => setYearInput(ev.target.value.replace(/\D/g, '').slice(0, 4))}
@@ -115,6 +131,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
           <Label htmlFor={`hr-leave-cat-${employeeId}`}>{t('leave.category')}</Label>
           <NativeSelect
             id={`hr-leave-cat-${employeeId}`}
+            className={PHONE_SELECT_TARGET}
             value={categoryInput}
             onChange={(ev) => setCategoryInput(ev.target.value as HrLeaveCategory)}
             data-testid="hr-leave-category"
@@ -126,57 +143,57 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
             ))}
           </NativeSelect>
         </div>
-        <Button type="submit" variant="outline" size="sm" disabled={!yearValid || q.isFetching} data-testid="hr-leave-load">
+        <Button type="submit" variant="outline" size="sm" className={PHONE_TARGET} disabled={!yearValid || q.isFetching} data-testid="hr-leave-load">
           {t('leave.load')}
         </Button>
       </form>
 
-      {q.isPending && <TableSkeleton columns={4} />}
+      {q.isPending && <HrKeyValuePanelSkeleton fields={6} rows={2} testId="hr-leave-skeleton" />}
       {q.error && <ErrorText>{errorMessage(q.error)}</ErrorText>}
 
       {data && (
         <div className="space-y-4 border-t pt-3">
           <dl className="grid gap-2 text-sm sm:grid-cols-3">
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.hireDate')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.hireDate')}</dt>
               <dd>{f.date(data.hireDate)}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.eligibleMonths')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.eligibleMonths')}</dt>
               <dd className="tabular-nums">{data.balance.eligibleMonths}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.entitlementDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.entitlementDays')}</dt>
               <dd className="tabular-nums">{data.balance.entitlementDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.seniorityYears')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.seniorityYears')}</dt>
               <dd className="tabular-nums">{data.balance.seniorityYears}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.seniorityDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.seniorityDays')}</dt>
               <dd className="tabular-nums">{data.balance.seniorityDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.totalEntitlementDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.totalEntitlementDays')}</dt>
               <dd className="tabular-nums">{data.balance.totalEntitlementDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.openingDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.openingDays')}</dt>
               <dd className="tabular-nums">{data.balance.openingDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.takenAnnualDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.takenAnnualDays')}</dt>
               <dd className="tabular-nums">{data.balance.takenAnnualDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.remainingAnnualDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.remainingAnnualDays')}</dt>
               <dd className="font-semibold tabular-nums" data-testid="hr-leave-remaining">
                 {data.balance.remainingAnnualDays}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.exceededAnnualDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.exceededAnnualDays')}</dt>
               <dd
                 className={data.balance.exceededAnnualDays !== '0' ? 'font-semibold tabular-nums text-destructive' : 'tabular-nums'}
                 data-testid="hr-leave-exceeded"
@@ -185,17 +202,17 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.personalPaidDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.personalPaidDays')}</dt>
               <dd className="tabular-nums">{data.balance.personalPaidDays}</dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.sicknessBhxhDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.sicknessBhxhDays')}</dt>
               <dd className="tabular-nums" data-testid="hr-leave-sickness-bhxh">
                 {data.balance.sicknessBhxhDays}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-subtle-foreground">{t('leave.maternityBhxhDays')}</dt>
+              <dt className="text-xs text-muted-foreground">{t('leave.maternityBhxhDays')}</dt>
               <dd className="tabular-nums" data-testid="hr-leave-maternity-bhxh">
                 {data.balance.maternityBhxhDays}
               </dd>
@@ -217,7 +234,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                 <Label htmlFor={`hr-leave-month-${employeeId}`}>{t('leave.month')}</Label>
                 <Input
                   id={`hr-leave-month-${employeeId}`}
-                  className="w-28"
+                  className={`w-28 ${PHONE_TARGET}`}
                   value={month}
                   placeholder="2026-11"
                   onChange={(ev) => setMonth(ev.target.value)}
@@ -228,6 +245,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                 <Label htmlFor={`hr-leave-kind-${employeeId}`}>{t('leave.kind')}</Label>
                 <NativeSelect
                   id={`hr-leave-kind-${employeeId}`}
+                  className={PHONE_SELECT_TARGET}
                   value={kind}
                   onChange={(ev) => setKind(ev.target.value as HrLeaveEntryKind)}
                   data-testid="hr-leave-kind"
@@ -243,7 +261,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                 <Label htmlFor={`hr-leave-days-${employeeId}`}>{t('leave.days')}</Label>
                 <Input
                   id={`hr-leave-days-${employeeId}`}
-                  className="w-24"
+                  className={`w-24 ${PHONE_TARGET}`}
                   inputMode="decimal"
                   step={kind === 'unpaid_leave' ? '0.5' : '0.01'}
                   value={days}
@@ -259,7 +277,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                 />
                 {t('leave.approved')}
               </label>
-              <Button type="submit" size="sm" loading={saveEntry.isPending} disabled={!formValid} data-testid="hr-leave-save">
+              <Button type="submit" size="sm" className={PHONE_TARGET} loading={saveEntry.isPending} disabled={!formValid} data-testid="hr-leave-save">
                 {t('leave.save')}
               </Button>
             </div>
@@ -288,6 +306,7 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                       <Button
                         variant="ghost"
                         size="sm"
+                        className={PHONE_TARGET}
                         loading={deleteEntry.isPending && deleteEntry.variables === entry.id}
                         onClick={() => deleteEntry.mutate(entry.id)}
                         data-testid="hr-leave-delete"

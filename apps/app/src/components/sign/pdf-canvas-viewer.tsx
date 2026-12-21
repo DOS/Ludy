@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Multi-page pure-JS PDF canvas viewer with an exact normalized [0..1] overlay frame (#3325),
 // lazy continuous multi-page rendering, fit-to-width scaling, and page-jump navigation (#8052).
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -19,7 +19,9 @@ import type { SignFieldType } from '../../lib/sign-fields.ts';
 import {
   STUDIO_DRAG_MIME,
   computeDropNormalizedCoords,
+  decodeStudioContactPresetDragPayload,
   decodeStudioDragPayload,
+  type StudioContactPresetId,
 } from '../../lib/sign-prepare-studio.ts';
 
 export interface PdfCanvasViewerProps {
@@ -33,6 +35,9 @@ export interface PdfCanvasViewerProps {
   onRenderStatusChange?: (status: { rendered: boolean; error: string | null }) => void;
   onSurfaceClick?: (pageNumber: number, xNorm: number, yNorm: number) => void;
   onPaletteDrop?: ((fieldType: SignFieldType, pageNumber: number, xNorm: number, yNorm: number) => void) | undefined;
+  onContactPresetDrop?:
+    | ((presetId: StudioContactPresetId, pageNumber: number, xNorm: number, yNorm: number) => void)
+    | undefined;
   renderOverlay?: (pageNumber: number) => ReactNode;
   className?: string;
   panelId?: string | undefined;
@@ -84,7 +89,7 @@ export function isCurrentPdfTargetRendered(params: {
   );
 }
 
-export function PdfCanvasViewer({
+export const PdfCanvasViewer = memo(function PdfCanvasViewer({
   pdfBytes,
   pageNumber,
   pageCount,
@@ -95,6 +100,7 @@ export function PdfCanvasViewer({
   onRenderStatusChange,
   onSurfaceClick,
   onPaletteDrop,
+  onContactPresetDrop,
   renderOverlay,
   className,
   panelId,
@@ -537,8 +543,10 @@ export function PdfCanvasViewer({
     onSurfaceClick(safePage, xNorm, yNorm);
   };
 
+  const hasDropHandler = Boolean(onPaletteDrop || onContactPresetDrop);
+
   const handleSurfaceDragOver = (page: number, event: React.DragEvent<HTMLDivElement>) => {
-    if (!onPaletteDrop) return;
+    if (!hasDropHandler) return;
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'copy';
@@ -549,7 +557,7 @@ export function PdfCanvasViewer({
   };
 
   const handleSurfaceDragLeave = (page: number, event: React.DragEvent<HTMLDivElement>) => {
-    if (!onPaletteDrop) return;
+    if (!hasDropHandler) return;
     const nextTarget = event.relatedTarget as Node | null;
     if (nextTarget && event.currentTarget.contains(nextTarget)) return;
     if (dragOverPage === page) {
@@ -558,16 +566,21 @@ export function PdfCanvasViewer({
   };
 
   const handleSurfaceDrop = (page: number, surfaceEl: HTMLDivElement | null, event: React.DragEvent<HTMLDivElement>) => {
-    if (!onPaletteDrop || !surfaceEl) return;
+    if (!hasDropHandler || !surfaceEl) return;
     event.preventDefault();
     setDragOverPage(null);
     const rawPayload =
       event.dataTransfer?.getData(STUDIO_DRAG_MIME) || event.dataTransfer?.getData('text/plain') || '';
-    const fieldType = decodeStudioDragPayload(rawPayload);
-    if (!fieldType) return;
     const rect = surfaceEl.getBoundingClientRect();
     const coords = computeDropNormalizedCoords(event.clientX, event.clientY, rect);
     if (!coords) return;
+    const presetId = decodeStudioContactPresetDragPayload(rawPayload);
+    if (presetId && onContactPresetDrop) {
+      onContactPresetDrop(presetId, page, coords.xNorm, coords.yNorm);
+      return;
+    }
+    const fieldType = decodeStudioDragPayload(rawPayload);
+    if (!fieldType || !onPaletteDrop) return;
     onPaletteDrop(fieldType, page, coords.xNorm, coords.yNorm);
   };
 
@@ -826,4 +839,4 @@ export function PdfCanvasViewer({
       )}
     </div>
   );
-}
+});

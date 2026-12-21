@@ -1,6 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
+import {
+  zAdvanceRequestCancelInput,
+  zAdvanceRequestCreateInput,
+  zAdvanceRequestGetInput,
+  zAdvanceRequestListInput,
+  zAdvanceRequestListResult,
+  zEmployeeAdvanceView,
+  zExpenseClaimCancelInput,
+  zExpenseClaimCreateInput,
+  zExpenseClaimDetailView,
+  zExpenseClaimGetInput,
+  zExpenseClaimListInput,
+  zExpenseClaimListResult,
+} from './finance-employee-advances.ts';
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import {
+  zAssignVirtualAccountInput,
+  zCancelPaymentCollectionIntentInput,
+  zCloseVirtualAccountInput,
+  zCreatePaymentCollectionIntentInput,
+  zListPaymentCollectionIntentsInput,
+  zListVirtualAccountsInput,
+  zPaymentCollectionIntentView,
+  zVirtualAccountAssignmentView,
+} from './payment-collection.ts';
+import {
+  zFinanceAdInvoicePostingStatusRequest,
+  zFinanceAdInvoicePostingStatusResult,
+} from './journal-voucher.ts';
 import {
   zAccount,
   zBankAccountRule,
@@ -37,8 +66,8 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth } from './journal-voucher.ts';
-import { zBankMultiMatch, zBankMultiMatchInput } from './bank-multi-match.ts';
+import { zMonth, zJournalVoucherRequest, zPreparedJournalVoucher, zAdInvoicePostingRequest } from "./journal-voucher.ts";
+import { zBankMultiMatch, zBankMultiMatchInput } from "./bank-multi-match.ts";
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
@@ -52,7 +81,20 @@ import {
   zFctVoidInput,
   zFctVoidResult,
 } from './finance-fct.ts';
+import {
+  zTaxCalendarBriefInput,
+  zTaxCalendarBriefOut,
+  zTaxCalendarHubInput,
+  zTaxCalendarHubOut,
+} from './finance-tax-calendar.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
+import { zCapitalizationGuardInput, zCapitalizationGuardReport } from './capitalization-guard.ts';
+import {
+  zStatementLineDrilldown,
+  zStatementLineDrilldownInput,
+  zStatementVarianceCommentaryInput,
+  zStatementVarianceCommentaryOut,
+} from './finance-statement-variance.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -294,6 +336,10 @@ import {
   zSupplierPaymentConfirm,
   zSupplierPaymentList,
   zSupplierPaymentListInput,
+  zSupplierPaymentVietQr,
+  zSupplierPaymentVietQrHandover,
+  zSupplierPaymentVietQrHandoverResult,
+  zSupplierPaymentVietQrQuery,
 } from './supplier-payment.ts';
 import {
   zEInvoiceNotice,
@@ -332,6 +378,22 @@ import {
   zEInvoiceSuggestInput,
   zEInvoiceTestDraft,
 } from './einvoice.ts';
+import {
+  zRecurringSalesBriefExplanation,
+  zRecurringSalesInvoice,
+  zRecurringSalesInvoiceCreateInput,
+  zRecurringSalesInvoiceDeleteInput,
+  zRecurringSalesInvoiceDetail,
+  zRecurringSalesInvoiceGetInput,
+  zRecurringSalesInvoiceList,
+  zRecurringSalesInvoiceListInput,
+  zRecurringSalesInvoiceRunPeriodInput,
+  zRecurringSalesInvoiceRunResult,
+  zRecurringSalesInvoiceSetStatusInput,
+  zRecurringSalesInvoiceSummary,
+  zRecurringSalesInvoiceSummaryInput,
+  zRecurringSalesInvoiceUpdateInput,
+} from './finance-recurring-sales.ts';
 import {
   zCollectionSetting,
   zCustomerCollection,
@@ -380,10 +442,16 @@ import {
   zTaxFilingReceiptDownloadOut,
   zTaxFilingReceiptListAsk,
   zTaxFilingReceiptListOut,
+  zTaxFilingReceiptParseAsk,
+  zTaxFilingReceiptParseOut,
   zTaxFilingReceiptRecordAsk,
   zTaxFilingReceiptRecordOut,
   zTaxRiskAuditAsk,
   zTaxRiskAuditOut,
+  zSupplierRiskScanAsk,
+  zSupplierRiskScanOut,
+  zSupplierRiskSummaryAsk,
+  zSupplierRiskSummaryOut,
   zTaxRiskExplanationHistoryAsk,
   zTaxRiskExplanationHistoryOut,
   zTaxRiskExplanationDraftAsk,
@@ -401,6 +469,34 @@ import {
   zCarryForwardResolveAsk,
   zCarryForwardResolveOut,
 } from './finance-month-end.ts';
+import {
+  zCitEvidenceChecklistAsk,
+  zCitEvidenceChecklistOut,
+  zCitEvidenceSummaryAsk,
+  zCitEvidenceSummaryOut,
+} from './finance-cit-evidence.ts';
+import {
+  zTbSupportingRollForwardAsk,
+  zTbSupportingRollForwardOut,
+  zTaxAuditDossierAsk,
+  zTaxAuditDossierExportAsk,
+  zTaxAuditDossierExportOut,
+  zTaxAuditDossierPreviewOut,
+  zTaxAuditDossierReadinessAsk,
+  zTaxAuditDossierReadinessOut,
+} from './finance-tax-audit-dossier.ts';
+import {
+  zFinanceWorkingCapitalAsk,
+  zFinanceWorkingCapitalCommentaryAsk,
+  zFinanceWorkingCapitalCommentaryOut,
+  zFinanceWorkingCapitalOut,
+} from './finance-working-capital.ts';
+import {
+  zFinanceInventoryHealthAsk,
+  zFinanceInventoryHealthCommentaryAsk,
+  zFinanceInventoryHealthCommentaryOut,
+  zFinanceInventoryHealthOut,
+} from './finance-inventory-health.ts';
 import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
@@ -443,6 +539,12 @@ import {
   zUnusualEntriesExplanation,
 } from './finance-unusual-entries.ts';
 import {
+  zBankFeeSettlementCandidates,
+  zBankFeeSettlementCandidatesInput,
+  zBankMatchWithFeeInput,
+  zBankMatchWithFeeResult,
+} from './finance-bank-fee-settlement.ts';
+import {
   zFinanceQuarterSummary,
   zFinanceQuarterSummaryExplainAsk,
   zFinanceQuarterSummaryInput,
@@ -454,9 +556,11 @@ import {
   zAdvanceSettleCandidatesInput,
   zAdvanceSettleProposal,
   zAdvanceSettleProposeInput,
+  zAdvanceSettlePrepareInput,
   zStaffAdvances,
   zStaffAdvancesInput,
 } from './staff-advances.ts';
+import { zDebtOffsetCandidatesInput, zDebtOffsetCandidates, zDebtOffsetProposeInput } from './finance-debt-offset.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
@@ -586,13 +690,77 @@ import {
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
+  zBankStatementParsePdfInput,
+  zBankStatementParsePdfResult,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
 } from './bank-statement.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
+import {
+  zDocumentRequestCreateInput,
+  zDocumentRequestCreateResult,
+  zDocumentRequestCancelInput,
+  zDocumentRequestRemindInput,
+  zDocumentRequestRemindResult,
+  zDocumentRequestLinkRotateInput,
+  zDocumentRequestLinkRotateResult,
+  zDocumentRequestLinkRevokeInput,
+  zDocumentRequestLinkRevokeResult,
+  zDocumentRequestListInput,
+  zDocumentRequestRow,
+  zDocumentRequestByBankLinesInput,
+  zDocumentRequestByBankLineRow,
+  zDocumentRequestMatchCandidatesInput,
+  zDocumentRequestMatchCandidatesResult,
+  zDocumentRequestApproveMatchInput,
+  zDocumentRequestApproveMatchResult,
+} from './finance-document-request.ts';
+import {
+  zBalanceConfirmationCancelInput,
+  zBalanceConfirmationCreateInput,
+  zBalanceConfirmationCreateResult,
+  zBalanceConfirmationGetInput,
+  zBalanceConfirmationLinkRevokeInput,
+  zBalanceConfirmationLinkRevokeResult,
+  zBalanceConfirmationLinkRotateInput,
+  zBalanceConfirmationLinkRotateResult,
+  zBalanceConfirmationListInput,
+  zBalanceConfirmationMarkSentInput,
+  zBalanceConfirmationRow,
+  zBalanceConfirmationTriageDisputeInput,
+  zBalanceConfirmationTriageResult,
+} from './finance-balance-confirmation.ts';
+
 export const financeContractParts = {
+  documentRequests: {
+    create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
+    cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
+    remind: oc.input(zDocumentRequestRemindInput).output(zDocumentRequestRemindResult),
+    linkRotate: oc.input(zDocumentRequestLinkRotateInput).output(zDocumentRequestLinkRotateResult),
+    linkRevoke: oc.input(zDocumentRequestLinkRevokeInput).output(zDocumentRequestLinkRevokeResult),
+    list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
+    byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
+    matchCandidates: oc.input(zDocumentRequestMatchCandidatesInput).output(zDocumentRequestMatchCandidatesResult),
+    approveMatch: oc.input(zDocumentRequestApproveMatchInput).output(zDocumentRequestApproveMatchResult),
+  },
+  balanceConfirmations: {
+    create: oc.input(zBalanceConfirmationCreateInput).output(zBalanceConfirmationCreateResult),
+    linkRotate: oc.input(zBalanceConfirmationLinkRotateInput).output(zBalanceConfirmationLinkRotateResult),
+    linkRevoke: oc.input(zBalanceConfirmationLinkRevokeInput).output(zBalanceConfirmationLinkRevokeResult),
+    cancel: oc.input(zBalanceConfirmationCancelInput).output(z.object({ success: z.boolean() })),
+    markSent: oc.input(zBalanceConfirmationMarkSentInput).output(z.object({ success: z.boolean() })),
+    triageDispute: oc.input(zBalanceConfirmationTriageDisputeInput).output(zBalanceConfirmationTriageResult),
+    list: oc.input(zBalanceConfirmationListInput).output(z.array(zBalanceConfirmationRow)),
+    get: oc.input(zBalanceConfirmationGetInput).output(zBalanceConfirmationRow),
+  },
+  adInvoicePosting: {
+    postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
+  },
+  journalVoucher: {
+    prepare: oc.input(zAdInvoicePostingRequest).output(zPreparedJournalVoucher),
+  },
   journal: {
     // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
     list: oc
@@ -754,6 +922,18 @@ export const financeContractParts = {
     payableLine: oc.input(zSupplierPayableLineAsk).output(zSupplierPayableLine),
     confirmAccount: oc.input(zSupplierPaymentConfirm).output(zSupplierPayment),
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
+    // MFA-gated VietQR scan-to-pay read for one approved VND supplier payment (#10711).
+    vietqr: oc.input(zSupplierPaymentVietQrQuery).output(zSupplierPaymentVietQr),
+    // Explicit MFA-gated hand-over confirmation after paying via VietQR (#10711); stamps export_count/first_exported_at for settlement matching and double-payment protection.
+    confirmVietqrHandover: oc.input(zSupplierPaymentVietQrHandover).output(zSupplierPaymentVietQrHandoverResult),
+  },
+  paymentCollection: {
+    createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    listIntents: oc.input(zListPaymentCollectionIntentsInput.optional()).output(z.array(zPaymentCollectionIntentView)),
+    assignVa: oc.input(zAssignVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    closeVa: oc.input(zCloseVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    listVas: oc.input(zListVirtualAccountsInput.optional()).output(z.array(zVirtualAccountAssignmentView)),
   },
   paymentReminders: {
     list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),
@@ -865,6 +1045,29 @@ export const financeContractParts = {
       // The previous issued invoice to a customer, to copy with no model (#2721): the buyer and the lines it held, each line marked with whether its VAT rate is still allowed on the date given.
       // `invoice: null` when the customer has none in the books the caller may see. Owners, admins and members.
       previousInvoice: oc.input(zEInvoicePreviousInput).output(zEInvoicePrevious),
+    },
+    // Recurring sales invoice schedules and idempotent draft generation (#10100, Wave 5C-A1; Refs #10099).
+    // Generates unissued e-invoice drafts (source_kind = NULL) so accountants review and approve before issuing.
+    recurringSales: {
+      list: oc.input(zRecurringSalesInvoiceListInput.optional()).output(zRecurringSalesInvoiceList),
+      get: oc.input(zRecurringSalesInvoiceGetInput).output(zRecurringSalesInvoiceDetail),
+      summary: oc.input(zRecurringSalesInvoiceSummaryInput.optional()).output(zRecurringSalesInvoiceSummary),
+      brief: oc
+        .input(
+          z
+            .object({
+              legalEntityId: zId.optional(),
+              horizonDays: z.number().int().min(1).max(90).optional(),
+              lang: z.enum(['vi', 'en']).optional(),
+            })
+            .optional(),
+        )
+        .output(zRecurringSalesBriefExplanation),
+      create: oc.input(zRecurringSalesInvoiceCreateInput).output(zRecurringSalesInvoice),
+      update: oc.input(zRecurringSalesInvoiceUpdateInput).output(zRecurringSalesInvoice),
+      setStatus: oc.input(zRecurringSalesInvoiceSetStatusInput).output(zRecurringSalesInvoice),
+      delete: oc.input(zRecurringSalesInvoiceDeleteInput).output(z.object({ deleted: z.literal(true) })),
+      runPeriod: oc.input(zRecurringSalesInvoiceRunPeriodInput).output(zRecurringSalesInvoiceRunResult),
     },
   },
   // Marketplace order reports (#2515, ADR-0045): a Shopee, TikTok Shop or Lazada report read from a file waits, staged, for a member; nothing is stored as an order until the member confirms.
@@ -1266,6 +1469,9 @@ export const financeContractParts = {
   financeAskBooks: {
     ask: oc.input(zFinanceAskBooksInput).output(zAskBooksAnswer),
   },
+  financeBooksHealth: {
+    summary: oc.input(zFinanceBooksHealthInput).output(zFinanceBooksHealthResult),
+  },
   financeOverview: {
     get: oc.input(zFinanceOverviewInput).output(zFinanceOverview),
     explain: oc.input(zFinanceOverviewExplainAsk).output(zOverviewExplanation),
@@ -1287,6 +1493,14 @@ export const financeContractParts = {
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
+    supplierRisk: oc.input(zSupplierRiskScanAsk).output(zSupplierRiskScanOut),
+    supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
+    citEvidenceChecklist: oc.input(zCitEvidenceChecklistAsk).output(zCitEvidenceChecklistOut),
+    citEvidenceSummary: oc.input(zCitEvidenceSummaryAsk).output(zCitEvidenceSummaryOut),
+    tbSupportingRollForward: oc.input(zTbSupportingRollForwardAsk).output(zTbSupportingRollForwardOut),
+    taxAuditDossierPreview: oc.input(zTaxAuditDossierAsk).output(zTaxAuditDossierPreviewOut),
+    taxAuditDossierExport: oc.input(zTaxAuditDossierExportAsk).output(zTaxAuditDossierExportOut),
+    taxAuditDossierReadiness: oc.input(zTaxAuditDossierReadinessAsk).output(zTaxAuditDossierReadinessOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
@@ -1301,6 +1515,7 @@ export const financeContractParts = {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
+      parse: oc.input(zTaxFilingReceiptParseAsk).output(zTaxFilingReceiptParseOut),
     },
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
@@ -1310,6 +1525,16 @@ export const financeContractParts = {
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
+  },
+  // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
+  financeWorkingCapital: {
+    workbench: oc.input(zFinanceWorkingCapitalAsk).output(zFinanceWorkingCapitalOut),
+    commentary: oc.input(zFinanceWorkingCapitalCommentaryAsk).output(zFinanceWorkingCapitalCommentaryOut),
+  },
+  // Wave 8C-1 (Refs #11094): Inventory Capital Health (60/90/180d+ aging, negative-stock & unclosed COGS TK 632, GL 152-156 tie-out, TT48 TK 2294 hint & Ly commentary).
+  financeInventoryHealth: {
+    workbench: oc.input(zFinanceInventoryHealthAsk).output(zFinanceInventoryHealthOut),
+    commentary: oc.input(zFinanceInventoryHealthCommentaryAsk).output(zFinanceInventoryHealthCommentaryOut),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
@@ -1375,6 +1600,11 @@ export const financeContractParts = {
     get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
     settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
     proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
+    prepareSettle: oc.input(zAdvanceSettlePrepareInput).output(zJournalVoucherRequest),
+  },
+  financeDebtOffset: {
+    candidates: oc.input(zDebtOffsetCandidatesInput).output(zDebtOffsetCandidates),
+    propose: oc.input(zDebtOffsetProposeInput).output(zJournalVoucherRequest),
   },
   // Universal multi-file intake dropzone, 3-tier classifier & batch approval (Wave 66a, #7989).
   financeIntake: {
@@ -1410,13 +1640,15 @@ export const financeContractParts = {
     // What a person tells Ludy about one tax year of an entity (#6774): the founding date, the filed return's revenue, an expected revenue, the related-company flag (owners and admins, user actors only).
     setYearInput: oc.input(zCitYearInputSet).output(zCitYearInputSaved),
   },
-  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128) & Foreign Contractor Tax (FCT-1, #8573).
+  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128), Foreign Contractor Tax (FCT-1, #8573), & Unified Tax Calendar Hub (Wave 5A-1, #9886).
   financeTax: {
     form01Tndn: oc.input(zForm01TndnInput).output(zForm01TndnReport),
     fctPeriod: oc.input(zFctPeriodInput).output(zFctPeriodReport),
     fctSuggest: oc.input(zFctSuggestInput).output(zFctSuggestResult),
     fctUpsert: oc.input(zFctUpsertInput.extend({ idempotencyKey: zId })).output(zFctAssessmentView),
     fctVoid: oc.input(zFctVoidInput.extend({ idempotencyKey: zId })).output(zFctVoidResult),
+    taxCalendarHub: oc.input(zTaxCalendarHubInput).output(zTaxCalendarHubOut),
+    taxCalendarBrief: oc.input(zTaxCalendarBriefInput).output(zTaxCalendarBriefOut),
   },
   // Ledger reports of a month, quarter or year (issue #321): the trial balance and the receivables and payables per
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
@@ -1432,6 +1664,9 @@ export const financeContractParts = {
     statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
     // Issue #967: HTKK XML export with optional B03-DNN (PL_LCTTTT) cash flow appendix (records finance.statements.export).
     statementsHtkkExport: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional(), cashFlowMethod: zCashFlowMethod.optional() })).output(zStatementsHtkkExport),
+    // Wave 7C-1A (#10958): line-item GL drilldown for B01/B02/B03 and metered PII-free Ly variance commentary.
+    statementLineDrilldown: oc.input(zStatementLineDrilldownInput).output(zStatementLineDrilldown),
+    statementVarianceCommentary: oc.input(zStatementVarianceCommentaryInput).output(zStatementVarianceCommentaryOut),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first
@@ -1478,6 +1713,10 @@ export const financeContractParts = {
     openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
+    // Circular 45/2013/TT-BTC Capitalization Guard (#10815): read-only detector for direct-expensed >= 30M fixed
+    // asset candidates and 10M-30M prepaid/CCDC candidates with optional metered PII-free Ly classification and
+    // pre-built human-approved journal voucher reclassification drafts.
+    capitalizationGuard: oc.input(zCapitalizationGuardInput.optional()).output(zCapitalizationGuardReport),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>
@@ -1499,6 +1738,7 @@ export const financeContractParts = {
   // idempotencyKey returns the first result.
   bank: {
     preview: oc.input(zBankStatementImport).output(zBankImportPreview),
+    parsePdf: oc.input(zBankStatementParsePdfInput).output(zBankStatementParsePdfResult),
     import: oc.input(zBankStatementImport.extend({ idempotencyKey: zId })).output(zBankImportResult),
     // A statement read from a file sent by email or dropped in the Inbox (#2142) waits, staged, for a member: statementConfirm
     // (owners, admins, members; R1, audited) stores its lines once, on the account its account number is mapped to, and
@@ -1564,6 +1804,10 @@ export const financeContractParts = {
     linkableVouchers: oc.input(z.object({ bankLineId: zId })).output(zBankLinkableVouchers),
     // Link an open bank statement line to an already-posted bank voucher (#8168). R1; owners, admins and members.
     linkVoucher: oc.input(zBankLinkVoucherInput).output(zBankLinkVoucherResult),
+    // Net-of-fee bank settlement (#10432, Wave 6B-1): deterministic candidate finder and R1 settlement proposal
+    // command queuing a human-approved finance.voucher.record proposal (R3, four-eyes, fresh MFA on approval).
+    feeSettlementCandidates: oc.input(zBankFeeSettlementCandidatesInput).output(zBankFeeSettlementCandidates),
+    matchWithFee: oc.input(zBankMatchWithFeeInput.extend({ idempotencyKey: zId })).output(zBankMatchWithFeeResult),
     // Soft-unlink a bank statement line from its linked voucher (#8168). R1; owners, admins and members.
     unlinkVoucher: oc.input(zBankUnlinkVoucherInput).output(zBankUnlinkVoucherResult),
   },
@@ -1635,5 +1879,21 @@ export const financeContractParts = {
   // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
   financeRecovery: {
     voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
+  },
+  // Standalone TK 141 Employee Advances (#10102, Wave 5C-B1; Refs #10099): zero ludy_hr dependency.
+  // Approval runs through inbox.request (command finance.advance_request.approve) -> R3 ledger posting.
+  advanceRequests: {
+    create: oc.input(zAdvanceRequestCreateInput).output(zEmployeeAdvanceView),
+    cancel: oc.input(zAdvanceRequestCancelInput).output(zEmployeeAdvanceView),
+    list: oc.input(zAdvanceRequestListInput.optional()).output(zAdvanceRequestListResult),
+    get: oc.input(zAdvanceRequestGetInput).output(zEmployeeAdvanceView.nullable()),
+  },
+  // Standalone Multi-line Expense Claims / Advance Settlements & Direct Reimbursements (#10102, Wave 5C-B1; Refs #10099).
+  // Approval runs through inbox.request (command finance.expense_claim.approve) -> R3 ledger posting + 5M VND non-cash VAT gate.
+  expenseClaims: {
+    create: oc.input(zExpenseClaimCreateInput).output(zExpenseClaimDetailView),
+    cancel: oc.input(zExpenseClaimCancelInput).output(zExpenseClaimDetailView),
+    list: oc.input(zExpenseClaimListInput.optional()).output(zExpenseClaimListResult),
+    get: oc.input(zExpenseClaimGetInput).output(zExpenseClaimDetailView.nullable()),
   },
 };

@@ -38,7 +38,7 @@ import {
   type DailyBriefFacts,
   type DailyBriefItem,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type Lookup, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { openItemsOf, previousMeetingOf } from './series.ts';
 import { isSummaryEnabled } from './summary-run.ts';
@@ -67,7 +67,19 @@ async function targetOf(trx: Trx, orgId: string, target: { meetingId: string | n
     .where('id', '=', target.agendaId as string)
     .executeTakeFirst();
   if (!event) throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
-  return { meetingId: event.meeting_id, seriesId: event.series_id, at: new Date(event.starts_at) };
+  let meetingId = event.meeting_id;
+  if (meetingId !== null) {
+    try {
+      await openMeeting(trx, orgId, meetingId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+        meetingId = null;
+      } else {
+        throw error;
+      }
+    }
+  }
+  return { meetingId, seriesId: event.series_id, at: new Date(event.starts_at) };
 }
 
 export const briefFacts = defineQuery({
@@ -90,12 +102,16 @@ export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryC
   return brief;
 }
 
+function isForbiddenOrPartial(error: unknown): boolean {
+  return error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE);
+}
+
 async function supplierSummaryOf(ctx: { query: QueryContext['query'] }, partyId: string): Promise<BriefSupplier | null> {
   try {
     const res = await ctx.query<BriefSupplierSummaryOutput>('finance.supplier.brief_summary', { partyId });
     return res.status === 'ok' ? res.value.supplier : null;
   } catch (error) {
-    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+    if (isForbiddenOrPartial(error)) {
       return null;
     }
     throw error;
@@ -107,7 +123,7 @@ async function receivableSummaryOf(ctx: { query: QueryContext['query'] }, partyI
     const res = await ctx.query<BriefCustomerSummaryOutput>('finance.customer.brief_summary', { partyId });
     return res.status === 'ok' ? res.value.receivable : null;
   } catch (error) {
-    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+    if (isForbiddenOrPartial(error)) {
       return null;
     }
     throw error;
@@ -119,7 +135,7 @@ async function signSummaryOf(ctx: { query: QueryContext['query'] }, partyId: str
     const res = await ctx.query<BriefSignSummaryOutput>('sign.party.brief_summary', { partyId });
     return res.status === 'ok' ? res.value.sign : null;
   } catch (error) {
-    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+    if (isForbiddenOrPartial(error)) {
       return null;
     }
     throw error;
@@ -180,6 +196,22 @@ async function briefFactsWithPartyVersion(
   return { brief, partyVersion };
 }
 
+async function readablePartiesOf(
+  trx: Trx,
+  orgId: string,
+  partyIds: readonly string[],
+): Promise<Map<string, { id: string; name: string; version: number }>> {
+  if (partyIds.length === 0) return new Map();
+  const rows = await trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'name', 'version'])
+    .where('org_id', '=', orgId)
+    .where('id', 'in', partyIds)
+    .where('erased_at', 'is', null)
+    .execute();
+  return new Map(rows.map((r) => [r.id, r] as const));
+}
+
 // The customer linked to the meeting, else to the previous meeting of the series (a party link, else the party of a linked deal), and that customer's open deals with their stage. A party is read under the
 // caller's own policy; the deals and the stage names come from the CRM module's queries, which answer `not_installed` where the deployment has no CRM (then the customer is shown with no deals).
 async function customerOfWithVersion(
@@ -189,27 +221,63 @@ async function customerOfWithVersion(
   stageNames: StageNames,
 ): Promise<{ customer: { partyId: string; name: string } | null; partyVersion: number | null; deals: BriefDeal[]; moreDeals: boolean }> {
   const none = { customer: null, partyVersion: null, deals: [], moreDeals: false };
+  const triedParties = new Set<string>();
+  let crmInstalled = true;
   for (const id of [meetingId, previousId]) {
     if (id === null) continue;
-    const links = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['party_id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', id).orderBy('created_at').orderBy('id').execute();
-    let partyId = links.find((l) => l.party_id !== null)?.party_id ?? null;
-    if (partyId === null) {
-      const dealId = links.find((l) => l.deal_id !== null)?.deal_id ?? null;
-      if (dealId !== null) {
-        try {
-          const deal = await ctx.query<{ partyId: string }>('crm.deal.get', { dealId });
-          if (deal.status === 'ok') partyId = deal.value.partyId;
-        } catch (error) {
-          if (!(error instanceof DomainError && error.code === 'DEAL_NOT_FOUND')) throw error;
-        }
+    const links = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select(['party_id', 'deal_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', id)
+      .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null)]))
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    const candidatePartyIds: string[] = [];
+    for (const link of links) {
+      if (link.party_id === null || triedParties.has(link.party_id)) continue;
+      triedParties.add(link.party_id);
+      candidatePartyIds.push(link.party_id);
+    }
+    if (candidatePartyIds.length > 0) {
+      // A party the caller may not read or that was erased is no customer for them; duplicate_of is intentionally not filtered so legacy links to merged parties still resolve.
+      const parties = await readablePartiesOf(ctx.trx, ctx.orgId, candidatePartyIds);
+      for (const candidateId of candidatePartyIds) {
+        const party = parties.get(candidateId);
+        if (!party) continue;
+        const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
+        return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
       }
     }
-    if (partyId === null) continue;
-    const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'version']).where('org_id', '=', ctx.orgId).where('id', '=', partyId).executeTakeFirst();
-    // A party the caller may not read is no customer for them.
-    if (!party) continue;
-    const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
-    return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
+    if (!crmInstalled) continue;
+    for (const link of links) {
+      if (link.deal_id === null) continue;
+      let partyId: string | null = null;
+      try {
+        const deal = await ctx.query<{ partyId: string }>('crm.deal.get', { dealId: link.deal_id });
+        if (deal.status === 'not_installed') {
+          crmInstalled = false;
+          break;
+        }
+        partyId = deal.value.partyId;
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+          crmInstalled = false;
+          break;
+        }
+        if ((error instanceof DomainError && error.code === 'DEAL_NOT_FOUND') || isForbiddenOrPartial(error)) {
+          continue;
+        }
+        throw error;
+      }
+      if (partyId === null || triedParties.has(partyId)) continue;
+      triedParties.add(partyId);
+      const party = (await readablePartiesOf(ctx.trx, ctx.orgId, [partyId])).get(partyId);
+      if (!party) continue;
+      const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
+      return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
+    }
   }
   return none;
 }
@@ -219,14 +287,28 @@ export type StageNames = () => Promise<Map<string, string>>;
 
 function crmStagesOnce(ctx: { query: QueryContext['query'] }): () => Promise<{ ok: boolean; names: Map<string, string> }> {
   let pending: Promise<{ ok: boolean; names: Map<string, string> }> | undefined;
-  return () =>
-    (pending ??= (async () => {
-      const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
-      return {
-        ok: stages.status === 'ok',
-        names: new Map(stages.status === 'ok' ? stages.value.map((s) => [s.id, s.name] as const) : []),
-      };
-    })());
+  return () => {
+    if (pending !== undefined) return pending;
+    const run = (async () => {
+      try {
+        const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
+        return {
+          ok: stages.status === 'ok',
+          names: new Map(stages.status === 'ok' ? stages.value.map((s) => [s.id, s.name] as const) : []),
+        };
+      } catch (error) {
+        if (isForbiddenOrPartial(error)) {
+          return { ok: false, names: new Map<string, string>() };
+        }
+        throw error;
+      }
+    })();
+    pending = run;
+    run.catch(() => {
+      if (pending === run) pending = undefined;
+    });
+    return run;
+  };
 }
 
 /**
@@ -243,9 +325,17 @@ export function capDeals<T>(items: readonly T[], next: unknown): { kept: T[]; mo
   return { kept: items.slice(0, BRIEF_DEALS_MAX), more: items.length > BRIEF_DEALS_MAX || (next ?? null) !== null };
 }
 
+type OpenDealListResult = { items: Array<{ id: string; title: string; amount: string; stageId: string; expectedClose: string | null }>; next?: unknown };
+
 // The open deals of the customer, the first BRIEF_DEALS_MAX, and whether there are more (the CRM list says so with its cursor: no second read, #7309).
 async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: string, stageNames: StageNames): Promise<{ deals: BriefDeal[]; more: boolean }> {
-  const listed = await ctx.query<{ items: Array<{ id: string; title: string; amount: string; stageId: string; expectedClose: string | null }>; next?: unknown }>('crm.deal.list', { partyId, status: 'open', limit: BRIEF_DEALS_MAX });
+  let listed: Lookup<OpenDealListResult>;
+  try {
+    listed = await ctx.query<OpenDealListResult>('crm.deal.list', { partyId, status: 'open', limit: BRIEF_DEALS_MAX });
+  } catch (error) {
+    if (isForbiddenOrPartial(error)) return { deals: [], more: false };
+    throw error;
+  }
   if (listed.status !== 'ok') return { deals: [], more: false };
   // No deal, no stage name to look up.
   if (listed.value.items.length === 0) return { deals: [], more: false };

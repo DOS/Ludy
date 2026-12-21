@@ -6,6 +6,7 @@ import {
   esignAcceptanceRecoveryEventId,
   recoverProjectsEsignAcceptances,
   runProjectsAutomationDispatchJob,
+  sweepProjectsAutomationDueSoon,
   sweepProjectsAutomationOverdue,
   type ProjectsAutomationEsignAcceptanceJob,
 } from '../src/projects-automations-worker.ts';
@@ -67,6 +68,119 @@ describe('sweepProjectsAutomationOverdue', () => {
     expect(dispatchedIds).toHaveLength(3);
     expect(dispatchedIds[0]).toBe(dispatchedIds[1]);
     expect(dispatchedIds[2]).not.toBe(dispatchedIds[0]);
+  });
+});
+
+describe('sweepProjectsAutomationDueSoon & bulk custom_field.changed dispatch (#9408)', () => {
+  it('derives an identical triggerEventId per due_on calendar day and rotates when due_on changes', async () => {
+    const calls: Array<{ triggerEvent: string; dueOn?: string; triggerEventId: string }> = [];
+    const runtime = {
+      appOn: vi.fn(async () => true),
+      execute: vi.fn(async (_cmd: string, payload: { triggerEvent: string; dueOn?: string; triggerEventId: string }) => {
+        calls.push(payload);
+        return {
+          evaluated: 1,
+          applied: 1,
+          deferredLocked: 0,
+          skipped: 0,
+          pendingWebhooks: [],
+          pendingWakes: [],
+          pendingVyActions: [],
+        };
+      }),
+    } as unknown as Runtime;
+
+    const fakeDueSoonDb = (rows: Array<{ org_id: string; project_id: string; task_id: string; due_on: string }>) =>
+      ({
+        getExecutor: () => ({
+          transformQuery: (node: unknown) => node,
+          compileQuery: () => ({ query: {}, sql: 'SELECT 1', parameters: [] }),
+          executeQuery: async () => ({ rows }),
+        }),
+      }) as unknown as Db;
+
+    const baseRow = {
+      org_id: '11111111-1111-4111-8111-111111111111',
+      project_id: '22222222-2222-4222-8222-222222222222',
+      task_id: '33333333-3333-4333-8333-333333333333',
+      due_on: '2027-06-05',
+    };
+
+    const r1 = await sweepProjectsAutomationDueSoon({
+      runtime,
+      workerDb: fakeDueSoonDb([baseRow, { ...baseRow, task_id: '44444444-4444-4444-8444-444444444444' }]),
+      now: () => new Date('2027-06-03T08:00:00.000Z'),
+    });
+    const r2 = await sweepProjectsAutomationDueSoon({
+      runtime,
+      workerDb: fakeDueSoonDb([baseRow]),
+      now: () => new Date('2027-06-04T08:00:00.000Z'),
+    });
+    const r3 = await sweepProjectsAutomationDueSoon({
+      runtime,
+      workerDb: fakeDueSoonDb([{ ...baseRow, due_on: '2027-06-08' }]),
+      now: () => new Date('2027-06-06T08:00:00.000Z'),
+    });
+
+    // Each sweep call only invokes appOn ONCE per org even when multiple rows share the same org_id.
+    expect((runtime.appOn as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(3);
+    expect(r1).toEqual({ checked: 2, applied: 2, deferredLocked: 0 });
+    expect(r2).toEqual({ checked: 1, applied: 1, deferredLocked: 0 });
+    expect(r3).toEqual({ checked: 1, applied: 1, deferredLocked: 0 });
+    expect(calls).toHaveLength(4);
+    expect(calls[0]?.triggerEvent).toBe('task.due_soon');
+    expect(calls[0]?.dueOn).toBe('2027-06-05');
+    expect(calls[0]?.triggerEventId).toBe(calls[2]?.triggerEventId);
+    expect(calls[3]?.dueOn).toBe('2027-06-08');
+    expect(calls[3]?.triggerEventId).not.toBe(calls[0]?.triggerEventId);
+  });
+
+  it('fans out bulk customFieldUpdates using exact per-field taskIds pairs without Cartesian cross-product', async () => {
+    const dispatches: Array<{ triggerEvent: string; taskId?: string; fieldId?: string }> = [];
+    const runtime = {
+      appOn: vi.fn(async () => true),
+      execute: vi.fn(async (_cmd: string, payload: { triggerEvent: string; taskId?: string; fieldId?: string }) => {
+        dispatches.push(payload);
+        return {
+          evaluated: 1,
+          applied: 1,
+          deferredLocked: 0,
+          skipped: 0,
+          pendingWebhooks: [],
+          pendingWakes: [],
+          pendingVyActions: [],
+        };
+      }),
+    } as unknown as Runtime;
+
+    const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const taskB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+    const field1 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+    const field2 = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
+
+    const res = await runProjectsAutomationDispatchJob(
+      { runtime },
+      {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        eventId: '22222222-2222-4222-8222-222222222222',
+        projectId: '33333333-3333-4333-8333-333333333333',
+        triggerEvent: 'custom_field.changed',
+        taskIds: [taskA, taskB],
+        changedFields: ['customFieldUpdates'],
+        customFieldIds: [field1, field2],
+        customFieldTaskIds: [taskA, taskB],
+        customFieldUpdates: [
+          { fieldId: field1, taskIds: [taskB] },
+          { fieldId: field2, taskIds: [taskA] },
+        ],
+      },
+    );
+
+    expect(res).toEqual({ applied: 2, deferredLocked: 0 });
+    expect(dispatches).toEqual([
+      expect.objectContaining({ triggerEvent: 'custom_field.changed', taskId: taskB, fieldId: field1 }),
+      expect.objectContaining({ triggerEvent: 'custom_field.changed', taskId: taskA, fieldId: field2 }),
+    ]);
   });
 });
 

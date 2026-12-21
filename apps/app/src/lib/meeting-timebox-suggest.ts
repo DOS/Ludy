@@ -56,8 +56,62 @@ interface BusyInterval {
   endMin: number;
 }
 
+const DAY_MINUTES = 24 * 60;
+// Clock bounds well inside the Date range (8.64e15 ms), so adding scan days to the current day never throws.
+const MIN_NOW_MS = Date.UTC(1970, 0, 1);
+const MAX_NOW_MS = Date.UTC(2200, 0, 1);
+/** How far ahead (in days from the effective today) a caller's preferredDay may lie. */
+const PREFERRED_DAY_HORIZON_DAYS = 366;
+
+/** A strict `YYYY-MM-DD` Gregorian date: `2026-02-30` or `2026-00-10` is not a day. */
 function isIsoDay(value: string | null | undefined): value is string {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Date.UTC maps years 0-99 to 1900-1999, so set the full year explicitly before the round-trip.
+  date.setUTCFullYear(year);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function isValidEpochMs(value: number): boolean {
+  return Number.isFinite(value) && value >= MIN_NOW_MS && value <= MAX_NOW_MS;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizeTodoId(id: string | null | undefined): string | null {
+  if (typeof id !== 'string') return null;
+  const trimmed = id.trim().toLowerCase();
+  return trimmed === '' ? null : trimmed;
+}
+
+function isExcludedTodo(item: MyWorkCalendarItem, excludeId: string | null): boolean {
+  if (excludeId === null) return false;
+  const id = item.todo?.id;
+  return typeof id === 'string' && id.trim().toLowerCase() === excludeId;
+}
+
+/** Own-property, array-only read of a day's calendar items, so `constructor` or `__proto__` keys never leak. */
+function itemsForDay(
+  byDay: Readonly<Record<string, readonly MyWorkCalendarItem[]>> | null | undefined,
+  day: string,
+): readonly MyWorkCalendarItem[] {
+  if (!byDay || typeof byDay !== 'object' || !Object.hasOwn(byDay, day)) return [];
+  const items = byDay[day];
+  return Array.isArray(items) ? items : [];
+}
+
+/** Clamps an item's minutes into the day; null when either bound is not a finite number. */
+function clampItemInterval(item: MyWorkCalendarItem): BusyInterval | null {
+  if (!Number.isFinite(item.startMin) || !Number.isFinite(item.endMin)) return null;
+  const startMin = Math.max(0, Math.min(DAY_MINUTES, item.startMin));
+  const endMin = Math.min(DAY_MINUTES, Math.max(startMin + TODO_DURATION_MIN, Math.min(DAY_MINUTES, item.endMin)));
+  return { startMin, endMin };
 }
 
 function ceilToSlot(minutes: number): number {
@@ -69,27 +123,22 @@ function clampDuration(rawMinutes: number): number {
   return Math.max(TODO_DURATION_MIN, Math.min(TODO_DURATION_MAX, snapDurationMinutes(safe)));
 }
 
-function isBlockingItem(item: MyWorkCalendarItem, excludeTodoId?: string | null): boolean {
+function isBlockingItem(item: MyWorkCalendarItem, excludeTodoId: string | null): boolean {
   if (item.source === 'todo') {
-    if (excludeTodoId && item.todo?.id.toLowerCase() === excludeTodoId.toLowerCase()) {
-      return false;
-    }
-    return true;
+    return !isExcludedTodo(item, excludeTodoId);
   }
   return conflictKindOfCalendarItem(item) !== null;
 }
 
 function busyIntervalsForDay(
-  items: readonly MyWorkCalendarItem[] | undefined,
-  excludeTodoId?: string | null,
+  items: readonly MyWorkCalendarItem[],
+  excludeTodoId: string | null,
 ): BusyInterval[] {
-  if (!items || items.length === 0) return [];
   const intervals: BusyInterval[] = [];
   for (const item of items) {
-    if (!isBlockingItem(item, excludeTodoId)) continue;
-    const startMin = Math.max(0, Math.min(24 * 60, item.startMin));
-    const endMin = Math.max(startMin + TODO_DURATION_MIN, Math.min(24 * 60, item.endMin));
-    intervals.push({ startMin, endMin });
+    if (!item || !isBlockingItem(item, excludeTodoId)) continue;
+    const interval = clampItemInterval(item);
+    if (interval) intervals.push(interval);
   }
   return intervals;
 }
@@ -127,16 +176,26 @@ export interface FindNextFreeTimeboxSlotsInput {
 
 /**
  * Finds up to `maxSuggestions` (default 3) conflict-free working slots (09:00-12:00 and 13:30-17:30)
- * starting from `preferredDay` (when valid and >= today) then scanning forward up to `maxDays` (capped at 14).
- * Skips weekends, Vietnamese public holidays, lunch, and any overlapping calendar/meeting/time-off/todo items.
+ * starting from `preferredDay` (when valid, >= today and within a year) then scanning forward up to `maxDays`
+ * (capped at 14). Skips weekends, Vietnamese public holidays, lunch, and any overlapping calendar/meeting/
+ * time-off/todo items. A `startDay` older than the zone's current day (a stale screen across midnight) is
+ * anchored to the current day, so today's slots are labelled `today`; one beyond a year ahead is ignored.
  */
 export function findNextFreeTimeboxSlots(input: FindNextFreeTimeboxSlotsInput): SuggestedTimeboxSlot[] {
   const zone = isTimeZone(input.timeZone) ? input.timeZone : DEFAULT_TIME_ZONE;
-  const today = isIsoDay(input.startDay) ? input.startDay : zonedDate(zone, input.nowMs);
+  const nowMs = isValidEpochMs(input.nowMs) ? input.nowMs : Date.now();
+  const nowDay = zonedDate(zone, nowMs);
+  const startDay =
+    isIsoDay(input.startDay) && input.startDay <= addTodoLocalDays(nowDay, PREFERRED_DAY_HORIZON_DAYS)
+      ? input.startDay
+      : nowDay;
+  const today = startDay < nowDay ? nowDay : startDay;
   const tomorrow = addTodoLocalDays(today, 1);
   const durationMinutes = clampDuration(input.durationMinutes);
-  const maxDays = Math.max(1, Math.min(14, Math.floor(input.maxDays ?? 7)));
-  const maxSuggestions = Math.max(1, Math.min(6, Math.floor(input.maxSuggestions ?? 3)));
+  const maxDays = Math.max(1, Math.min(14, Math.floor(finiteOr(input.maxDays, 7))));
+  const maxSuggestions = Math.max(1, Math.min(6, Math.floor(finiteOr(input.maxSuggestions, 3))));
+  const excludeTodoId = normalizeTodoId(input.excludeTodoId);
+  const preferredHorizon = addTodoLocalDays(today, PREFERRED_DAY_HORIZON_DAYS);
 
   const candidateDays: string[] = [];
   const seenDays = new Set<string>();
@@ -147,7 +206,7 @@ export function findNextFreeTimeboxSlots(input: FindNextFreeTimeboxSlotsInput): 
     }
   };
 
-  if (isIsoDay(input.preferredDay) && input.preferredDay >= today) {
+  if (isIsoDay(input.preferredDay) && input.preferredDay >= today && input.preferredDay <= preferredHorizon) {
     addDay(input.preferredDay);
   }
   for (let offset = 0; offset < maxDays; offset++) {
@@ -155,8 +214,7 @@ export function findNextFreeTimeboxSlots(input: FindNextFreeTimeboxSlotsInput): 
   }
 
   const holidays = vietnamHolidaysForDays(candidateDays);
-  const nowDay = zonedDate(zone, input.nowMs);
-  const nowTime = localTimeHm(new Date(input.nowMs).toISOString(), zone);
+  const nowTime = localTimeHm(new Date(nowMs).toISOString(), zone);
   const nowMin = parseHmMinutes(nowTime) ?? 0;
 
   const suggestions: SuggestedTimeboxSlot[] = [];
@@ -168,9 +226,9 @@ export function findNextFreeTimeboxSlots(input: FindNextFreeTimeboxSlotsInput): 
     if (day < nowDay) continue;
     // Skip Saturday (6) and Sunday (7), plus Vietnamese public holidays.
     if (weekdayOf(day) >= 6) continue;
-    if (holidays[day]) continue;
+    if (Object.hasOwn(holidays, day)) continue;
 
-    const busy = busyIntervalsForDay(input.calendarItemsByDay[day], input.excludeTodoId);
+    const busy = busyIntervalsForDay(itemsForDay(input.calendarItemsByDay, day), excludeTodoId);
     const earliestMin =
       day === nowDay
         ? Math.max(MEETING_TIMEBOX_WORK_START_MIN, ceilToSlot(nowMin + MEETING_TIMEBOX_MIN_BUFFER_MIN))
@@ -221,25 +279,27 @@ export function describeSlotConflicts(input: DescribeSlotConflictsInput): SlotCo
   if (!isIsoDay(input.day)) {
     return { holiday: null, reasons: [], overlapsTodoCount: 0 };
   }
-  const holiday = vietnamHolidaysForDays([input.day])[input.day] ?? null;
+  const holidays = vietnamHolidaysForDays([input.day]);
+  const holiday = Object.hasOwn(holidays, input.day) ? (holidays[input.day] ?? null) : null;
   const startMin = parseHmMinutes(input.startTime);
   if (startMin === null) {
     return { holiday, reasons: [], overlapsTodoCount: 0 };
   }
   const durationMinutes = clampDuration(input.durationMinutes);
-  const endMin = Math.min(24 * 60, startMin + durationMinutes);
+  const endMin = Math.min(DAY_MINUTES, startMin + durationMinutes);
+  const excludeTodoId = normalizeTodoId(input.excludeTodoId);
 
-  const items = input.calendarItemsByDay[input.day] ?? [];
+  const items = itemsForDay(input.calendarItemsByDay, input.day);
   const reasonsSet = new Set<TimeboxConflictKind>();
   let overlapsTodoCount = 0;
 
   for (const item of items) {
-    const itemStart = Math.max(0, Math.min(24 * 60, item.startMin));
-    const itemEnd = Math.max(itemStart + TODO_DURATION_MIN, Math.min(24 * 60, item.endMin));
-    if (!(startMin < itemEnd && itemStart < endMin)) continue;
+    if (!item) continue;
+    const interval = clampItemInterval(item);
+    if (!interval || !(startMin < interval.endMin && interval.startMin < endMin)) continue;
 
     if (item.source === 'todo') {
-      if (input.excludeTodoId && item.todo?.id.toLowerCase() === input.excludeTodoId.toLowerCase()) {
+      if (isExcludedTodo(item, excludeTodoId)) {
         continue;
       }
       overlapsTodoCount += 1;

@@ -5,13 +5,13 @@ import { expect, type Page } from '@playwright/test';
 
 // Việc: the menu item of the tasks screen.
 export async function openTasks(page: Page): Promise<void> {
-  await page.getByRole('navigation').getByRole('link', { name: 'Việc', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Việc', exact: true }).click();
 }
 
 // Việc của tôi: submenu item under Việc in the left sidebar.
 export async function openMyWork(page: Page): Promise<void> {
   await openTasks(page);
-  const myWorkLink = page.getByRole('navigation').getByTestId('sidebar-tasks-my-work');
+  const myWorkLink = page.getByRole('navigation', { name: 'Menu chính' }).getByTestId('sidebar-tasks-my-work');
   await expect(myWorkLink).toBeVisible();
   await myWorkLink.click();
 }

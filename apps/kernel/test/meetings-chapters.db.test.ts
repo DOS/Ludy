@@ -5,13 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Chapters, PersonalDataErasure, PersonalDataResult } from '@ludy/kernel-contract';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -487,5 +487,132 @@ suite('the chapters of a meeting (#3844)', () => {
     // A reader cannot flip anything either: a draft is not even visible to them, and a published row is not theirs.
     await expect(asMember('reader', (c) => c.query(`UPDATE ludy_meetings.meeting_chapter SET stage = 'published' WHERE meeting_id = $1`, [meetingId]).then((r) => r.rowCount))).resolves.toBe(0);
     expect((await rowsOf(meetingId)).map((r) => `${r.stage}:${r.title}`).sort()).toEqual(['draft:Mở đầu', 'draft:Từ run', 'published:Đã công bố']);
+  });
+
+  it('enforces ctx.now retention, aligns draftVersion with DB updated_at, and preserves AI taint across Vietnamese NFD moves even with AI off (#10682)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    await save('recorder', meetingId, [{ title: 'Mở đầu', startSeconds: 0 }]);
+    const stampRow = await sqlAdmin<{ updated_at: Date }>(
+      `SELECT updated_at FROM ludy_meetings.meeting_chapter WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`,
+      [orgId, meetingId],
+    );
+    const loaded = await get('recorder', meetingId);
+    expect(loaded.draftVersion).toBe(`1:${stampRow.rows[0]?.updated_at.toISOString()}`);
+    // Optimistic concurrency token matches DB updated_at and advances on save.
+    await exec('recorder', 'meetings.chapters.save', {
+      meetingId,
+      basedOn: loaded.draftVersion,
+      chapters: [{ title: 'Báo giá', startSeconds: 10 }],
+    });
+
+    // Advance ctx.now past text_retention_date (set to current_date + 5 while real wall clock is well before it).
+    const fixedNow = new Date(Date.now() + 15 * 86_400_000);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 5 WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(fixedNow);
+      expect(await refuses(get('recorder', meetingId))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(save('recorder', meetingId, [{ title: 'Quá hạn', startSeconds: 0 }]))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Moving an AI-tainted Vietnamese chapter with NFD input and extra/NBSP spaces preserves taint + source_run_id and stays blocked from publishing until reviewed, even with AI off.
+    const taintedId = await seedMeeting('recorder');
+    const runId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_chapter (org_id, meeting_id, stage, position, title, start_seconds, tainted, source_run_id)
+       VALUES ($1, $2, 'draft', 1, 'Báo giá', 10, true, $3)`,
+      [orgId, taintedId, runId],
+    );
+    setSummaryEnabled(false);
+    try {
+      await save('recorder', taintedId, [
+        { title: '  Ba\u0301o\u00a0  gia\u0301  ', startSeconds: 20 },
+        { title: 'o\u0302\u0301'.repeat(30), startSeconds: 0 },
+      ]);
+      const stored = await sqlAdmin<{ title: string; start_seconds: number; tainted: boolean; source_run_id: string | null }>(
+        `SELECT title, start_seconds, tainted, source_run_id FROM ludy_meetings.meeting_chapter WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft' ORDER BY position`,
+        [orgId, taintedId],
+      );
+      expect(stored.rows).toEqual([
+        { title: 'ố'.repeat(30), start_seconds: 0, tainted: false, source_run_id: null },
+        { title: 'Báo giá', start_seconds: 20, tainted: true, source_run_id: runId },
+      ]);
+      expect(await refuses(exec('recorder', 'meetings.result.publish', { meetingId: taintedId, confirmed: true }))).toBe('DRAFT_NOT_REVIEWED');
+    } finally {
+      setSummaryEnabled(false);
+    }
+  });
+
+  it('locks the meeting before checking recorder ownership or retention so concurrent delete, transfer, or expiry fails closed (#10682)', async () => {
+    const waitForLockWaiter = async (): Promise<void> => {
+      for (let i = 0; i < 60; i += 1) {
+        const res = await sqlAdmin<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()`,
+          [dbName],
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('Timed out waiting for chaptersSave to block on meeting row lock');
+    };
+
+    // 1. Concurrent meeting delete while chaptersSave waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const deletedId = await seedMeeting('recorder');
+    const locker1 = new pg.Client({ connectionString: adminUrl });
+    await locker1.connect();
+    try {
+      await locker1.query('BEGIN');
+      await locker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, deletedId]);
+      const pendingSave = save('recorder', deletedId, [{ title: 'Mở đầu', startSeconds: 0 }]);
+      await waitForLockWaiter();
+      await locker1.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
+      await locker1.query('COMMIT');
+      expect(await refuses(pendingSave)).toBe('MEETING_NOT_FOUND');
+      expect(await rowsOf(deletedId)).toEqual([]);
+    } finally {
+      await locker1.query('ROLLBACK').catch(() => undefined);
+      await locker1.end();
+    }
+
+    // 2. Concurrent recorder transfer while chaptersSave waits on FOR NO KEY UPDATE -> 403 FORBIDDEN (original recorder remains reader).
+    const transferId = await seedMeeting('recorder');
+    await save('recorder', transferId, [{ title: 'Giữ nguyên', startSeconds: 0 }]);
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), transferId, users.recorder]);
+    const locker2 = new pg.Client({ connectionString: adminUrl });
+    await locker2.connect();
+    try {
+      await locker2.query('BEGIN');
+      await locker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, transferId]);
+      const pendingSave = save('recorder', transferId, [{ title: 'Ghi đè sau chuyển', startSeconds: 10 }]);
+      await waitForLockWaiter();
+      await locker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferId, users.reader]);
+      await locker2.query('COMMIT');
+      expect(await refuses(pendingSave)).toBe('FORBIDDEN');
+      expect(titles(await rowsOf(transferId, 'draft'))).toEqual(['Giữ nguyên']);
+    } finally {
+      await locker2.query('ROLLBACK').catch(() => undefined);
+      await locker2.end();
+    }
+
+    // 3. Concurrent retention expiry while chaptersSave waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const expiredId = await seedMeeting('recorder');
+    await save('recorder', expiredId, [{ title: 'Trước hết hạn', startSeconds: 0 }]);
+    const locker3 = new pg.Client({ connectionString: adminUrl });
+    await locker3.connect();
+    try {
+      await locker3.query('BEGIN');
+      await locker3.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, expiredId]);
+      const pendingSave = save('recorder', expiredId, [{ title: 'Sau hết hạn', startSeconds: 10 }]);
+      await waitForLockWaiter();
+      await locker3.query(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [orgId, expiredId]);
+      await locker3.query('COMMIT');
+      expect(await refuses(pendingSave)).toBe('MEETING_NOT_FOUND');
+      expect(titles(await rowsOf(expiredId, 'draft'))).toEqual(['Trước hết hạn']);
+    } finally {
+      await locker3.query('ROLLBACK').catch(() => undefined);
+      await locker3.end();
+    }
   });
 });

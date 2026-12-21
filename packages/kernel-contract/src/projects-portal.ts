@@ -5,11 +5,16 @@
 // optional email OTP verification, opt-in tainted client feedback, and published status updates.
 import { z } from 'zod';
 import {
+  PROJECT_CHANGE_ORDER_PORTAL_LIMIT,
+  zProjectPortalPublicChangeOrder,
+  type ProjectPortalPublicChangeOrder,
+} from './projects-change-orders.ts';
+import {
   PROJECT_CUSTOM_FIELDS_MAX,
   zProjectPortalPublicCustomField,
   type ProjectPortalPublicCustomField,
 } from './projects-custom-fields.ts';
-import { zId, zTaskStatus } from './schemas.ts';
+import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
 
@@ -41,8 +46,27 @@ export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUES
 export const zProjectIntakeCustomQuestionType = z.enum(PROJECT_INTAKE_CUSTOM_QUESTION_TYPES);
 
 export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
+export const PROJECT_PORTAL_WIKI_GUIDE_MAX_PAGES = 50;
+export const PROJECT_PORTAL_PAYMENT_MILESTONES_MAX = 50;
+export const PROJECT_PORTAL_RETAINER_CYCLES_MAX = 12;
+export const PROJECT_PORTAL_CSAT_MAX_RATINGS = 50;
+export const PROJECT_PORTAL_CSAT_MAX_HANDOVER_PACKS = 20;
+export const PROJECT_PORTAL_CSAT_AUTHOR_MAX = 120;
+export const PROJECT_PORTAL_CSAT_NOTE_MAX = 1000;
+export const PROJECT_PORTAL_CSAT_RECOVERY_NOTE_MAX = 1000;
+export const PROJECT_PORTAL_DOC_REQUESTS_MAX = 50;
+export const PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX = 200;
+export const PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX = 2000;
+export const PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX = 1000;
+export const PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX = 120;
+export const PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES = 10 * 1024 * 1024;
+export const PORTAL_TOKEN_HEADER = 'x-portal-token';
 export const PORTAL_SESSION_HEADER = 'x-ludy-portal-session';
 export const PROJECT_PORTAL_LABEL_MAX = 120;
+export const PROJECT_PORTAL_BRAND_NAME_MAX = 80;
+export const PROJECT_PORTAL_BRAND_ACCENT_PATTERN = /^#[0-9a-fA-F]{6}$/;
+export const PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES = 87382;
+export const PROJECT_PORTAL_BRAND_LOGO_PATTERN = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 export const PROJECT_PORTAL_TASK_TITLE_MAX = 200;
 export const PROJECT_PORTAL_TASK_SUMMARY_MAX = 2000;
 export const PROJECT_PORTAL_EMAILS_MAX = 10;
@@ -51,8 +75,10 @@ export const PROJECT_PORTAL_TASKS_MAX = 200;
 export const PROJECT_PORTAL_FEEDBACK_MAX = 200;
 export const PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX = 100;
 export const PROJECT_PORTAL_FEEDBACK_BODY_MAX = 2000;
+export const PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX = 500;
 export const PROJECT_PORTAL_FEEDBACK_SHARE_NOTE_MAX = 500;
 export const PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX = 200;
+export const PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX = 1000;
 export const PROJECT_PORTAL_UPDATES_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_TITLE_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_BODY_MAX = 8000;
@@ -64,8 +90,83 @@ export const PROJECT_PORTAL_EXPIRY_DAYS_MAX = 365;
 export const PROJECT_PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
 export type ProjectPortalFeedbackVerdict = (typeof PROJECT_PORTAL_FEEDBACK_VERDICTS)[number];
 
+export const PROJECT_PORTAL_FEEDBACK_RESOLUTION_STATUSES = ['open', 'resolved'] as const;
+export type ProjectPortalFeedbackResolutionStatus = (typeof PROJECT_PORTAL_FEEDBACK_RESOLUTION_STATUSES)[number];
+
 export const PROJECT_PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type ProjectPortalUpdateStatus = (typeof PROJECT_PORTAL_UPDATE_STATUSES)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
+export type ProjectPortalDocRequestStatus = (typeof PROJECT_PORTAL_DOC_REQUEST_STATUSES)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS = ['accept', 'request_reupload'] as const;
+export type ProjectPortalDocRequestReviewAction = (typeof PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS)[number];
+
+export const PROJECT_PORTAL_PAYMENT_BILLING_STATUSES = [
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectPortalPaymentBillingStatus = (typeof PROJECT_PORTAL_PAYMENT_BILLING_STATUSES)[number];
+
+export const PROJECT_PORTAL_MILESTONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectPortalMilestoneBillingStatus = (typeof PROJECT_PORTAL_MILESTONE_BILLING_STATUSES)[number];
+
+export const PROJECT_PORTAL_PAYMENT_INTENT_STATUSES = ['pending', 'partial', 'paid'] as const;
+export type ProjectPortalPaymentIntentStatus = (typeof PROJECT_PORTAL_PAYMENT_INTENT_STATUSES)[number];
+
+export const PROJECT_PORTAL_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectPortalRetainerCadence = (typeof PROJECT_PORTAL_RETAINER_CADENCES)[number];
+
+export const PROJECT_PORTAL_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectPortalRetainerRolloverMode = (typeof PROJECT_PORTAL_RETAINER_ROLLOVER_MODES)[number];
+
+export const PROJECT_PORTAL_RETAINER_BURN_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
+export type ProjectPortalRetainerBurnStatus = (typeof PROJECT_PORTAL_RETAINER_BURN_STATUSES)[number];
+
+export const PROJECT_PORTAL_RETAINER_RENEWAL_STATUSES = ['none', 'upcoming_30', 'urgent_7', 'expired'] as const;
+export type ProjectPortalRetainerRenewalStatus = (typeof PROJECT_PORTAL_RETAINER_RENEWAL_STATUSES)[number];
+
+export const PROJECT_PORTAL_HANDOVER_PACK_KINDS = ['completion', 'retainer_end'] as const;
+export type ProjectPortalHandoverPackKind = (typeof PROJECT_PORTAL_HANDOVER_PACK_KINDS)[number];
+
+export const PROJECT_PORTAL_CSAT_TARGET_KINDS = ['project', 'milestone', 'handover_pack'] as const;
+export type ProjectPortalCsatTargetKind = (typeof PROJECT_PORTAL_CSAT_TARGET_KINDS)[number];
+
+export const PROJECT_PORTAL_CSAT_RECOVERY_STATUSES = [
+  'none',
+  'needs_recovery',
+  'acknowledged',
+  'resolved',
+] as const;
+export type ProjectPortalCsatRecoveryStatus = (typeof PROJECT_PORTAL_CSAT_RECOVERY_STATUSES)[number];
+
+export const PROJECT_PORTAL_CSAT_RESOLVE_STATUSES = ['acknowledged', 'resolved'] as const;
+export type ProjectPortalCsatResolveStatus = (typeof PROJECT_PORTAL_CSAT_RESOLVE_STATUSES)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES = [
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'text/plain',
+  'application/zip',
+] as const;
+export type ProjectPortalDocRequestAllowedMime = (typeof PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES)[number];
 
 export const PROJECT_PORTAL_AI_STATES = [
   'used',
@@ -86,6 +187,36 @@ export const zProjectPortalLabel = z
   .trim()
   .min(1)
   .max(PROJECT_PORTAL_LABEL_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectPortalBrandName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_PORTAL_BRAND_NAME_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectPortalBrandAccent = z
+  .string()
+  .trim()
+  .regex(PROJECT_PORTAL_BRAND_ACCENT_PATTERN, 'Mã màu thương hiệu phải có dạng #RRGGBB')
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectPortalBrandLogo = z
+  .string()
+  .regex(
+    PROJECT_PORTAL_BRAND_LOGO_PATTERN,
+    'Logo chỉ hỗ trợ ảnh PNG, JPEG hoặc WebP dạng data URI base64 (không hỗ trợ SVG hoặc URL ngoài)',
+  )
+  .refine(
+    (s) => new TextEncoder().encode(s).length <= PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES,
+    'Dung lượng logo vượt quá giới hạn 64 KB',
+  );
+
+export const zProjectPortalFeedbackResolutionNote = z
+  .string()
+  .trim()
+  .max(PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX)
   .refine(noNul, 'NUL is not allowed');
 
 export const zProjectPortalEmail = z
@@ -472,6 +603,349 @@ export const zProjectPortalPublicEsignAcceptance: z.ZodType<
   kind: z.enum(['public_hub', 'verify']),
 });
 
+export interface ProjectPortalPublicDocumentRequest {
+  id: string;
+  portalTaskId: string | null;
+  title: string;
+  description: string | null;
+  dueOn: string | null;
+  status: ProjectPortalDocRequestStatus;
+  reuploadNote: string | null;
+  filename: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  uploadedAt: string | null;
+  uploaderName: string | null;
+  tainted: true;
+  createdAt: string;
+}
+
+export const zProjectPortalPublicDocumentRequest: z.ZodType<
+  ProjectPortalPublicDocumentRequest,
+  ProjectPortalPublicDocumentRequest
+> = z.strictObject({
+  id: zId,
+  portalTaskId: zId.nullable(),
+  title: z.string().max(PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX),
+  description: z.string().max(PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX).nullable(),
+  dueOn: zLocalDate.nullable(),
+  status: z.enum(PROJECT_PORTAL_DOC_REQUEST_STATUSES),
+  reuploadNote: z.string().max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX).nullable(),
+  filename: z.string().max(255).nullable(),
+  contentType: z.string().max(200).nullable(),
+  sizeBytes: z.number().int().positive().nullable(),
+  uploadedAt: z.string().nullable(),
+  uploaderName: z.string().max(PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX).nullable(),
+  tainted: z.literal(true),
+  createdAt: z.string(),
+});
+
+export interface ProjectPortalDocumentRequestUploadResult {
+  documentRequest: ProjectPortalPublicDocumentRequest;
+}
+
+export const zProjectPortalDocumentRequestUploadResult: z.ZodType<
+  ProjectPortalDocumentRequestUploadResult,
+  ProjectPortalDocumentRequestUploadResult
+> = z.strictObject({
+  documentRequest: zProjectPortalPublicDocumentRequest,
+});
+
+export interface ProjectPortalPublicWikiGuidePage {
+  id: string;
+  parentNoteId: string | null;
+  depth: number;
+  title: string;
+  body: string;
+  tags: string[];
+  updatedAt: string;
+}
+
+export const zProjectPortalPublicWikiGuidePage: z.ZodType<
+  ProjectPortalPublicWikiGuidePage,
+  ProjectPortalPublicWikiGuidePage
+> = z.strictObject({
+  id: zId,
+  parentNoteId: zId.nullable(),
+  depth: z.number().int().min(0).max(4),
+  title: z.string().max(500),
+  body: z.string().max(200_000),
+  tags: z.array(z.string().max(100)).max(100),
+  updatedAt: z.string(),
+});
+
+export interface ProjectPortalPublicWikiGuide {
+  notebookId: string;
+  notebookName: string;
+  pages: ProjectPortalPublicWikiGuidePage[];
+}
+
+export const zProjectPortalPublicWikiGuide: z.ZodType<
+  ProjectPortalPublicWikiGuide,
+  ProjectPortalPublicWikiGuide
+> = z.strictObject({
+  notebookId: zId,
+  notebookName: z.string().max(120),
+  pages: z.array(zProjectPortalPublicWikiGuidePage).max(PROJECT_PORTAL_WIKI_GUIDE_MAX_PAGES),
+});
+
+export interface ProjectPortalPublicPaymentBankAccount {
+  bankCode: string | null;
+  bankName: string | null;
+  accountNumber: string;
+  vietQrSupported: boolean;
+}
+
+export const zProjectPortalPublicPaymentBankAccount: z.ZodType<
+  ProjectPortalPublicPaymentBankAccount,
+  ProjectPortalPublicPaymentBankAccount
+> = z.strictObject({
+  bankCode: z.string().max(32).nullable(),
+  bankName: z.string().max(120).nullable(),
+  accountNumber: z.string().min(1).max(64),
+  vietQrSupported: z.boolean(),
+});
+
+export interface ProjectPortalPublicPaymentIntent {
+  status: ProjectPortalPaymentIntentStatus;
+  amount: string;
+  paidAmount: string;
+  currency: string;
+  paymentUrl: string | null;
+  qrData: string | null;
+  virtualAccountNumber: string | null;
+  bankCode: string | null;
+  expiresAt: string | null;
+}
+
+export const zProjectPortalPublicPaymentIntent: z.ZodType<
+  ProjectPortalPublicPaymentIntent,
+  ProjectPortalPublicPaymentIntent
+> = z.strictObject({
+  status: z.enum(PROJECT_PORTAL_PAYMENT_INTENT_STATUSES),
+  amount: z.string().max(40),
+  paidAmount: z.string().max(40),
+  currency: z.string().max(16),
+  paymentUrl: z.string().max(2048).nullable(),
+  qrData: z.string().max(2000).nullable(),
+  virtualAccountNumber: z.string().max(64).nullable(),
+  bankCode: z.string().max(32).nullable(),
+  expiresAt: z.string().nullable(),
+});
+
+export interface ProjectPortalPublicPaymentMilestone {
+  milestoneId: string;
+  name: string;
+  billingStatus: ProjectPortalPaymentBillingStatus;
+  dueOn: string | null;
+  currency: string;
+  billedAmount: string;
+  collectedAmount: string;
+  remainingAmount: string;
+  invoiceRef: string | null;
+  vietQrPayload: string | null;
+  vietQrMemo: string | null;
+  paymentUrl: string | null;
+  paymentIntent: ProjectPortalPublicPaymentIntent | null;
+}
+
+export const zProjectPortalPublicPaymentMilestone: z.ZodType<
+  ProjectPortalPublicPaymentMilestone,
+  ProjectPortalPublicPaymentMilestone
+> = z.strictObject({
+  milestoneId: zId,
+  name: z.string().max(120),
+  billingStatus: z.enum(PROJECT_PORTAL_PAYMENT_BILLING_STATUSES),
+  dueOn: zLocalDate.nullable(),
+  currency: z.string().max(16),
+  billedAmount: z.string().max(40),
+  collectedAmount: z.string().max(40),
+  remainingAmount: z.string().max(40),
+  invoiceRef: z.string().max(120).nullable(),
+  vietQrPayload: z.string().max(1024).nullable(),
+  vietQrMemo: z.string().max(32).nullable(),
+  paymentUrl: z.string().max(2048).nullable(),
+  paymentIntent: zProjectPortalPublicPaymentIntent.nullable(),
+});
+
+export interface ProjectPortalPublicPaymentStrip {
+  currency: string;
+  totalBilledAmount: string;
+  totalCollectedAmount: string;
+  totalRemainingAmount: string;
+  bankAccount: ProjectPortalPublicPaymentBankAccount | null;
+  milestones: ProjectPortalPublicPaymentMilestone[];
+}
+
+export const zProjectPortalPublicPaymentStrip: z.ZodType<
+  ProjectPortalPublicPaymentStrip,
+  ProjectPortalPublicPaymentStrip
+> = z.strictObject({
+  currency: z.string().max(16),
+  totalBilledAmount: z.string().max(40),
+  totalCollectedAmount: z.string().max(40),
+  totalRemainingAmount: z.string().max(40),
+  bankAccount: zProjectPortalPublicPaymentBankAccount.nullable(),
+  milestones: z.array(zProjectPortalPublicPaymentMilestone).max(PROJECT_PORTAL_PAYMENT_MILESTONES_MAX),
+});
+
+export interface ProjectPortalPublicRetainerCycle {
+  milestoneId: string;
+  name: string;
+  periodKey: string;
+  startOn: string | null;
+  endOn: string | null;
+  billingStatus: ProjectPortalMilestoneBillingStatus;
+  hoursCap: string | null;
+  carryInHours: string;
+  effectiveCapHours: string | null;
+  billableMinutes: number;
+  usedBillableHours: string;
+  remainingHours: string | null;
+  overageHours: string;
+  burnPct: string | null;
+  burnStatus: ProjectPortalRetainerBurnStatus;
+}
+
+export const zProjectPortalPublicRetainerCycle: z.ZodType<
+  ProjectPortalPublicRetainerCycle,
+  ProjectPortalPublicRetainerCycle
+> = z.strictObject({
+  milestoneId: zId,
+  name: z.string().max(120),
+  periodKey: z.string().max(32),
+  startOn: zLocalDate.nullable(),
+  endOn: zLocalDate.nullable(),
+  billingStatus: z.enum(PROJECT_PORTAL_MILESTONE_BILLING_STATUSES),
+  hoursCap: z.string().max(32).nullable(),
+  carryInHours: z.string().max(32),
+  effectiveCapHours: z.string().max(32).nullable(),
+  billableMinutes: z.number().int().nonnegative(),
+  usedBillableHours: z.string().max(32),
+  remainingHours: z.string().max(32).nullable(),
+  overageHours: z.string().max(32),
+  burnPct: z.string().max(32).nullable(),
+  burnStatus: z.enum(PROJECT_PORTAL_RETAINER_BURN_STATUSES),
+});
+
+export interface ProjectPortalPublicRetainerStatement {
+  cadence: ProjectPortalRetainerCadence | null;
+  hoursCap: string | null;
+  rolloverMode: ProjectPortalRetainerRolloverMode | null;
+  rolloverCapHours: string | null;
+  renewalOn: string | null;
+  daysUntilRenewal: number | null;
+  renewalStatus: ProjectPortalRetainerRenewalStatus;
+  cycles: ProjectPortalPublicRetainerCycle[];
+}
+
+export const zProjectPortalPublicRetainerStatement: z.ZodType<
+  ProjectPortalPublicRetainerStatement,
+  ProjectPortalPublicRetainerStatement
+> = z.strictObject({
+  cadence: z.enum(PROJECT_PORTAL_RETAINER_CADENCES).nullable(),
+  hoursCap: z.string().max(32).nullable(),
+  rolloverMode: z.enum(PROJECT_PORTAL_RETAINER_ROLLOVER_MODES).nullable(),
+  rolloverCapHours: z.string().max(32).nullable(),
+  renewalOn: zLocalDate.nullable(),
+  daysUntilRenewal: z.number().int().nullable(),
+  renewalStatus: z.enum(PROJECT_PORTAL_RETAINER_RENEWAL_STATUSES),
+  cycles: z.array(zProjectPortalPublicRetainerCycle).max(PROJECT_PORTAL_RETAINER_CYCLES_MAX),
+});
+
+export interface ProjectPortalPublicHandoverPackRef {
+  id: string;
+  kind: ProjectPortalHandoverPackKind;
+  publishedAt: string;
+}
+
+export const zProjectPortalPublicHandoverPackRef: z.ZodType<
+  ProjectPortalPublicHandoverPackRef,
+  ProjectPortalPublicHandoverPackRef
+> = z.strictObject({
+  id: zId,
+  kind: z.enum(PROJECT_PORTAL_HANDOVER_PACK_KINDS),
+  publishedAt: z.string(),
+});
+
+export interface ProjectPortalPublicCsatRating {
+  id: string;
+  targetKind: ProjectPortalCsatTargetKind;
+  targetId: string;
+  rating: number;
+  authorName: string;
+  note: string | null;
+  allowTestimonialUse: boolean;
+  tainted: true;
+  createdAt: string;
+}
+
+export const zProjectPortalPublicCsatRating: z.ZodType<
+  ProjectPortalPublicCsatRating,
+  ProjectPortalPublicCsatRating
+> = z.strictObject({
+  id: zId,
+  targetKind: z.enum(PROJECT_PORTAL_CSAT_TARGET_KINDS),
+  targetId: zId,
+  rating: z.number().int().min(1).max(5),
+  authorName: z.string().min(1).max(PROJECT_PORTAL_CSAT_AUTHOR_MAX),
+  note: z.string().max(PROJECT_PORTAL_CSAT_NOTE_MAX).nullable(),
+  allowTestimonialUse: z.boolean(),
+  tainted: z.literal(true),
+  createdAt: z.string(),
+});
+
+export interface ProjectPortalPublicCsatSection {
+  projectId: string;
+  maxRatings: number;
+  publishedHandoverPacks: ProjectPortalPublicHandoverPackRef[];
+  ratings: ProjectPortalPublicCsatRating[];
+}
+
+export const zProjectPortalPublicCsatSection: z.ZodType<
+  ProjectPortalPublicCsatSection,
+  ProjectPortalPublicCsatSection
+> = z.strictObject({
+  projectId: zId,
+  maxRatings: z.number().int().positive(),
+  publishedHandoverPacks: z
+    .array(zProjectPortalPublicHandoverPackRef)
+    .max(PROJECT_PORTAL_CSAT_MAX_HANDOVER_PACKS),
+  ratings: z.array(zProjectPortalPublicCsatRating).max(PROJECT_PORTAL_CSAT_MAX_RATINGS),
+});
+
+export const zProjectPortalCsatSubmitInput = z.strictObject({
+  targetKind: z.enum(PROJECT_PORTAL_CSAT_TARGET_KINDS),
+  targetId: zId,
+  rating: z.number().int().min(1).max(5),
+  authorName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_CSAT_AUTHOR_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  note: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_CSAT_NOTE_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+  allowTestimonialUse: z.boolean().default(false),
+});
+export type ProjectPortalCsatSubmitInput = z.input<typeof zProjectPortalCsatSubmitInput>;
+
+export interface ProjectPortalCsatSubmitResult {
+  rating: ProjectPortalPublicCsatRating;
+}
+
+export const zProjectPortalCsatSubmitResult: z.ZodType<
+  ProjectPortalCsatSubmitResult,
+  ProjectPortalCsatSubmitResult
+> = z.strictObject({
+  rating: zProjectPortalPublicCsatRating,
+});
+
 export interface ProjectPortalPublicViewOtpRequired {
   requiresEmailOtp: true;
   org: string;
@@ -504,6 +978,12 @@ export interface ProjectPortalPublicViewOpen {
   deliverables?: ProjectPortalPublicDeliverable[] | undefined;
   intakeForm?: ProjectPortalEmbeddedIntakeForm | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
+  documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
+  changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
+  wikiGuide?: ProjectPortalPublicWikiGuide | null | undefined;
+  paymentStrip?: ProjectPortalPublicPaymentStrip | null | undefined;
+  retainerStatement?: ProjectPortalPublicRetainerStatement | null | undefined;
+  csat?: ProjectPortalPublicCsatSection | null | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -521,6 +1001,12 @@ export interface ProjectPortalPublicViewOpenInput {
   deliverables?: ProjectPortalPublicDeliverable[] | undefined;
   intakeForm?: ProjectPortalEmbeddedIntakeFormInput | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
+  documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
+  changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
+  wikiGuide?: ProjectPortalPublicWikiGuide | null | undefined;
+  paymentStrip?: ProjectPortalPublicPaymentStrip | null | undefined;
+  retainerStatement?: ProjectPortalPublicRetainerStatement | null | undefined;
+  csat?: ProjectPortalPublicCsatSection | null | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -541,6 +1027,15 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   deliverables: z.array(zProjectPortalPublicDeliverable).max(PROJECT_PORTAL_DELIVERABLES_MAX).optional(),
   intakeForm: zProjectPortalEmbeddedIntakeForm.nullable().optional(),
   esignAcceptance: zProjectPortalPublicEsignAcceptance.nullable().optional(),
+  documentRequests: z.array(zProjectPortalPublicDocumentRequest).max(PROJECT_PORTAL_DOC_REQUESTS_MAX).optional(),
+  changeOrders: z
+    .array(zProjectPortalPublicChangeOrder)
+    .max(PROJECT_CHANGE_ORDER_PORTAL_LIMIT)
+    .optional(),
+  wikiGuide: zProjectPortalPublicWikiGuide.nullable().optional(),
+  paymentStrip: zProjectPortalPublicPaymentStrip.nullable().optional(),
+  retainerStatement: zProjectPortalPublicRetainerStatement.nullable().optional(),
+  csat: zProjectPortalPublicCsatSection.nullable().optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;
@@ -606,6 +1101,23 @@ export type ProjectPortalFeedbackSubmitResult = z.infer<typeof zProjectPortalFee
 export const PROJECT_PORTAL_LINK_STATES = ['live', 'expired', 'revoked'] as const;
 export type ProjectPortalLinkState = (typeof PROJECT_PORTAL_LINK_STATES)[number];
 
+export interface ProjectPortalApprovalSummary {
+  total: number;
+  approved: number;
+  changesRequested: number;
+  pending: number;
+}
+
+export const zProjectPortalApprovalSummary: z.ZodType<
+  ProjectPortalApprovalSummary,
+  ProjectPortalApprovalSummary
+> = z.strictObject({
+  total: z.number().int().min(0),
+  approved: z.number().int().min(0),
+  changesRequested: z.number().int().min(0),
+  pending: z.number().int().min(0),
+});
+
 export interface ProjectPortalTaskItem {
   id: string;
   portalLinkId: string;
@@ -613,6 +1125,7 @@ export interface ProjectPortalTaskItem {
   taskId: string;
   clientTitle: string | null;
   clientSummary: string | null;
+  approvalRequired: boolean;
   sortOrder: number;
   addedBy: string | null;
   taskTitle: string | null;
@@ -630,6 +1143,7 @@ export const zProjectPortalTaskItem: z.ZodType<ProjectPortalTaskItem, ProjectPor
   taskId: zId,
   clientTitle: z.string().nullable(),
   clientSummary: z.string().nullable(),
+  approvalRequired: z.boolean(),
   sortOrder: z.number().int(),
   addedBy: zId.nullable(),
   taskTitle: z.string().nullable(),
@@ -653,6 +1167,15 @@ export interface ProjectPortalFeedbackItem {
   repliedBy: string | null;
   repliedByName: string | null;
   repliedAt: string | null;
+  replyCount: number;
+  replyUpdatedAt: string | null;
+  resolutionStatus: ProjectPortalFeedbackResolutionStatus;
+  resolvedBy: string | null;
+  resolvedByName: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  linkedTaskId: string | null;
+  linkedTaskKey: string | null;
   createdAt: string;
 }
 
@@ -670,6 +1193,15 @@ export const zProjectPortalFeedbackItem: z.ZodType<ProjectPortalFeedbackItem, Pr
     repliedBy: zId.nullable(),
     repliedByName: z.string().nullable(),
     repliedAt: z.string().nullable(),
+    replyCount: z.number().int().min(0),
+    replyUpdatedAt: z.string().nullable(),
+    resolutionStatus: z.enum(PROJECT_PORTAL_FEEDBACK_RESOLUTION_STATUSES),
+    resolvedBy: zId.nullable(),
+    resolvedByName: z.string().nullable(),
+    resolvedAt: z.string().nullable(),
+    resolutionNote: z.string().nullable(),
+    linkedTaskId: zId.nullable(),
+    linkedTaskKey: z.string().max(64).nullable(),
     createdAt: z.string(),
   });
 
@@ -709,15 +1241,22 @@ export interface ProjectPortalLinkItem {
   id: string;
   projectId: string;
   label: string;
+  brand: ProjectPortalBrand | null;
   allowedEmails: string[] | null;
   allowClientFeedback: boolean;
   showDueDate: boolean;
+  wikiNotebookId: string | null;
+  showPaymentStrip: boolean;
+  paymentBankAccountId: string | null;
+  showRetainerStatement: boolean;
+  allowHandoverCsat: boolean;
   state: ProjectPortalLinkState;
   expiresAt: string;
   revokedAt: string | null;
   createdBy: string;
   createdByName: string | null;
   canManage: boolean;
+  approvalSummary: ProjectPortalApprovalSummary;
   tasks: ProjectPortalTaskItem[];
   feedback: ProjectPortalFeedbackItem[];
   updates: ProjectPortalUpdateItem[];
@@ -729,15 +1268,22 @@ export const zProjectPortalLinkItem: z.ZodType<ProjectPortalLinkItem, ProjectPor
   id: zId,
   projectId: zId,
   label: z.string(),
+  brand: zProjectPortalBrand.nullable(),
   allowedEmails: z.array(z.string()).nullable(),
   allowClientFeedback: z.boolean(),
   showDueDate: z.boolean(),
+  wikiNotebookId: zId.nullable(),
+  showPaymentStrip: z.boolean(),
+  paymentBankAccountId: zId.nullable(),
+  showRetainerStatement: z.boolean(),
+  allowHandoverCsat: z.boolean(),
   state: z.enum(PROJECT_PORTAL_LINK_STATES),
   expiresAt: z.string(),
   revokedAt: z.string().nullable(),
   createdBy: zId,
   createdByName: z.string().nullable(),
   canManage: z.boolean(),
+  approvalSummary: zProjectPortalApprovalSummary,
   tasks: z.array(zProjectPortalTaskItem),
   feedback: z.array(zProjectPortalFeedbackItem),
   updates: z.array(zProjectPortalUpdateItem),
@@ -779,6 +1325,15 @@ export const zProjectPortalLinkCreateInput = z.strictObject({
   showDueDate: z.boolean().default(true),
   allowClientFeedback: z.boolean().default(false),
   allowedEmails: zProjectPortalAllowedEmails.optional(),
+  brandName: zProjectPortalBrandName.nullable().optional(),
+  brandAccent: zProjectPortalBrandAccent.nullable().optional(),
+  brandLogo: zProjectPortalBrandLogo.nullable().optional(),
+  hideBrandFooter: z.boolean().default(false),
+  wikiNotebookId: zId.nullable().optional(),
+  showPaymentStrip: z.boolean().default(false),
+  paymentBankAccountId: zId.nullable().optional(),
+  showRetainerStatement: z.boolean().default(false),
+  allowHandoverCsat: z.boolean().default(false),
 });
 export type ProjectPortalLinkCreateInput = z.input<typeof zProjectPortalLinkCreateInput>;
 
@@ -802,6 +1357,15 @@ export const zProjectPortalLinkUpdateInput = z.strictObject({
   showDueDate: z.boolean().optional(),
   allowClientFeedback: z.boolean().optional(),
   allowedEmails: zProjectPortalAllowedEmails.nullable().optional(),
+  brandName: zProjectPortalBrandName.nullable().optional(),
+  brandAccent: zProjectPortalBrandAccent.nullable().optional(),
+  brandLogo: zProjectPortalBrandLogo.nullable().optional(),
+  hideBrandFooter: z.boolean().optional(),
+  wikiNotebookId: zId.nullable().optional(),
+  showPaymentStrip: z.boolean().optional(),
+  paymentBankAccountId: zId.nullable().optional(),
+  showRetainerStatement: z.boolean().optional(),
+  allowHandoverCsat: z.boolean().optional(),
 });
 export type ProjectPortalLinkUpdateInput = z.input<typeof zProjectPortalLinkUpdateInput>;
 
@@ -830,6 +1394,7 @@ export const zProjectPortalTaskAddInput = z.strictObject({
   taskId: zId,
   clientTitle: zProjectPortalTaskClientTitle.nullable().optional(),
   clientSummary: zProjectPortalTaskClientSummary.nullable().optional(),
+  approvalRequired: z.boolean().default(false),
 });
 export type ProjectPortalTaskAddInput = z.input<typeof zProjectPortalTaskAddInput>;
 
@@ -837,6 +1402,7 @@ export const zProjectPortalTaskUpdateInput = z.strictObject({
   portalTaskId: zId,
   clientTitle: zProjectPortalTaskClientTitle.nullable().optional(),
   clientSummary: zProjectPortalTaskClientSummary.nullable().optional(),
+  approvalRequired: z.boolean().optional(),
 });
 export type ProjectPortalTaskUpdateInput = z.input<typeof zProjectPortalTaskUpdateInput>;
 
@@ -958,6 +1524,14 @@ export const zProjectPortalFeedbackConvertToTaskInput = z.strictObject({
     .refine(noNul, 'NUL is not allowed')
     .optional(),
   priority: zProjectPortalFeedbackTaskPriority.optional(),
+  fromDigest: z.boolean().optional(),
+  digestSummary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .optional(),
 });
 export type ProjectPortalFeedbackConvertToTaskInput = z.input<typeof zProjectPortalFeedbackConvertToTaskInput>;
 
@@ -967,6 +1541,38 @@ export const zProjectPortalFeedbackConvertToTaskResult = z.strictObject({
   taskKey: z.string().max(64).nullable(),
 });
 export type ProjectPortalFeedbackConvertToTaskResult = z.infer<typeof zProjectPortalFeedbackConvertToTaskResult>;
+
+export const zProjectPortalFeedbackResolveInput = z.strictObject({
+  feedbackId: zId,
+  resolutionNote: zProjectPortalFeedbackResolutionNote.nullable().optional(),
+});
+export type ProjectPortalFeedbackResolveInput = z.input<typeof zProjectPortalFeedbackResolveInput>;
+
+export const zProjectPortalFeedbackReopenInput = z.strictObject({
+  feedbackId: zId,
+});
+export type ProjectPortalFeedbackReopenInput = z.infer<typeof zProjectPortalFeedbackReopenInput>;
+
+export interface ProjectPortalFeedbackResolutionResult {
+  feedbackId: string;
+  portalLinkId: string;
+  projectId: string;
+  resolutionStatus: ProjectPortalFeedbackResolutionStatus;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+}
+
+export const zProjectPortalFeedbackResolutionResult: z.ZodType<
+  ProjectPortalFeedbackResolutionResult,
+  ProjectPortalFeedbackResolutionResult
+> = z.strictObject({
+  feedbackId: zId,
+  portalLinkId: zId,
+  projectId: zId,
+  resolutionStatus: z.enum(PROJECT_PORTAL_FEEDBACK_RESOLUTION_STATUSES),
+  resolvedBy: zId.nullable(),
+  resolvedAt: z.string().nullable(),
+});
 
 export const zProjectPortalUpdateTitle = z
   .string()
@@ -1141,6 +1747,55 @@ export const zProjectPortalFeedbackDigestResult: z.ZodType<
   source: z.enum(['ai', 'deterministic']),
   fallbackReason: z.enum(PROJECT_PORTAL_FEEDBACK_DIGEST_FALLBACK_REASONS).optional(),
   tainted: z.literal(true),
+});
+
+export const PROJECT_PORTAL_REPLY_DRAFT_TONES = ['polite', 'concise'] as const;
+export type ProjectPortalReplyDraftTone = (typeof PROJECT_PORTAL_REPLY_DRAFT_TONES)[number];
+
+export const PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS = [
+  'ai_off',
+  'budget_exceeded',
+  'unavailable',
+  'leak_refused',
+] as const;
+export type ProjectPortalReplyDraftFallbackReason =
+  (typeof PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS)[number];
+
+export const zProjectPortalFeedbackDraftReplyInput = z.strictObject({
+  projectId: zId,
+  feedbackId: zId,
+  tone: z.enum(PROJECT_PORTAL_REPLY_DRAFT_TONES).default('polite'),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectPortalFeedbackDraftReplyInput = z.input<typeof zProjectPortalFeedbackDraftReplyInput>;
+
+export interface ProjectPortalFeedbackDraftReplyResult {
+  projectId: string;
+  portalLinkId: string;
+  feedbackId: string;
+  tone: ProjectPortalReplyDraftTone;
+  locale: 'vi' | 'en';
+  draftReply: string;
+  source: 'ai' | 'deterministic';
+  fallbackReason?: ProjectPortalReplyDraftFallbackReason | undefined;
+  tainted: true;
+  humanApprovalRequired: true;
+}
+
+export const zProjectPortalFeedbackDraftReplyResult: z.ZodType<
+  ProjectPortalFeedbackDraftReplyResult,
+  ProjectPortalFeedbackDraftReplyResult
+> = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId,
+  feedbackId: zId,
+  tone: z.enum(PROJECT_PORTAL_REPLY_DRAFT_TONES),
+  locale: z.enum(['vi', 'en']),
+  draftReply: z.string().min(1).max(PROJECT_PORTAL_FEEDBACK_BODY_MAX),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
 });
 
 export const PORTAL_OTP_MAIL_SOURCE = 'projects.portal.otp_request';
@@ -1538,4 +2193,428 @@ export const zProjectIntakePublicSubmitResult: z.ZodType<
 > = z.strictObject({
   submitted: z.literal(true),
   submittedAt: z.string(),
+});
+
+// ---------------------------------------------------------------------------
+// Client Portal Document Requests (#10250 Wave 32B Slice 1)
+// ---------------------------------------------------------------------------
+
+export interface ProjectPortalDocumentRequestItem {
+  id: string;
+  portalLinkId: string;
+  projectId: string;
+  portalTaskId: string | null;
+  title: string;
+  description: string | null;
+  dueOn: string | null;
+  status: ProjectPortalDocRequestStatus;
+  reuploadNote: string | null;
+  hasFile: boolean;
+  filename: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  uploadedAt: string | null;
+  uploaderName: string | null;
+  tainted: boolean;
+  reviewedBy: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zProjectPortalDocumentRequestItem: z.ZodType<
+  ProjectPortalDocumentRequestItem,
+  ProjectPortalDocumentRequestItem
+> = z.strictObject({
+  id: zId,
+  portalLinkId: zId,
+  projectId: zId,
+  portalTaskId: zId.nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  dueOn: zLocalDate.nullable(),
+  status: z.enum(PROJECT_PORTAL_DOC_REQUEST_STATUSES),
+  reuploadNote: z.string().nullable(),
+  hasFile: z.boolean(),
+  filename: z.string().nullable(),
+  contentType: z.string().nullable(),
+  sizeBytes: z.number().int().positive().nullable(),
+  uploadedAt: z.string().nullable(),
+  uploaderName: z.string().nullable(),
+  tainted: z.boolean(),
+  reviewedBy: zId.nullable(),
+  reviewedByName: z.string().nullable(),
+  reviewedAt: z.string().nullable(),
+  createdBy: zId.nullable(),
+  createdByName: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const zProjectPortalDocRequestListInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+});
+export type ProjectPortalDocRequestListInput = z.infer<typeof zProjectPortalDocRequestListInput>;
+
+export interface ProjectPortalDocRequestListResult {
+  canManage: boolean;
+  requests: ProjectPortalDocumentRequestItem[];
+}
+
+export const zProjectPortalDocRequestListResult: z.ZodType<
+  ProjectPortalDocRequestListResult,
+  ProjectPortalDocRequestListResult
+> = z.strictObject({
+  canManage: z.boolean(),
+  requests: z.array(zProjectPortalDocumentRequestItem),
+});
+
+export const zProjectPortalDocRequestCreateInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId,
+  portalTaskId: zId.nullable().optional(),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  description: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+  dueOn: zLocalDate.nullable().optional(),
+});
+export type ProjectPortalDocRequestCreateInput = z.input<typeof zProjectPortalDocRequestCreateInput>;
+
+export interface ProjectPortalDocRequestMutateResult {
+  request: ProjectPortalDocumentRequestItem;
+}
+
+export const zProjectPortalDocRequestMutateResult: z.ZodType<
+  ProjectPortalDocRequestMutateResult,
+  ProjectPortalDocRequestMutateResult
+> = z.strictObject({
+  request: zProjectPortalDocumentRequestItem,
+});
+
+export const zProjectPortalDocRequestReviewInput = z
+  .strictObject({
+    projectId: zId,
+    requestId: zId,
+    action: z.enum(PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS),
+    reuploadNote: z
+      .string()
+      .trim()
+      .max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX)
+      .refine(noNul, 'NUL is not allowed')
+      .nullable()
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.action === 'request_reupload' && (!val.reuploadNote || val.reuploadNote.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Vui lòng nhập lý do yêu cầu khách hàng tải lại tài liệu',
+        path: ['reuploadNote'],
+      });
+    }
+  });
+export type ProjectPortalDocRequestReviewInput = z.input<typeof zProjectPortalDocRequestReviewInput>;
+
+export const zProjectPortalDocRequestDeleteInput = z.strictObject({
+  projectId: zId,
+  requestId: zId,
+});
+export type ProjectPortalDocRequestDeleteInput = z.infer<typeof zProjectPortalDocRequestDeleteInput>;
+
+export interface ProjectPortalDocRequestDeleteResult {
+  id: string;
+  deleted: true;
+}
+
+export const zProjectPortalDocRequestDeleteResult: z.ZodType<
+  ProjectPortalDocRequestDeleteResult,
+  ProjectPortalDocRequestDeleteResult
+> = z.strictObject({
+  id: zId,
+  deleted: z.literal(true),
+});
+
+export const zProjectPortalDocRequestDownloadMetaInput = z.strictObject({
+  requestId: zId,
+});
+export type ProjectPortalDocRequestDownloadMetaInput = z.infer<typeof zProjectPortalDocRequestDownloadMetaInput>;
+
+export interface ProjectPortalDocRequestDownloadMetaResult {
+  id: string;
+  projectId: string;
+  storageKey: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  tainted: true;
+}
+
+export const zProjectPortalDocRequestDownloadMetaResult: z.ZodType<
+  ProjectPortalDocRequestDownloadMetaResult,
+  ProjectPortalDocRequestDownloadMetaResult
+> = z.strictObject({
+  id: zId,
+  projectId: zId,
+  storageKey: z.string().min(1),
+  filename: z.string().min(1).max(255),
+  contentType: z.string().min(1).max(200),
+  sizeBytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  tainted: z.literal(true),
+});
+
+// Wave 32B Slice 3 (#10331): Metered @Vy Missing-Docs Reminder Drafter
+export const PROJECT_PORTAL_DOC_REMINDER_TONES = ['polite', 'firm'] as const;
+export type ProjectPortalDocReminderTone = (typeof PROJECT_PORTAL_DOC_REMINDER_TONES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_LOCALES = ['vi', 'en'] as const;
+export type ProjectPortalDocReminderLocale = (typeof PROJECT_PORTAL_DOC_REMINDER_LOCALES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'empty',
+  'forbidden',
+  'refused',
+  'failed',
+] as const;
+export type ProjectPortalDocReminderAiState = (typeof PROJECT_PORTAL_DOC_REMINDER_AI_STATES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_SOURCES = ['ai', 'deterministic'] as const;
+export type ProjectPortalDocReminderSource = (typeof PROJECT_PORTAL_DOC_REMINDER_SOURCES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS = [
+  'empty',
+  'forbidden',
+  'ai_off',
+  'paused',
+  'budget_exceeded',
+  'busy',
+  'leak_refused',
+  'unavailable',
+] as const;
+export type ProjectPortalDocReminderFallbackReason =
+  (typeof PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_ZALO_MAX = 1200;
+export const PROJECT_PORTAL_DOC_REMINDER_EMAIL_SUBJECT_MAX = 180;
+export const PROJECT_PORTAL_DOC_REMINDER_EMAIL_BODY_MAX = 2500;
+
+export const zProjectPortalDocRequestReminderDraftInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+  tone: z.enum(PROJECT_PORTAL_DOC_REMINDER_TONES).optional(),
+  locale: z.enum(PROJECT_PORTAL_DOC_REMINDER_LOCALES).optional(),
+});
+export type ProjectPortalDocRequestReminderDraftInput = z.input<
+  typeof zProjectPortalDocRequestReminderDraftInput
+>;
+
+export interface ProjectPortalDocRequestReminderDraftResult {
+  projectId: string;
+  portalLinkId: string | null;
+  portalLabel: string | null;
+  locale: ProjectPortalDocReminderLocale;
+  tone: ProjectPortalDocReminderTone;
+  aiState: ProjectPortalDocReminderAiState;
+  source: ProjectPortalDocReminderSource;
+  fallbackReason?: ProjectPortalDocReminderFallbackReason | undefined;
+  zaloMessage: string;
+  emailSubject: string;
+  emailBody: string;
+  missingCount: number;
+  overdueCount: number;
+  reuploadCount: number;
+  tainted: true;
+  humanApprovalRequired: true;
+}
+
+export const zProjectPortalDocRequestReminderDraftResult: z.ZodType<
+  ProjectPortalDocRequestReminderDraftResult,
+  ProjectPortalDocRequestReminderDraftResult
+> = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.nullable(),
+  portalLabel: z.string().max(120).nullable(),
+  locale: z.enum(PROJECT_PORTAL_DOC_REMINDER_LOCALES),
+  tone: z.enum(PROJECT_PORTAL_DOC_REMINDER_TONES),
+  aiState: z.enum(PROJECT_PORTAL_DOC_REMINDER_AI_STATES),
+  source: z.enum(PROJECT_PORTAL_DOC_REMINDER_SOURCES),
+  fallbackReason: z.enum(PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS).optional(),
+  zaloMessage: z.string().max(PROJECT_PORTAL_DOC_REMINDER_ZALO_MAX),
+  emailSubject: z.string().max(PROJECT_PORTAL_DOC_REMINDER_EMAIL_SUBJECT_MAX),
+  emailBody: z.string().max(PROJECT_PORTAL_DOC_REMINDER_EMAIL_BODY_MAX),
+  missingCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  reuploadCount: z.number().int().nonnegative(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+
+// Wave 35A Slice 1 (#10803): Client Portal VietQR payment bank options & Handover CSAT management
+export const zProjectPortalPaymentBankOptionsInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectPortalPaymentBankOptionsInput = z.infer<typeof zProjectPortalPaymentBankOptionsInput>;
+
+export interface ProjectPortalPaymentBankOption {
+  id: string;
+  bankAccount: string;
+  accountNumber: string;
+  bankCode: string | null;
+  bankName: string | null;
+  legalEntityId: string;
+  vietQrSupported: boolean;
+}
+
+export const zProjectPortalPaymentBankOption: z.ZodType<
+  ProjectPortalPaymentBankOption,
+  ProjectPortalPaymentBankOption
+> = z.strictObject({
+  id: zId,
+  bankAccount: z.string().max(32),
+  accountNumber: z.string().max(64),
+  bankCode: z.string().max(32).nullable(),
+  bankName: z.string().max(120).nullable(),
+  legalEntityId: zId,
+  vietQrSupported: z.boolean(),
+});
+
+export interface ProjectPortalPaymentBankOptionsResult {
+  projectId: string;
+  financeAvailable: boolean;
+  banks: ProjectPortalPaymentBankOption[];
+}
+
+export const zProjectPortalPaymentBankOptionsResult: z.ZodType<
+  ProjectPortalPaymentBankOptionsResult,
+  ProjectPortalPaymentBankOptionsResult
+> = z.strictObject({
+  projectId: zId,
+  financeAvailable: z.boolean(),
+  banks: z.array(zProjectPortalPaymentBankOption),
+});
+
+export interface ProjectPortalCsatItem {
+  id: string;
+  projectId: string;
+  portalLinkId: string;
+  targetKind: ProjectPortalCsatTargetKind;
+  targetId: string;
+  rating: number;
+  authorName: string;
+  note: string | null;
+  allowTestimonialUse: boolean;
+  tainted: true;
+  recoveryStatus: ProjectPortalCsatRecoveryStatus;
+  recoveryNote: string | null;
+  resolvedBy: string | null;
+  resolvedByName: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zProjectPortalCsatItem: z.ZodType<ProjectPortalCsatItem, ProjectPortalCsatItem> = z.strictObject({
+  id: zId,
+  projectId: zId,
+  portalLinkId: zId,
+  targetKind: z.enum(PROJECT_PORTAL_CSAT_TARGET_KINDS),
+  targetId: zId,
+  rating: z.number().int().min(1).max(5),
+  authorName: z.string().min(1).max(PROJECT_PORTAL_CSAT_AUTHOR_MAX),
+  note: z.string().max(PROJECT_PORTAL_CSAT_NOTE_MAX).nullable(),
+  allowTestimonialUse: z.boolean(),
+  tainted: z.literal(true),
+  recoveryStatus: z.enum(PROJECT_PORTAL_CSAT_RECOVERY_STATUSES),
+  recoveryNote: z.string().max(PROJECT_PORTAL_CSAT_RECOVERY_NOTE_MAX).nullable(),
+  resolvedBy: zId.nullable(),
+  resolvedByName: z.string().nullable(),
+  resolvedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export interface ProjectPortalCsatSummary {
+  totalCount: number;
+  averageRating: string | null;
+  needsRecoveryCount: number;
+  acknowledgedCount: number;
+  resolvedCount: number;
+  testimonialOptInCount: number;
+}
+
+export const zProjectPortalCsatSummary: z.ZodType<ProjectPortalCsatSummary, ProjectPortalCsatSummary> =
+  z.strictObject({
+    totalCount: z.number().int().nonnegative(),
+    averageRating: z.string().max(16).nullable(),
+    needsRecoveryCount: z.number().int().nonnegative(),
+    acknowledgedCount: z.number().int().nonnegative(),
+    resolvedCount: z.number().int().nonnegative(),
+    testimonialOptInCount: z.number().int().nonnegative(),
+  });
+
+export const zProjectPortalCsatListInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+  recoveryStatus: z.enum(PROJECT_PORTAL_CSAT_RECOVERY_STATUSES).optional(),
+});
+export type ProjectPortalCsatListInput = z.infer<typeof zProjectPortalCsatListInput>;
+
+export interface ProjectPortalCsatListResult {
+  projectId: string;
+  canManage: boolean;
+  summary: ProjectPortalCsatSummary;
+  ratings: ProjectPortalCsatItem[];
+}
+
+export const zProjectPortalCsatListResult: z.ZodType<ProjectPortalCsatListResult, ProjectPortalCsatListResult> =
+  z.strictObject({
+    projectId: zId,
+    canManage: z.boolean(),
+    summary: zProjectPortalCsatSummary,
+    ratings: z.array(zProjectPortalCsatItem),
+  });
+
+export const zProjectPortalCsatResolveInput = z.strictObject({
+  projectId: zId,
+  ratingId: zId,
+  status: z.enum(PROJECT_PORTAL_CSAT_RESOLVE_STATUSES),
+  recoveryNote: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_CSAT_RECOVERY_NOTE_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+});
+export type ProjectPortalCsatResolveInput = z.input<typeof zProjectPortalCsatResolveInput>;
+
+export interface ProjectPortalCsatResolveResult {
+  rating: ProjectPortalCsatItem;
+}
+
+export const zProjectPortalCsatResolveResult: z.ZodType<
+  ProjectPortalCsatResolveResult,
+  ProjectPortalCsatResolveResult
+> = z.strictObject({
+  rating: zProjectPortalCsatItem,
 });

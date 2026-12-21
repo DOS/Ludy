@@ -2,6 +2,22 @@
 // Display gate and AI status helpers for the Global Top Bar's Vy quick drawer (#4926).
 // The server re-checks vy.use, kill switches, and budgets on every Vy command.
 import { VY_USE_PERMISSION, type AiMeter } from '@ludy/kernel-contract';
+import { parseOrgPathname } from './org-path.ts';
+
+/**
+ * True when the pathname is the dedicated full-page Vy agent workspace
+ * (`/<slug>/vy`, `/<slug>/vy/...`, or legacy `/o/<slug>/vy`, `/o/<slug>/vy/...`).
+ */
+export function isVyWorkspacePath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  const firstSegment = parsed?.segments[0];
+  if (!firstSegment) return false;
+  try {
+    return decodeURIComponent(firstSegment).toLowerCase() === 'vy';
+  } catch {
+    return firstSegment.toLowerCase() === 'vy';
+  }
+}
 
 /** True when the member's resolved permissions include `vy.use`. */
 export function canUseVy(permissions: readonly string[] | undefined): boolean {

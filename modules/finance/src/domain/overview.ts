@@ -162,10 +162,13 @@ export interface OverviewSource {
   regime?: StatementsRegime;
   // True when the period, the comparison period or the six-month chart spans a change of chart of accounts (#5214).
   mixedCharts?: boolean;
+  // The organization's book currency (defaults to 'VND').
+  bookCurrency?: string;
 }
 
 export function buildOverview(source: OverviewSource): FinanceOverview {
   const { periods, legalEntityId } = source;
+  const bookCurrency = source.bookCurrency ?? 'VND';
   const regime = source.regime ?? 'tt133';
   const defs = b02LinesFor(regime);
   const roles = B02_ROLES[regime];
@@ -174,10 +177,10 @@ export function buildOverview(source: OverviewSource): FinanceOverview {
   // Only the lines the overview reads: if a statement mapping changes a code, this fails loudly rather than reading 0.
   for (const code of Object.values(balanceRoles)) if (!setup.defs.some((d) => d.code === code)) throw new Error(`B01 has no line ${code}`);
   for (const code of [roles.netRevenue, ...roles.financeRevenue, roles.otherIncome, roles.profit]) if (!defs.some((d) => d.code === code)) throw new Error(`B02 has no line ${code}`);
-  const b01Now = buildB01(source.balancesNow, legalEntityId, periods.to, 'VND', setup);
-  const b01Before = buildB01(source.balancesBefore, legalEntityId, periods.previousTo, 'VND', setup);
-  const b02Now = buildB02(source.resultsNow, legalEntityId, periods.from, periods.to, 'VND', defs);
-  const b02Before = buildB02(source.resultsBefore, legalEntityId, periods.previousFrom, periods.previousTo, 'VND', defs);
+  const b01Now = buildB01(source.balancesNow, legalEntityId, periods.to, bookCurrency, setup);
+  const b01Before = buildB01(source.balancesBefore, legalEntityId, periods.previousTo, bookCurrency, setup);
+  const b02Now = buildB02(source.resultsNow, legalEntityId, periods.from, periods.to, bookCurrency, defs);
+  const b02Before = buildB02(source.resultsBefore, legalEntityId, periods.previousFrom, periods.previousTo, bookCurrency, defs);
   const inPeriod = (entries: ReportEntry[], from: string, to: string) => entries.filter((e) => e.entryDate >= from && e.entryDate <= to);
   return {
     range: source.range,
@@ -188,7 +191,7 @@ export function buildOverview(source: OverviewSource): FinanceOverview {
     profit: overviewFigure(line(b02Now, roles.profit).toFixed(), line(b02Before, roles.profit).toFixed()),
     receivables: overviewFigure(line(b01Now, balanceRoles.receivables).toFixed(), line(b01Before, balanceRoles.receivables).toFixed()),
     payables: overviewFigure(line(b01Now, balanceRoles.payables).toFixed(), line(b01Before, balanceRoles.payables).toFixed()),
-    months: source.monthly.map((m) => overviewMonth(m.month, buildB02(inPeriod(m.entries, m.from, m.to), legalEntityId, m.from, m.to, 'VND', defs), regime)),
+    months: source.monthly.map((m) => overviewMonth(m.month, buildB02(inPeriod(m.entries, m.from, m.to), legalEntityId, m.from, m.to, bookCurrency, defs), regime)),
     expenses: expenseMix(inPeriod(source.resultsNow, periods.from, periods.to), inPeriod(source.resultsBefore, periods.previousFrom, periods.previousTo)),
     unmapped: b02Now.unmapped.length,
   };

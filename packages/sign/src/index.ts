@@ -14,6 +14,7 @@ import { createViettelMySignAdapter } from './viettel-mysign.ts';
 import { createVnptSmartCaAdapter } from './vnpt-smartca.ts';
 
 export * from './anchor-port.ts';
+export * from './embed.ts';
 export * from './port.ts';
 export * from './sandbox.ts';
 export * from './vnpt-smartca.ts';

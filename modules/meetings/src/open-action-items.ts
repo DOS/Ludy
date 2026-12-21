@@ -7,9 +7,9 @@
 // Security and tenancy:
 // - Caller-supplied entity filter IDs (partyId, dealId, projectId) are authorized under caller RLS BEFORE
 //   matching `meeting_link`, preventing link-existence probing on private projects, unreadable deals, or
-//   hidden/duplicate parties.
+//   hidden/duplicate/erased parties.
 // - All linked entity titles (parties, deals, projects) are batch-resolved under caller RLS in chunks <= 50;
-//   unreadable, private, deleted, or off-module targets are omitted.
+//   unreadable, private, deleted, erased, or off-module targets are omitted.
 // - Draft action items (`stage = 'draft'`), done/cancelled tasks, attendees-only meetings the caller cannot
 //   read, and meetings past `text_retention_date` are excluded.
 import { sql, type RawBuilder } from 'kysely';
@@ -40,6 +40,22 @@ const EFFECTIVE_DUE = sql`(CASE WHEN t.id IS NOT NULL THEN (t.due AT TIME ZONE '
 const TITLE_BATCH_MAX = 50;
 const LINKS_PER_MEETING_MAX = 10;
 const LINKS_READ = 50;
+// Intentional hard scan ceiling for cross-module deal/project filter options (5 * 50 = 250 distinct targets).
+const TARGET_SCAN_BATCHES_MAX = 5;
+
+const MODULE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set(['FORBIDDEN', 'MODULE_OFF']);
+const DEAL_EMPTY_CODES: ReadonlySet<string> = new Set(['NOT_FOUND', 'DEAL_NOT_FOUND']);
+const PROJECT_EMPTY_CODES: ReadonlySet<string> = new Set(['NOT_FOUND', 'PROJECT_NOT_FOUND']);
+const NOTES_EMPTY_CODES: ReadonlySet<string> = new Set(['NOT_FOUND']);
+
+function isDomainErrorCode(error: unknown, codes: ReadonlySet<string>): boolean {
+  return error instanceof DomainError && codes.has(error.code);
+}
+
+interface BatchTitlesResult<T> {
+  titles: Map<string, T>;
+  moduleUnavailable: boolean;
+}
 
 const wordsOf = (q: string | undefined): string[] =>
   Array.from(new Set((q ?? '').split(/\s+/u).filter((w) => w !== ''))).slice(0, OPEN_ACTIONS_WORDS_MAX);
@@ -59,59 +75,92 @@ function uniqueStrings(values: readonly (string | null | undefined)[]): string[]
 export async function resolvePartyNamesBatch(ctx: QueryContext, partyIds: readonly string[]): Promise<Map<string, string>> {
   const unique = uniqueStrings(partyIds);
   const out = new Map<string, string>();
-  if (unique.length === 0) return out;
-  const rows = await ctx.trx
-    .selectFrom('ludy_kernel.party')
-    .select(['id', 'name'])
-    .where('org_id', '=', ctx.orgId)
-    .where(sql<boolean>`id = ANY(${sql.val(unique)}::uuid[])`)
-    .where('duplicate_of', 'is', null)
-    .execute();
-  for (const row of rows) {
-    out.set(row.id, row.name);
+  for (let i = 0; i < unique.length; i += TITLE_BATCH_MAX) {
+    const chunk = unique.slice(i, i + TITLE_BATCH_MAX);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where(sql<boolean>`id = ANY(${sql.val(chunk)}::uuid[])`)
+      .where('duplicate_of', 'is', null)
+      .where('erased_at', 'is', null)
+      .execute();
+    for (const row of rows) {
+      out.set(row.id, row.name);
+    }
   }
   return out;
+}
+
+async function resolveDealTitlesBatchWithStatus(
+  ctx: QueryContext,
+  dealIds: readonly string[],
+): Promise<BatchTitlesResult<{ title: string; partyName: string }>> {
+  const unique = uniqueStrings(dealIds);
+  const titles = new Map<string, { title: string; partyName: string }>();
+  let moduleUnavailable = false;
+  for (let i = 0; i < unique.length; i += TITLE_BATCH_MAX) {
+    const chunk = unique.slice(i, i + TITLE_BATCH_MAX);
+    try {
+      const answer = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: chunk });
+      if (answer.status !== 'ok') {
+        moduleUnavailable = true;
+        break;
+      }
+      for (const deal of answer.value) {
+        titles.set(deal.id, { title: deal.title, partyName: deal.partyName });
+      }
+    } catch (error: unknown) {
+      if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES)) {
+        moduleUnavailable = true;
+        break;
+      }
+      if (isDomainErrorCode(error, DEAL_EMPTY_CODES)) continue;
+      throw error;
+    }
+  }
+  return { titles, moduleUnavailable };
 }
 
 export async function resolveDealTitlesBatch(
   ctx: QueryContext,
   dealIds: readonly string[],
 ): Promise<Map<string, { title: string; partyName: string }>> {
-  const unique = uniqueStrings(dealIds);
-  const out = new Map<string, { title: string; partyName: string }>();
-  for (let i = 0; i < unique.length; i += TITLE_BATCH_MAX) {
-    const chunk = unique.slice(i, i + TITLE_BATCH_MAX);
-    try {
-      const answer = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: chunk });
-      if (answer.status !== 'ok') break;
-      for (const deal of answer.value) {
-        out.set(deal.id, { title: deal.title, partyName: deal.partyName });
-      }
-    } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'FORBIDDEN') break;
-      throw error;
-    }
-  }
-  return out;
+  return (await resolveDealTitlesBatchWithStatus(ctx, dealIds)).titles;
 }
 
-export async function resolveProjectTitlesBatch(ctx: QueryContext, projectIds: readonly string[]): Promise<Map<string, string>> {
+async function resolveProjectTitlesBatchWithStatus(
+  ctx: QueryContext,
+  projectIds: readonly string[],
+): Promise<BatchTitlesResult<string>> {
   const unique = uniqueStrings(projectIds);
-  const out = new Map<string, string>();
+  const titles = new Map<string, string>();
+  let moduleUnavailable = false;
   for (let i = 0; i < unique.length; i += TITLE_BATCH_MAX) {
     const chunk = unique.slice(i, i + TITLE_BATCH_MAX);
     try {
       const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: chunk });
-      if (answer.status !== 'ok') break;
+      if (answer.status !== 'ok') {
+        moduleUnavailable = true;
+        break;
+      }
       for (const project of answer.value) {
-        out.set(project.id, project.name);
+        titles.set(project.id, project.name);
       }
     } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'FORBIDDEN') break;
+      if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES)) {
+        moduleUnavailable = true;
+        break;
+      }
+      if (isDomainErrorCode(error, PROJECT_EMPTY_CODES)) continue;
       throw error;
     }
   }
-  return out;
+  return { titles, moduleUnavailable };
+}
+
+export async function resolveProjectTitlesBatch(ctx: QueryContext, projectIds: readonly string[]): Promise<Map<string, string>> {
+  return (await resolveProjectTitlesBatchWithStatus(ctx, projectIds)).titles;
 }
 
 async function resolveSavedTodosBatch(
@@ -131,7 +180,9 @@ async function resolveSavedTodosBatch(
       out.set(todo.actionItemId.toLowerCase(), todo);
     }
   } catch (error: unknown) {
-    if (error instanceof DomainError && error.code === 'FORBIDDEN') return out;
+    if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES) || isDomainErrorCode(error, NOTES_EMPTY_CODES)) {
+      return out;
+    }
     throw error;
   }
   return out;
@@ -246,10 +297,43 @@ interface RawOpenActionRow {
   is_recorder: boolean;
 }
 
+const openActionMeetingPredicate = (today: string): RawBuilder<unknown> => sql`
+  (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
+  AND EXISTS (
+    SELECT 1
+    FROM ludy_meetings.action_item a
+    LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
+    WHERE a.org_id = m.org_id
+      AND a.meeting_id = m.id
+      AND a.stage = 'published'
+      AND a.status <> 'dismissed'
+      AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
+  )`;
+
+async function linkedOpenActionPartyOptions(ctx: QueryContext, today: string): Promise<OpenActionFilterOption[]> {
+  const { rows } = await sql<{ id: string; name: string }>`
+    SELECT p.id, p.name
+    FROM ludy_meetings.meeting_link l
+    JOIN ludy_meetings.meeting m ON m.org_id = l.org_id AND m.id = l.meeting_id
+    JOIN ludy_kernel.party p
+      ON p.org_id = l.org_id
+      AND p.id = l.party_id
+      AND p.duplicate_of IS NULL
+      AND p.erased_at IS NULL
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.party_id IS NOT NULL
+      AND ${openActionMeetingPredicate(today)}
+    GROUP BY p.id, p.name
+    ORDER BY pg_catalog.max(${HELD_AT}) DESC, p.id DESC
+    LIMIT ${OPEN_ACTIONS_OPTIONS_MAX}`.execute(ctx.trx);
+  return rows.map((r) => ({ id: r.id, name: r.name }));
+}
+
 async function linkedOpenActionTargets(
   ctx: QueryContext,
-  column: 'party_id' | 'deal_id' | 'project_id',
+  column: 'deal_id' | 'project_id',
   today: string,
+  offset: number,
 ): Promise<string[]> {
   const { rows } = await sql<{ target_id: string }>`
     SELECT l.${sql.ref(column)} AS target_id
@@ -257,21 +341,38 @@ async function linkedOpenActionTargets(
     JOIN ludy_meetings.meeting m ON m.org_id = l.org_id AND m.id = l.meeting_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.${sql.ref(column)} IS NOT NULL
-      AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
-      AND EXISTS (
-        SELECT 1
-        FROM ludy_meetings.action_item a
-        LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
-        WHERE a.org_id = m.org_id
-          AND a.meeting_id = m.id
-          AND a.stage = 'published'
-          AND a.status <> 'dismissed'
-          AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
-      )
+      AND ${openActionMeetingPredicate(today)}
     GROUP BY l.${sql.ref(column)}
     ORDER BY pg_catalog.max(${HELD_AT}) DESC, l.${sql.ref(column)} DESC
-    LIMIT ${LINKS_READ}`.execute(ctx.trx);
+    LIMIT ${LINKS_READ}
+    OFFSET ${offset}`.execute(ctx.trx);
   return rows.map((r) => r.target_id);
+}
+
+async function scanFilterTargetOptions<T>(
+  ctx: QueryContext,
+  column: 'deal_id' | 'project_id',
+  today: string,
+  resolveBatch: (ids: readonly string[]) => Promise<BatchTitlesResult<T>>,
+  formatName: (value: T) => string,
+): Promise<OpenActionFilterOption[]> {
+  const options: OpenActionFilterOption[] = [];
+  const seen = new Set<string>();
+  for (let batchIndex = 0; batchIndex < TARGET_SCAN_BATCHES_MAX && options.length < OPEN_ACTIONS_OPTIONS_MAX; batchIndex += 1) {
+    const targetIds = await linkedOpenActionTargets(ctx, column, today, batchIndex * LINKS_READ);
+    if (targetIds.length === 0) break;
+    const { titles, moduleUnavailable } = await resolveBatch(targetIds);
+    for (const id of targetIds) {
+      if (seen.has(id)) continue;
+      const value = titles.get(id);
+      if (value === undefined) continue;
+      seen.add(id);
+      options.push({ id, name: formatName(value) });
+      if (options.length >= OPEN_ACTIONS_OPTIONS_MAX) break;
+    }
+    if (moduleUnavailable || targetIds.length < LINKS_READ) break;
+  }
+  return options;
 }
 
 async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
@@ -279,36 +380,21 @@ async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
   dealOptions: OpenActionFilterOption[];
   projectOptions: OpenActionFilterOption[];
 }> {
-  const readParties = await linkedOpenActionTargets(ctx, 'party_id', today);
-  const readDeals = await linkedOpenActionTargets(ctx, 'deal_id', today);
-  const readProjects = await linkedOpenActionTargets(ctx, 'project_id', today);
-
-  const partyNames = await resolvePartyNamesBatch(ctx, readParties);
-  const partyOptions = readParties
-    .flatMap((id) => {
-      const name = partyNames.get(id);
-      return name !== undefined ? [{ id, name }] : [];
-    })
-    .slice(0, OPEN_ACTIONS_OPTIONS_MAX);
-
-  const dealTitles = await resolveDealTitlesBatch(ctx, readDeals);
-  const dealOptions = readDeals
-    .flatMap((id) => {
-      const deal = dealTitles.get(id);
-      if (deal === undefined) return [];
-      const name = deal.partyName ? `${deal.title} (${deal.partyName})` : deal.title;
-      return [{ id, name }];
-    })
-    .slice(0, OPEN_ACTIONS_OPTIONS_MAX);
-
-  const projectTitles = await resolveProjectTitlesBatch(ctx, readProjects);
-  const projectOptions = readProjects
-    .flatMap((id) => {
-      const name = projectTitles.get(id);
-      return name !== undefined ? [{ id, name }] : [];
-    })
-    .slice(0, OPEN_ACTIONS_OPTIONS_MAX);
-
+  const partyOptions = await linkedOpenActionPartyOptions(ctx, today);
+  const dealOptions = await scanFilterTargetOptions(
+    ctx,
+    'deal_id',
+    today,
+    (ids) => resolveDealTitlesBatchWithStatus(ctx, ids),
+    (deal) => (deal.partyName ? `${deal.title} (${deal.partyName})` : deal.title),
+  );
+  const projectOptions = await scanFilterTargetOptions(
+    ctx,
+    'project_id',
+    today,
+    (ids) => resolveProjectTitlesBatchWithStatus(ctx, ids),
+    (name) => name,
+  );
   return { partyOptions, dealOptions, projectOptions };
 }
 

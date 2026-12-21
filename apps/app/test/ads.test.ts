@@ -3,7 +3,14 @@
 // with the books as exact decimals, what the settings form sends, the search params, and the words for what the server
 // refuses and for how an update failed, in both languages. And the connection that can run ads (ADR-0043, W0b): which OAuth
 // providers read and which run ads, what a deployment offers the owner, and what the screen says when such a connection is closed.
-import { ADS_ERROR_KINDS, ADS_SANDBOX_CURRENCIES, ADS_SUMMARY_MAX_DAYS, type AdAccountView } from '@ludy/kernel-contract';
+import {
+  ADS_ERROR_KINDS,
+  ADS_SANDBOX_CURRENCIES,
+  ADS_SUMMARY_MAX_DAYS,
+  metaAdAccountBillingUrl,
+  metaAdAccountNumericId,
+  type AdAccountView,
+} from '@ludy/kernel-contract';
 import { describe, expect, it } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
@@ -418,6 +425,7 @@ describe('the words of the screen', () => {
     // Running ads (ADR-0043, #2294): the requests and the lowering of a cap.
     'ADS_WRITE_OFF',
     'ADS_WRITE_NEEDS_READ',
+    'ADS_MISSING_PAYMENT_METHOD',
     'ADS_CAP_ACCOUNT_UNSYNCED',
     'ADS_CAP_CURRENCY',
     'ADS_REQUEST_OPEN',
@@ -533,6 +541,21 @@ describe('the words of the screen', () => {
     const text = JSON.stringify([vi.ads, en.ads]);
     expect(text).not.toMatch(new RegExp('[\\u2013\\u2014]'));
     expect(text).not.toMatch(/\bVAT\b|GTGT|thuế/i);
+  });
+
+  it('builds safe Meta Billing URLs strictly from ASCII digits and rejects malformed or injected IDs (#9890)', () => {
+    expect(metaAdAccountNumericId('act_1234567890')).toBe('1234567890');
+    expect(metaAdAccountNumericId('1234567890')).toBe('1234567890');
+    expect(metaAdAccountBillingUrl('act_1234567890')).toBe(
+      'https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/?act=1234567890',
+    );
+    expect(metaAdAccountBillingUrl('987654321')).toBe(
+      'https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/?act=987654321',
+    );
+    for (const bad of ['', 'act_', 'act_123&x=1', 'javascript:alert(1)', 'act_123/../../evil', '123456789012345678901234567890123', 'act_12a34']) {
+      expect(metaAdAccountNumericId(bad), bad).toBeNull();
+      expect(metaAdAccountBillingUrl(bad), bad).toBeNull();
+    }
   });
 });
 

@@ -45,7 +45,7 @@ describe('the media limits (#3657)', () => {
 
   it('shows only the general limit with no channel chosen', () => {
     const out = render(<MediaField media={[]} disabled={false} onChange={() => undefined} />);
-    expect(out).toContain('Ảnh JPG, PNG hoặc WEBP; video MP4 hoặc MOV đến 100 MB');
+    expect(out).toContain('Ảnh JPG, PNG hoặc WEBP; video MP4 hoặc MOV đến 500 MB');
     expect(out).not.toContain('Instagram chỉ nhận ảnh JPG');
     expect(out).not.toContain('Zalo OA cần đúng một ảnh');
   });

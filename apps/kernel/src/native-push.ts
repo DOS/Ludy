@@ -64,6 +64,32 @@ const NATIVE_PUSH_SPEC: Readonly<
         ? `/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(subjectId)}`
         : `/${encodeURIComponent(orgSlug)}/inbox`,
   },
+  'hr.approval_waiting': {
+    title: 'Có đơn nhân sự chờ bạn duyệt',
+    path: (orgSlug) => `/${encodeURIComponent(orgSlug)}/hr/attendance?tab=approvals`,
+  },
+  'hr.attendance_reminder': {
+    title: 'Nhắc chấm công hôm nay',
+    path: (orgSlug) => `/${encodeURIComponent(orgSlug)}/hr/my?tab=checkin`,
+  },
+  'hr.timesheet_published': {
+    title: 'Bảng công đã sẵn sàng để xác nhận',
+    path: (orgSlug, subjectId) =>
+      subjectId
+        ? `/${encodeURIComponent(orgSlug)}/hr/my?tab=timesheet&timesheetPeriodId=${encodeURIComponent(subjectId)}`
+        : `/${encodeURIComponent(orgSlug)}/hr/my?tab=timesheet`,
+  },
+  'hr.shift_published': {
+    title: 'Lịch ca làm việc đã được phát hành',
+    path: (orgSlug) => `/${encodeURIComponent(orgSlug)}/hr/my?tab=shifts`,
+  },
+  'hr.payslip_published': {
+    title: 'Phiếu lương mới đã sẵn sàng',
+    path: (orgSlug, subjectId) =>
+      subjectId
+        ? `/${encodeURIComponent(orgSlug)}/hr/my?tab=payslips&runId=${encodeURIComponent(subjectId)}`
+        : `/${encodeURIComponent(orgSlug)}/hr/my?tab=payslips`,
+  },
 };
 
 export function buildNativePushPayload(kind: NativePushKind, orgSlug: string, subjectId: string | null): NativePushPayload {

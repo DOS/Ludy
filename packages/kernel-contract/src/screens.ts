@@ -12,6 +12,8 @@ const KERNEL_SCREENS = {
   routes: [
     // What waits for the user in this org today (#1249): the landing page of an org (#3225), first in the app switcher and an app of no one.
     { path: 'overview' },
+    // Vy Proactive Workspace (#9274)
+    { path: 'vy' },
     // The AI Inbox of proposals: the first tab ("Chờ duyệt") of Tài chính > Chứng từ (#3225), where finance runs.
     { path: 'inbox', app: 'finance', find: 'inbox' },
     { path: 'inbox/$id', app: 'finance' },
@@ -76,6 +78,10 @@ const FINANCE_SCREENS = {
     { path: 'accounting/form-01-tndn', app: 'finance', find: 'form01Tndn' },
     // Circular 103/2014 Form 01/NTNN: Foreign Contractor Tax (FCT-2, #8574).
     { path: 'accounting/fct', app: 'finance', find: 'fct' },
+    // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, #9887).
+    { path: 'accounting/tax-calendar', app: 'finance', find: 'taxCalendarHub' },
+    // Standalone TK 141 Employee Advances & Expense Claims workspace (Wave 5C-B2, #10103).
+    { path: 'accounting/advances', app: 'finance', find: 'staffAdvances' },
     // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
     { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
@@ -93,6 +99,8 @@ const FINANCE_SCREENS = {
     { path: 'vouchers/$id/print', app: 'finance' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
+    // Recurring sales invoice schedules & read-only Ly billing brief (Wave 5C-A2, #10101): 4th tab of Bán hàng, not a primary nav item.
+    { path: 'sales-invoices/recurring', app: 'finance', find: 'recurringSalesInvoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
     { path: 'stock' },
     // The books of a household business (#2517): reached from Settings (Pháp nhân) for an entity of kind household, and found with Ctrl K.
@@ -114,6 +122,11 @@ const FINANCE_SCREENS = {
     { path: 'vendors' },
     // The Vietnamese quick guide (issue #310), linked from the empty Inbox; it walks through finance screens.
     { path: 'guide', app: 'finance' },
+  ],
+  // Public document-request upload link (#9726, Wave 4B Step 2-2) and online balance confirmation (#9889, Wave 5B-2): no account.
+  outside: [
+    { path: '/-/doc-upload', public: true },
+    { path: '/-/balance-confirm', public: true },
   ],
   // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first (Chứng từ has the vouchers as its third tab), then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
   // the goods and the books (Bút toán, Sổ sách, Tài sản as tabs) are `more`, in "Thêm" (apps/app/src/lib/apps.ts fixes the order). The Inbox is the kernel's, shown in this group as "Chứng từ".
@@ -138,6 +151,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/labels' },
     { path: 'social/ideas' },
     { path: 'social/feeds' },
+    { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
@@ -181,10 +195,17 @@ const CRM_SCREENS = {
   routes: [
     { path: 'bookings' },
     { path: 'deals' },
+    { path: 'deals/$dealId', app: 'crm' },
+    // Org-wide Quotes and Sales Orders workspaces (#10657): tabs of Deals, found in Ctrl K.
+    { path: 'quotes', app: 'crm', find: 'quotes' },
+    { path: 'orders', app: 'crm', find: 'salesOrders' },
     { path: 'contacts' },
+    { path: 'contacts/$contactId', app: 'crm' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
     { path: 'companies', app: 'crm', find: 'companies' },
+    { path: 'companies/import', app: 'crm' },
+    { path: 'companies/$companyId', app: 'crm' },
     { path: 'crm', app: 'crm' },
     { path: 'crm/bookings', app: 'crm' },
     { path: 'crm/deals', app: 'crm' },
@@ -208,10 +229,12 @@ const CRM_SCREENS = {
 // My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
   routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
-  // Public read-only shared org note links (#8344, Wave 17A Slice 2, ADR-0062): /-/note#<token> and /-/note/$token, no account.
+  // Public read-only shared org note links (#8344, Wave 17A Slice 2, ADR-0062) and multi-page wiki links (#10692, Wave 34D Slice 2): no account.
   outside: [
     { path: '/-/note', public: true },
     { path: '/-/note/$token', public: true },
+    { path: '/-/wiki', public: true },
+    { path: '/-/wiki/$token', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
@@ -237,8 +260,8 @@ const EMAIL_SCREENS = {
 const HR_SCREENS = {
   // The declarations follow payroll (lean nav F6, #4796): the second tab of Bảng lương, found with Ctrl K as "Bảng kê khai báo"; the bank templates of the salary file are its third tab (#3225).
   routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations', find: 'declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
-  // Opt-in public careers portal (#5383 Stage 7F) and 1-time candidate interview slot picker (#6012 Stage 9D): no account.
-  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }, { path: '/-/preboard', public: true }],
+  // Opt-in public careers portal (#5383 Stage 7F), candidate interview/preboard links, and shared branch kiosk terminal (#10096 Stage 38B): no account.
+  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }, { path: '/-/preboard', public: true }, { path: '/kiosk', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
@@ -267,6 +290,7 @@ export const PROJECTS_SCREENS = {
     { path: '/-/portal/$token', public: true },
     { path: '/-/intake', public: true },
     { path: '/-/intake/$token', public: true },
+    { path: '/-/work-order', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
@@ -302,6 +326,12 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
+// Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
+const MESSENGER_SCREENS = {
+  routes: [{ path: 'messenger' }],
+  nav: [{ app: 'messenger', group: 'messenger', path: 'messenger', label: 'messenger' }],
+} as const satisfies ModuleScreens;
+
 export const MODULE_SCREENS = {
   kernel: KERNEL_SCREENS,
   finance: FINANCE_SCREENS,
@@ -315,4 +345,5 @@ export const MODULE_SCREENS = {
   projects: PROJECTS_SCREENS,
   sign: SIGN_SCREENS,
   analytics: ANALYTICS_SCREENS,
+  messenger: MESSENGER_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;

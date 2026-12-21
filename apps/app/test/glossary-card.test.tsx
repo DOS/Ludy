@@ -82,9 +82,30 @@ describe('the glossary card', () => {
 
   it('has the same words in both languages, and a message for each error the commands answer', () => {
     expect(Object.keys(viMessages.glossary).sort()).toEqual(Object.keys(en.glossary).sort());
+    expect(Object.keys(viMessages.glossary.problem).sort()).toEqual(Object.keys(en.glossary.problem).sort());
     for (const code of ['GLOSSARY_TERM_NOT_FOUND', 'GLOSSARY_TERM_TAKEN', 'GLOSSARY_MAX'] as const) {
       expect(viMessages.kernelErrors.codes[code], code).toBeTruthy();
       expect(en.kernelErrors.codes[code], code).toBeTruthy();
     }
+  });
+
+  it('shows capacity bar, disclosure count preview, live code-point counter, 44px phone targets, and search only at >= 5 terms (#9838)', () => {
+    const small = render([term(1, 'Ludy'), term(2, 'MISA')]);
+    expect(small).toContain('data-testid="glossary-capacity-badge"');
+    expect(small).toContain('data-testid="glossary-capacity-bar"');
+    expect(small).toContain('See and edit the list (2 of 60)');
+    expect(small).toContain('data-testid="glossary-new-counter"');
+    expect(small).toContain('0 / 40');
+    expect(small).toContain('max-md:min-h-11');
+    expect(small).not.toContain('data-testid="glossary-search"');
+
+    const five = render(Array.from({ length: 5 }, (_, i) => term(i + 1, `Term ${i + 1}`)));
+    expect(five).toContain('data-testid="glossary-search"');
+    expect(five).toContain('id="gl-search"');
+
+    const empty = render([]);
+    expect(empty).not.toContain('data-testid="glossary-capacity-badge"');
+    expect(empty).not.toContain('data-testid="glossary-capacity-bar"');
+    expect(empty).toContain(en.glossary.open);
   });
 });

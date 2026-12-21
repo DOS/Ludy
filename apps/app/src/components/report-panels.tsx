@@ -20,6 +20,8 @@ import { adsRange, hasFigures } from '../lib/ads.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { pipelineTotals } from '../lib/reports.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { CoworkerTelemetrySection } from './coworker-telemetry-section.tsx';
+import { SalesTargetCard } from './sales-target-card.tsx';
 import { SocialMetrics } from './social-metrics.tsx';
 import { ConversationDraftOutcomesPanel } from './conversation-draft-outcomes.tsx';
 import { GoalsCard } from './social-goals.tsx';
@@ -152,13 +154,33 @@ function SalesAnalyticsSection({
       </div>
 
       {analytics.totalDeals === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
+        <div className="space-y-2">
+          {(analytics.otherCurrencyCount ?? 0) > 0 && (
+            <p data-testid="sales-analytics-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+              {t('otherCurrencyNotice', {
+                currency: analytics.currency ?? 'VND',
+                count: analytics.otherCurrencyCount ?? 0,
+                currencies: (analytics.otherCurrencies ?? []).join(', '),
+              })}
+            </p>
+          )}
+          <Empty title={t('empty')} hint={t('emptyHint')} />
+        </div>
       ) : (
         <>
+          {(analytics.otherCurrencyCount ?? 0) > 0 && (
+            <p data-testid="sales-analytics-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+              {t('otherCurrencyNotice', {
+                currency: analytics.currency ?? 'VND',
+                count: analytics.otherCurrencyCount ?? 0,
+                currencies: (analytics.otherCurrencies ?? []).join(', '),
+              })}
+            </p>
+          )}
           <StatStrip columns={3} className="grid-cols-1 sm:grid-cols-3">
             <StatCard
               label={t('funnelDeals')}
-              value={<MoneyText>{f.money(analytics.totalAmount)}</MoneyText>}
+              value={<MoneyText>{f.money(analytics.totalAmount, analytics.currency ?? 'VND')}</MoneyText>}
               hint={t('dealCount', { count: analytics.totalDeals })}
             />
             <StatCard
@@ -191,7 +213,7 @@ function SalesAnalyticsSection({
                       </TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount, analytics.currency ?? 'VND')}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
                     </TableRow>
@@ -216,7 +238,7 @@ function SalesAnalyticsSection({
                       <Badge variant="secondary">{t(`lostCategories.${item.category}`)}</Badge>
                     </TableCell>
                     <TableCell className="text-right text-sm tabular-nums">{f.number(item.count)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.money(item.amount)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.money(item.amount, analytics.currency ?? 'VND')}</TableCell>
                     <TableCell className="text-right text-sm tabular-nums">{t('pct', { value: f.number(item.sharePct) })}</TableCell>
                   </TableRow>
                 ))}
@@ -300,20 +322,29 @@ export function SalesPanel({ slug }: { slug: string }) {
         <div className="space-y-4">
           {board.data && dealCount > 0 && (
             <>
+              {(board.data.otherCurrencyCount ?? 0) > 0 && (
+                <p data-testid="sales-board-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+                  {t('otherCurrencyNotice', {
+                    currency: board.data.currency ?? 'VND',
+                    count: board.data.otherCurrencyCount ?? 0,
+                    currencies: (board.data.otherCurrencies ?? []).join(', '),
+                  })}
+                </p>
+              )}
               <StatStrip columns={3} className="grid-cols-1 sm:grid-cols-3">
                 <StatCard
                   label={t('openDeals')}
-                  value={<MoneyText>{f.money(totals.open.amount)}</MoneyText>}
+                  value={<MoneyText>{f.money(totals.open.amount, board.data.currency ?? 'VND')}</MoneyText>}
                   hint={t('dealCount', { count: totals.open.deals })}
                 />
                 <StatCard
                   label={t('won')}
-                  value={<MoneyText>{f.money(totals.won.amount)}</MoneyText>}
+                  value={<MoneyText>{f.money(totals.won.amount, board.data.currency ?? 'VND')}</MoneyText>}
                   hint={t('dealCount', { count: totals.won.deals })}
                 />
                 <StatCard
                   label={t('lost')}
-                  value={<MoneyText>{f.money(totals.lost.amount)}</MoneyText>}
+                  value={<MoneyText>{f.money(totals.lost.amount, board.data.currency ?? 'VND')}</MoneyText>}
                   hint={t('dealCount', { count: totals.lost.deals })}
                 />
               </StatStrip>
@@ -322,7 +353,7 @@ export function SalesPanel({ slug }: { slug: string }) {
                   <TableRow key={column.stage.id}>
                     <TableCell className="text-sm">{column.stage.name}</TableCell>
                     <TableCell className="text-right text-sm tabular-nums">{f.number(column.count)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.money(column.total)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.money(column.total, board.data.currency ?? 'VND')}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -335,6 +366,12 @@ export function SalesPanel({ slug }: { slug: string }) {
           ) : null}
         </div>
       )}
+      <div className="mt-4">
+        <SalesTargetCard />
+      </div>
+      <div className="mt-4">
+        <CoworkerTelemetrySection />
+      </div>
     </section>
   );
 }

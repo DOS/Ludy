@@ -1,8 +1,11 @@
 # Product scope: OPC and SME first, AI-first
 
-The owner decided this on 2026-10-31 and on 2026-11-02. [AGENTS.md](../../AGENTS.md) carries the short version of this gate; this page has the detail. [DESIGN.md](../../DESIGN.md) section 1 says how the AI part looks on screen, and [ai-first-reference-study.md](../research/ai-first-reference-study.md) records what the leading products do.
+The owner decided this on 2026-10-31 and on 2026-11-02, and amended the geographic scope on 2026-12-21 to unlock Global Mode (`ludy.so`). [AGENTS.md](../../AGENTS.md) carries the short version of this gate; this page has the detail. [DESIGN.md](../../DESIGN.md) section 1 says how the AI part looks on screen, [global-mode-v1.md](../plan/global-mode-v1.md) specifies Global Mode v1, and [ai-first-reference-study.md](../research/ai-first-reference-study.md) records what the leading products do.
 
-Ludy serves one-person companies (OPC), which includes household businesses and solo founders, and small and medium businesses (SMEs), in Vietnam first. The core features they use every week come first, and AI does the work inside each of them.
+Ludy serves one-person companies (OPC), which includes household businesses and solo founders, and small and medium businesses (SMEs), in Vietnam first, and now also supports international OPCs and SMEs through **Global Mode** (`localization_pack = 'global'`, served on `ludy.so` / `app.ludy.so` / `api.ludy.so`, owner decision 2026-12-21). The core features they use every week come first, and AI does the work inside each of them:
+
+- **Vietnam Mode (`localization_pack = 'vn'`, `ludy.vn`):** Remains the default for existing organizations and Vietnam onboarding, with full Vietnam statutory accounting, e-invoicing, tax filings (VAT/GTGT, PIT/TNCN, CIT/TNDN, FCT, TT58/TT99/TT133), and Vietnam statutory HR/payroll (BHXH, PIT).
+- **Global Mode (`localization_pack = 'global'`, `ludy.so`):** Delivers all operational apps (Vy, Messenger, Teamwork, CRM, Marketing, eSign, Analytics) plus Core Multi-Currency Finance and Core HR, while hiding Vietnam-only statutory tax and payroll filings until country-specific localization packs are built on customer demand.
 
 ## The gate
 

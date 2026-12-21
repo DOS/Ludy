@@ -35,6 +35,7 @@ const TIME_BOUND_EVENTS: ReadonlySet<string> = new Set(['social.comment.retry_re
 export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'projects.recurring.advanced',
   'sign.envelope.inspect_queued',
+  'sign.envelope.prep_pages_queued',
   'sign.envelope.document_inspect_queued',
   'sign.template.inspect_queued',
   'sign.template.document_inspect_queued',
@@ -43,8 +44,10 @@ export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'sign.docx_convert_queued',
 ]);
 
-// The kernel events whose consumer is an app's job: file extraction is Finance's, and agent task GitHub sync is Projects's (#5159).
+// The kernel events whose consumer is an app's job: file extraction is Finance's, campaign reply evaluation is Email's (#9834), and agent task GitHub sync is Projects's (#5159).
 const KERNEL_EVENT_APPS: Readonly<Record<string, string>> = {
+  'kernel.conversation.campaign_reply_recorded': 'email',
+  'kernel.conversation.inbound_recorded': 'crm',
   'kernel.file.ingested': 'finance',
   'kernel.file.reextract_requested': 'finance',
   'kernel.task.github_transitioned': 'projects',
@@ -57,6 +60,7 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'finance.': 'finance',
   'social.': 'social',
   'crm.': 'crm',
+  'email.': 'email',
   'ads.': 'ads',
   'hr.': 'hr',
   // Only the attachment extraction requests of Notes (#3561); its other events keep flowing as before.
@@ -64,16 +68,21 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   // Projects GitHub link hydration (#5158) and automation engine (#6621): park while Projects is off.
   'projects.github.': 'projects',
   'projects.automation.': 'projects',
+  'projects.budget.': 'projects',
   'projects.task.': 'projects',
   'projects.triage.': 'projects',
   'projects.cycle.': 'projects',
   'projects.milestone.': 'projects',
   'projects.goal.': 'projects',
+  'projects.work_order.': 'projects',
+  'projects.portal.': 'projects',
   // Signer KYC attachment PDF inspection (#4443), docx variable merge rendering (#5436), vault page text indexing (#6023), and bulk-send fan-out (#6296).
   'sign.bulk.': 'sign',
+  'sign.messaging.': 'sign',
   'sign.approval.': 'sign',
   'sign.kyc.': 'sign',
   'sign.docx_merge.': 'sign',
+  'sign.drive_import.': 'sign',
   'sign.vault.': 'sign',
 };
 

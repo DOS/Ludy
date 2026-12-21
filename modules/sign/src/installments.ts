@@ -921,25 +921,50 @@ function addDaysYmd(ymd: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+async function loadPrimaryCounterpartySignersByEnvelope(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  envelopeIds: readonly string[],
+): Promise<Map<string, { name: string | null; email: string | null } | null>> {
+  const out = new Map<string, { name: string | null; email: string | null } | null>();
+  if (envelopeIds.length === 0) return out;
+  const signers = await ctx.trx
+    .selectFrom('ludy_sign.signer')
+    .select(['envelope_id', 'name', 'email', 'signer_role', 'routing_order', 'created_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', 'in', envelopeIds)
+    .where('signer_role', '<>', 'cc')
+    .orderBy('envelope_id', 'asc')
+    .orderBy('routing_order', 'asc')
+    .orderBy('created_at', 'asc')
+    .execute();
+  const byEnvelope = new Map<string, typeof signers>();
+  for (const s of signers) {
+    let list = byEnvelope.get(s.envelope_id);
+    if (!list) {
+      list = [];
+      byEnvelope.set(s.envelope_id, list);
+    }
+    list.push(s);
+  }
+  for (const envId of envelopeIds) {
+    const list = byEnvelope.get(envId) ?? [];
+    const withEmail = list.find((s) => typeof s.email === 'string' && s.email.trim().length > 0);
+    if (withEmail) {
+      out.set(envId, { name: withEmail.name?.trim() || null, email: withEmail.email!.trim() });
+    } else {
+      const first = list[0];
+      out.set(envId, first ? { name: first.name?.trim() || null, email: null } : null);
+    }
+  }
+  return out;
+}
+
 async function loadPrimaryCounterpartySigner(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   envelopeId: string,
 ): Promise<{ name: string | null; email: string | null } | null> {
-  const signers = await ctx.trx
-    .selectFrom('ludy_sign.signer')
-    .select(['name', 'email', 'signer_role', 'routing_order', 'created_at'])
-    .where('org_id', '=', ctx.orgId)
-    .where('envelope_id', '=', envelopeId)
-    .where('signer_role', '<>', 'cc')
-    .orderBy('routing_order', 'asc')
-    .orderBy('created_at', 'asc')
-    .execute();
-  const withEmail = signers.find((s) => typeof s.email === 'string' && s.email.trim().length > 0);
-  if (withEmail) {
-    return { name: withEmail.name?.trim() || null, email: withEmail.email!.trim() };
-  }
-  const first = signers[0];
-  return first ? { name: first.name?.trim() || null, email: null } : null;
+  const map = await loadPrimaryCounterpartySignersByEnvelope(ctx, [envelopeId]);
+  return map.get(envelopeId) ?? null;
 }
 
 async function loadOrgName(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<string> {
@@ -1266,41 +1291,58 @@ const signInstallmentRemindSweep = defineCommand({
       };
     }
 
-    const [orgName, bank] = await Promise.all([loadOrgName(ctx), loadDefaultBankProfile(ctx)]);
-    const signerCache = new Map<string, { name: string | null; email: string | null } | null>();
+    const candidateIds = candidates.map((c) => c.id);
+    const candidateTitleById = new Map(candidates.map((c) => [c.id, c.envelope_title]));
 
-    let installmentsReminded = 0;
-    let preDueSent = 0;
-    let overdueSent = 0;
-    let queuedEmails = 0;
-    let suppressedEmails = 0;
+    const [orgName, bank, lockedResult] = await Promise.all([
+      loadOrgName(ctx),
+      loadDefaultBankProfile(ctx),
+      sql<{
+        id: string;
+        envelope_id: string;
+        seq: number;
+        label: string;
+        amount: string;
+        due_date: Date | string | null;
+        memo_token: string;
+        status: string;
+        auto_remind_enabled: boolean;
+        pre_due_reminded_at: Date | string | null;
+        overdue_reminded_at: Date | string | null;
+        reminder_count: number;
+      }>`
+        SELECT
+          id,
+          envelope_id,
+          seq,
+          label,
+          amount,
+          due_date,
+          memo_token,
+          status,
+          auto_remind_enabled,
+          pre_due_reminded_at,
+          overdue_reminded_at,
+          reminder_count
+        FROM ludy_sign.envelope_installment
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND id = ANY(${candidateIds}::uuid[])
+        ORDER BY due_date ASC, seq ASC, id ASC
+        FOR UPDATE SKIP LOCKED
+      `.execute(ctx.trx),
+    ]);
 
-    for (const candidate of candidates) {
-      const locked = await ctx.trx
-        .selectFrom('ludy_sign.envelope_installment')
-        .select([
-          'id',
-          'envelope_id',
-          'seq',
-          'label',
-          'amount',
-          'due_date',
-          'memo_token',
-          'status',
-          'auto_remind_enabled',
-          'pre_due_reminded_at',
-          'overdue_reminded_at',
-          'reminder_count',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', candidate.id)
-        .forUpdate()
-        .executeTakeFirst();
+    const eligible: Array<{
+      locked: (typeof lockedResult.rows)[number];
+      dueDate: string;
+      kind: 'overdue' | 'pre_due';
+      envelopeTitle: string;
+    }> = [];
 
-      if (!locked || locked.status !== 'pending' || !locked.auto_remind_enabled) {
+    for (const locked of lockedResult.rows) {
+      if (locked.status !== 'pending' || !locked.auto_remind_enabled) {
         continue;
       }
-
       const dueDate = dateYmdOrNull(locked.due_date);
       if (!dueDate) continue;
 
@@ -1311,14 +1353,30 @@ const signInstallmentRemindSweep = defineCommand({
       if (isPreDue && locked.pre_due_reminded_at !== null) continue;
       if (!isOverdue && !isPreDue) continue;
 
-      let primarySigner = signerCache.get(locked.envelope_id);
-      if (primarySigner === undefined) {
-        primarySigner = await loadPrimaryCounterpartySigner(ctx, locked.envelope_id);
-        signerCache.set(locked.envelope_id, primarySigner);
-      }
+      const envelopeTitle = candidateTitleById.get(locked.id);
+      if (envelopeTitle === undefined) continue;
+
+      eligible.push({
+        locked,
+        dueDate,
+        kind: isOverdue ? 'overdue' : 'pre_due',
+        envelopeTitle,
+      });
+    }
+
+    const eligibleEnvelopeIds = Array.from(new Set(eligible.map((item) => item.locked.envelope_id)));
+    const signerByEnvelope = await loadPrimaryCounterpartySignersByEnvelope(ctx, eligibleEnvelopeIds);
+
+    let installmentsReminded = 0;
+    let preDueSent = 0;
+    let overdueSent = 0;
+    let queuedEmails = 0;
+    let suppressedEmails = 0;
+
+    for (const { locked, dueDate, kind, envelopeTitle } of eligible) {
+      const primarySigner = signerByEnvelope.get(locked.envelope_id) ?? null;
       if (!primarySigner?.email) continue;
 
-      const kind = isOverdue ? 'overdue' : 'pre_due';
       const queued = await queueSignInstallmentRemindEmail(ctx, {
         source: SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE,
         lang: 'vi',
@@ -1326,7 +1384,7 @@ const signInstallmentRemindSweep = defineCommand({
         envelopeId: locked.envelope_id,
         installmentId: locked.id,
         to: primarySigner.email,
-        docTitle: candidate.envelope_title,
+        docTitle: envelopeTitle,
         installmentSeq: locked.seq,
         installmentLabel: locked.label,
         amount: locked.amount,

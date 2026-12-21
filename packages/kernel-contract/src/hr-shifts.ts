@@ -2,6 +2,7 @@
 // HR Stage 7A (#5216): SME shift templates, weekly roster assignments, 1-step shift swaps,
 // deterministic coverage conflict detection, and Ly shift coverage suggestion contracts.
 import { z } from 'zod';
+import { zHrOtCapWarning } from './hr-overtime.ts';
 import { HR_SHIFT_PUBLISH_STATUSES } from './hr-stage18.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
@@ -197,6 +198,7 @@ export const zHrShiftRosterGet = z.strictObject({
   legalEntityId: zId.optional(),
   weekStart: zLocalDate.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
 });
 export type HrShiftRosterGet = z.input<typeof zHrShiftRosterGet>;
 
@@ -215,6 +217,9 @@ export const zHrShiftAssignmentView = z.object({
   employeeName: z.string(),
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  workLocationId: zId.nullable().optional(),
+  workLocationCode: z.string().nullable().optional(),
+  workLocationName: z.string().nullable().optional(),
   shiftTemplateId: zId,
   shiftCode: z.string(),
   shiftName: z.string(),
@@ -229,6 +234,7 @@ export const zHrShiftAssignmentView = z.object({
   publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES),
   publishedAt: z.string().nullable(),
   updatedAt: z.string(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftAssignmentView = z.infer<typeof zHrShiftAssignmentView>;
 
@@ -238,6 +244,7 @@ export const zHrShiftRosterResult = z.object({
   weekEnd: zLocalDate,
   canManageOrgRoster: z.boolean(),
   manageableDepartmentIds: z.array(zId),
+  manageableLocationIds: z.array(zId).optional(),
   templates: z.array(zHrShiftTemplateView),
   employees: z.array(zHrShiftRosterEmployee),
   assignments: z.array(zHrShiftAssignmentView),
@@ -252,6 +259,7 @@ export const zHrShiftAssignmentUpsert = z.strictObject({
   employeeId: zId,
   shiftTemplateId: zId,
   workDate: zLocalDate,
+  workLocationId: zId.nullable().optional(),
   note: z.string().trim().max(HR_SHIFT_NOTE_MAX).nullable().optional(),
   publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES).optional(),
 });
@@ -291,6 +299,7 @@ export const zHrShiftSwapView = z.object({
   decisionNote: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftSwapView = z.infer<typeof zHrShiftSwapView>;
 

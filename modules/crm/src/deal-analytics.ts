@@ -18,6 +18,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -111,8 +112,12 @@ function round1Pct(part: number, total: number): number | null {
 /** Pure calculator turning SQL aggregates into a monotonic conversion funnel & lost-reason report. */
 export function computeDealAnalytics(params: {
   days: number | null;
+  currency?: string;
+  otherCurrencyCount?: number;
+  otherCurrencies?: readonly string[];
   stages: readonly StageAnalyticsRow[];
   stageTotals: readonly StageDealAggRow[];
+  lostFurthestOpenTotals?: readonly StageDealAggRow[];
   lostReasons: readonly LostReasonAggRow[];
   avgCycleDaysRaw: string | null;
 }): DealAnalytics {
@@ -159,6 +164,16 @@ export function computeDealAnalytics(params: {
     params.avgCycleDaysRaw !== null ? new Decimal(params.avgCycleDaysRaw).toDecimalPlaces(1).toNumber() : null;
 
   const openStages = ordered.filter((s) => s.kind === 'open');
+  const lostFurthestByStage = new Map<string, { count: number; amount: DecimalValue }>();
+  for (const row of params.lostFurthestOpenTotals ?? []) {
+    const prev = lostFurthestByStage.get(row.stage_id);
+    if (prev) {
+      prev.count += row.n;
+      prev.amount = prev.amount.plus(money(row.amount));
+    } else {
+      lostFurthestByStage.set(row.stage_id, { count: row.n, amount: money(row.amount) });
+    }
+  }
   const openSuffixCounts = new Map<string, number>();
   const openSuffixAmounts = new Map<string, DecimalValue>();
   let runningCount = wonCount;
@@ -166,8 +181,9 @@ export function computeDealAnalytics(params: {
   for (let i = openStages.length - 1; i >= 0; i -= 1) {
     const stage = openStages[i]!;
     const agg = byStage.get(stage.id);
-    runningCount += agg?.count ?? 0;
-    runningAmount = runningAmount.plus(agg?.amount ?? money('0'));
+    const lostFurthest = lostFurthestByStage.get(stage.id);
+    runningCount += (agg?.count ?? 0) + (lostFurthest?.count ?? 0);
+    runningAmount = runningAmount.plus(agg?.amount ?? money('0')).plus(lostFurthest?.amount ?? money('0'));
     openSuffixCounts.set(stage.id, runningCount);
     openSuffixAmounts.set(stage.id, runningAmount);
   }
@@ -232,6 +248,9 @@ export function computeDealAnalytics(params: {
 
   return {
     days: params.days,
+    currency: params.currency ?? DEFAULT_CRM_CURRENCY,
+    otherCurrencyCount: params.otherCurrencyCount ?? 0,
+    otherCurrencies: params.otherCurrencies ? [...params.otherCurrencies] : [],
     totalDeals,
     totalAmount: formatMoney(totalAmount.toFixed()),
     openCount,
@@ -315,7 +334,8 @@ async function loadDealAnalyticsWithLostRows(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   days: number | null,
 ): Promise<{ analytics: DealAnalytics; allLostReasons: LostReasonAggRow[] }> {
-  const [stagesRes, stageTotalsRes, cycleRes, lostReasonsRes] = await Promise.all([
+  const baseCurrency = await loadOrgBaseCurrency(ctx);
+  const [stagesRes, stageTotalsRes, lostFurthestOpenRes, cycleRes, lostReasonsRes, otherCurrencyRes] = await Promise.all([
     sql<StageAnalyticsRow>`
       SELECT s.id, s.name, s.kind, s.position
       FROM ludy_crm.pipeline_stage s
@@ -326,14 +346,50 @@ async function loadDealAnalyticsWithLostRows(
       SELECT d.stage_id, pg_catalog.count(*)::int AS n, coalesce(pg_catalog.sum(d.amount), 0)::text AS amount
       FROM ludy_crm.deal d
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.currency = ${baseCurrency}
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
       GROUP BY d.stage_id
+    `.execute(ctx.trx),
+    // Furthest open stage reached by each lost deal in the cohort, backed by ludy_crm.deal_stage_history (#9188)
+    // without scanning ludy_kernel.audit_event. Pre-migration lost deals whose backfill row only carries their
+    // final lost stage still count at the first open stage via totalDeals.
+    sql<StageDealAggRow>`
+      WITH lost_deals AS (
+        SELECT d.id, d.amount
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.currency = ${baseCurrency}
+          AND s.kind = 'lost'
+          AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
+      ),
+      furthest_open AS (
+        SELECT DISTINCT ON (ld.id)
+          ld.id AS deal_id,
+          ld.amount,
+          os.id AS stage_id
+        FROM lost_deals ld
+        JOIN ludy_crm.deal_stage_history h
+          ON h.org_id = ${ctx.orgId}::uuid
+         AND h.deal_id = ld.id
+        JOIN ludy_crm.pipeline_stage os
+          ON os.org_id = h.org_id
+         AND os.kind = 'open'
+         AND (os.id = h.to_stage_id OR os.id = h.from_stage_id)
+        ORDER BY ld.id, os.position DESC, os.id DESC
+      )
+      SELECT stage_id,
+             pg_catalog.count(*)::int AS n,
+             coalesce(pg_catalog.sum(amount), 0)::text AS amount
+      FROM furthest_open
+      GROUP BY stage_id
     `.execute(ctx.trx),
     sql<CycleAggRow>`
       SELECT pg_catalog.round(pg_catalog.avg(GREATEST(0, EXTRACT(EPOCH FROM (d.closed_at - d.created_at)) / 86400.0))::numeric, 1)::text AS avg_cycle_days
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.currency = ${baseCurrency}
         AND s.kind IN ('won', 'lost')
         AND d.closed_at IS NOT NULL
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
@@ -345,17 +401,34 @@ async function loadDealAnalyticsWithLostRows(
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.currency = ${baseCurrency}
         AND s.kind = 'lost'
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
       GROUP BY 1
       ORDER BY n DESC, pg_catalog.sum(d.amount) DESC, 1 ASC NULLS LAST
     `.execute(ctx.trx),
+    sql<{ currency: string; n: number }>`
+      SELECT d.currency, pg_catalog.count(*)::int AS n
+      FROM ludy_crm.deal d
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.currency <> ${baseCurrency}
+        AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
+      GROUP BY d.currency
+      ORDER BY d.currency ASC
+    `.execute(ctx.trx),
   ]);
+
+  const otherCurrencyCount = otherCurrencyRes.rows.reduce((acc, r) => acc + r.n, 0);
+  const otherCurrencies = otherCurrencyRes.rows.map((r) => r.currency);
 
   const analytics = computeDealAnalytics({
     days,
+    currency: baseCurrency,
+    otherCurrencyCount,
+    otherCurrencies,
     stages: stagesRes.rows,
     stageTotals: stageTotalsRes.rows,
+    lostFurthestOpenTotals: lostFurthestOpenRes.rows,
     lostReasons: lostReasonsRes.rows,
     avgCycleDaysRaw: cycleRes.rows[0]?.avg_cycle_days ?? null,
   });

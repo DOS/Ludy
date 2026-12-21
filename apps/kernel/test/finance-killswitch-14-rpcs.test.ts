@@ -119,7 +119,7 @@ function makeFixtureQueries(killSwitchStopped: () => boolean) {
           partyId: PARTY_ID,
           partyName: 'Nguyen Van A',
           openBalance: '1000000',
-          oldestDate: '2026-10-01',
+          oldestDate: '2026-10-01', isOverdue: false,
           candidates: [
             {
               documentId: DOC_ID,
@@ -379,6 +379,17 @@ describe('finance AI kill-switch across remaining 14 interactive Accounting AI R
           expect(res.aiStatus).toBe('off');
           expect(res.selectedIds).toEqual([]);
           expect(res.warnings).toEqual([{ code: 'ai_off' }]);
+          expect(res.proposedTotal).toBe('0');
+          expect(res.note).toBeNull();
+          expect(res.asOf).toBe('2026-10-15');
+          expect(res.legalEntityId).toBe(ENTITY_ID);
+          expect(res.partyId).toBe(PARTY_ID);
+          expect(res.partyName).toBe('Nguyen Van A');
+          expect(res.openBalance).toBe('1000000');
+          expect(res.oldestDate).toBe('2026-10-01');
+          expect(res.isOverdue).toBe(false);
+          expect(res.truncated).toBe(false);
+
         },
       },
       {

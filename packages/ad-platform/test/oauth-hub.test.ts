@@ -304,6 +304,44 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       externalAccountId: 'act_1001',
       metadata: { currency: 'VND', timezone: 'Asia/Ho_Chi_Minh' },
     });
+    // When hub metadata omits billing fields, hasPaymentMethod stays undefined (no false missing-payment lock).
+    expect(accounts[0]?.hasPaymentMethod).toBeUndefined();
+    expect(accounts[0]?.billingWarning).toBeUndefined();
+  });
+
+  it('maps explicit and raw Meta billing status from OAuth hub account metadata (#9890)', async () => {
+    const { fetch } = mockHubFetch([
+      {
+        body: {
+          connectionId: CONN_ID,
+          provider: 'meta-ads',
+          access_token: 'RAW-TOKEN',
+          expires_at: '2027-01-01T00:00:00Z',
+          scopes: ['ads_read'],
+          metadata: {
+            accounts: [
+              { externalAccountId: 'act_1001', displayName: 'Explicit Unfunded', hasPaymentMethod: false },
+              { externalAccountId: 'act_1002', displayName: 'Raw Funded Unsettled', funding_source: '1234', account_status: 3 },
+              { externalAccountId: 'act_1003', displayName: 'Raw Missing', funding_source: '', account_status: 1 },
+            ],
+          },
+        },
+      },
+    ]);
+    const client = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch });
+    const connector = new OAuthHubConnector('meta_ads', client);
+    const accounts = await connector.exchange({
+      code: CONN_ID,
+      redirectUri: 'https://app.example.test/channels/oauth/meta_ads/callback',
+      codeVerifier: null,
+    });
+    expect(accounts.map((a) => [a.externalAccountId, a.hasPaymentMethod, a.billingWarning])).toEqual([
+      ['act_1001', false, 'missing_payment_method'],
+      ['act_1002', true, 'payment_unsettled'],
+      ['act_1003', false, 'missing_payment_method'],
+    ]);
+    // Raw funding source is never copied into sealed ref metadata.
+    expect(JSON.stringify(accounts)).not.toContain('funding_source');
   });
 
   it('rejects non-UUID callback codes with BAD_CODE', async () => {
@@ -367,7 +405,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       externalAccountId: '18ce54d4x5t',
     });
     const { fetch } = mockHubFetch([
-      { body: { connectionId: CONN_ID, access_token: 'fresh-raw-token', expires_at: '2026-12-15T00:00:00Z' } },
+      { body: { connectionId: CONN_ID, access_token: 'fresh-raw-token', expires_at: '2099-12-15T00:00:00Z' } },
       { status: 403, body: { code: 'revoked' } },
       { status: 503 },
     ]);
@@ -384,7 +422,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     const refresher = new OAuthHubRefresher('x_ads', client, { directRefresher });
 
     const ok = await refresher.refresh(refSecret);
-    expect(ok).toEqual({ secret: refSecret, expiresAt: new Date('2026-12-15T00:00:00Z') });
+    expect(ok).toEqual({ secret: refSecret, expiresAt: new Date('2099-12-15T00:00:00Z') });
     expect(await refresher.refresh(refSecret)).toEqual({ refused: 'revoked' });
     expect(await refresher.refresh(refSecret)).toEqual({ failed: '503' });
 

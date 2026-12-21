@@ -545,5 +545,21 @@ export const mcpWakeLinePlan = defineQuery({
   },
 });
 
+// Active external company grants bound to the sales coworker (`Dy`) with wake enabled and both read + engage write scopes.
+// Used by the anti-double-drafting guard (#9313) without opening control-plane tables to module queries.
+export const mcpWakeSalesTargets = defineQuery({
+  name: 'kernel.mcp.wake.sales_targets',
+  input: z.strictObject({}),
+  access: 'system',
+  handler: async (ctx): Promise<string[]> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới tìm quyền kết nối của đồng nghiệp phụ trách bán hàng');
+    }
+    const { rows } = await sql<{ grant_id: string }>`
+      SELECT grant_id FROM ludy_kernel.mcp_sales_wake_targets(${ctx.orgId}::uuid, ${MINUTES_WAKE_GRANTS_MAX}::int)`.execute(ctx.trx);
+    return rows.map((r) => r.grant_id);
+  },
+});
+
 export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets, mcpWakeProposalDecidedTargets];
-export const mcpWakeQueries = [mcpWakeGet, mcpWakeDelivery, mcpWakeTarget, mcpWakeLinePlan];
+export const mcpWakeQueries = [mcpWakeGet, mcpWakeDelivery, mcpWakeTarget, mcpWakeLinePlan, mcpWakeSalesTargets];

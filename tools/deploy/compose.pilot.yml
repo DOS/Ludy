@@ -87,6 +87,8 @@ services:
       OAUTH_JWKS: !reset null
       OAUTH_COOKIE_KEYS: !reset null
       MCP_ALLOWED_ORIGINS: !reset null
+      OPENAI_APPS_CHALLENGE_TOKEN: !reset null
+
       # Only the API enters user contexts and reads the context token key file (#1822).
       LUDY_CONTEXT_TOKEN_KEY_FILE: !reset null
     volumes: !override

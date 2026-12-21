@@ -69,6 +69,7 @@ describe('flightsWanted', () => {
   it('needs Ads and Social installed, a role that writes, and a month or week view', () => {
     expect(flightsWanted(['social', 'ads'], true, 'month')).toBe(true);
     expect(flightsWanted(['social', 'ads'], true, 'week')).toBe(true);
+    expect(flightsWanted(['social', 'ads'], true, 'week-condensed')).toBe(true);
     expect(flightsWanted(['social'], true, 'month')).toBe(false);
     expect(flightsWanted(['ads'], true, 'month')).toBe(false);
     expect(flightsWanted(['social', 'ads'], false, 'month')).toBe(false);

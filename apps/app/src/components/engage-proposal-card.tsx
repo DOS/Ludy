@@ -10,10 +10,14 @@ import { CoworkerAttribution, type ProposalCoworkerKey } from './proposal-surfac
 import type { EngageProposalView } from '@ludy/kernel-contract';
 
 // The screen where the thing the AI asked about can be seen, when there is one.
-function screenOf(kind: string, fields: readonly { key: string; value: string }[]): { to: 'social' | 'ads' | 'bookings' | 'email'; postId?: string; label: 'engageOpenPost' | 'engageOpenAds' | 'engageOpenBookings' | 'engageOpenEmail' } | null {
+function screenOf(kind: string, fields: readonly { key: string; value: string }[]): { to: 'social' | 'ads' | 'bookings' | 'email' | 'conversation'; postId?: string; threadId?: string; label: 'engageOpenPost' | 'engageOpenAds' | 'engageOpenBookings' | 'engageOpenEmail' | 'engageOpenThread' } | null {
   if (kind.startsWith('social.')) {
     const postId = fields.find((f) => f.key === 'postId')?.value;
     return postId ? { to: 'social', postId, label: 'engageOpenPost' } : null;
+  }
+  if (kind === 'email.reply_suppress') {
+    const threadId = fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
+    return threadId ? { to: 'conversation', threadId, label: 'engageOpenThread' } : { to: 'email', label: 'engageOpenEmail' };
   }
   if (kind.startsWith('email.')) return { to: 'email', label: 'engageOpenEmail' };
   if (kind.startsWith('ads.')) return { to: 'ads', label: 'engageOpenAds' };
@@ -39,6 +43,7 @@ const KIND_KEYS = [
   'crm_booking_rebook_invite',
   'crm_booking_zns_remind',
   'crm_order_zns_notify',
+  'crm_whatsapp_template_send',
   'crm_order_shipment_create',
   'crm_sales_order_deliver',
   'crm_sales_order_cancel',
@@ -47,6 +52,10 @@ const KIND_KEYS = [
   'social_occasion_pack_apply',
   'email_campaign_schedule',
   'email_contact_invite',
+  'email_reply_suppress',
+  'email_sequence_create',
+  'email_sequence_pause',
+  'email_campaign_pause',
   'ads_launch_stop',
   'ads_pause_all',
   'ads_object_pause',
@@ -55,7 +64,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description', 'campaignId', 'sequenceId', 'detector', 'name', 'triggerKind', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'steps'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -102,8 +111,17 @@ const ABOUT_KEYS = [
   'noticeType',
   'znsConsent',
   'znsCost',
+  'whatsappNoticeType',
+  'whatsappTemplate',
+  'whatsappTemplatePreview',
+  'whatsappConsent',
+  'whatsappPayment',
+  'whatsappCost',
   'campaignTopic',
   'campaignAi',
+  'sequenceName',
+  'sequenceState',
+  'sequenceStepCount',
   'citationState',
   'recipientMismatch',
   'conversationMoved',
@@ -124,11 +142,12 @@ const ABOUT_KEYS = [
   'packIdeas',
   'shareInfoTitle',
   'shareInfoSubtitle',
+  'suppressionDetector',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
 void ABOUT_KEYS_ARE_ALL;
-const STATE_KEYS = ['draft', 'sent', 'in_review', 'approved', 'scheduled', 'sending', 'paused', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
+const STATE_KEYS = ['draft', 'sent', 'in_review', 'pending_approval', 'approved', 'scheduled', 'sending', 'active', 'paused', 'archived', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
 const PACK_POST_STATES = ['draft', 'scheduled', 'publishing', 'published', 'partially_published', 'failed', 'cancelled', 'archived'] as const;
 type PackPostState = (typeof PACK_POST_STATES)[number];
 const isPackPostState = (value: string): value is PackPostState => (PACK_POST_STATES as readonly string[]).includes(value);
@@ -173,10 +192,10 @@ const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 // An amount in the about lines is "<decimal> <ISO currency>" (or a bare decimal, in dong).
 // A server-owned quote line may carry the instant it was quoted after the amount: "<decimal> VND (<instant>)"; the instant stays as written.
 const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
-const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod', 'zaloBroadcastCost', 'zaloBroadcastCap'] as const;
+const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod', 'zaloBroadcastCost', 'zaloBroadcastCap', 'whatsappCost'] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ['quotedFeeVnd', 'codAmountVnd'] as const;
-const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
+const BOOLEAN_FIELDS = ['hidden', 'queue', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled'] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ['contact', 'channel', 'customerMessage'],
@@ -193,7 +212,8 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   orderId: ['order'],
   assigneePositionId: ['assignee'],
   broadcastId: ['zaloBroadcastText', 'zaloBroadcastCost'],
-  id: ['campaign'],
+  campaignId: ['campaign'],
+  id: ['campaign', 'sequenceName'],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ['draftId', 'savedReplyId'] as const;
@@ -234,12 +254,15 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
   // The currency of an ads budget is the launch's own, from the about block; dong when it names none.
   const budgetCurrency = ABOUT_AMOUNT.exec(engage.about.find((a) => a.label === 'launchBudget')?.value ?? '')?.[2] ?? 'VND';
   const hiddenId = (f: { key: string; value: string }): boolean => {
+    if (f.key === 'detector' && aboutLabels.has('suppressionDetector')) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key)) return UUID_TEXT.test(f.value);
     const named = ID_FIELD_ABOUT[f.key];
     if (!named || !named.some((label) => aboutLabels.has(label))) return false;
     return UUID_TEXT.test(f.value);
   };
   const fieldValue = (f: { key: string; value: string }): string => {
+    if (f.key === 'detector' && (f.value === 'keyword' || f.value === 'ai')) return t(`engageAboutValue.suppression_detector_${f.value}`);
+    if (f.key === 'triggerKind' && f.value === 'topic_subscribed') return t('engageAboutValue.sequence_trigger_topic_subscribed');
     if ((TIME_KEYS as readonly string[]).includes(f.key) && ISO_INSTANT.test(f.value)) return `${fmt.dateTime(f.value)} (${f.value})`;
     // The channels of a post: a count beside the names the about block lists, so a list the names do not match is seen, never a row of UUIDs.
     if (f.key === 'variantIds' && aboutLabels.has('channels') && isIdList(f.value)) return t('engageField.variantCount', { count: (JSON.parse(f.value) as unknown[]).length });
@@ -278,7 +301,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       if (amount) return [fmt.money(amount[1], amount[2] ?? 'VND'), amount[3]].filter(Boolean).join(' ');
     }
     if ((a.label === 'bookingTime' || a.label === 'zaloBroadcastCooldown') && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
-    if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
+    if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState' || a.label === 'sequenceState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
     // A resume sets no number or day: the part of the ad it would start again, in words.
     if (a.label === 'citationState' && isCitationState(a.value)) return t(`engageAboutValue.citation_${a.value}`);
     if (a.label === 'threadLinkState' && isThreadLinkState(a.value)) return t(`engageAboutValue.thread_link_${a.value}`);
@@ -295,6 +318,27 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       if (a.value.startsWith('proven:')) return t('engageAboutValue.zns_consent_proven', { phone: a.value.slice('proven:'.length) });
       if (a.value === 'unproven') return t('engageAboutValue.zns_consent_unproven');
       if (a.value === 'invalid_phone') return t('engageAboutValue.zns_consent_invalid_phone');
+    }
+    if (
+      a.label === 'whatsappNoticeType' &&
+      (a.value === 'booking_confirmation' ||
+        a.value === 'booking_reminder' ||
+        a.value === 'order_confirmation' ||
+        a.value === 'payment_receipt')
+    ) {
+      return t(`engageAboutValue.whatsapp_${a.value}`);
+    }
+    if (a.label === 'whatsappConsent') {
+      if (a.value.startsWith('proven:')) return t('engageAboutValue.whatsapp_consent_proven', { phone: a.value.slice('proven:'.length) });
+      if (a.value === 'revoked') return t('engageAboutValue.whatsapp_consent_revoked');
+      if (a.value === 'unproven') return t('engageAboutValue.whatsapp_consent_unproven');
+      if (a.value === 'invalid_phone') return t('engageAboutValue.whatsapp_consent_invalid_phone');
+    }
+    if (a.label === 'whatsappPayment') {
+      if (a.value === 'unrecorded') return t('engageAboutValue.whatsapp_payment_unrecorded');
+    }
+    if (a.label === 'suppressionDetector' && (a.value === 'keyword' || a.value === 'ai')) {
+      return t(`engageAboutValue.suppression_detector_${a.value}`);
     }
     if (a.label === 'packPosts') {
       return a.value
@@ -324,6 +368,15 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
             tag="ai"
           />
           <p className="text-sm text-muted-foreground" data-testid="engage-coworker-tainted">{t('engageCoworkerTainted')}</p>
+        </>
+      ) : kind === 'email.reply_suppress' ? (
+        <>
+          <CoworkerAttribution
+            coworker="marketing"
+            badgeLabel={status === 'pending' ? t('engageCoworkerBadge') : undefined}
+            tag={engage.about.some((a) => a.label === 'suppressionDetector' && a.value === 'ai') ? 'ai' : 'rule'}
+          />
+          <p className="text-sm text-muted-foreground" data-testid="engage-coworker-tainted">{t('engageSuppressionNote')}</p>
         </>
       ) : (
         <>
@@ -384,7 +437,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       <dl className="space-y-2" data-testid="engage-fields">
         {shownFields.map((f) => (
           <div key={f.key}>
-            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'title' && kindKey === 'crm_event_type_create' ? t('engageField.eventTypeTitle') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
+            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'title' && kindKey === 'crm_event_type_create' ? t('engageField.eventTypeTitle') : f.key === 'id' && (kindKey === 'email_campaign_schedule' || kindKey === 'email_campaign_pause') ? t('engageField.campaignId') : f.key === 'id' && kindKey === 'email_sequence_pause' ? t('engageField.sequenceId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
               // The text a customer will read: whole, in its own block, with its line breaks, as plain text.
               <dd className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-base text-foreground" data-testid={`engage-field-${f.key}`}>
@@ -437,6 +490,11 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       )}
       {screen?.to === 'email' && (
         <Link to="/$slug/email" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+          {t(screen.label)}
+        </Link>
+      )}
+      {screen?.to === 'conversation' && screen.threadId && (
+        <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: screen.threadId }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline" data-testid="engage-open-thread">
           {t(screen.label)}
         </Link>
       )}

@@ -32,7 +32,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   const slug = await test.step('create the first org', async () => {
     const created = await createOrg(page, 'Công ty E2E');
     // A new org opens on the overview (#3225); the uploads are on the Inbox.
-    await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+    await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
     await expect(page.getByRole('heading', { name: 'Chứng từ chờ duyệt' })).toBeVisible();
     return created;
   });
@@ -119,7 +119,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('vendor, document and entry lists', async () => {
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Mua hàng');
@@ -189,7 +189,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
 
   await test.step('VAT working for September 2026 and its Excel export (#316)', async () => {
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: 'Thuế', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Thuế', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Tờ khai thuế GTGT' })).toBeVisible();
     await page.getByLabel('Kỳ khai', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');
@@ -258,8 +258,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('add a sub-account in Settings and make it the vendor default (#319)', async () => {
-    const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'accounting');
     await page.getByRole('button', { name: 'Thêm tài khoản con' }).click();
     const add = page.getByRole('form', { name: 'Thêm tài khoản con' });
@@ -277,7 +276,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(picker).toHaveValue('6422.VP');
 
     // While it is a vendor's default, the sub-account stays in use, and the refusal names the vendor.
-    await nav.getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'accounting');
     await page.getByRole('button', { name: 'Ngừng dùng tài khoản 6422.VP · Văn phòng Hà Nội' }).click();
     await expect(page.getByText(`Tài khoản 6422.VP đang là tài khoản mặc định của ${SELLER}`, { exact: false })).toBeVisible();
@@ -369,7 +368,7 @@ test('reject a proposal with a reason through the dialog', async ({ page }) => {
   await signInNewUser(page, newEmail('inbox-reject'));
   const slug = await createOrg(page, 'Công ty Từ Chối');
   // A new org opens on the overview (#3225); the uploads are on the Inbox.
-  await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
 
   await test.step('upload the e-invoice and open its proposal', async () => {
     await page.locator('input[type=file]').setInputFiles(INVOICE);

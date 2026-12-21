@@ -86,7 +86,7 @@ export class ThreadsError extends Error {
   }
 }
 
-class ThreadsClient {
+export class ThreadsClient {
   private readonly fetch: Fetch;
 
   constructor(fetchImpl?: Fetch) {
@@ -136,6 +136,25 @@ const expiryOf = (a: TokenAnswer, now = Date.now()) => {
   return new Date(now + (Number.isFinite(seconds) && seconds > 0 ? seconds : 60 * 86_400) * 1000);
 };
 
+/** Looks up the authenticated Threads user's id and @username display name. */
+export async function discoverThreadsAccount(client: ThreadsClient, token: string): Promise<{ id: string; displayName: string }> {
+  const me = await client.call<{ id?: unknown; username?: unknown }>('GET', `${VERSION}/me`, { token, params: { fields: 'id,username' } }).catch((error: unknown) => {
+    throw asConnectorError(error);
+  });
+  const id = typeof me.id === 'string' || typeof me.id === 'number' ? String(me.id) : '';
+  if (!NUMERIC_ID.test(id)) throw new ConnectorError('provider', 'Threads answered without a user id');
+  const displayName = typeof me.username === 'string' && me.username ? `@${me.username}` : `Threads ${id}`;
+  return { id, displayName: displayName.slice(0, 200) };
+}
+
+/** Probes whether the token holds `threads_read_replies` permission (#3133, #3140). */
+export async function probeThreadsReplyScope(client: ThreadsClient, token: string): Promise<boolean> {
+  return client
+    .call<{ data?: unknown }>('GET', `${VERSION}/me/replies`, { token, params: { fields: 'id', limit: '1' }, timeoutMs: 10_000 })
+    .then((answer) => Array.isArray(answer.data))
+    .catch(() => false);
+}
+
 export class ThreadsConnector implements OAuthConnector {
   readonly provider = 'threads' as const;
   readonly pkce = false;
@@ -175,28 +194,18 @@ export class ThreadsConnector implements OAuthConnector {
         throw asConnectorError(error);
       });
     const token = tokenOf(long);
-    const me = await this.client.call<{ id?: unknown; username?: unknown }>('GET', `${VERSION}/me`, { token, params: { fields: 'id,username' } }).catch((error: unknown) => {
-      throw asConnectorError(error);
-    });
-    const id = typeof me.id === 'string' || typeof me.id === 'number' ? String(me.id) : '';
-    if (!NUMERIC_ID.test(id)) throw new ConnectorError('provider', 'Threads answered without a user id');
-    const name = typeof me.username === 'string' && me.username ? `@${me.username}` : `Threads ${id}`;
+    const { id, displayName } = await discoverThreadsAccount(this.client, token);
     // Threads does not say what was granted, so the reply-reading permission is recorded only when the member chose it for this
     // attempt (#3140: a token that still holds the permission from an earlier grant must not turn it on for an attempt that left
     // the option unticked) AND a read that needs it works with this token (#3133). [M]: the probe is `GET /me/replies`, settled
     // by the live check; an answer that is not a clear success counts as not granted, never as granted. Without the choice
     // nothing is probed.
-    const replies =
-      input.comments === true &&
-      (await this.client
-        .call<{ data?: unknown }>('GET', `${VERSION}/me/replies`, { token, params: { fields: 'id', limit: '1' }, timeoutMs: 10_000 })
-        .then((answer) => Array.isArray(answer.data))
-        .catch(() => false));
+    const replies = input.comments === true && (await probeThreadsReplyScope(this.client, token));
     return [
       {
         provider: 'threads',
         externalAccountId: id,
-        displayName: name.slice(0, 200),
+        displayName,
         scopes: [...THREADS_SCOPES, ...(replies ? THREADS_REPLY_SCOPES : [])],
         expiresAt: expiryOf(long),
         secret: JSON.stringify({ accessToken: token }),

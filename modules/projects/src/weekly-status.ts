@@ -13,11 +13,16 @@ import {
   VIETNAM_TIME_ZONE,
   plainLine,
   zId,
+  zProjectWeeklyStatusAudience,
   zProjectWeeklyStatusMailPayload,
   zProjectWeeklyStatusSendMailInput,
   zProjectWeeklyStatusShareNoteInput,
+  type ProjectBudgetSummary,
+  type ProjectMarginSummary,
   type ProjectStatus,
+  type ProjectWeeklyStatusAudience,
   type ProjectWeeklyStatusBottleneck,
+  type ProjectWeeklyStatusBudgetHealth,
   type ProjectWeeklyStatusColumn,
   type ProjectWeeklyStatusCounts,
   type ProjectWeeklyStatusGoal,
@@ -31,6 +36,7 @@ import { z } from 'zod';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { loadProjectAlignedGoalsSummary } from './goals.ts';
 import { READERS, loadProject, userOf } from './projects.ts';
+import { loadProjectBudgetSummary, loadProjectMarginSummary } from './shared.ts';
 import { queryProjectWeeklyTimeSummary } from './time.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -53,6 +59,7 @@ function assertNotArchived(status: ProjectStatus): void {
 }
 
 export interface ProjectWeeklyStatusSource {
+  audience?: ProjectWeeklyStatusAudience;
   project: {
     id: string;
     name: string;
@@ -71,11 +78,55 @@ export interface ProjectWeeklyStatusSource {
   bottlenecks?: ProjectWeeklyStatusBottleneck[];
   timeThisWeek?: ProjectWeeklyStatusTimeSummary;
   goals?: ProjectWeeklyStatusGoal[];
+  budgetHealth?: ProjectWeeklyStatusBudgetHealth;
   hiddenByEntityCount: number;
   truncated: boolean;
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+}
+
+function buildWeeklyStatusBudgetHealth(
+  budgetSummary: ProjectBudgetSummary,
+  marginSummary: ProjectMarginSummary | undefined,
+  includeInternalFinancials: boolean,
+): ProjectWeeklyStatusBudgetHealth | undefined {
+  const hasExecutiveCost = includeInternalFinancials && marginSummary !== undefined && marginSummary.hasCostData;
+  if (!budgetSummary.hasBudget && !hasExecutiveCost) {
+    return undefined;
+  }
+  const safeBase: ProjectWeeklyStatusBudgetHealth = {
+    hasBudget: budgetSummary.hasBudget,
+    billingMode: budgetSummary.billingMode,
+    currency: budgetSummary.currency,
+    budgetAmount: budgetSummary.budgetAmount,
+    spentAmount: budgetSummary.spentAmount,
+    remainingAmount: budgetSummary.remainingAmount,
+    burnPct: budgetSummary.burnPct,
+    budgetHours: budgetSummary.budgetHours,
+    hoursUsed: budgetSummary.hoursUsed,
+    remainingHours: budgetSummary.remainingHours,
+    hoursBurnPct: budgetSummary.hoursBurnPct,
+    status: budgetSummary.status,
+  };
+  if (!hasExecutiveCost || !marginSummary) {
+    return safeBase;
+  }
+  return {
+    ...safeBase,
+    laborCostAmount: marginSummary.laborCostAmount,
+    expenseTotalAmount: marginSummary.expenseTotalAmount,
+    totalActualCostAmount: marginSummary.totalActualCostAmount,
+    grossMarginAmount: marginSummary.grossMarginAmount,
+    grossMarginPct: marginSummary.grossMarginPct,
+    costBurnPct: marginSummary.costBurnPct,
+    costAlertTier: marginSummary.costAlertTier,
+    marginStatus: marginSummary.marginStatus,
+    weeklyBurnRateAmount: marginSummary.weeklyBurnRateAmount,
+    estimatedRunwayWeeks: marginSummary.estimatedRunwayWeeks,
+    expenseCount: marginSummary.expenseCount,
+    hasCostData: marginSummary.hasCostData,
+  };
 }
 
 interface RawBucketTaskRow {
@@ -217,11 +268,22 @@ function mapBucket(
 
 export const projectWeeklyStatusSource = defineQuery({
   name: 'projects.weekly_status_source',
-  input: z.strictObject({ projectId: zId }),
+  input: z.strictObject({
+    projectId: zId,
+    audience: zProjectWeeklyStatusAudience.optional(),
+  }),
   access: READERS,
-  handler: async (ctx: QueryContext, input: { projectId: string }): Promise<ProjectWeeklyStatusSource> => {
-    userOf(ctx.actor);
+  handler: async (
+    ctx: QueryContext,
+    input: { projectId: string; audience?: ProjectWeeklyStatusAudience | undefined },
+  ): Promise<ProjectWeeklyStatusSource> => {
+    const userId = userOf(ctx.actor);
+    const audience: ProjectWeeklyStatusAudience = input.audience ?? 'executive';
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const callerCanManage = canManageProject(ctx.role, userId, project.owner_user_id);
+    // Strict server-side confidentiality boundary (#9542): internal labor cost, expenses, gross margin,
+    // burn rate, and runway are ONLY loaded and returned for manager-level executive reports.
+    const includeInternalFinancials = audience === 'executive' && callerCanManage;
 
     // Inspect caller role, active kill switches (global AI, org or projects module), hard-stop AI budgets, and the
     // Vietnam calendar date anchored at the database transaction clock.
@@ -448,10 +510,14 @@ export const projectWeeklyStatusSource = defineQuery({
       counts.waiting > tasks.waiting.length ||
       counts.dueNextWeek > tasks.dueNextWeek.length;
 
-    const [timeThisWeek, goalSummary] = await Promise.all([
+    const [timeThisWeek, goalSummary, budgetSummary, marginSummary] = await Promise.all([
       queryProjectWeeklyTimeSummary(ctx.trx, ctx.orgId, project.id, fromStartIso, nextStartIso),
       loadProjectAlignedGoalsSummary(ctx, project.id),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
+      includeInternalFinancials ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(undefined),
     ]);
+
+    const budgetHealth = buildWeeklyStatusBudgetHealth(budgetSummary, marginSummary, includeInternalFinancials);
 
     const alignedGoals: ProjectWeeklyStatusGoal[] = [];
     if (goalSummary.goalsEnabled) {
@@ -473,6 +539,7 @@ export const projectWeeklyStatusSource = defineQuery({
     }
 
     return {
+      audience,
       project: { id: project.id, name: project.name, status: project.status },
       window: { from, to, nextFrom, nextTo, timeZone: VIETNAM_TIME_ZONE },
       counts,
@@ -481,6 +548,7 @@ export const projectWeeklyStatusSource = defineQuery({
       bottlenecks,
       timeThisWeek,
       ...(alignedGoals.length > 0 ? { goals: alignedGoals } : {}),
+      ...(budgetHealth ? { budgetHealth } : {}),
       hiddenByEntityCount,
       truncated,
       aiAllowed,
@@ -625,6 +693,7 @@ export const projectWeeklyStatusSendMail = defineCommand({
       counts,
       summary: input.summary,
       language: input.language,
+      ...(input.audience ? { audience: input.audience } : {}),
       aiGenerated: Boolean(input.tainted),
     });
 
@@ -659,6 +728,7 @@ export const projectWeeklyStatusSendMail = defineCommand({
       sentCount,
       skippedCount,
       language: input.language,
+      audience: input.audience ?? 'executive',
       tainted: Boolean(input.tainted),
     });
     return { sentCount, skippedCount };

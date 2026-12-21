@@ -15,8 +15,10 @@ import { JOURNAL_VOUCHER_KIND, JOURNAL_VOUCHER_MAX_LINES, PAYROLL_REGIMES, zAcco
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { booksOn, lockBooks } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherProblems, journalVoucherTotal } from './domain/journal-voucher.ts';
+import { canonical } from './domain/money.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
@@ -44,7 +46,15 @@ async function checkPostingLines(ctx: QueryContext, input: PostingLines, lock: b
   }
   const problems = journalVoucherProblems(input.lines.map((l) => ({ ...l, partyId: null })));
   if (problems.length > 0) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Bút toán lương không hợp lệ: các dòng phải cân và mỗi dòng ghi một bên', { problems });
-  const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [legalEntityId, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
+  for (let i = 0; i < input.lines.length; i += 1) {
+    const line = input.lines[i]!;
+    assertBookAmount(line.debit, bookCurrency, { lineNo: i + 1, account: line.account });
+    assertBookAmount(line.credit, bookCurrency, { lineNo: i + 1, account: line.account });
+  }
   // Posting: the books are read under the entity's lock, so a switch of regime cannot commit between this check and the posting's commit. Asking for the entry writes nothing (its command declares none) and is checked again here when it is approved.
   if (lock) await lockBooks(ctx, legalEntityId);
   const books = await booksOn(ctx, legalEntityId, input.date);
@@ -150,7 +160,7 @@ export const recordPayrollPosting = defineCommand({
     // The payload names its entity: it is built so, and one without is refused, never read as the default.
     if (!payload.legalEntityId) throw new DomainError('HR_POSTING_MISMATCH', 422, 'Đề xuất hạch toán lương không nêu pháp nhân', { what: 'legalEntityId' });
     const checked = await checkPostingLines(ctx, { date: payload.date, legalEntityId: payload.legalEntityId, regime: payload.regime, chartVersion: payload.chartVersion, lines }, true);
-    if (checked.total !== payload.total) {
+    if (!money(checked.total).equals(money(payload.total))) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }
     const done = await livePosting(ctx, payload.payrollRunId);
@@ -178,7 +188,7 @@ export const recordPayrollPosting = defineCommand({
     if (payload.chartVersion !== undefined && expected.chartVersion !== payload.chartVersion) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Hệ thống tài khoản của pháp nhân đã đổi phiên bản từ khi lập bút toán; hãy lập lại đề xuất', { what: 'chartVersion' });
     }
-    const key = (l: { account: string; debit: string; credit: string }) => `${l.account}|${money(l.debit).toFixed(0)}|${money(l.credit).toFixed(0)}`;
+    const key = (l: { account: string; debit: string; credit: string }) => `${l.account}|${canonical(money(l.debit))}|${canonical(money(l.credit))}`;
     const stored = payload.lines.map(key).sort();
     const rebuilt = expected.lines.map(key).sort();
     if (expected.month !== payload.month || expected.date !== payload.date || expected.regime !== payload.regime || stored.length !== rebuilt.length || stored.some((k, i) => k !== rebuilt[i])) {

@@ -5,6 +5,7 @@
 // a missing value is left out of totals, never counted as zero. The re-engage texts are copy-only: a person edits,
 // pastes and sends them on Zalo; nothing is sent here. AI drafts are tainted and only ever shown for editing.
 import {
+  buildDefaultSignPricingTableSelection,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
   zSignPricingTableConfig,
@@ -265,9 +266,9 @@ function pricingTableTotal(field: { valueText: string | null; options?: unknown 
   if (computed) return positiveDecimal(computed.grandTotal);
   const config = zSignPricingTableConfig.safeParse(field.options);
   if (!config.success) return null;
-  const pkg = config.data.packages.find((p) => p.defaultSelected) ?? config.data.packages[0];
-  if (!pkg) return null;
-  const evaluated = evaluateSignPricingTable(config.data, { packageId: pkg.id, addons: {} }, Decimal);
+  const fallbackSelection = buildDefaultSignPricingTableSelection(config.data, { fallbackToFirstPackage: true });
+  if (!fallbackSelection) return null;
+  const evaluated = evaluateSignPricingTable(config.data, fallbackSelection, Decimal);
   return evaluated.ok ? positiveDecimal(evaluated.result.grandTotal) : null;
 }
 
