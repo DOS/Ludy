@@ -3662,6 +3662,71 @@ export type ProjectsProjectChangeOrderTable = Refine<
   }
 >;
 
+export const PROJECT_WORK_ORDER_VENDOR_KINDS = ['person', 'company'] as const;
+export type ProjectWorkOrderVendorKind = (typeof PROJECT_WORK_ORDER_VENDOR_KINDS)[number];
+
+export const PROJECT_WORK_ORDER_VAT_RATES = ['KCT', '0%', '5%', '8%', '10%'] as const;
+export type ProjectWorkOrderVatRate = (typeof PROJECT_WORK_ORDER_VAT_RATES)[number];
+
+export const PROJECT_WORK_ORDER_STATUSES = [
+  'draft',
+  'sent',
+  'submitted',
+  'revision_requested',
+  'accepted',
+  'cancelled',
+] as const;
+export type ProjectWorkOrderStatus = (typeof PROJECT_WORK_ORDER_STATUSES)[number];
+
+export const PROJECT_WORK_ORDER_PAYABLE_STATUSES = [
+  'none',
+  'proposal_pending',
+  'manual_recorded',
+] as const;
+export type ProjectWorkOrderPayableStatus = (typeof PROJECT_WORK_ORDER_PAYABLE_STATUSES)[number];
+
+export type ProjectsProjectWorkOrderTable = Refine<
+  G.ProjectsProjectWorkOrderTable,
+  {
+    vendor_kind: Generated<ProjectWorkOrderVendorKind>;
+    currency: Generated<ProjectBudgetCurrency>;
+    vat_rate: Generated<ProjectWorkOrderVatRate>;
+    status: Generated<ProjectWorkOrderStatus>;
+    payable_status: Generated<ProjectWorkOrderPayableStatus>;
+  }
+>;
+
+export const PROJECT_WORK_ORDER_SUBMISSION_DECISIONS = [
+  'pending',
+  'accepted',
+  'revision_requested',
+] as const;
+export type ProjectWorkOrderSubmissionDecision = (typeof PROJECT_WORK_ORDER_SUBMISSION_DECISIONS)[number];
+
+export type ProjectsProjectWorkOrderSubmissionTable = Refine<
+  G.ProjectsProjectWorkOrderSubmissionTable,
+  {
+    decision: Generated<ProjectWorkOrderSubmissionDecision>;
+  }
+>;
+
+export const PROJECT_WORK_ORDER_ATTACHMENT_CONTENT_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/zip',
+] as const;
+export type ProjectWorkOrderAttachmentContentType =
+  (typeof PROJECT_WORK_ORDER_ATTACHMENT_CONTENT_TYPES)[number];
+
+export type ProjectsProjectWorkOrderAttachmentTable = Refine<
+  G.ProjectsProjectWorkOrderAttachmentTable,
+  {
+    content_type: ProjectWorkOrderAttachmentContentType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4610,6 +4675,9 @@ type Refined = Tables<{
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
+  'ludy_projects.project_work_order': ProjectsProjectWorkOrderTable;
+  'ludy_projects.project_work_order_attachment': ProjectsProjectWorkOrderAttachmentTable;
+  'ludy_projects.project_work_order_submission': ProjectsProjectWorkOrderSubmissionTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;

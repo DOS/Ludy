@@ -405,6 +405,19 @@ export const projectExpenseUpdate = defineCommand({
         'Khoản chi phí đã gắn hóa đơn nên không thể chỉnh sửa hoặc xóa',
       );
     }
+    const linkedWorkOrder = await ctx.trx
+      .selectFrom('ludy_projects.project_work_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedWorkOrder) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_WORK_ORDER',
+        409,
+        'Khoản chi phí được tạo từ lệnh giao việc đã nghiệm thu nên không thể chỉnh sửa hoặc xóa',
+      );
+    }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_FINANCE_LOCKED',
@@ -504,6 +517,19 @@ export const projectExpenseDelete = defineCommand({
         'PROJECT_EXPENSE_ALREADY_BILLED',
         409,
         'Khoản chi phí đã gắn hóa đơn nên không thể chỉnh sửa hoặc xóa',
+      );
+    }
+    const linkedWorkOrder = await ctx.trx
+      .selectFrom('ludy_projects.project_work_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedWorkOrder) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_WORK_ORDER',
+        409,
+        'Khoản chi phí được tạo từ lệnh giao việc đã nghiệm thu nên không thể chỉnh sửa hoặc xóa',
       );
     }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {

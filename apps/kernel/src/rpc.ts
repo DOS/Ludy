@@ -15056,6 +15056,29 @@ export function createRpcHandler(
           projectsQuery('projects.change_order.esign_status'),
         ),
       },
+      workOrders: {
+        list: os.projects.workOrders.list.handler(projectsQuery('projects.work_order.list')),
+        get: os.projects.workOrders.get.handler(projectsQuery('projects.work_order.get')),
+        create: os.projects.workOrders.create.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.work_order.create', input, { actor, orgId }),
+          ),
+        ),
+        update: os.projects.workOrders.update.handler(projectsCommand('projects.work_order.update')),
+        rotateLink: os.projects.workOrders.rotateLink.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.work_order.rotate_link', input, { actor, orgId }),
+          ),
+        ),
+        revokeLink: os.projects.workOrders.revokeLink.handler(
+          projectsCommand('projects.work_order.revoke_link'),
+        ),
+        cancel: os.projects.workOrders.cancel.handler(projectsCommand('projects.work_order.cancel')),
+        requestRevision: os.projects.workOrders.requestRevision.handler(
+          projectsCommand('projects.work_order.request_revision'),
+        ),
+        accept: os.projects.workOrders.accept.handler(projectsCommand('projects.work_order.accept')),
+      },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

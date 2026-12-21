@@ -35,6 +35,23 @@ import {
   zProjectChangeOrderVyDraftResult,
 } from './projects-change-orders.ts';
 import {
+  zProjectWorkOrderAcceptInput,
+  zProjectWorkOrderAcceptResult,
+  zProjectWorkOrderCancelInput,
+  zProjectWorkOrderCreateInput,
+  zProjectWorkOrderCreateResult,
+  zProjectWorkOrderGetInput,
+  zProjectWorkOrderGetResult,
+  zProjectWorkOrderListInput,
+  zProjectWorkOrderListResult,
+  zProjectWorkOrderMutateResult,
+  zProjectWorkOrderRequestRevisionInput,
+  zProjectWorkOrderRevokeLinkInput,
+  zProjectWorkOrderRotateLinkInput,
+  zProjectWorkOrderRotateLinkResult,
+  zProjectWorkOrderUpdateInput,
+} from './projects-work-orders.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2065,6 +2082,29 @@ export const projectsContract = {
     vyDraft: oc
       .input(zProjectEsignHandoffVyDraftInput)
       .output(zProjectEsignHandoffVyDraftResult),
+  },
+  workOrders: {
+    list: oc.input(zProjectWorkOrderListInput).output(zProjectWorkOrderListResult),
+    get: oc.input(zProjectWorkOrderGetInput).output(zProjectWorkOrderGetResult),
+    create: oc.input(zProjectWorkOrderCreateInput).output(zProjectWorkOrderCreateResult),
+    update: oc
+      .input(zProjectWorkOrderUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWorkOrderMutateResult),
+    rotateLink: oc
+      .input(zProjectWorkOrderRotateLinkInput)
+      .output(zProjectWorkOrderRotateLinkResult),
+    revokeLink: oc
+      .input(zProjectWorkOrderRevokeLinkInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWorkOrderMutateResult),
+    cancel: oc
+      .input(zProjectWorkOrderCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWorkOrderMutateResult),
+    requestRevision: oc
+      .input(zProjectWorkOrderRequestRevisionInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWorkOrderMutateResult),
+    accept: oc
+      .input(zProjectWorkOrderAcceptInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWorkOrderAcceptResult),
   },
 };
 

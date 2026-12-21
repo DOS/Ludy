@@ -502,6 +502,9 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_task_field_value': ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
+  'ludy_projects.project_work_order': ProjectsProjectWorkOrderTable;
+  'ludy_projects.project_work_order_attachment': ProjectsProjectWorkOrderAttachmentTable;
+  'ludy_projects.project_work_order_submission': ProjectsProjectWorkOrderSubmissionTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_board': ProjectsRoadmapBoardTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
@@ -9057,6 +9060,81 @@ export interface ProjectsProjectTriageItemTable {
   sla_due_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   client_notified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   client_notified_by: string | null;
+}
+
+/** ludy_projects.project_work_order_attachment */
+export interface ProjectsProjectWorkOrderAttachmentTable {
+  org_id: string;
+  id: Generated<string>;
+  work_order_id: string;
+  project_id: string;
+  submission_id: string | null;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  storage_key: string;
+  uploader_ip_hash: string | null;
+  tainted: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_work_order_submission */
+export interface ProjectsProjectWorkOrderSubmissionTable {
+  org_id: string;
+  id: Generated<string>;
+  work_order_id: string;
+  project_id: string;
+  round_no: number;
+  claimed_amount: string;
+  delivery_note: string | null;
+  deliverable_links: ColumnType<unknown, string | undefined, string>;
+  bank_info: ColumnType<unknown, string | null | undefined, string | null>;
+  invoice_ref: string | null;
+  submitter_name: string | null;
+  tainted: Generated<boolean>;
+  ip_hash: string;
+  decision: Generated<string>;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_work_order */
+export interface ProjectsProjectWorkOrderTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  vendor_party_id: string | null;
+  vendor_name: string;
+  vendor_kind: Generated<string>;
+  vendor_contact: string | null;
+  vendor_tax_code: string | null;
+  title: string;
+  scope_md: string | null;
+  agreed_amount: string;
+  currency: Generated<string>;
+  vat_rate: Generated<string>;
+  due_on: string | null;
+  status: Generated<string>;
+  accepted_amount: string | null;
+  accepted_vat_amount: string | null;
+  accepted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  accepted_by: string | null;
+  expense_id: string | null;
+  finance_proposal_id: string | null;
+  payable_status: Generated<string>;
+  token_hash: string | null;
+  link_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  link_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.roadmap_announcement */

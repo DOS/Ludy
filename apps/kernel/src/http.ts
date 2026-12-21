@@ -83,6 +83,9 @@ import {
   zMeetingTranscriptImport,
   BALANCE_CONFIRMATION_TOKEN_PATTERN,
   DOCUMENT_REQUEST_TOKEN_PATTERN,
+  PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES,
+  PROJECT_WORK_ORDER_TOKEN_PATTERN,
+  WORK_ORDER_TOKEN_HEADER,
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
   type ConversationAttachmentType,
@@ -475,6 +478,20 @@ import {
   projectIntakeSubmit,
   projectIntakeView,
 } from './projects-intake-link.ts';
+import {
+  WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
+  WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
+  WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE,
+  handleProjectWorkOrderAttachmentDownload,
+  workOrderPublicAttachmentUpload,
+  workOrderPublicSubmit,
+  workOrderPublicView,
+} from './projects-work-order-link.ts';
 import {
   NOTE_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   NOTE_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
@@ -951,6 +968,13 @@ export interface HttpDeps {
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
+    workOrderViews: RateLimiter;
+    workOrderTokenViews: RateLimiter;
+    workOrderSubmits: RateLimiter;
+    workOrderTokenSubmits: RateLimiter;
+    workOrderUploads: RateLimiter;
+    workOrderTokenUploads: RateLimiter;
+    workOrderUploadSlots: ConcurrencyLimiter;
   }>;
   // Per-client rate limiters for Notes public read-only share link routes (#8344, Wave 17A Slice 2).
   noteShareLimits?: Partial<{
@@ -5084,6 +5108,27 @@ export function createHttpApp(deps: HttpDeps) {
       deps.portalLimits?.intakeSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_SUBMITS_PER_MINUTE });
     const intakeFormSubmitLimit =
       deps.portalLimits?.intakeFormSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_FORM_SUBMITS_PER_MINUTE });
+    const workOrderViewLimit =
+      deps.portalLimits?.workOrderViews ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE });
+    const workOrderTokenViewLimit =
+      deps.portalLimits?.workOrderTokenViews ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE });
+    const workOrderSubmitLimit =
+      deps.portalLimits?.workOrderSubmits ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE });
+    const workOrderTokenSubmitLimit =
+      deps.portalLimits?.workOrderTokenSubmits ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE });
+    const workOrderUploadLimit =
+      deps.portalLimits?.workOrderUploads ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE });
+    const workOrderTokenUploadLimit =
+      deps.portalLimits?.workOrderTokenUploads ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE });
+    const workOrderUploadSlots =
+      deps.portalLimits?.workOrderUploadSlots ??
+      new ConcurrencyLimiter({
+        total: WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
+        perKey: WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
+      });
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
@@ -5586,6 +5631,175 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+
+    // External Subcontractor / Freelancer Work Orders zero-login magic-link routes (#11031, Wave 36A Slice 1):
+    // 256-bit capability token in x-work-order-token header or body (never URL query), per-IP + pre-body
+    // per-token-hash rate limits, bounded upload concurrency, magic-byte MIME allowlist, and tainted = true writes.
+    const workOrderOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'WORK_ORDER_LINK_INVALID',
+          message: 'Liên kết lệnh giao việc không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const workOrderPreBodyTokenGuard = (tokenLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken)) {
+        const decision = tokenLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const workOrderUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = workOrderUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    app.post(
+      '/api/projects/work-order/view',
+      portalEdgeGuard(workOrderViewLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenViewLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await workOrderPublicView(
+            runtime,
+            rawBody,
+            headerToken || undefined,
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenViewLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/work-order/attachment',
+      portalEdgeGuard(workOrderUploadLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenUploadLimit),
+      workOrderUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const form = await c.req.parseBody({ all: true }).catch(() => null);
+          if (!form) return workOrderOpaqueInvalid(c);
+          let formToken = '';
+          if (form.token !== undefined) {
+            if (typeof form.token !== 'string') return workOrderOpaqueInvalid(c);
+            formToken = form.token.trim();
+          }
+          if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+            return workOrderOpaqueInvalid(c);
+          }
+          const token = headerToken.length > 0 ? headerToken : formToken;
+          if (!PROJECT_WORK_ORDER_TOKEN_PATTERN.test(token)) {
+            return workOrderOpaqueInvalid(c);
+          }
+          const file = form.file;
+          const tooManyFiles = Array.isArray(file);
+          let filename: unknown = null;
+          let bytes: Uint8Array | null = null;
+          let oversize = false;
+          if (!tooManyFiles && file instanceof File) {
+            filename = file.name;
+            if (file.size > PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES) {
+              oversize = true;
+            } else {
+              bytes = new Uint8Array(await file.arrayBuffer());
+            }
+          }
+          const res = await workOrderPublicAttachmentUpload(
+            runtime,
+            store,
+            {
+              token,
+              filename,
+              bytes,
+              oversize,
+              tooManyFiles,
+            },
+            clientIp(c, config.TRUSTED_PROXY_HOPS),
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/work-order/submit',
+      portalEdgeGuard(workOrderSubmitLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenSubmitLimit),
+      portalBodyLimit(16384),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await workOrderPublicSubmit(
+            runtime,
+            rawBody,
+            headerToken || undefined,
+            clientIp(c, config.TRUSTED_PROXY_HOPS),
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenSubmitLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Orgless public read-only Notes share-to-web routes (#8344, Wave 17A Slice 2, ADR-0053, ADR-0062):
@@ -8618,6 +8832,29 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         requestId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/work-orders/attachments/:attachmentId', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+      }
+      return await handleProjectWorkOrderAttachmentDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        attachmentId: c.req.param('attachmentId'),
       });
     } catch (error) {
       return problem(c, error);
