@@ -93,6 +93,67 @@ interface Live {
 const STOP_EVENT_WAIT_MS = 1000;
 // A live recorder flushing a large final video/audio chunk can take longer than an already-ended one.
 const LIVE_STOP_EVENT_WAIT_MS = 5000;
+// How long onStopped waits for queued IndexedDB chunk/metadata writes to settle before proceeding with what is already saved.
+const PENDING_DRAIN_TIMEOUT_MS = 10_000;
+
+function getStreamTracks(stream: MediaStream): MediaStreamTrack[] {
+  try {
+    const tracks = stream.getTracks();
+    return Array.isArray(tracks) ? tracks : [];
+  } catch {
+    return [];
+  }
+}
+
+function stopStreamTracks(stream: MediaStream): void {
+  for (const track of getStreamTracks(stream)) {
+    try {
+      track.stop();
+    } catch {
+      // Ignore individual track stop failures so every remaining track and wake lock are still released.
+    }
+  }
+}
+
+function releaseWakeLock(lock: { release(): Promise<void> } | null): void {
+  if (!lock) return;
+  try {
+    void Promise.resolve(lock.release()).catch(() => undefined);
+  } catch {
+    // Ignore synchronous wakeLock.release() failures during cleanup.
+  }
+}
+
+function isMediaRecorderTypeSupported(type: string): boolean {
+  try {
+    return (
+      typeof MediaRecorder !== 'undefined' &&
+      typeof MediaRecorder.isTypeSupported === 'function' &&
+      MediaRecorder.isTypeSupported(type) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Races work against a deadline; clears the timer as soon as work settles so no stray timer lingers.
+async function waitWithin(work: Promise<unknown>, remainingMs: number): Promise<boolean> {
+  if (remainingMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), remainingMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // The server is told the capture is alive, or over when the person stopped. Best effort: a beat that does not get through is only missed, and an answer of "not open" (another capture took the call over after a long
 // silence) never stops this recording.
@@ -133,8 +194,13 @@ function captureRunningMessage(error: unknown): string | null {
 }
 
 type WakeLockApi = { request(type: 'screen'): Promise<{ release(): Promise<void> }> };
-const requestWakeLock = async (): Promise<{ release(): Promise<void> } | null> =>
-  (await (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock?.request('screen').catch(() => null)) ?? null;
+const requestWakeLock = async (): Promise<{ release(): Promise<void> } | null> => {
+  try {
+    return (await (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock?.request('screen').catch(() => null)) ?? null;
+  } catch {
+    return null;
+  }
+};
 
 const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null, context: null };
 // The longest a sign-out or an org switch waits for the recording to be saved; the copy stays on the device if the upload is still running.
@@ -185,6 +251,7 @@ export const setRecorderTranslator = (next: Translate): void => void (translate 
 export const setRecorderNavigator = (next: ((slug: string, meetingId: string) => void) | null): void => void (navigateToMeeting = next);
 
 export const subscribeRecorder = (listener: () => void): (() => void) => {
+  if (typeof listener !== 'function') return () => undefined;
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
@@ -271,8 +338,8 @@ function takeWakeLockAgain(): void {
       // Two quick visibility changes can each take a lock: the one replaced is released, not leaked.
       const previous = l.wakeLock;
       l.wakeLock = lock;
-      if (previous && previous !== lock) void previous.release().catch(() => undefined);
-    } else void lock?.release().catch(() => undefined);
+      if (previous && previous !== lock) releaseWakeLock(previous);
+    } else releaseWakeLock(lock);
   });
 }
 
@@ -320,14 +387,39 @@ function releaseDevices(l: Live | null, endRecorder: boolean): void {
       // already stopped
     }
   }
-  for (const track of l.stream.getTracks()) {
-    try {
-      track.stop();
-    } catch {
-      // Ignore individual track stop failures so every remaining track and wake lock are still released.
-    }
+  stopStreamTracks(l.stream);
+  const lock = l.wakeLock;
+  l.wakeLock = null;
+  releaseWakeLock(lock);
+}
+
+// Releases devices, server capture, and empty IDB metadata when a start is aborted or its tracks are already dead before recorder.start().
+async function cleanupUnstartedCapture(
+  store: ChunkStore,
+  stream: MediaStream,
+  writer: RecordingWriter,
+  wakeLock: { release(): Promise<void> } | null,
+  error: string | null,
+): Promise<void> {
+  stopStreamTracks(stream);
+  releaseWakeLock(wakeLock);
+  beat(writer.meta().meetingId, true);
+  createdMeetingId = null;
+  linkedMeetingId = null;
+  createdFor = '';
+  quiet = false;
+  abortStart = false;
+  const orphanId = writer.meta().id;
+  ownIds.delete(orphanId);
+  try {
+    await store.remove(orphanId);
+  } catch {
+    // Best-effort cleanup of the empty recording entry must not mask the abort/error or block returning to idle.
   }
-  void l.wakeLock?.release().catch(() => undefined);
+  const finalError = abortStart ? null : error;
+  quiet = false;
+  abortStart = false;
+  patch({ phase: 'idle', slug: null, meetingId: null, stream: null, context: null, error: finalError });
 }
 
 export async function startRecording(input: StartInput): Promise<void> {
@@ -400,7 +492,7 @@ export async function startRecording(input: StartInput): Promise<void> {
       return meetingId;
     },
     makeRecorder: (stream) => {
-      const mimeType = pickRecorderMime((type) => MediaRecorder.isTypeSupported(type), kind);
+      const mimeType = pickRecorderMime(isMediaRecorderTypeSupported, kind);
       return new MediaRecorder(stream, {
         ...(mimeType ? { mimeType } : {}),
         audioBitsPerSecond: 64_000,
@@ -408,7 +500,7 @@ export async function startRecording(input: StartInput): Promise<void> {
       });
     },
     begin: async (meetingId, recorder) => {
-      const mimeType = pickRecorderMime((type) => MediaRecorder.isTypeSupported(type), kind);
+      const mimeType = pickRecorderMime(isMediaRecorderTypeSupported, kind);
       const writer = await beginRecording(store, {
         id: crypto.randomUUID(),
         scope,
@@ -439,11 +531,13 @@ export async function startRecording(input: StartInput): Promise<void> {
   }
   if (result.status === 'aborted') {
     quiet = false;
-    patch({ phase: 'idle', slug: null, meetingId: null, context: null });
+    abortStart = false;
+    patch({ phase: 'idle', slug: null, meetingId: null, stream: null, context: null });
     return;
   }
   if (result.status === 'failed') {
     quiet = false;
+    abortStart = false;
     if (isConsentMethodNotAllowed(result.error)) {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
     }
@@ -451,6 +545,7 @@ export async function startRecording(input: StartInput): Promise<void> {
       phase: 'idle',
       slug: null,
       meetingId: null,
+      stream: null,
       context: null,
       error:
         result.reason === 'store'
@@ -462,14 +557,25 @@ export async function startRecording(input: StartInput): Promise<void> {
     return;
   }
   const { stream, recorder, writer } = result;
+  // stopAndSave() can run on the microtask queue between prepareCapture resolving and startRecording resuming: never leak a live mic.
+  if (abortStart) {
+    await cleanupUnstartedCapture(store, stream, writer, result.wakeLock, null);
+    return;
+  }
+  // If every track already ended during async setup (e.g. headset unplugged during meetings.create), fail with mic_lost instead of recording silence.
+  const initialTracks = getStreamTracks(stream);
+  if (initialTracks.length > 0 && initialTracks.every((track) => track.readyState === 'ended')) {
+    await cleanupUnstartedCapture(store, stream, writer, result.wakeLock, translate('stopReason.mic_lost'));
+    return;
+  }
   const l: Live = { stream, recorder, writer, pending: new Set(), wakeLock: result.wakeLock, failed: false, liveCapture: null, ctx: { store, slug }, heartbeat: null, captureEnded: false, stoppedHandled: false, stopFallback: null };
   live = l;
   // A device that goes away mid-recording (microphone unplugged, permission taken back) ends its tracks: say why it stopped.
-  for (const track of stream.getTracks()) {
+  for (const track of initialTracks) {
     track.addEventListener('ended', () => {
       if (live !== l || l.stoppedHandled || state.phase === 'uploading') return;
       trackPending(l, () => l.writer.markStopped('mic_lost'));
-      const tracks = l.stream.getTracks();
+      const tracks = getStreamTracks(l.stream);
       if (tracks.length > 0 && tracks.every((t) => t.readyState === 'ended')) {
         stopRecorder(l);
       }
@@ -521,6 +627,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     linkedMeetingId = null;
     createdFor = '';
     quiet = false;
+    abortStart = false;
     releaseDevices(l, true);
     const orphanId = writer.meta().id;
     ownIds.delete(orphanId);
@@ -529,6 +636,8 @@ export async function startRecording(input: StartInput): Promise<void> {
     } catch {
       // Best-effort cleanup of the empty recording entry must not mask the start error.
     }
+    quiet = false;
+    abortStart = false;
     patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
   }
 }
@@ -607,13 +716,24 @@ async function onStopped(l: Live): Promise<void> {
     l.stopFallback = null;
   }
   let meta: RecordingMeta;
+  let drainTimedOut = false;
   try {
     // However the recording ended, the capture of the call is over (a no-op after the person's own stop).
     endCapture(l);
-    // A late chunk can arrive while the earlier writes are awaited: drain until none is left.
+    // A late chunk can arrive while the earlier writes are awaited: drain until none is left or the finite deadline expires.
+    const drainDeadline = Date.now() + PENDING_DRAIN_TIMEOUT_MS;
     while (l.pending.size > 0) {
+      const remaining = Math.min(PENDING_DRAIN_TIMEOUT_MS, drainDeadline - Date.now());
+      if (remaining <= 0) {
+        drainTimedOut = true;
+        break;
+      }
       const batch = [...l.pending];
-      await Promise.allSettled(batch);
+      const settled = await waitWithin(Promise.allSettled(batch), remaining);
+      if (!settled) {
+        drainTimedOut = true;
+        break;
+      }
       for (const write of batch) l.pending.delete(write);
     }
     try {
@@ -623,7 +743,16 @@ async function onStopped(l: Live): Promise<void> {
     }
     try {
       // The recorder stopped and nobody clicked, or the device filled: the browser or the device ended it.
-      if (l.writer.meta().stopped === undefined) await l.writer.markStopped('unknown');
+      if (l.writer.meta().stopped === undefined) {
+        const mark = l.writer.markStopped('unknown');
+        if (drainTimedOut) {
+          void mark.catch(() => undefined);
+        } else {
+          const remaining = Math.min(PENDING_DRAIN_TIMEOUT_MS, Math.max(0, drainDeadline - Date.now()));
+          if (remaining > 0) await waitWithin(mark, remaining);
+          else void mark.catch(() => undefined);
+        }
+      }
     } catch {
       // The device store failed: the reason is only missing, the chunks it holds are still uploaded.
     }
@@ -654,7 +783,7 @@ async function onStopped(l: Live): Promise<void> {
   }
   // The live pieces are refused once the final recording is stored: they finish (or give up) first, then the upload.
   try {
-    await uploadAfterLive(l.liveCapture, () => uploadRecording(l.ctx.store, l.ctx.slug, meta, l.failed, true));
+    await uploadAfterLive(l.liveCapture, () => uploadRecording(l.ctx.store, l.ctx.slug, meta, l.failed || drainTimedOut, true));
   } finally {
     // uploadRecording returns the recorder to 'idle'; this covers a failure before it ran.
     if (state.phase === 'uploading') {
