@@ -396,6 +396,23 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
        VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'advance_settlement', $5::uuid, '2026-07-05'::date, 'Quyet toan cong tac Ha Noi', 10000000, 0, 10000000, 'approved', $6::uuid)`,
       [org.orgId, randomUUID(), org.entity, staff, advId, org.owner],
     );
+    // Unapproved draft/pending_approval TK 141 records must NOT be harvested as supporting evidence
+    await adminQuery(
+      `INSERT INTO ludy_finance.employee_advance
+         (org_id, id, legal_entity_id, party_id, advance_date, amount, settled_amount, payout_account, purpose, status, created_by)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '2026-07-10'::date, 5000000, 0, '1121', 'Tam ung nhap', 'draft', $5::uuid),
+         ($1::uuid, $6::uuid, $3::uuid, $4::uuid, '2026-07-11'::date, 5000000, 0, '1121', 'Tam ung cho duyet', 'pending_approval', $5::uuid)`,
+      [org.orgId, randomUUID(), org.entity, staff, org.owner, randomUUID()],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.expense_claim
+         (org_id, id, legal_entity_id, party_id, kind, advance_id, claim_date, title, total_net, total_vat, total_amount, status, created_by)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'advance_settlement', $5::uuid, '2026-07-12'::date, 'Quyet toan nhap', 2000000, 0, 2000000, 'draft', $6::uuid),
+         ($1::uuid, $7::uuid, $3::uuid, $4::uuid, 'advance_settlement', $5::uuid, '2026-07-13'::date, 'Quyet toan cho duyet', 2000000, 0, 2000000, 'pending_approval', $6::uuid)`,
+      [org.orgId, randomUUID(), org.entity, staff, advId, org.owner, randomUUID()],
+    );
 
     // TK 242: 24,000,000 prepaid in 2026-06, amortized 2,000,000 in 2026-07 with fixed_asset + depreciation_line => complete
     const prepaidAssetId = randomUUID();
@@ -447,6 +464,15 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       debitAccount: '6422',
       lineDescription: 'Dich vu tu van chien luoc T07',
     });
+    // Non-confirmed balance_confirmation_request rows (draft/sent/viewed/disputed) must NOT mark TK 331 complete
+    for (const nonConfirmedStatus of ['draft', 'sent', 'viewed', 'disputed'] as const) {
+      await adminQuery(
+        `INSERT INTO ludy_finance.balance_confirmation_request
+           (org_id, id, legal_entity_id, party_id, direction, from_date, as_of_date, entity_name, party_name, closing_balance, status, created_by)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '331', '2026-07-01'::date, '2026-07-31'::date, 'Cong ty Tax Dossier main', 'Cong ty Tu van Sao Mai', 16500000, $5, $6::uuid)`,
+        [org.orgId, randomUUID(), org.entity, supplier, nonConfirmedStatus, org.owner],
+      );
+    }
 
     // TK 3411 (rolls up to TK 341): loan of 200M in 2026-06 (single tx for cash_voucher_entry trigger)
     if (!adminPool) throw new Error('adminPool missing');
@@ -519,10 +545,12 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(tbByCode.get('131')?.folderStatus).toBe('carried_forward');
     expect(tbByCode.get('131')?.currentClosingNet).toBe('50000000');
     expect(tbByCode.get('141')?.folderStatus).toBe('settled');
+    expect(tbByCode.get('141')?.totalEvidenceCount).toBe(2);
     expect(tbByCode.get('242')?.folderStatus).toBe('complete');
     expect(tbByCode.get('242')?.currentClosingNet).toBe('22000000');
     expect(tbByCode.get('244')?.folderStatus).toBe('no_balance');
     expect(tbByCode.get('331')?.folderStatus).toBe('needs_evidence');
+    expect(tbByCode.get('331')?.totalEvidenceCount).toBe(0);
     expect(tbByCode.get('331')?.currentClosingNet).toBe('16500000');
     expect(tbByCode.get('341')?.folderStatus).toBe('carried_forward');
     expect(tbByCode.get('341')?.currentClosingNet).toBe('200000000');

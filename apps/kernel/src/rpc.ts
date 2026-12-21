@@ -9175,6 +9175,8 @@ export function createRpcHandler(
               orgId,
               legalEntityId: origMeta.legalEntityId,
               userId: actor.userId,
+              scope: input.scope,
+              period: input.period,
               files: verifiedFiles,
               skippedCount,
             },

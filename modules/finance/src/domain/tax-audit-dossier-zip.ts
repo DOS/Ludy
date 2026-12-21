@@ -167,7 +167,11 @@ export function sanitizeTaxDossierZipPath(rawPath: string): string {
  */
 export function isSafeTaxDossierZipPath(path: string): boolean {
   if (!path || path.startsWith('/') || path.endsWith('/') || path.includes('\\')) return false;
-  if (path.includes('\0') || /^[A-Za-z]:/.test(path)) return false;
+  if (/^[A-Za-z]:/.test(path)) return false;
+  for (const ch of path) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x1f || cp === 0x7f) return false;
+  }
   const segments = path.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') return false;

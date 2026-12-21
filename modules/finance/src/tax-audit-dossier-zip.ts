@@ -258,7 +258,7 @@ export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
     if (method === 0) {
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = inflateRawSync(compressed);
+      data = inflateRawSync(compressed, { maxOutputLength: TAX_AUDIT_DOSSIER_MAX_RAW_BYTES });
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
     }

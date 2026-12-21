@@ -113,6 +113,8 @@ export interface TaxAuditDossierVerifiedOriginalsGrant {
   readonly orgId: string;
   readonly legalEntityId: string;
   readonly userId: string;
+  readonly scope: 'month' | 'fiscal_year';
+  readonly period: string;
   readonly files: readonly DossierOriginalInvoiceFile[];
   readonly skippedCount: number;
 }
@@ -121,12 +123,47 @@ interface VerifiedOriginalsGrantState extends TaxAuditDossierVerifiedOriginalsGr
   consumed: boolean;
 }
 
-// Single-use in-process capability map (matching withIntakeAiApplyAuth in intake.ts; avoids
-// AsyncLocalStorage.run so invariant static analysis never misclassifies it as ctx.run).
-const verifiedOriginalsGrants = new Map<string, VerifiedOriginalsGrantState>();
+// Single-use per-request capability set keyed by (orgId, legalEntityId, userId, scope, period).
+// Uses Map<string, Set<state>> (never restoring prev) so concurrent overlapping exports cannot
+// clobber each other or leak up to 16 MiB of verified file buffers when finishing out of order,
+// while avoiding AsyncLocalStorage.run() so invariant static analysis never misclassifies it.
+const verifiedOriginalsGrants = new Map<string, Set<VerifiedOriginalsGrantState>>();
 
-function verifiedOriginalsKey(orgId: string, legalEntityId: string, userId: string): string {
-  return `${orgId.toLowerCase()}:${legalEntityId.toLowerCase()}:${userId.toLowerCase()}`;
+function verifiedOriginalsKey(
+  orgId: string,
+  legalEntityId: string,
+  userId: string,
+  scope: 'month' | 'fiscal_year',
+  period: string,
+): string {
+  return `${orgId.toLowerCase()}:${legalEntityId.toLowerCase()}:${userId.toLowerCase()}:${scope}:${period}`;
+}
+
+export function claimTaxAuditDossierOriginalFiles(
+  orgId: string,
+  legalEntityId: string,
+  userId: string,
+  scope: 'month' | 'fiscal_year',
+  period: string,
+): TaxAuditDossierVerifiedOriginalsGrant | null {
+  const key = verifiedOriginalsKey(orgId, legalEntityId, userId, scope, period);
+  const set = verifiedOriginalsGrants.get(key);
+  if (!set) return null;
+  for (const state of set) {
+    if (!state.consumed) {
+      state.consumed = true;
+      return state;
+    }
+  }
+  return null;
+}
+
+export function activeTaxAuditDossierGrantCount(): number {
+  let count = 0;
+  for (const set of verifiedOriginalsGrants.values()) {
+    count += set.size;
+  }
+  return count;
 }
 
 /**
@@ -138,16 +175,26 @@ export async function withTaxAuditDossierOriginalFiles<T>(
   grant: TaxAuditDossierVerifiedOriginalsGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const key = verifiedOriginalsKey(grant.orgId, grant.legalEntityId, grant.userId);
+  const key = verifiedOriginalsKey(
+    grant.orgId,
+    grant.legalEntityId,
+    grant.userId,
+    grant.scope,
+    grant.period,
+  );
   const state: VerifiedOriginalsGrantState = { ...grant, consumed: false };
-  const prev = verifiedOriginalsGrants.get(key);
-  verifiedOriginalsGrants.set(key, state);
+  let set = verifiedOriginalsGrants.get(key);
+  if (!set) {
+    set = new Set();
+    verifiedOriginalsGrants.set(key, set);
+  }
+  set.add(state);
   try {
     return await fn();
   } finally {
-    if (verifiedOriginalsGrants.get(key) === state) {
-      if (prev) verifiedOriginalsGrants.set(key, prev);
-      else verifiedOriginalsGrants.delete(key);
+    set.delete(state);
+    if (set.size === 0 && verifiedOriginalsGrants.get(key) === set) {
+      verifiedOriginalsGrants.delete(key);
     }
   }
 }
@@ -163,14 +210,14 @@ function normalizeExplanationPeriodYm(period: string): string | null {
   return null;
 }
 
-function detectTrackedAccountsFromExplanation(
+export function detectTrackedAccountsFromExplanation(
   findingCode: string,
   findingKey: string,
 ): TbSupportingAccountCodeContract[] {
   const text = `${findingCode} ${findingKey}`;
   const hits: TbSupportingAccountCodeContract[] = [];
   for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
-    if (new RegExp(`(?<!\\d)${code}(?!\\d)`).test(text)) {
+    if (new RegExp(`(?<![A-Za-z0-9])${code}(?![A-Za-z0-9])`).test(text)) {
       hits.push(code);
     }
   }
@@ -284,7 +331,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND r.legal_entity_id = ${entity}::uuid
       AND r.direction IN ('131', '331')
       AND r.as_of_date <= ${b.last}::date
-      AND r.status <> 'cancelled'
+      AND r.status = 'confirmed'
     ORDER BY r.as_of_date DESC, r.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -331,7 +378,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
     WHERE ea.org_id = ${ctx.orgId}::uuid
       AND ea.legal_entity_id = ${entity}::uuid
       AND ea.advance_date <= ${b.last}::date
-      AND ea.status <> 'cancelled'
+      AND ea.status IN ('disbursed', 'partially_settled', 'settled')
     ORDER BY ea.advance_date DESC, ea.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -369,7 +416,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND ec.legal_entity_id = ${entity}::uuid
       AND ec.kind = 'advance_settlement'
       AND ec.claim_date <= ${b.last}::date
-      AND ec.status NOT IN ('rejected', 'cancelled')
+      AND ec.status = 'approved'
     ORDER BY ec.claim_date DESC, ec.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -1429,10 +1476,14 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
     ];
 
     if (includeOriginals) {
-      const grantKey = verifiedOriginalsKey(ctx.orgId, collected.legalEntityId, ctx.actor.userId);
-      const grant = verifiedOriginalsGrants.get(grantKey);
-      if (grant && !grant.consumed) {
-        grant.consumed = true;
+      const grant = claimTaxAuditDossierOriginalFiles(
+        ctx.orgId,
+        collected.legalEntityId,
+        ctx.actor.userId,
+        input.scope,
+        input.period,
+      );
+      if (grant) {
         // Intersect strictly against RLS-verified candidates in the current DB transaction
         const allowedCandidateIds = new Set(
           collected.originalCandidates.map((c) => `${c.documentId}:${c.fileId}`.toLowerCase()),

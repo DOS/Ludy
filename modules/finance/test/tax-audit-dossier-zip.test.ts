@@ -23,6 +23,12 @@ import {
   verifyTaxAuditDossierManifest,
   type TaxAuditDossierBuildInput,
 } from '../src/tax-audit-dossier-zip.ts';
+import {
+  activeTaxAuditDossierGrantCount,
+  claimTaxAuditDossierOriginalFiles,
+  detectTrackedAccountsFromExplanation,
+  withTaxAuditDossierOriginalFiles,
+} from '../src/tax-audit-dossier.ts';
 
 const ENTITY_ID = '00000000-0000-4000-8000-0000000000a1';
 
@@ -203,6 +209,9 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     // across consecutive calls when the second unsafe char appears earlier than the first's offset.
     expect(isSafeTaxDossierZipPath('01_Invoices/very_long_segment_with_bad_char?.csv')).toBe(false);
     expect(isSafeTaxDossierZipPath('01_Invoices/a?b.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/bell\x07.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/del\x7f.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/nl\n.csv')).toBe(false);
     expect(isSafeTaxDossierZipPath('01_Invoices/clean.csv')).toBe(true);
   });
 
@@ -342,5 +351,97 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     const cdOffset = malformed.readUInt32LE(eocdOffset + 16);
     malformed.writeUInt16LE(0xffff, cdOffset + 28); // nameLen > remaining central directory
     expect(() => parseDeterministicZip(malformed)).toThrow(/Central directory entry out of bounds/);
+  });
+
+  it('prevents concurrent grant clobbering and memory leaks when overlapping exports finish out of order', async () => {
+    expect(activeTaxAuditDossierGrantCount()).toBe(0);
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+
+    const orgId = '00000000-0000-4000-8000-000000000001';
+    const userId = '00000000-0000-4000-8000-000000000002';
+
+    // Two overlapping requests for the same (org, entity, user, scope, period) finishing out of order (A before B)
+    const reqA = withTaxAuditDossierOriginalFiles(
+      {
+        orgId,
+        legalEntityId: ENTITY_ID,
+        userId,
+        scope: 'month',
+        period: '2026-07',
+        files: [],
+        skippedCount: 1,
+      },
+      async () => {
+        const claimed = claimTaxAuditDossierOriginalFiles(orgId, ENTITY_ID, userId, 'month', '2026-07');
+        await gateA;
+        return claimed?.skippedCount ?? -1;
+      },
+    );
+
+    const reqB = withTaxAuditDossierOriginalFiles(
+      {
+        orgId,
+        legalEntityId: ENTITY_ID,
+        userId,
+        scope: 'month',
+        period: '2026-07',
+        files: [],
+        skippedCount: 2,
+      },
+      async () => {
+        await gateB;
+        const claimed = claimTaxAuditDossierOriginalFiles(orgId, ENTITY_ID, userId, 'month', '2026-07');
+        return claimed?.skippedCount ?? -1;
+      },
+    );
+
+    // Concurrent request for a different period is strictly isolated by (scope, period)
+    const reqC = withTaxAuditDossierOriginalFiles(
+      {
+        orgId,
+        legalEntityId: ENTITY_ID,
+        userId,
+        scope: 'month',
+        period: '2026-08',
+        files: [],
+        skippedCount: 3,
+      },
+      async () => {
+        const claimed = claimTaxAuditDossierOriginalFiles(orgId, ENTITY_ID, userId, 'month', '2026-08');
+        return claimed?.skippedCount ?? -1;
+      },
+    );
+
+    expect(activeTaxAuditDossierGrantCount()).toBeGreaterThanOrEqual(2);
+    // Finish A BEFORE B (the exact order that previously leaked stateA via prev restoration)
+    releaseA();
+    const resA = await reqA;
+    releaseB();
+    const [resB, resC] = await Promise.all([reqB, reqC]);
+
+    expect(resA).toBe(1);
+    expect(resB).toBe(2);
+    expect(resC).toBe(3);
+    expect(activeTaxAuditDossierGrantCount()).toBe(0);
+  });
+
+  it('matches standalone tracked account codes in explanation keys without matching UUID hex substrings', () => {
+    expect(
+      detectTrackedAccountsFromExplanation('GENERAL_NOTE', '00000000-0000-4000-8000-000000a331f9'),
+    ).toEqual([]);
+    expect(
+      detectTrackedAccountsFromExplanation('GENERAL_NOTE', 'abc141def-x242y-z341w'),
+    ).toEqual([]);
+    expect(detectTrackedAccountsFromExplanation('TK_331_AGING', 'account-141/2026-07')).toEqual([
+      '141',
+      '331',
+    ]);
   });
 });
