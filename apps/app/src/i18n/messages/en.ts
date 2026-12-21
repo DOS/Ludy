@@ -46871,6 +46871,20 @@ export const en = {
         },
         rollup_to_payroll: 'Roll monthly attendance worked days, overtime, and night hours into a draft pay run',
       },
+      budget: {
+        headcount: {
+          archive: 'Archive a headcount budget line',
+          list: 'List approved headcount budget lines for a fiscal year',
+          slots: 'View salary-isolated headcount budget slots for your managed department or branch',
+          upsert: 'Create or update an approved headcount budget line',
+        },
+        plan: {
+          archive: 'Archive a payroll budget plan',
+          list: 'List payroll budget plans by fiscal year and scope',
+          seed_baseline: 'Seed baseline payroll budget plans from the latest approved payroll run or target revenue ratio',
+          upsert: 'Create or update a payroll budget plan by organization, department, or branch',
+        },
+      },
       kiosk: {
         device: {
           list: 'List paired branch attendance kiosk devices and their pairing status',

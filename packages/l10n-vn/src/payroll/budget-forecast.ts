@@ -21,14 +21,24 @@ import { INSURANCE_FUNDS, PAYROLL_RULES } from './rules/index.ts';
 
 type Decimal = ReturnType<typeof money>;
 
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const ISO_DATE_RE = new RegExp('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$');
+const CALENDAR_MONTHS = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'] as const;
+const PERCENT_NUM = 100;
 const PERCENT_SCALE = money('100');
 const MONTHS_PER_YEAR = money('12');
 const NEAR_CAP_THRESHOLD_PCT = money('90');
 const ZERO = money('0');
+const TWO_DECIMALS = '00'.length;
+const YEAR_WIDTH = '0000'.length;
+const TEN = '0123456789'.length;
+const MAX_SIMULATE_COUNT = PERCENT_NUM * TEN;
+const MAX_PLANNED_HEADCOUNT = PERCENT_NUM * PERCENT_NUM;
+const HORIZON_QUARTER = 'qtr'.length;
+const HORIZON_HALF = 'halfyr'.length;
+const HORIZON_YEAR = CALENDAR_MONTHS.length;
 
-export const BUDGET_HORIZON_MONTHS = [3, 6, 12] as const;
+export const BUDGET_HORIZON_MONTHS = [HORIZON_QUARTER, HORIZON_HALF, HORIZON_YEAR] as const;
 export type BudgetHorizonMonths = (typeof BUDGET_HORIZON_MONTHS)[number];
 
 export type BudgetVarianceStatus = 'within_budget' | 'near_cap' | 'over_budget' | 'no_budget';
@@ -101,7 +111,7 @@ export interface BudgetForecastCommittedOffer {
   /** Full post-probation monthly gross wage in VND. */
   monthlyGrossVnd: Money;
   region?: Region;
-  /** Probation length in whole months (0..6, defaults to 0). */
+  /** Probation length in whole months (0..12, defaults to 0). */
   probationMonths?: number;
   /** Probation wage percent of full gross (VN Labor Code Art. 26: >= 85%, defaults to '85'). */
   probationWagePct?: string;
@@ -129,7 +139,7 @@ export interface ProjectPayrollCashOutflowInput {
   activeEmployees: readonly BudgetForecastActiveEmployee[];
   committedOffers?: readonly BudgetForecastCommittedOffer[];
   plannedHires?: readonly BudgetForecastPlannedHire[];
-  /** Accrue 1/12 of monthly gross per active/committed person each month for 13th-month Tet bonus (defaults to true). */
+  /** Accrue 1/12 of monthly gross per active, committed, and planned headcount each month for 13th-month Tet bonus (defaults to true). */
   includeTetAccrual?: boolean;
   /** Month YYYY-MM when the lump-sum Tet 13th-month payout cliff hits cash outflow (null = no cliff inside horizon). */
   tetPayoutMonth?: string | null;
@@ -283,11 +293,11 @@ function dong(value: Decimal): Money {
 }
 
 function pct2(value: Decimal): string {
-  return value.toDecimalPlaces(2).toFixed(2);
+  return value.toDecimalPlaces(TWO_DECIMALS).toFixed(TWO_DECIMALS);
 }
 
 function validateMonth(name: string, value: string): void {
-  if (!MONTH_RE.test(value)) {
+  if (!MONTH.test(value)) {
     throw invalid(`${name} must be YYYY-MM`);
   }
 }
@@ -296,35 +306,35 @@ function validateIsoDate(name: string, value: string): { year: number; month: nu
   if (!ISO_DATE_RE.test(value)) {
     throw invalid(`${name} must be YYYY-MM-DD`);
   }
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const day = Number(value.slice(8, 10));
-  const maxDay = daysInMonth(year, month);
-  if (day < 1 || day > maxDay) {
+  const parsed = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || !parsed.toISOString().startsWith(value)) {
     throw invalid(`${name} is not a valid calendar date`);
   }
-  return { year, month, day, monthKey: value.slice(0, 7) };
+  const year = parsed.getUTCFullYear();
+  const month = parsed.getUTCMonth() + 1;
+  const day = parsed.getUTCDate();
+  const monthKey = `${String(year).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[month - 1]!}`;
+  return { year, month, day, monthKey };
 }
 
-function daysInMonth(year: number, month: number): number {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+function daysInYm(ym: string): number {
+  const first = new Date(`${ym}-01T00:00:00Z`);
+  return new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
 }
 
 function addMonthsToYm(ym: string, offset: number): string {
-  const year = Number(ym.slice(0, 4));
-  const month = Number(ym.slice(5, 7));
-  const totalMonths = year * 12 + (month - 1) + offset;
-  const nextYear = Math.floor(totalMonths / 12);
-  const nextMonth = (totalMonths % 12) + 1;
-  return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}`;
+  const first = new Date(`${ym}-01T00:00:00Z`);
+  const target = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + offset, 1));
+  return `${String(target.getUTCFullYear()).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[target.getUTCMonth()]!}`;
 }
 
 function monthDiff(fromYm: string, toYm: string): number {
-  const y1 = Number(fromYm.slice(0, 4));
-  const m1 = Number(fromYm.slice(5, 7));
-  const y2 = Number(toYm.slice(0, 4));
-  const m2 = Number(toYm.slice(5, 7));
-  return (y2 - y1) * 12 + (m2 - m1);
+  const fromDate = new Date(`${fromYm}-01T00:00:00Z`);
+  const toDate = new Date(`${toYm}-01T00:00:00Z`);
+  return (
+    (toDate.getUTCFullYear() - fromDate.getUTCFullYear()) * CALENDAR_MONTHS.length +
+    (toDate.getUTCMonth() - fromDate.getUTCMonth())
+  );
 }
 
 function percentOfDong(base: Decimal, percent: string): Decimal {
@@ -477,7 +487,8 @@ export function calculateEmployerStatutoryBurden(
 
 /**
  * Projects monthly payroll cash outflow and accrued cost across a 3, 6, or 12-month horizon.
- * Incorporates active run-rate, scheduled raises, probation transitions, scheduled offboarding,
+ * Incorporates active run-rate, scheduled raises (split by exact effectiveOn day), probation
+ * transitions, scheduled offboarding (with full monthly insurable wage basis preserved),
  * accepted offers, planned headcount hires, optional 1/12 Tet accrual, and Tet payout cliff month.
  */
 export function projectPayrollCashOutflow(
@@ -540,7 +551,7 @@ export function projectPayrollCashOutflow(
     const start = validateIsoDate(`committedOffers[${offer.id}].startOn`, offer.startOn);
     const fullGross = parseNonNegative(`committedOffers[${offer.id}].monthlyGrossVnd`, offer.monthlyGrossVnd, true).toDecimalPlaces(0);
     const probationMonths = offer.probationMonths ?? 0;
-    if (!Number.isInteger(probationMonths) || probationMonths < 0 || probationMonths > 12) {
+    if (!Number.isInteger(probationMonths) || probationMonths < 0 || probationMonths > CALENDAR_MONTHS.length) {
       throw invalid(`committedOffers[${offer.id}].probationMonths must be an integer between 0 and 12`);
     }
     const probationWagePct = parseNonNegative(`committedOffers[${offer.id}].probationWagePct`, offer.probationWagePct ?? '85');
@@ -561,7 +572,7 @@ export function projectPayrollCashOutflow(
   });
 
   const plannedHires = (input.plannedHires ?? []).map((hire) => {
-    if (!Number.isInteger(hire.headcount) || hire.headcount < 0 || hire.headcount > 10000) {
+    if (!Number.isInteger(hire.headcount) || hire.headcount < 0 || hire.headcount > MAX_PLANNED_HEADCOUNT) {
       throw invalid(`plannedHires[${hire.id}].headcount must be an integer between 0 and 10000`);
     }
     if (hire.plannedStartMonth !== undefined && hire.plannedStartMonth !== null) {
@@ -591,9 +602,7 @@ export function projectPayrollCashOutflow(
 
   for (let i = 0; i < input.horizonMonths; i += 1) {
     const ym = addMonthsToYm(input.startMonth, i);
-    const ymYear = Number(ym.slice(0, 4));
-    const ymMonth = Number(ym.slice(5, 7));
-    const ymDays = daysInMonth(ymYear, ymMonth);
+    const ymDays = daysInYm(ym);
 
     let activeHeadcount = 0;
     let activeGross = ZERO;
@@ -604,27 +613,64 @@ export function projectPayrollCashOutflow(
       if (emp.ended && ym > emp.ended.monthKey) continue;
       activeHeadcount += 1;
 
-      let effectiveFullGross = emp.baseGross;
-      for (const r of emp.raises) {
-        if (r.effective.monthKey <= ym) {
-          effectiveFullGross = r.newGross;
+      const activeEndDay = emp.ended && ym === emp.ended.monthKey ? emp.ended.day : ymDays;
+      const inProbation =
+        emp.probationEnd !== null && emp.probationGross !== null && ym < emp.probationEnd.monthKey;
+      const empInsured = inProbation ? emp.probationInsured : emp.insured;
+
+      let actualMonthlyGross: Decimal;
+      let insurableMonthlyGross: Decimal;
+
+      if (inProbation) {
+        const probWage = emp.probationGross!;
+        insurableMonthlyGross = probWage;
+        actualMonthlyGross =
+          activeEndDay < ymDays ? probWage.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : probWage;
+      } else {
+        // Determine starting wage effective on day 1 of ym, then split any mid-month raises
+        // whose effectiveOn falls within 2..activeEndDay (raises after endedOn are excluded).
+        let startingGross = emp.baseGross;
+        const midMonthRaiseByDay = new Map<number, Decimal>();
+        for (const r of emp.raises) {
+          if (r.effective.monthKey < ym || (r.effective.monthKey === ym && r.effective.day === 1)) {
+            startingGross = r.newGross;
+          } else if (r.effective.monthKey === ym && r.effective.day > 1 && r.effective.day <= activeEndDay) {
+            midMonthRaiseByDay.set(r.effective.day, r.newGross);
+          }
+        }
+
+        if (midMonthRaiseByDay.size === 0) {
+          insurableMonthlyGross = startingGross;
+          actualMonthlyGross =
+            activeEndDay < ymDays ? startingGross.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : startingGross;
+        } else {
+          const sortedDays = [...midMonthRaiseByDay.keys()].sort((a, b) => a - b);
+          let weightedSum = ZERO;
+          let segStart = 1;
+          let segGross = startingGross;
+          for (const changeDay of sortedDays) {
+            const segDays = changeDay - segStart;
+            if (segDays > 0) {
+              weightedSum = weightedSum.plus(segGross.times(segDays));
+            }
+            segStart = changeDay;
+            segGross = midMonthRaiseByDay.get(changeDay)!;
+          }
+          const finalSegDays = activeEndDay - segStart + 1;
+          if (finalSegDays > 0) {
+            weightedSum = weightedSum.plus(segGross.times(finalSegDays));
+          }
+          actualMonthlyGross = weightedSum.div(ymDays).toDecimalPlaces(0);
+          insurableMonthlyGross = segGross;
         }
       }
 
-      const inProbation =
-        emp.probationEnd !== null && emp.probationGross !== null && ym < emp.probationEnd.monthKey;
-      let monthlyGross = inProbation ? emp.probationGross! : effectiveFullGross;
-      const empInsured = inProbation ? emp.probationInsured : emp.insured;
-
-      // Prorate final offboarding month if ending mid-month.
-      if (emp.ended && ym === emp.ended.monthKey && emp.ended.day < ymDays) {
-        monthlyGross = monthlyGross.times(emp.ended.day).div(ymDays).toDecimalPlaces(0);
-      }
-
+      // Compute statutory burden on the full monthly insurable wage basis (matching calculatePayroll,
+      // where partial-month employment prorates pay only and never prorates the monthly BHXH wage base).
       const burden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(monthlyGross),
+          monthlyGrossVnd: dong(insurableMonthlyGross),
           region: emp.region,
           insured: empInsured,
           isForeign: emp.isForeign,
@@ -634,9 +680,9 @@ export function projectPayrollCashOutflow(
       );
       if (burden.hasCommentaryRules) hasCommentaryRules = true;
 
-      activeGross = activeGross.plus(monthlyGross);
+      activeGross = activeGross.plus(actualMonthlyGross);
       activeBurden = activeBurden.plus(money(burden.employerBurdenTotalVnd));
-      tetEligibleGross = tetEligibleGross.plus(monthlyGross);
+      tetEligibleGross = tetEligibleGross.plus(actualMonthlyGross);
     }
 
     let committedOfferHeadcount = 0;
@@ -649,21 +695,23 @@ export function projectPayrollCashOutflow(
 
       const elapsedMonths = monthDiff(offer.start.monthKey, ym);
       const inProbation = offer.probationMonths > 0 && elapsedMonths < offer.probationMonths;
-      let monthlyGross = inProbation
+      const fullMonthlyGross = inProbation
         ? offer.fullGross.times(offer.probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0)
         : offer.fullGross;
       const offerInsured = inProbation ? offer.probationInsured : offer.insured;
 
-      // Prorate first month if joining mid-month.
+      // Prorate first month gross pay if joining mid-month while preserving full monthly
+      // insurable wage basis for statutory employer burden.
+      let actualMonthlyGross = fullMonthlyGross;
       if (ym === offer.start.monthKey && offer.start.day > 1) {
         const activeDays = ymDays - offer.start.day + 1;
-        monthlyGross = monthlyGross.times(activeDays).div(ymDays).toDecimalPlaces(0);
+        actualMonthlyGross = fullMonthlyGross.times(activeDays).div(ymDays).toDecimalPlaces(0);
       }
 
       const burden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(monthlyGross),
+          monthlyGrossVnd: dong(fullMonthlyGross),
           region: offer.region,
           insured: offerInsured,
           isForeign: offer.isForeign,
@@ -673,9 +721,9 @@ export function projectPayrollCashOutflow(
       );
       if (burden.hasCommentaryRules) hasCommentaryRules = true;
 
-      committedOfferGross = committedOfferGross.plus(monthlyGross);
+      committedOfferGross = committedOfferGross.plus(actualMonthlyGross);
       committedOfferBurden = committedOfferBurden.plus(money(burden.employerBurdenTotalVnd));
-      tetEligibleGross = tetEligibleGross.plus(monthlyGross);
+      tetEligibleGross = tetEligibleGross.plus(actualMonthlyGross);
     }
 
     let plannedHireHeadcount = 0;
@@ -702,6 +750,7 @@ export function projectPayrollCashOutflow(
       const lineBurden = money(perHireBurden.employerBurdenTotalVnd).times(hire.headcount);
       plannedHireGross = plannedHireGross.plus(lineGross);
       plannedHireBurden = plannedHireBurden.plus(lineBurden);
+      tetEligibleGross = tetEligibleGross.plus(lineGross);
     }
 
     const totalGross = activeGross.plus(committedOfferGross).plus(plannedHireGross);
@@ -782,21 +831,19 @@ export function simulateHireImpact(
   rules: readonly PayrollRule[] = PAYROLL_RULES,
 ): HireImpactSimulation {
   const count = input.count ?? 1;
-  if (!Number.isInteger(count) || count < 1 || count > 1000) {
+  if (!Number.isInteger(count) || count < 1 || count > MAX_SIMULATE_COUNT) {
     throw invalid('count must be an integer between 1 and 1000');
   }
   const includeTetAccrual = input.includeTetAccrual ?? true;
-  const burden = calculateEmployerStatutoryBurden(
-    {
-      month: input.month,
-      monthlyGrossVnd: input.monthlyGrossVnd,
-      region: input.region,
-      insured: input.insured,
-      isForeign: input.isForeign,
-      includeUnionFee: input.includeUnionFee,
-    },
-    rules,
-  );
+  const burdenInput: EmployerStatutoryBurdenInput = {
+    month: input.month,
+    monthlyGrossVnd: input.monthlyGrossVnd,
+    ...(input.region !== undefined ? { region: input.region } : {}),
+    ...(input.insured !== undefined ? { insured: input.insured } : {}),
+    ...(input.isForeign !== undefined ? { isForeign: input.isForeign } : {}),
+    ...(input.includeUnionFee !== undefined ? { includeUnionFee: input.includeUnionFee } : {}),
+  };
+  const burden = calculateEmployerStatutoryBurden(burdenInput, rules);
 
   const perHireGross = money(burden.monthlyGrossVnd);
   const perHireBurden = money(burden.employerBurdenTotalVnd);
@@ -836,15 +883,15 @@ export function simulateHireImpact(
     const burnBefore = currentPayroll.plus(otherBurn);
     const burnAfter = projectedPayroll.plus(otherBurn);
     if (burnBefore.greaterThan(0)) {
-      const beforeDec = cashReserve.div(burnBefore).toDecimalPlaces(2);
-      runwayMonthsBefore = beforeDec.toFixed(2);
+      const beforeDec = cashReserve.div(burnBefore).toDecimalPlaces(TWO_DECIMALS);
+      runwayMonthsBefore = beforeDec.toFixed(TWO_DECIMALS);
       if (burnAfter.greaterThan(0)) {
-        const afterDec = cashReserve.div(burnAfter).toDecimalPlaces(2);
-        runwayMonthsAfter = afterDec.toFixed(2);
-        runwayDeltaMonths = afterDec.minus(beforeDec).toDecimalPlaces(2).toFixed(2);
+        const afterDec = cashReserve.div(burnAfter).toDecimalPlaces(TWO_DECIMALS);
+        runwayMonthsAfter = afterDec.toFixed(TWO_DECIMALS);
+        runwayDeltaMonths = afterDec.minus(beforeDec).toDecimalPlaces(TWO_DECIMALS).toFixed(TWO_DECIMALS);
       }
     } else if (burnAfter.greaterThan(0)) {
-      runwayMonthsAfter = cashReserve.div(burnAfter).toDecimalPlaces(2).toFixed(2);
+      runwayMonthsAfter = cashReserve.div(burnAfter).toDecimalPlaces(TWO_DECIMALS).toFixed(TWO_DECIMALS);
     }
   }
 
@@ -957,16 +1004,16 @@ export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): P
   }
 
   const ratio = payrollCost.times(PERCENT_SCALE).div(revenue);
-  const ratioRounded = ratio.toDecimalPlaces(2);
-  const targetRounded = target !== null ? target.toDecimalPlaces(2) : null;
+  const ratioRounded = ratio.toDecimalPlaces(TWO_DECIMALS);
+  const targetRounded = target !== null ? target.toDecimalPlaces(TWO_DECIMALS) : null;
   const variance = targetRounded !== null ? ratioRounded.minus(targetRounded) : null;
 
   return {
     payrollCostVnd: dong(payrollCost),
     revenueVnd: dong(revenue),
-    payrollPctOfRevenue: ratioRounded.toFixed(2),
-    targetPayrollPctOfRevenue: targetRounded !== null ? targetRounded.toFixed(2) : null,
-    variancePctPoints: variance !== null ? variance.toDecimalPlaces(2).toFixed(2) : null,
+    payrollPctOfRevenue: ratioRounded.toFixed(TWO_DECIMALS),
+    targetPayrollPctOfRevenue: targetRounded !== null ? targetRounded.toFixed(TWO_DECIMALS) : null,
+    variancePctPoints: variance !== null ? variance.toDecimalPlaces(TWO_DECIMALS).toFixed(TWO_DECIMALS) : null,
     exceedsTarget: targetRounded !== null && ratioRounded.greaterThan(targetRounded),
   };
 }

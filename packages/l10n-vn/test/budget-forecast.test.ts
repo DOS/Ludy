@@ -185,21 +185,80 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       // Month 3 (2027-01): Tet payout cliff month!
       // emp-1 (24M, burden 5.64M) + offer-1 formal (20M, burden 4.7M) + plan-1 (2 * 10M = 20M, burden 2 * 2.35M = 4.7M)
       // Total gross = 64M, total burden = 15.04M
-      // Tet eligible gross (active + committed offers) = 24M + 20M = 44M -> Tet cliff = 44M
-      // Total cash outflow = 64M + 15.04M + 44M = 123.04M -> budgetVariance = 80M - 123.04M = -43.04M
+      // Tet eligible gross (active + committed offers + planned hires) = 24M + 20M + 20M = 64M -> Tet cliff = 64M
+      // Tet accrual = 64M / 12 = 5,333,333
+      // Total cash outflow = 64M + 15.04M + 64M = 143.04M -> budgetVariance = 80M - 143.04M = -63.04M
       const m3 = res.months[2]!;
       expect(m3.month).toBe('2027-01');
       expect(m3.isTetPayoutMonth).toBe(true);
       expect(m3.totalHeadcount).toBe(4);
       expect(m3.totalGrossVnd).toBe('64000000');
       expect(m3.totalEmployerBurdenVnd).toBe('15040000');
-      expect(m3.tetPayoutCliffVnd).toBe('44000000');
-      expect(m3.totalCashOutflowVnd).toBe('123040000');
-      expect(m3.budgetVarianceVnd).toBe('-43040000');
+      expect(m3.tetAccrualVnd).toBe('5333333');
+      expect(m3.tetPayoutCliffVnd).toBe('64000000');
+      expect(m3.totalCashOutflowVnd).toBe('143040000');
+      expect(m3.budgetVarianceVnd).toBe('-63040000');
 
       expect(res.totals.peakMonth).toBe('2027-01');
-      expect(res.totals.peakCashOutflowVnd).toBe('123040000');
-      expect(res.totals.totalCashOutflowVnd).toBe('212905000');
+      expect(res.totals.peakCashOutflowVnd).toBe('143040000');
+      expect(res.totals.totalCashOutflowVnd).toBe('232905000');
+    });
+
+    it('prorates mid-month scheduled raises by exact day, excludes raises after endedOn, and preserves full monthly insurable gross', () => {
+      const res = projectPayrollCashOutflow({
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [
+          {
+            id: 'emp-mid-raise',
+            monthlyGrossVnd: '20000000',
+            region: 'I',
+            // 2026-11 has 30 days: days 1..15 at 20M + days 16..30 at 26M => avg 23M gross;
+            // insurable monthly wage basis uses full 26M (26M * 23.5% = 6,110,000).
+            scheduledRaises: [{ effectiveOn: '2026-11-16', newMonthlyGrossVnd: '26000000' }],
+          },
+          {
+            id: 'emp-leave-before-raise',
+            monthlyGrossVnd: '20000000',
+            region: 'I',
+            // Offboards 2026-12-10 (10/31 days in Dec); raise on 2026-12-20 MUST NOT apply!
+            // Dec gross = round(20,000,000 * 10 / 31) = 6,451,613;
+            // insurable monthly wage basis stays unprorated 20M (20M * 23.5% = 4,700,000).
+            endedOn: '2026-12-10',
+            scheduledRaises: [{ effectiveOn: '2026-12-20', newMonthlyGrossVnd: '30000000' }],
+          },
+        ],
+        committedOffers: [
+          {
+            id: 'offer-mid-month-insured',
+            // Joins 2026-11-16 (15/30 days active in Nov), 0 probation months, insured immediately.
+            // Nov gross = 10M, but insurable monthly wage basis is full 20M (burden = 4,700,000).
+            startOn: '2026-11-16',
+            monthlyGrossVnd: '20000000',
+            region: 'I',
+            probationMonths: 0,
+            insured: true,
+          },
+        ],
+      });
+
+      const nov = res.months[0]!;
+      expect(nov.month).toBe('2026-11');
+      // activeGross = 23,000,000 (mid-raise) + 20,000,000 (emp-leave-before-raise) = 43,000,000
+      expect(nov.activeGrossVnd).toBe('43000000');
+      // activeBurden = 6,110,000 (on 26M) + 4,700,000 (on 20M) = 10,810,000
+      expect(nov.activeEmployerBurdenVnd).toBe('10810000');
+      // offer prorated gross = 10,000,000; full insurable burden on 20M = 4,700,000
+      expect(nov.committedOfferGrossVnd).toBe('10000000');
+      expect(nov.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      const dec = res.months[1]!;
+      expect(dec.month).toBe('2026-12');
+      // activeGross = 26,000,000 + round(20,000,000 * 10 / 31 = 6,451,613) = 32,451,613
+      expect(dec.activeGrossVnd).toBe('32451613');
+      // activeBurden = 6,110,000 (26M) + 4,700,000 (unprorated 20M, raise on Dec 20 ignored) = 10,810,000
+      expect(dec.activeEmployerBurdenVnd).toBe('10810000');
     });
 
     it('supports 6 and 12 month horizons cleanly for a 1-person OPC', () => {

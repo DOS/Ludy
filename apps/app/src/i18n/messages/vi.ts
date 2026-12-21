@@ -46895,6 +46895,20 @@ export const vi = {
         },
         rollup_to_payroll: 'Tổng hợp ngày công, nghỉ không lương, giờ làm thêm và giờ đêm từ chấm công vào bảng lương nháp',
       },
+      budget: {
+        headcount: {
+          archive: 'Lưu trữ dòng định biên nhân sự trong kế hoạch quỹ lương',
+          list: 'Xem danh sách dòng định biên nhân sự theo kế hoạch quỹ lương',
+          slots: 'Xem số lượng định biên nhân sự còn lại theo phạm vi quản lý (không kèm thông tin lương)',
+          upsert: 'Tạo hoặc cập nhật dòng định biên nhân sự trong kế hoạch quỹ lương',
+        },
+        plan: {
+          archive: 'Lưu trữ kế hoạch quỹ lương',
+          list: 'Xem danh sách kế hoạch quỹ lương theo năm tài chính và phạm vi',
+          seed_baseline: 'Khởi tạo nhanh kế hoạch quỹ lương gốc từ kỳ lương đã duyệt hoặc tỷ lệ doanh thu mục tiêu',
+          upsert: 'Tạo hoặc cập nhật kế hoạch quỹ lương theo tổ chức, phòng ban hoặc chi nhánh',
+        },
+      },
       kiosk: {
         device: {
           list: 'Xem danh sách thiết bị kiosk chấm công đã ghép nối theo chi nhánh',
