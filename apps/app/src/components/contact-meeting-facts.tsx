@@ -287,6 +287,9 @@ function ContactFactItem({
       queryKey: orpc.meetings.briefDraft.list.key({ input: { targetKind: kind, targetId: id } }),
     });
 
+  // Query keys for briefDraft.list and notesGet do not embed org slug, so callers fence
+  // invalidation behind mountedRef + activeTargetKeyRef (which includes slug) to prevent
+  // a late settlement from a prior org or target from churning the active screen's cache (#11238).
   const invalidateScopedDrafts = (sourceKind?: MeetingBriefTargetKind, sourceId?: string) => {
     void invalidateDrafts(targetKind, targetId);
     if (sourceKind && sourceId && (sourceKind !== targetKind || sourceId !== targetId)) {
