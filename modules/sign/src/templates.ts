@@ -15,6 +15,7 @@ import {
   SIGN_MAX_SIGNERS,
   SIGN_SHA256_HEX_PATTERN,
   zId,
+  zSignDirectIntakeSchema,
   zSignTemplateArchiveInput,
   zSignTemplateCreateInput,
   zSignTemplateDirectLinkRotateInput,
@@ -23,11 +24,14 @@ import {
   zSignTemplateDocumentRemoveInput,
   zSignTemplateDocumentReorderInput,
   zSignTemplateFieldsSetInput,
+  zSignTemplateInstallStarterCommandInput,
   zSignTemplateInstantiateInput,
   zSignTemplateListInput,
+  zSignTemplateListStartersInput,
   zSignTemplateRolesSetInput,
   zSignSharedSummary,
   zSignTemplateUpdateInput,
+  type SignDirectIntakeField,
   type zSignTemplateDirectLinkDetail,
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
@@ -97,6 +101,11 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   zSignInspectPageDimensions,
   type IssuedSigningLink, type SignCommandList, type SignQueryList } from './shared.ts';
 import { computeSignQuoteTable } from './quote-table.ts';
+import {
+  computeVnSmeStarterLayout,
+  getVnSmeStarterTemplate,
+  listVnSmeStarterTemplates,
+} from './starter-templates.ts';
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
 
@@ -110,6 +119,7 @@ const TEMPLATE_DIRECT_LINK_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 
   'max_uses',
   'uses_count',
   'expires_at',
+  'intake_schema_json',
   'revoked_at',
   'revoked_by',
   'last_rotated_at',
@@ -211,15 +221,23 @@ interface DirectLinkMutationSqlResult {
   maxUses: number | null;
   usesCount: number;
   expiresAt: string | null;
+  intakeSchema?: unknown;
   minted: boolean;
   revokedCount: number;
   lastRotatedAt: string | null;
+}
+
+function parseDirectIntakeSchema(raw: unknown): SignDirectIntakeField[] | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zSignDirectIntakeSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseDirectLinkJson(raw: unknown): DirectLinkDetail | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== 'string' || typeof obj.enabled !== 'boolean') return null;
+  const intakeSchema = parseDirectIntakeSchema(obj.intakeSchema);
   return {
     id: obj.id,
     enabled: obj.enabled,
@@ -228,6 +246,7 @@ function parseDirectLinkJson(raw: unknown): DirectLinkDetail | null {
     maxUses: typeof obj.maxUses === 'number' ? obj.maxUses : null,
     usesCount: typeof obj.usesCount === 'number' ? obj.usesCount : 0,
     expiresAt: typeof obj.expiresAt === 'string' ? obj.expiresAt : null,
+    ...(intakeSchema ? { intakeSchema } : { intakeSchema: null }),
     lastRotatedAt: typeof obj.lastRotatedAt === 'string' ? obj.lastRotatedAt : null,
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date(String(obj.createdAt)).toISOString(),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date(String(obj.updatedAt)).toISOString(),
@@ -243,6 +262,7 @@ function toDirectLinkSummary(detail: DirectLinkDetail | null): DirectLinkSummary
     maxUses: detail.maxUses ?? null,
     usesCount: detail.usesCount ?? 0,
     expiresAt: detail.expiresAt ?? null,
+    intakeFieldCount: detail.intakeSchema?.length ?? 0,
     lastRotatedAt: detail.lastRotatedAt,
   };
 }
@@ -3549,6 +3569,7 @@ const templateDirectLinkSet = defineCommand({
         maxUses: null,
         usesCount: 0,
         expiresAt: null,
+        intakeSchema: null,
         url: null,
         token: null,
         lastRotatedAt: null,
@@ -3567,6 +3588,14 @@ const templateDirectLinkSet = defineCommand({
       SELECT ludy_sign.template_direct_link_state(${input.templateId}::uuid) AS state
     `.execute(ctx.trx);
     const existingState = parseDirectLinkJson(existingRows[0]?.state ?? null);
+
+    const setIntakeGuc = input.intakeSchema !== undefined ? '1' : '0';
+    const intakeJsonGuc =
+      input.intakeSchema !== undefined && input.intakeSchema !== null ? JSON.stringify(input.intakeSchema) : '';
+    await sql`
+      SELECT pg_catalog.set_config('ludy_sign.direct_intake_schema_set', ${setIntakeGuc}, true),
+             pg_catalog.set_config('ludy_sign.direct_intake_schema_json', ${intakeJsonGuc}, true)
+    `.execute(ctx.trx);
 
     if (existingState?.enabled) {
       const nextOtp = input.requireEmailOtp ?? existingState.requireEmailOtp;
@@ -3599,11 +3628,13 @@ const templateDirectLinkSet = defineCommand({
         ) AS res
       `.execute(ctx.trx);
       const res = rows[0]?.res;
+      const nextIntakeSchema = parseDirectIntakeSchema(res?.intakeSchema ?? (input.intakeSchema !== undefined ? input.intakeSchema : existingState.intakeSchema));
       ctx.audit({
         templateId: input.templateId,
         enabled: true,
         requireEmailOtp: nextOtp,
         listedOnPublicHub: nextHub,
+        intakeFieldCount: nextIntakeSchema?.length ?? 0,
         minted: false,
       });
       return {
@@ -3614,6 +3645,7 @@ const templateDirectLinkSet = defineCommand({
         maxUses: res?.maxUses ?? nextMaxUses,
         usesCount: res?.usesCount ?? existingState.usesCount ?? 0,
         expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+        intakeSchema: nextIntakeSchema,
         url: null,
         token: null,
         lastRotatedAt: res?.lastRotatedAt ?? existingState.lastRotatedAt,
@@ -3639,11 +3671,13 @@ const templateDirectLinkSet = defineCommand({
       ) AS res
     `.execute(ctx.trx);
     const res = rows[0]?.res;
+    const nextIntakeSchema = parseDirectIntakeSchema(res?.intakeSchema ?? input.intakeSchema ?? null);
     ctx.audit({
       templateId: input.templateId,
       enabled: true,
       requireEmailOtp: nextOtp,
       listedOnPublicHub: nextHub,
+      intakeFieldCount: nextIntakeSchema?.length ?? 0,
       minted: true,
     });
     return {
@@ -3654,6 +3688,7 @@ const templateDirectLinkSet = defineCommand({
       maxUses: res?.maxUses ?? nextMaxUses,
       usesCount: res?.usesCount ?? 0,
       expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+      intakeSchema: nextIntakeSchema,
       url: `${SIGN_DIRECT_PAGE_PATH}#${rawToken}`,
       token: rawToken,
       lastRotatedAt: res?.lastRotatedAt ?? null,
@@ -3693,6 +3728,14 @@ const templateDirectLinkRotate = defineCommand({
           ? new Date(existingState.expiresAt)
           : null;
 
+    const setIntakeGuc = input.intakeSchema !== undefined ? '1' : '0';
+    const intakeJsonGuc =
+      input.intakeSchema !== undefined && input.intakeSchema !== null ? JSON.stringify(input.intakeSchema) : '';
+    await sql`
+      SELECT pg_catalog.set_config('ludy_sign.direct_intake_schema_set', ${setIntakeGuc}, true),
+             pg_catalog.set_config('ludy_sign.direct_intake_schema_json', ${intakeJsonGuc}, true)
+    `.execute(ctx.trx);
+
     const rawToken = generateRawSigningToken();
     const tokenHash = hashSigningToken(rawToken);
     const { rows } = await sql<{ res: DirectLinkMutationSqlResult }>`
@@ -3707,10 +3750,14 @@ const templateDirectLinkRotate = defineCommand({
       ) AS res
     `.execute(ctx.trx);
     const res = rows[0]?.res;
+    const nextIntakeSchema = parseDirectIntakeSchema(
+      res?.intakeSchema ?? (input.intakeSchema !== undefined ? input.intakeSchema : existingState?.intakeSchema),
+    );
     ctx.audit({
       templateId: input.templateId,
       rotated: true,
       listedOnPublicHub: Boolean(res?.listedOnPublicHub),
+      intakeFieldCount: nextIntakeSchema?.length ?? 0,
       revokedCount: res?.revokedCount ?? 0,
     });
     return {
@@ -3721,6 +3768,7 @@ const templateDirectLinkRotate = defineCommand({
       maxUses: res?.maxUses ?? nextMaxUses,
       usesCount: res?.usesCount ?? 0,
       expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+      intakeSchema: nextIntakeSchema,
       url: `${SIGN_DIRECT_PAGE_PATH}#${rawToken}`,
       token: rawToken,
       lastRotatedAt: res?.lastRotatedAt ?? ctx.now.toISOString(),
@@ -5671,8 +5719,285 @@ const docxMergePayload = defineQuery({
 });
 
 
+export const templateListStarters = defineQuery({
+  name: 'sign.template.list_starters',
+  input: zSignTemplateListStartersInput,
+  access: SIGN_READERS,
+  handler: async (ctx, input) => {
+    assertUserQuery(ctx);
+    return {
+      items: listVnSmeStarterTemplates(input.category),
+    };
+  },
+});
+
+export const templateInstallStarter = defineCommand({
+  name: 'sign.template.install_starter',
+  input: zSignTemplateInstallStarterCommandInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SIGN_WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'template', [
+      'org_id',
+      'title',
+      'description',
+      'routing_mode',
+      'allow_delegation',
+      'subject',
+      'message',
+      'expires_in_hours',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'share_summary_with_signers',
+      'shared_summary_json',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
+      'approval_mode',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_document', [
+      'org_id',
+      'template_id',
+      'doc_index',
+      'title',
+      'file_id',
+      'storage_key',
+      'generation',
+      'source_sha256',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_role', [
+      'org_id',
+      'template_id',
+      'role_key',
+      'signer_role',
+      'role_label',
+      'routing_order',
+      'delivery_mode',
+      'require_email_otp',
+      'fixed_user_id',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_field', [
+      'org_id',
+      'template_id',
+      'template_role_id',
+      'doc_index',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'font_size_pt',
+      'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
+      'validation_json',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input) => {
+    const userId = userIdOf(ctx);
+    const starter = getVnSmeStarterTemplate(input.key);
+    const file = await requireSignSourceFile(ctx, input.sourceFileId);
+    await assertNonConfidentialTemplateFile(
+      ctx,
+      file.id,
+      'Confidential HR contract or meeting minutes documents cannot be used as starter template sources',
+    );
+
+    const rendered = computeVnSmeStarterLayout(input.key, input.variableValues ?? {}, {
+      title: input.title,
+    });
+    const reused = await findPassedInspectForFile(ctx, file);
+    const inspectStatus: 'pending' | 'passed' = reused ? 'passed' : 'pending';
+    const desiredStatus = input.status ?? 'draft';
+    if (desiredStatus === 'active' && inspectStatus !== 'passed') {
+      throw new DomainError(
+        'SIGN_TEMPLATE_NOT_INSPECTED',
+        409,
+        'Source PDF must pass inspection before activating a template',
+      );
+    }
+
+    const serializeJson = (v: unknown): string | null =>
+      v === null || v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v);
+
+    const tpl = await ctx.trx
+      .insertInto('ludy_sign.template')
+      .values({
+        org_id: ctx.orgId,
+        title: rendered.title,
+        description: starter.description,
+        routing_mode: 'parallel',
+        approval_mode: 'sequential',
+        allow_delegation: false,
+        subject: null,
+        message: null,
+        expires_in_hours: null,
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        source_docx_file_id: null,
+        source_docx_storage_key: null,
+        source_docx_generation: null,
+        source_docx_sha256: null,
+        merge_variables_json: '[]',
+        inspect_status: inspectStatus,
+        page_count: reused ? reused.pageCount : null,
+        page_dimensions_json: reused ? serializeJson(reused.pageDimensionsJson) : null,
+        detected_tags_json: reused ? serializeJson(reused.detectedTagsJson) : null,
+        share_summary_with_signers: false,
+        shared_summary_json: null,
+        status: desiredStatus,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_sign.template_document')
+      .values({
+        org_id: ctx.orgId,
+        template_id: tpl.id,
+        doc_index: 1,
+        title: rendered.title,
+        file_id: file.id,
+        storage_key: file.storage_key,
+        generation: file.generation,
+        source_sha256: file.sha256,
+        source_docx_file_id: null,
+        source_docx_storage_key: null,
+        source_docx_generation: null,
+        source_docx_sha256: null,
+        merge_variables_json: '[]',
+        inspect_status: inspectStatus,
+        page_count: reused ? reused.pageCount : null,
+        page_dimensions_json: reused ? serializeJson(reused.pageDimensionsJson) : null,
+        detected_tags_json: reused ? serializeJson(reused.detectedTagsJson) : null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+
+    const insertedRoles = await ctx.trx
+      .insertInto('ludy_sign.template_role')
+      .values(
+        starter.roles.map((r, idx) => ({
+          org_id: ctx.orgId,
+          template_id: tpl.id,
+          role_key: r.roleKey,
+          signer_role: 'signer' as const,
+          role_label: r.roleLabel,
+          routing_order: idx + 1,
+          delivery_mode: 'link' as const,
+          require_email_otp: false,
+          fixed_user_id: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })),
+      )
+      .returning(['id', 'role_key'])
+      .execute();
+
+    const roleIdByKey = new Map(insertedRoles.map((r) => [r.role_key, r.id]));
+
+    await ctx.trx
+      .insertInto('ludy_sign.template_field')
+      .values(
+        rendered.preplacedFields.map((f) => {
+          const templateRoleId = roleIdByKey.get(f.roleKey);
+          if (!templateRoleId) {
+            throw new DomainError('SIGN_INVALID_ROLE', 422, `Missing starter template role ${f.roleKey}`);
+          }
+          return {
+            org_id: ctx.orgId,
+            template_id: tpl.id,
+            template_role_id: templateRoleId,
+            doc_index: 1,
+            field_type: f.fieldType,
+            page_number: f.pageNumber,
+            x_norm: formatSignMicroNorm(toSignMicroNorm(f.xNorm)),
+            y_norm: formatSignMicroNorm(toSignMicroNorm(f.yNorm)),
+            w_norm: formatSignMicroNorm(toSignMicroNorm(f.wNorm)),
+            h_norm: formatSignMicroNorm(toSignMicroNorm(f.hNorm)),
+            label: f.label,
+            required: f.required,
+            font_size_pt: f.fontSizePt ?? null,
+            options_json: null,
+            field_key: null,
+            condition_json: null,
+            formula_json: null,
+            validation_json: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          };
+        }),
+      )
+      .execute();
+
+    if (inspectStatus === 'pending') {
+      await ctx.emit('sign.template.inspect_queued', { templateId: tpl.id });
+    }
+    ctx.audit({
+      templateId: tpl.id,
+      starterKey: starter.key,
+      sourceFileId: file.id,
+      rolesCount: insertedRoles.length,
+      fieldsCount: rendered.preplacedFields.length,
+    });
+
+    return {
+      templateId: tpl.id,
+      starterKey: starter.key,
+      title: rendered.title,
+      sourceFileId: file.id,
+      version: tpl.version,
+      rolesCount: insertedRoles.length,
+      fieldsCount: rendered.preplacedFields.length,
+      pageCount: rendered.pageCount,
+      variableCount: starter.variables.length,
+      blankVariables: rendered.blankVariables,
+      blankClauses: rendered.blankClauses,
+    };
+  },
+});
+
 export const signTemplateCommands: SignCommandList = [
   templateCreate,
+  templateInstallStarter,
   templateInspectComplete,
   templateUpdate,
   templateSharedSummarySet,
@@ -5690,6 +6015,7 @@ export const signTemplateCommands: SignCommandList = [
 
 export const signTemplateQueries: SignQueryList = [
   templateList,
+  templateListStarters,
   templateGet,
   templateInspectJobData,
   docxMergePayload,

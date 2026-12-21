@@ -34,6 +34,8 @@ const testState = vi.hoisted(() => ({
     bankLines: readonly BankLine[];
     legalEntityId: string;
     open: boolean;
+    drawerId?: string | undefined;
+    finalFocus?: { current: HTMLElement | null } | undefined;
     initialRecipientName?: string | undefined;
     initialNote?: string | undefined;
   },
@@ -115,6 +117,8 @@ vi.mock('../src/components/document-request-drawer.tsx', () => ({
     bankLines: readonly BankLine[];
     legalEntityId: string;
     open: boolean;
+    drawerId?: string | undefined;
+    finalFocus?: { current: HTMLElement | null } | undefined;
     onOpenChange: (open: boolean) => void;
     initialRecipientName?: string | undefined;
     initialNote?: string | undefined;
@@ -123,12 +127,15 @@ vi.mock('../src/components/document-request-drawer.tsx', () => ({
       bankLines: props.bankLines,
       legalEntityId: props.legalEntityId,
       open: props.open,
+      drawerId: props.drawerId,
+      finalFocus: props.finalFocus,
       initialRecipientName: props.initialRecipientName,
       initialNote: props.initialNote,
     };
     if (!props.open) return null;
     return (
       <div
+        id={props.drawerId}
         data-testid="mock-document-request-drawer"
         data-recipient={props.initialRecipientName ?? ''}
         data-note={props.initialNote ?? ''}
@@ -765,11 +772,18 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
 
       // Clicking 1-click "Yêu cầu chứng từ" opens Wave 6A DocumentRequestDrawer prefilled with the REAL bank statement line
       const requestBtn = body.querySelector(`[data-testid="cit-evidence-request-docs-${DOC_BANK_ID}"]`);
+      expect(requestBtn?.getAttribute('aria-expanded')).toBe('false');
+      expect(requestBtn?.getAttribute('aria-controls')).toBeNull();
       await act(async () => {
         clickFakeNode(requestBtn);
       });
       const drawer = body.querySelector('[data-testid="mock-document-request-drawer"]');
       expect(drawer).not.toBeNull();
+      expect(requestBtn?.getAttribute('aria-expanded')).toBe('true');
+      expect(requestBtn?.getAttribute('aria-controls')).toBeTruthy();
+      expect(requestBtn?.getAttribute('aria-controls')).toBe(testState.drawerProps?.drawerId);
+      expect(drawer?.getAttribute('id')).toBe(testState.drawerProps?.drawerId);
+      expect(testState.drawerProps?.finalFocus?.current).toBe(requestBtn);
       expect(drawer?.getAttribute('data-bank-line-id')).toBe(BANK_LINE_1);
       expect(drawer?.getAttribute('data-bank-line-date')).toBe('2025-08-22');
       expect(drawer?.getAttribute('data-bank-line-amount')).toBe('-11000000');
@@ -777,6 +791,16 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
       expect(drawer?.getAttribute('data-recipient')).toBe('Công ty TNHH Minh Anh');
       expect(drawer?.getAttribute('data-note')).toContain('1C25TMA-0000123');
       expect(drawer?.getAttribute('data-note')).toContain('Hợp đồng mua bán / Đơn đặt hàng (PO)');
+
+      // Closing the drawer keeps DocumentRequestDrawer mounted across open={false} with finalFocus wired
+      await act(async () => {
+        clickFakeNode(body.querySelector('[data-testid="mock-drawer-close"]'));
+      });
+      expect(body.querySelector('[data-testid="mock-document-request-drawer"]')).toBeNull();
+      expect(testState.drawerProps?.open).toBe(false);
+      expect(testState.drawerProps?.finalFocus?.current).toBe(requestBtn);
+      expect(requestBtn?.getAttribute('aria-expanded')).toBe('false');
+      expect(requestBtn?.getAttribute('aria-controls')).toBeNull();
 
       // Unconfirmed candidate bank-line invoice MUST NOT offer direct 1-click document-request creation; shows confirm bank match link instead
       await act(async () => {
@@ -882,5 +906,106 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
     });
     expect(body.querySelector(`[data-testid="cit-evidence-request-docs-${DOC_BANK_ID}"]`)).toBeNull();
     expect(body.querySelector(`[data-testid="cit-evidence-viewer-readonly-${DOC_BANK_ID}"]`)).not.toBeNull();
+  });
+
+  it('does not lock out retry while bankLineQuery is refetching after a transient error, and clears once idle error persists (#11233)', async () => {
+    const body = domHarness.installScopedDom();
+    testState.cache.setQueryData(['org', 'get'], { role: 'member' });
+    testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
+
+    // Seed an errored bank-line query currently refetching (isError=true, isFetching=true)
+    const bankQuery = testState.cache.getQueryCache().build(testState.cache, {
+      queryKey: ['bank', 'lineVoucher'],
+      queryFn: () => new Promise(() => undefined),
+    });
+    bankQuery.setState({
+      ...bankQuery.state,
+      status: 'error',
+      fetchStatus: 'fetching',
+      error: new Error('Temporary network error'),
+      errorUpdateCount: 1,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const mountTree = () => (
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <CitExpenseEvidencePanel
+            slug="demo"
+            month="2025-08"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root.render(mountTree());
+    });
+    await act(async () => {
+      clickFakeNode(body.querySelector(`[data-testid="cit-evidence-toggle-${DOC_BANK_ID}"]`));
+    });
+    const requestBtn = body.querySelector(`[data-testid="cit-evidence-request-docs-${DOC_BANK_ID}"]`);
+    await act(async () => {
+      clickFakeNode(requestBtn);
+    });
+
+    // While retry fetch is in flight: NO error toast and button shows loading state (disabled)
+    expect(testState.toasts).toHaveLength(0);
+    expect(requestBtn?.hasAttribute('disabled')).toBe(true);
+
+    // Retry resolves -> drawer opens cleanly without lockout
+    await act(async () => {
+      testState.cache.setQueryData<BankLineVoucher>(['bank', 'lineVoucher'], REAL_BANK_LINE_VOUCHER);
+      root.render(mountTree());
+    });
+    expect(testState.toasts).toHaveLength(0);
+    expect(body.querySelector('[data-testid="mock-document-request-drawer"]')).not.toBeNull();
+
+    // Now test idle error (isError=true, isFetching=false): toast fires and drawer closes
+    await act(async () => {
+      bankQuery.setState({
+        ...bankQuery.state,
+        status: 'error',
+        fetchStatus: 'idle',
+        data: undefined,
+        error: new Error('Permanent bank-line failure'),
+        errorUpdateCount: 2,
+      });
+      root.render(mountTree());
+    });
+    expect(testState.toasts).toHaveLength(1);
+    expect(testState.toasts[0]?.tone).toBe('error');
+    expect(body.querySelector('[data-testid="mock-document-request-drawer"]')).toBeNull();
+  });
+
+  it('keeps citEvidenceSummary gated off when AI status is unknown (only ai.status === ready) (#11233)', () => {
+    testState.aiStatus = 'unknown';
+    const digest = computeCitEvidenceChecklistDigest(SAMPLE_CHECKLIST);
+    testState.cache.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.cache.setQueryData(['financeMonthEnd', 'citEvidenceChecklist'], SAMPLE_CHECKLIST);
+    testState.cache.setQueryData<CitEvidenceSummaryOut>(
+      ['financeMonthEnd', 'citEvidenceSummary', digest],
+      {
+        ai: 'used',
+        summary: 'STALE_AI_SHOULD_NOT_SHOW_WHILE_UNKNOWN',
+        fallback: false,
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <CitExpenseEvidencePanel slug="demo" month="2025-08" legalEntityId={ENTITY_ID} ready={true} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-ai-mode="fallback"');
+    expect(html).not.toContain('STALE_AI_SHOULD_NOT_SHOW_WHILE_UNKNOWN');
   });
 });

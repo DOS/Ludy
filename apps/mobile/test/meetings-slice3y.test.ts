@@ -266,8 +266,14 @@ vi.mock('react', async (importOriginal) => {
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  const mockQueryClient = {
+    removeQueries: vi.fn(),
+    cancelQueries: vi.fn(async () => undefined),
+    invalidateQueries: vi.fn(async () => undefined),
+  } as unknown as QueryClient;
   return {
     ...actual,
+    useQueryClient: () => mockQueryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;

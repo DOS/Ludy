@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The quote as a Vietnamese A4 document (issue #2695, plan docs/plan/crm-quotes.md step Q3): the seller's letterhead, the title, the number, the dates, the
-// buyer, the table of lines with the same amounts the screen shows, the totals, the notes and the terms, and a footer with the page number on every
+// The quote as a bilingual A4 document (issues #2695, #11194, plan docs/plan/crm-quotes.md step Q3): the seller's letterhead, the title, the number, the dates,
+// the buyer, the table of lines with the same amounts the screen shows, the totals, the notes and the terms, and a footer with the page number on every
 // page. A long table goes on to further pages with its header row repeated.
 //
 // It draws what it is given and works out nothing about money: every amount is a string the quote already holds (the shared line-totals rule of
-// @ludy/l10n-vn made them), written with dots between thousands and a comma for decimals. The words come from the quote and the seller's and buyer's
+// @ludy/l10n-vn made them), formatted for the quote's locale and currency. The words come from the quote and the seller's and buyer's
 // own records, never from a customer's message. The letterhead's logo (#2814) is drawn when the caller hands in one already read and checked by ./image.ts; the
 // document itself reads no file.
 import { createHash } from 'node:crypto';
-import type { Quote, QuoteLine } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, type LocalizationPack, type Quote, type QuoteLine } from '@ludy/kernel-contract';
 import { writtenVatRate } from '@ludy/l10n-vn';
 import { quoteFonts, type FontSet, type FontWeight } from './fonts.ts';
 import type { PdfImage } from './image.ts';
 import { A4_HEIGHT, A4_WIDTH, PdfDocument, type PdfPage, type Rgb } from './writer.ts';
+
+export type QuotePdfLocale = 'vi' | 'en';
 
 export interface QuoteParty {
   name: string;
@@ -24,7 +26,7 @@ export interface QuoteParty {
 
 export type QuoteDocumentRenderQuote = Pick<
   Quote,
-  'number' | 'revision' | 'validUntil' | 'expired' | 'status' | 'lines' | 'subtotal' | 'vatAmount' | 'total' | 'notes' | 'terms'
+  'number' | 'revision' | 'validUntil' | 'expired' | 'status' | 'lines' | 'subtotal' | 'vatAmount' | 'total' | 'notes' | 'terms' | 'currency'
 >;
 
 export interface QuotePdfRenderInput {
@@ -34,6 +36,10 @@ export interface QuotePdfRenderInput {
   issuedOn: string | null;
   // The letterhead's logo, already read and checked (./image.ts); none, or one that could not be read, leaves the page as it was.
   logo?: PdfImage | null;
+  // Optional currency/locale overrides (defaults to quote.currency ?? 'VND' and localizationPack ?? 'vn').
+  currency?: string | undefined;
+  locale?: QuotePdfLocale | undefined;
+  localizationPack?: LocalizationPack | undefined;
 }
 
 // What the document needs besides the quote. `issuedOn` is a day (YYYY-MM-DD), the quote's own and not today's, so the file does not change when it is
@@ -45,6 +51,9 @@ export interface QuoteDocument {
   issuedOn: string | null;
   // The letterhead's logo, already read and checked (./image.ts); none, or one that could not be read, leaves the page as it was.
   logo?: PdfImage | null;
+  currency?: string | undefined;
+  locale?: QuotePdfLocale | undefined;
+  localizationPack?: LocalizationPack | undefined;
 }
 
 const MARGIN = 40;
@@ -63,21 +72,52 @@ const PADDING = 4;
 const LOGO_MAX_WIDTH = 150;
 const LOGO_MAX_HEIGHT = 54;
 
-// A number as Vietnamese writes it: a dot between thousands, a comma before the decimals, no trailing zeros.
-export function vnNumber(value: string | null | undefined): string {
+const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+const CURRENCY_NAMES: Readonly<Record<string, { vi: string; en: string }>> = {
+  VND: { vi: 'đồng Việt Nam', en: 'Vietnamese Dong' },
+  USD: { vi: 'đô la Mỹ', en: 'US Dollar' },
+  EUR: { vi: 'Euro', en: 'Euro' },
+  GBP: { vi: 'bảng Anh', en: 'British Pound' },
+  SGD: { vi: 'đô la Singapore', en: 'Singapore Dollar' },
+  AUD: { vi: 'đô la Úc', en: 'Australian Dollar' },
+  CAD: { vi: 'đô la Canada', en: 'Canadian Dollar' },
+  JPY: { vi: 'yên Nhật', en: 'Japanese Yen' },
+  KRW: { vi: 'won Hàn Quốc', en: 'South Korean Won' },
+  CNY: { vi: 'nhân dân tệ', en: 'Chinese Yuan' },
+  THB: { vi: 'baht Thái', en: 'Thai Baht' },
+  KWD: { vi: 'dinar Kuwait', en: 'Kuwaiti Dinar' },
+  BHD: { vi: 'dinar Bahrain', en: 'Bahraini Dinar' },
+  CLF: { vi: 'UF Chile', en: 'Chilean Unit of Account' },
+};
+
+// A number formatted for the target locale (Vietnamese: dot thousands, comma decimals; English: comma thousands, dot decimals),
+// preserving at least `minDecimals` fraction digits and trimming any trailing zeros beyond `minDecimals` in linear time.
+export function formatPdfNumber(value: string | null | undefined, locale: QuotePdfLocale, minDecimals = 0): string {
   if (value === null || value === undefined || value === '') return '';
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value.trim());
   if (!match) return value;
+  const thousandsSep = locale === 'en' ? ',' : '.';
+  const decimalSep = locale === 'en' ? '.' : ',';
   // By hand, not with regular expressions that backtrack: a figure is short in practice, but the cost of this must not depend on what it is given.
   const digits = match[2] as string;
   let start = 0;
   while (start < digits.length - 1 && digits[start] === '0') start++;
   let whole = '';
-  for (let end = digits.length; end > start; end -= 3) whole = `${digits.slice(Math.max(start, end - 3), end)}${whole === '' ? '' : `.${whole}`}`;
+  for (let end = digits.length; end > start; end -= 3) {
+    whole = `${digits.slice(Math.max(start, end - 3), end)}${whole === '' ? '' : `${thousandsSep}${whole}`}`;
+  }
   const decimals = match[3] ?? '';
   let last = decimals.length;
-  while (last > 0 && decimals[last - 1] === '0') last--;
-  return `${match[1]}${whole}${last > 0 ? `,${decimals.slice(0, last)}` : ''}`;
+  while (last > minDecimals && decimals[last - 1] === '0') last--;
+  let frac = decimals.slice(0, last);
+  if (frac.length < minDecimals) frac = frac.padEnd(minDecimals, '0');
+  return `${match[1]}${whole}${frac.length > 0 ? `${decimalSep}${frac}` : ''}`;
+}
+
+// A number as Vietnamese writes it: a dot between thousands, a comma before the decimals, no trailing zeros.
+export function vnNumber(value: string | null | undefined): string {
+  return formatPdfNumber(value, 'vi', 0);
 }
 
 // A day as dd/mm/yyyy.
@@ -86,13 +126,67 @@ export function vnDate(day: string | null | undefined): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
 }
 
-const STATUS_LABELS: Record<Quote['status'], string> = {
+export function formatPdfDate(day: string | null | undefined, locale: QuotePdfLocale): string {
+  if (locale === 'vi') return vnDate(day);
+  const match = day ? /^(\d{4})-(\d{2})-(\d{2})/.exec(day) : null;
+  if (!match) return '';
+  const monthIndex = Number(match[2]) - 1;
+  const month = MONTHS_EN[monthIndex];
+  if (!month) return `${match[1]}-${match[2]}-${match[3]}`;
+  return `${month} ${Number(match[3])}, ${match[1]}`;
+}
+
+const STATUS_LABELS_VI: Record<Quote['status'], string> = {
   draft: 'BẢN NHÁP, CHƯA GỬI',
   sent: '',
   accepted: 'KHÁCH ĐÃ CHẤP NHẬN',
   declined: 'KHÁCH ĐÃ TỪ CHỐI',
   superseded: 'ĐÃ CÓ BẢN SỬA ĐỔI MỚI HƠN',
 };
+
+const STATUS_LABELS_EN: Record<Quote['status'], string> = {
+  draft: 'DRAFT, NOT SENT',
+  sent: '',
+  accepted: 'ACCEPTED',
+  declined: 'DECLINED',
+  superseded: 'SUPERSEDED',
+};
+
+interface RenderContext {
+  currency: string;
+  localizationPack: LocalizationPack;
+  locale: QuotePdfLocale;
+  moneyDecimals: number;
+  showVat: boolean;
+}
+
+const ZERO_AMOUNT = /^0(?:\.0+)?$/;
+const ZERO_OR_EXEMPT_VAT = new Set(['0%', 'KCT', 'KKKNT']);
+
+function resolveContext(doc: QuotePdfRenderInput): RenderContext {
+  const currency = (doc.currency ?? doc.quote.currency ?? 'VND').trim().toUpperCase() || 'VND';
+  const localizationPack: LocalizationPack = doc.localizationPack ?? 'vn';
+  const locale: QuotePdfLocale = doc.locale ?? (localizationPack === 'global' ? 'en' : 'vi');
+  const moneyDecimals = CURRENCY_MINOR_UNITS[currency] ?? (currency === 'VND' ? 0 : 2);
+  const showVat =
+    localizationPack !== 'global' ||
+    !ZERO_AMOUNT.test(doc.quote.vatAmount.trim()) ||
+    doc.quote.lines.some((line) => {
+      if (line.kind !== 'item') return false;
+      if (!ZERO_AMOUNT.test(line.vatAmount.trim())) return true;
+      const rate = (writtenVatRate(line.vatRate) ?? line.vatRate ?? '').trim().toUpperCase();
+      return rate !== '' && !ZERO_OR_EXEMPT_VAT.has(rate);
+    });
+  return { currency, localizationPack, locale, moneyDecimals, showVat };
+}
+
+function currencyFooterLine(ctx: RenderContext): string {
+  const names = CURRENCY_NAMES[ctx.currency];
+  if (ctx.locale === 'en') {
+    return names ? `Currency: ${names.en} (${ctx.currency})` : `Currency: ${ctx.currency}`;
+  }
+  return names ? `Đơn vị tiền tệ: ${names.vi} (${ctx.currency})` : `Đơn vị tiền tệ: ${ctx.currency}`;
+}
 
 // Greedy line breaking by measured width; a word longer than the line is cut where it must be. A line break in the text is kept.
 export function wrap(fonts: FontSet, text: string, weight: FontWeight, size: number, width: number): string[] {
@@ -133,7 +227,7 @@ interface Column {
   align: 'left' | 'right' | 'center';
 }
 
-const FIXED: Omit<Column, 'width'>[] = [
+const FIXED_VI: Omit<Column, 'width'>[] = [
   { key: 'no', label: 'STT', align: 'center' },
   { key: 'description', label: 'Mô tả', align: 'left' },
   { key: 'unit', label: 'ĐVT', align: 'center' },
@@ -143,6 +237,18 @@ const FIXED: Omit<Column, 'width'>[] = [
   { key: 'vat', label: 'VAT', align: 'right' },
   { key: 'amount', label: 'Thành tiền', align: 'right' },
 ];
+
+const FIXED_EN: Omit<Column, 'width'>[] = [
+  { key: 'no', label: '#', align: 'center' },
+  { key: 'description', label: 'Description', align: 'left' },
+  { key: 'unit', label: 'Unit', align: 'center' },
+  { key: 'quantity', label: 'Qty', align: 'right' },
+  { key: 'price', label: 'Unit price', align: 'right' },
+  { key: 'discount', label: 'Disc. %', align: 'right' },
+  { key: 'vat', label: 'Tax', align: 'right' },
+  { key: 'amount', label: 'Amount', align: 'right' },
+];
+
 // The narrowest each column but the description may be; a figure wider than that widens its column.
 const NARROW: Record<string, number> = { no: 24, unit: 36, quantity: 44, price: 72, discount: 32, vat: 36, amount: 80 };
 // The widest a unit column grows: a longer unit is broken over lines. The description keeps at least MIN_DESCRIPTION.
@@ -150,15 +256,20 @@ const UNIT_MAX = 56;
 const MIN_DESCRIPTION = 120;
 const MIN_SIZE = 6;
 
+function activeColumns(ctx: RenderContext): Omit<Column, 'width'>[] {
+  const base = ctx.locale === 'en' ? FIXED_EN : FIXED_VI;
+  return ctx.showVat ? base : base.filter((column) => column.key !== 'vat');
+}
+
 // What a line puts in each column but the description (an item line only).
-function values(line: QuoteLine): Record<Exclude<Column['key'], 'no' | 'description'>, string> {
+function values(line: QuoteLine, ctx: RenderContext): Record<Exclude<Column['key'], 'no' | 'description'>, string> {
   return {
     unit: line.unit ?? '',
-    quantity: vnNumber(line.quantity),
-    price: vnNumber(line.unitPrice),
-    discount: line.discountPercent !== '0' ? vnNumber(line.discountPercent) : '',
+    quantity: formatPdfNumber(line.quantity, ctx.locale, 0),
+    price: formatPdfNumber(line.unitPrice, ctx.locale, ctx.moneyDecimals),
+    discount: line.discountPercent !== '0' && !ZERO_AMOUNT.test(line.discountPercent.trim()) ? formatPdfNumber(line.discountPercent, ctx.locale, 0) : '',
     vat: writtenVatRate(line.vatRate) ?? line.vatRate ?? '',
-    amount: vnNumber(line.amount),
+    amount: formatPdfNumber(line.amount, ctx.locale, ctx.moneyDecimals),
   };
 }
 
@@ -170,11 +281,16 @@ interface Layout {
 
 // The columns for this quote: each figure column as wide as its widest figure (never narrower than NARROW), the unit column too up to UNIT_MAX, the
 // description the rest. When the description would be left under MIN_DESCRIPTION the figures are written smaller, down to MIN_SIZE.
-function layoutFor(fonts: FontSet, lines: readonly QuoteLine[]): Layout {
-  const items = lines.filter((l) => l.kind === 'item').map(values);
+function layoutFor(fonts: FontSet, lines: readonly QuoteLine[], ctx: RenderContext): Layout {
+  const columns = activeColumns(ctx);
+  const items = lines.filter((l) => l.kind === 'item').map((line) => values(line, ctx));
   for (let size = SIZE; ; size -= 0.5) {
-    const widths: Record<string, number> = { ...NARROW };
-    for (const column of FIXED) {
+    const widths: Record<string, number> = {};
+    for (const column of columns) {
+      if (column.key === 'description') continue;
+      widths[column.key] = NARROW[column.key] as number;
+    }
+    for (const column of columns) {
       if (column.key === 'description' || column.key === 'no') continue;
       const key = column.key;
       const head = fonts.measure(column.label, 'bold', SIZE) + PADDING * 2;
@@ -184,7 +300,7 @@ function layoutFor(fonts: FontSet, lines: readonly QuoteLine[]): Layout {
     widths.unit = Math.min(widths.unit as number, UNIT_MAX);
     const others = Object.values(widths).reduce((a, b) => a + b, 0);
     if (WIDTH - others >= MIN_DESCRIPTION || size <= MIN_SIZE) {
-      return { columns: FIXED.map((c) => ({ ...c, width: c.key === 'description' ? WIDTH - others : (widths[c.key] as number) })), size };
+      return { columns: columns.map((c) => ({ ...c, width: c.key === 'description' ? WIDTH - others : (widths[c.key] as number) })), size };
     }
   }
 }
@@ -233,16 +349,25 @@ class Writer {
   }
 }
 
-function partyLines(party: QuoteParty): string[] {
+function partyLines(party: QuoteParty, ctx: RenderContext): string[] {
+  const taxCode = party.taxCode?.trim() ? party.taxCode.trim() : null;
+  if (ctx.locale === 'en') {
+    return [
+      taxCode ? `Tax ID: ${taxCode}` : '',
+      party.address ? `Address: ${party.address}` : '',
+      party.phone ? `Phone: ${party.phone}` : '',
+      party.email ? `Email: ${party.email}` : '',
+    ].filter((line) => line !== '');
+  }
   return [
-    party.taxCode ? `Mã số thuế: ${party.taxCode}` : '',
+    taxCode ? `Mã số thuế: ${taxCode}` : '',
     party.address ? `Địa chỉ: ${party.address}` : '',
     party.phone ? `Điện thoại: ${party.phone}` : '',
     party.email ? `Email: ${party.email}` : '',
   ].filter((line) => line !== '');
 }
 
-function header(w: Writer, doc: QuotePdfRenderInput): void {
+function header(w: Writer, doc: QuotePdfRenderInput, ctx: RenderContext): void {
   const { quote, seller } = doc;
   const leftWidth = 300;
   const rightEdge = MARGIN + WIDTH;
@@ -263,7 +388,7 @@ function header(w: Writer, doc: QuotePdfRenderInput): void {
     w.text(MARGIN, line, 'bold', 12);
     w.y -= 15;
   }
-  for (const line of partyLines(seller)) {
+  for (const line of partyLines(seller, ctx)) {
     for (const part of wrap(w.fonts, line, 'regular', SIZE, leftWidth)) {
       w.text(MARGIN, part, 'regular', SIZE, MUTED);
       w.y -= LEADING;
@@ -272,18 +397,31 @@ function header(w: Writer, doc: QuotePdfRenderInput): void {
   const leftEnd = w.y;
   // The title on the right.
   let y = start - 20;
-  w.right(rightEdge, y, 'BÁO GIÁ', 'bold', 20);
+  w.right(rightEdge, y, ctx.locale === 'en' ? 'QUOTE' : 'BÁO GIÁ', 'bold', 20);
   y -= 18;
-  const number = quote.number ? `Số: ${quote.number}${quote.revision > 1 ? ` (bản sửa đổi ${quote.revision})` : ''}` : 'Số: (chưa có số)';
+  const number =
+    ctx.locale === 'en'
+      ? quote.number
+        ? `No.: ${quote.number}${quote.revision > 1 ? ` (rev. ${quote.revision})` : ''}`
+        : 'No.: (draft)'
+      : quote.number
+        ? `Số: ${quote.number}${quote.revision > 1 ? ` (bản sửa đổi ${quote.revision})` : ''}`
+        : 'Số: (chưa có số)';
   w.right(rightEdge, y, number, 'bold', SIZE);
   y -= LEADING;
   if (doc.issuedOn) {
-    w.right(rightEdge, y, `Ngày lập: ${vnDate(doc.issuedOn)}`, 'regular', SIZE);
+    const issuedLabel = ctx.locale === 'en' ? `Issue date: ${formatPdfDate(doc.issuedOn, 'en')}` : `Ngày lập: ${vnDate(doc.issuedOn)}`;
+    w.right(rightEdge, y, issuedLabel, 'regular', SIZE);
     y -= LEADING;
   }
-  w.right(rightEdge, y, `Có hiệu lực đến: ${vnDate(quote.validUntil)}`, 'regular', SIZE);
+  const validLabel = ctx.locale === 'en' ? `Valid until: ${formatPdfDate(quote.validUntil, 'en')}` : `Có hiệu lực đến: ${vnDate(quote.validUntil)}`;
+  w.right(rightEdge, y, validLabel, 'regular', SIZE);
   y -= LEADING;
-  const status = quote.expired ? 'ĐÃ HẾT HẠN' : STATUS_LABELS[quote.status];
+  const status = quote.expired
+    ? ctx.locale === 'en'
+      ? 'EXPIRED'
+      : 'ĐÃ HẾT HẠN'
+    : (ctx.locale === 'en' ? STATUS_LABELS_EN : STATUS_LABELS_VI)[quote.status];
   if (status) {
     w.right(rightEdge, y, status, 'bold', SIZE, MUTED);
     y -= LEADING;
@@ -293,14 +431,14 @@ function header(w: Writer, doc: QuotePdfRenderInput): void {
   w.y -= 14;
 }
 
-function buyer(w: Writer, doc: QuotePdfRenderInput): void {
-  w.text(MARGIN, 'Kính gửi:', 'regular', SIZE, MUTED);
+function buyer(w: Writer, doc: QuotePdfRenderInput, ctx: RenderContext): void {
+  w.text(MARGIN, ctx.locale === 'en' ? 'To:' : 'Kính gửi:', 'regular', SIZE, MUTED);
   w.y -= LEADING;
   for (const line of wrap(w.fonts, doc.buyer.name, 'bold', 11, WIDTH)) {
     w.text(MARGIN, line, 'bold', 11);
     w.y -= 14;
   }
-  for (const line of partyLines(doc.buyer)) w.paragraph(line);
+  for (const line of partyLines(doc.buyer, ctx)) w.paragraph(line);
   w.y -= 8;
 }
 
@@ -322,14 +460,22 @@ function cell(w: Writer, column: Column, x: number, baseline: number, text: stri
   w.page.text(at, baseline, text, { weight, size, color: INK });
 }
 
-function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null): void {
+function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null, ctx: RenderContext): void {
   const [numberColumn, description, unitColumn] = layout.columns as [Column, Column, Column];
   const isText = line.kind === 'text';
-  const label = !isText && line.optional ? `${line.description}${line.selected === false ? ' (Tùy chọn - Không chọn)' : ' (Tùy chọn)'}` : line.description;
+  const optionalSuffix =
+    ctx.locale === 'en'
+      ? line.selected === false
+        ? ' (Optional - Not selected)'
+        : ' (Optional)'
+      : line.selected === false
+        ? ' (Tùy chọn - Không chọn)'
+        : ' (Tùy chọn)';
+  const label = !isText && line.optional ? `${line.description}${optionalSuffix}` : line.description;
   // A line of free text uses the whole width after the number; an item's description keeps its column, and a unit too long for its column is broken.
   const textWidth = isText ? WIDTH - numberColumn.width - PADDING * 2 : description.width - PADDING * 2;
   const wrapped = wrap(w.fonts, label, 'regular', SIZE, textWidth);
-  const cells = isText ? undefined : values(line);
+  const cells = isText ? undefined : values(line, ctx);
   const unitLines = cells ? wrap(w.fonts, cells.unit, 'regular', layout.size, unitColumn.width - PADDING * 2) : [];
   const height = Math.max(wrapped.length, unitLines.length) * LEADING + PADDING * 2;
   w.room(height, () => tableHeader(w, layout));
@@ -352,13 +498,24 @@ function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null):
   w.page.line(MARGIN, w.y, MARGIN + WIDTH, w.y, { color: RULE, width: 0.3 });
 }
 
-function totals(w: Writer, quote: QuoteDocumentRenderQuote): void {
-  const rates = new Set(quote.lines.filter((l) => l.kind === 'item' && l.selected !== false && l.vatRate !== null && l.vatAmount !== '0').map((l) => writtenVatRate(l.vatRate) ?? l.vatRate));
-  const vatLabel = rates.size === 1 ? `Thuế GTGT (${[...rates][0]})` : 'Thuế GTGT';
+function totals(w: Writer, quote: QuoteDocumentRenderQuote, ctx: RenderContext): void {
+  const rates = new Set(
+    quote.lines
+      .filter((l) => l.kind === 'item' && l.selected !== false && l.vatRate !== null && !ZERO_AMOUNT.test(l.vatAmount.trim()))
+      .map((l) => writtenVatRate(l.vatRate) ?? l.vatRate),
+  );
+  const vatLabel =
+    ctx.locale === 'en'
+      ? rates.size === 1
+        ? `Tax (${[...rates][0]})`
+        : 'Tax'
+      : rates.size === 1
+        ? `Thuế GTGT (${[...rates][0]})`
+        : 'Thuế GTGT';
   const rows: Array<[string, string, FontWeight]> = [
-    ['Cộng tiền hàng', vnNumber(quote.subtotal), 'regular'],
-    [vatLabel, vnNumber(quote.vatAmount), 'regular'],
-    ['Tổng cộng (VND)', vnNumber(quote.total), 'bold'],
+    [ctx.locale === 'en' ? 'Subtotal' : 'Cộng tiền hàng', formatPdfNumber(quote.subtotal, ctx.locale, ctx.moneyDecimals), 'regular'],
+    ...(ctx.showVat ? [[vatLabel, formatPdfNumber(quote.vatAmount, ctx.locale, ctx.moneyDecimals), 'regular'] as [string, string, FontWeight]] : []),
+    [ctx.locale === 'en' ? `Total (${ctx.currency})` : `Tổng cộng (${ctx.currency})`, formatPdfNumber(quote.total, ctx.locale, ctx.moneyDecimals), 'bold'],
   ];
   const edge = MARGIN + WIDTH - PADDING;
   // The labels end where the widest figure begins, so a long total never runs into its label.
@@ -385,47 +542,59 @@ function section(w: Writer, title: string, text: string | null): void {
   w.y -= 8;
 }
 
-function footers(w: Writer, doc: QuotePdfRenderInput): void {
+function footers(w: Writer, doc: QuotePdfRenderInput, ctx: RenderContext): void {
   const total = w.doc.pages.length;
-  const label = `${doc.seller.name} · Báo giá${doc.quote.number ? ` ${doc.quote.number}` : ''}`;
+  const docTitle = ctx.locale === 'en' ? 'Quote' : 'Báo giá';
+  const label = `${doc.seller.name} · ${docTitle}${doc.quote.number ? ` ${doc.quote.number}` : ''}`;
   w.doc.pages.forEach((page, i) => {
     page.line(MARGIN, MARGIN + 14, MARGIN + WIDTH, MARGIN + 14, { color: RULE, width: 0.3 });
     const fit = wrap(w.fonts, label, 'regular', 8, WIDTH - 80)[0] ?? '';
     page.text(MARGIN, MARGIN, fit, { weight: 'regular', size: 8, color: MUTED });
-    const text = `Trang ${i + 1}/${total}`;
+    const text = ctx.locale === 'en' ? `Page ${i + 1}/${total}` : `Trang ${i + 1}/${total}`;
     page.text(MARGIN + WIDTH - w.fonts.measure(text, 'regular', 8), MARGIN, text, { weight: 'regular', size: 8, color: MUTED });
   });
 }
 
 // The document's bytes. The same input gives the same bytes.
 export function renderQuotePdf(doc: QuotePdfRenderInput, fonts: FontSet = quoteFonts()): Uint8Array {
-  const w = new Writer(fonts, `Báo giá${doc.quote.number ? ` ${doc.quote.number}` : ''}`, doc.seller.name);
-  header(w, doc);
-  buyer(w, doc);
-  w.text(MARGIN, 'Đơn vị tiền tệ: đồng Việt Nam (VND)', 'regular', 8, MUTED);
+  const ctx = resolveContext(doc);
+  const titlePrefix = ctx.locale === 'en' ? 'Quote' : 'Báo giá';
+  const w = new Writer(fonts, `${titlePrefix}${doc.quote.number ? ` ${doc.quote.number}` : ''}`, doc.seller.name);
+  header(w, doc, ctx);
+  buyer(w, doc, ctx);
+  w.text(MARGIN, currencyFooterLine(ctx), 'regular', 8, MUTED);
   w.y -= 14;
-  const layout = layoutFor(fonts, doc.quote.lines);
+  const layout = layoutFor(fonts, doc.quote.lines, ctx);
   tableHeader(w, layout);
   let number = 0;
   for (const line of doc.quote.lines) {
     if (line.kind === 'item') number += 1;
-    row(w, layout, line, line.kind === 'item' ? number : null);
+    row(w, layout, line, line.kind === 'item' ? number : null, ctx);
   }
-  totals(w, doc.quote);
-  section(w, 'Ghi chú', doc.quote.notes);
-  section(w, 'Điều khoản và điều kiện', doc.quote.terms);
-  section(w, 'Thông tin thanh toán', doc.seller.bankNote);
-  footers(w, doc);
+  totals(w, doc.quote, ctx);
+  section(w, ctx.locale === 'en' ? 'Notes' : 'Ghi chú', doc.quote.notes);
+  section(w, ctx.locale === 'en' ? 'Terms & Conditions' : 'Điều khoản và điều kiện', doc.quote.terms);
+  section(w, ctx.locale === 'en' ? 'Payment Details' : 'Thông tin thanh toán', doc.seller.bankNote);
+  footers(w, doc, ctx);
   return w.doc.toBytes();
 }
 
 // Canonical deterministic SHA-256 hex digest of a sent quote PDF rendered without a letterhead logo (#9292).
 export function sentQuotePdfSha256(
-  doc: Pick<QuotePdfRenderInput, 'quote' | 'seller' | 'buyer' | 'issuedOn'>,
+  doc: Pick<QuotePdfRenderInput, 'quote' | 'seller' | 'buyer' | 'issuedOn' | 'currency' | 'locale' | 'localizationPack'>,
   fonts: FontSet = quoteFonts(),
 ): string {
   const bytes = renderQuotePdf(
-    { quote: doc.quote, seller: doc.seller, buyer: doc.buyer, issuedOn: doc.issuedOn, logo: null },
+    {
+      quote: doc.quote,
+      seller: doc.seller,
+      buyer: doc.buyer,
+      issuedOn: doc.issuedOn,
+      currency: doc.currency,
+      locale: doc.locale,
+      localizationPack: doc.localizationPack,
+      logo: null,
+    },
     fonts,
   );
   return createHash('sha256').update(bytes).digest('hex');

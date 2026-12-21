@@ -101,7 +101,8 @@ describe('the hand-off to Kế toán', () => {
 
   it('accepts the shape of the plan and nothing the order does not carry', () => {
     expect(zSalesOrderHandoff.safeParse(handoff).success).toBe(true);
-    expect(zSalesOrderHandoff.safeParse({ ...handoff, currency: 'USD' }).success).toBe(false);
+    expect(zSalesOrderHandoff.safeParse({ ...handoff, currency: 'USD' }).success).toBe(true);
+    expect(zSalesOrderHandoff.safeParse({ ...handoff, currency: 'XXX' }).success).toBe(false);
     expect(zSalesOrderHandoff.safeParse({ ...handoff, series: 'C26TAA' }).success).toBe(false);
     expect(zSalesOrderHandoff.safeParse({ ...handoff, buyer: { ...handoff.buyer, kind: 'robot' } }).success).toBe(false);
   });

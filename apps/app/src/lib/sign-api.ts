@@ -24,9 +24,11 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignDirectIntakeSchema,
   zSignFieldValidation,
   zSignPricingTableConfig,
   type contract,
+  type SignDirectIntakeField,
   type SignFieldValidation,
   type SignPricingTableConfig,
   type SignApiKeyRecord,
@@ -200,6 +202,10 @@ import {
   type SignStarterTemplateKind,
   type SignTemplateInstallStarterInput,
   type SignTemplateInstallStarterResult,
+  type SignTemplateInstallStarterCommandResult,
+  type SignTemplateInstallStarterRpcInput,
+  type SignTemplateListStartersResult,
+  type SignVnSmeStarterCategory,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
   type SignVaultAskResult,
@@ -1545,6 +1551,16 @@ export const signApi = {
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),
+  listStarterTemplates: (
+    input: { category?: SignVnSmeStarterCategory | undefined } = {},
+  ): Promise<SignTemplateListStartersResult> => client.sign.template.list_starters(input),
+  installVnSmeStarter: (
+    input: SignTemplateInstallStarterRpcInput,
+  ): Promise<SignTemplateInstallStarterCommandResult> =>
+    client.sign.template.install_starter({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
   getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
@@ -1688,6 +1704,7 @@ export const signApi = {
     listedOnPublicHub?: boolean;
     maxUses?: number | null;
     expiresAt?: string | null;
+    intakeSchema?: SignDirectIntakeField[] | null;
   }) => client.sign.template.direct_link_set(input),
   rotateTemplateDirectLink: (input: {
     templateId: string;
@@ -1695,6 +1712,7 @@ export const signApi = {
     listedOnPublicHub?: boolean;
     maxUses?: number | null;
     expiresAt?: string | null;
+    intakeSchema?: SignDirectIntakeField[] | null;
   }) => client.sign.template.direct_link_rotate(input),
   getCaSettings: () => client.sign.ca.settings(),
   saveCaConnection: (input: {
@@ -2612,6 +2630,7 @@ export interface SignTemplateDirectLinkDetail {
   maxUses?: number | null | undefined;
   usesCount?: number | undefined;
   expiresAt?: string | null | undefined;
+  intakeSchema?: SignDirectIntakeField[] | null | undefined;
   lastRotatedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -3216,6 +3235,7 @@ export type PublicDirectSignViewState =
       fieldCount: number;
       mergeVariables?: string[];
       formFields?: SignDirectFormField[];
+      intakeSchema?: SignDirectIntakeField[] | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
@@ -3286,6 +3306,7 @@ export const publicDirectSignApi = {
     otpSessionToken?: string | null;
     mergeValues?: Record<string, string>;
     fieldValues?: SignDirectFieldValues;
+    intakeValues?: Record<string, string>;
   }) =>
     postPublicJson<PublicDirectStartResult>('/api/sign/direct/start', {
       token: input.token,
@@ -3294,6 +3315,7 @@ export const publicDirectSignApi = {
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
       ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
       ...(input.fieldValues ? { fieldValues: input.fieldValues } : {}),
+      ...(input.intakeValues ? { intakeValues: input.intakeValues } : {}),
     }),
 };
 
@@ -3382,6 +3404,10 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
           }),
         }
       : {}),
+    ...(() => {
+      const parsedIntake = zSignDirectIntakeSchema.safeParse(raw.intakeSchema);
+      return parsedIntake.success ? { intakeSchema: parsedIntake.data } : { intakeSchema: null };
+    })(),
     ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
     ...(raw.countersignerRoleLabel !== undefined
       ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }

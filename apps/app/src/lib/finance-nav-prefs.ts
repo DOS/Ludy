@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-user Finance secondary sidebar expand/collapse preferences, active sub-item helpers, and URL tab deep-link helpers (#7886).
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 export type FinanceSidebarGroup = 'documents' | 'sales' | 'tax' | 'stock' | 'books';
 export type FinanceDocumentsSubItem = 'inbox' | 'documents' | 'vouchers';
@@ -128,7 +128,8 @@ export function activeFinanceBooksItem(pathname: string): FinanceBooksSubItem | 
   return null;
 }
 
-// Resolves a tab value from URL query (?tab=...) or hash (#...) while keeping fallback safe on SSR.
+// Resolves a tab value from URL hash (#...) or query (?tab=...) while keeping fallback safe on SSR.
+// An explicit valid #hash takes precedence over ?tab= so deep links like /stock#health override stale ?tab= params.
 export function resolveTabFromUrl<T extends string>(
   allowed: readonly T[],
   fallback: T,
@@ -138,13 +139,13 @@ export function resolveTabFromUrl<T extends string>(
 ): T {
   const search = searchStr ?? (typeof window !== 'undefined' ? window.location.search : '');
   const hash = hashStr ?? (typeof window !== 'undefined' ? window.location.hash : '');
-  if (search) {
-    const candidate = new URLSearchParams(search).get(paramName);
-    if (candidate && (allowed as readonly string[]).includes(candidate)) return candidate as T;
-  }
   if (hash) {
     const clean = hash.replace(/^#/, '');
     if (clean && (allowed as readonly string[]).includes(clean)) return clean as T;
+  }
+  if (search) {
+    const candidate = new URLSearchParams(search).get(paramName);
+    if (candidate && (allowed as readonly string[]).includes(candidate)) return candidate as T;
   }
   return fallback;
 }
@@ -171,12 +172,45 @@ export function syncTabToUrl(
   }
 }
 
+export interface UrlTabLocation {
+  readonly searchStr?: string | undefined;
+  readonly hash?: string | undefined;
+  readonly state?: { readonly __TSR_key?: string | undefined } | undefined;
+}
+
 export function useUrlTab<T extends string>(
   allowed: readonly T[],
   fallback: T,
   paramName = 'tab',
+  location?: UrlTabLocation | undefined,
 ): readonly [T, (next: T) => void] {
-  const [tab, setTabState] = useState<T>(() => resolveTabFromUrl(allowed, fallback, undefined, undefined, paramName));
+  const hasLocation = location !== undefined;
+  const locationSearch = location?.searchStr ?? '';
+  const locationHash = location?.hash ?? '';
+  const locationKey = location?.state?.__TSR_key ?? '';
+
+  const [tab, setTabState] = useState<T>(() =>
+    resolveTabFromUrl(
+      allowed,
+      fallback,
+      hasLocation ? locationSearch : undefined,
+      hasLocation ? locationHash : undefined,
+      paramName,
+    ),
+  );
+
+  // Sync with TanStack Router useLocation() on SPA pushState navigations (e.g. /$slug/stock#health -> /$slug/stock).
+  const prevLocationSigRef = useRef<string | null>(
+    hasLocation ? `${locationSearch}\0${locationHash}\0${locationKey}` : null,
+  );
+  useEffect(() => {
+    if (!hasLocation) return;
+    const nextSig = `${locationSearch}\0${locationHash}\0${locationKey}`;
+    if (prevLocationSigRef.current === nextSig) return;
+    prevLocationSigRef.current = nextSig;
+    setTabState(resolveTabFromUrl(allowed, fallback, locationSearch, locationHash, paramName));
+  }, [hasLocation, locationSearch, locationHash, locationKey, allowed, fallback, paramName]);
+
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const syncFromLocation = () => {

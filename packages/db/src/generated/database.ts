@@ -1464,6 +1464,9 @@ export interface CrmPartyProfileTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  tags: Generated<string[]>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  archived_by: string | null;
 }
 
 /** ludy_crm.party_whatsapp_consent */
@@ -1649,6 +1652,8 @@ export interface CrmQuoteTable {
   accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
   accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  currency: Generated<string>;
+  sent_localization_pack: string | null;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1761,6 +1766,7 @@ export interface CrmSalesOrderTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.sales_target */

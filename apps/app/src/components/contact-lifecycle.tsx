@@ -39,6 +39,9 @@ const TIER_VARIANT: Readonly<Record<TargetAccountTier, 'brand' | 'secondary' | '
 export function ContactLifecycleBadges({ profile }: { profile?: PartyProfile | null | undefined }) {
   const t = useTranslations('contacts.lifecycle');
   if (!profile) return null;
+  const tags = profile.tags ?? [];
+  const visibleTags = tags.slice(0, 3);
+  const hiddenTagCount = tags.length - visibleTags.length;
   return (
     <span className="inline-flex flex-wrap items-center gap-1" data-testid="contact-lifecycle-badges">
       <Badge variant={STAGE_VARIANT[profile.lifecycleStage]} data-testid="contact-lifecycle-stage-badge">
@@ -47,6 +50,21 @@ export function ContactLifecycleBadges({ profile }: { profile?: PartyProfile | n
       {profile.targetTier !== null && (
         <Badge variant={TIER_VARIANT[profile.targetTier]} data-testid="contact-target-tier-badge">
           {t(`tier.${profile.targetTier}`)}
+        </Badge>
+      )}
+      {profile.archivedAt && (
+        <Badge variant="outline" data-testid="contact-archived-badge">
+          {t('archivedBadge')}
+        </Badge>
+      )}
+      {visibleTags.map((tag) => (
+        <Badge key={tag} variant="secondary" data-testid="contact-tag-badge">
+          {tag}
+        </Badge>
+      ))}
+      {hiddenTagCount > 0 && (
+        <Badge variant="outline" data-testid="contact-tag-overflow-badge">
+          +{hiddenTagCount}
         </Badge>
       )}
     </span>

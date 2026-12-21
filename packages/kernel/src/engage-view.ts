@@ -339,8 +339,8 @@ async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record
 async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const quoteId = idOf(p.quoteId);
   if (!quoteId) return [];
-  const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; party: string | null; email: string | null; email_trust: string | null }>`
-    SELECT q.number AS number, q.status AS status, q.total::text AS total, pa.name AS party, pa.email AS email, pa.email_trust AS email_trust
+  const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; currency: string | null; party: string | null; email: string | null; email_trust: string | null }>`
+    SELECT q.number AS number, q.status AS status, q.total::text AS total, q.currency AS currency, pa.name AS party, pa.email AS email, pa.email_trust AS email_trust
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.party pa ON pa.org_id = q.org_id AND pa.id = q.party_id
     WHERE q.org_id = ${orgId}::uuid AND q.id = ${quoteId}::uuid
@@ -350,7 +350,7 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   const out: About = [];
   push(out, 'quote', row.number);
   push(out, 'quoteStatus', row.status);
-  push(out, 'quoteTotal', row.total);
+  push(out, 'quoteTotal', row.total ? [row.total, row.currency].filter(Boolean).join(' ') : null);
   push(out, 'party', row.party);
   push(out, 'partyEmail', row.email);
   // An address the AI proposes that is not the customer's own on file is flagged, so the approver does not have to compare the two (#8200). Compared as the mail system does: trimmed, case-insensitive.

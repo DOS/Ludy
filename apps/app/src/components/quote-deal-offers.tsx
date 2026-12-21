@@ -24,7 +24,17 @@ const refreshAll = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.pipeline.key() });
 };
 
-export function QuoteDealOffers({ dealId, quotes, canEdit }: { dealId: string; quotes: readonly QuoteSummary[]; canEdit: boolean }) {
+export function QuoteDealOffers({
+  dealId,
+  quotes,
+  canEdit,
+  currency,
+}: {
+  dealId: string;
+  quotes: readonly QuoteSummary[];
+  canEdit: boolean;
+  currency?: string | undefined;
+}) {
   const t = useTranslations('quotes.dealOffer');
   const { locale } = useLocaleSetting();
   const id = useId();
@@ -49,7 +59,15 @@ export function QuoteDealOffers({ dealId, quotes, canEdit }: { dealId: string; q
   const moveKey = offers?.move ? `move:${offers.move.stage.id}` : '';
   const amountKey = offers?.amount ? `amount:${offers.amount.quoteId}:${offers.amount.total}` : '';
   const showMove = offers?.move && !dismissed.has(moveKey) ? offers.move : null;
-  const showAmount = offers?.amount && !dismissed.has(amountKey) ? offers.amount : null;
+  const rawDealCurrency = ((current.currency as string | undefined) ?? 'VND').trim().toUpperCase();
+  const amountQuoteCurrency = offers?.amount
+    ? (quotes.find((q) => q.id === offers.amount?.quoteId)?.currency ?? currency ?? 'VND').trim().toUpperCase()
+    : undefined;
+  // Never offer to copy a quote total into a deal denominated in a different currency.
+  const sameCurrency = amountQuoteCurrency !== undefined && amountQuoteCurrency === rawDealCurrency;
+  const showAmount = offers?.amount && !dismissed.has(amountKey) && sameCurrency ? offers.amount : null;
+  const displayCurrency = amountQuoteCurrency ?? currency ?? rawDealCurrency;
+  const dealCurrency = rawDealCurrency;
   const error = move.error ?? update.error;
 
   return (
@@ -57,7 +75,7 @@ export function QuoteDealOffers({ dealId, quotes, canEdit }: { dealId: string; q
       {(done.stage || done.amount) && (
         <div role="status" className="space-y-0.5 text-sm text-foreground" data-testid="quote-deal-offer-done">
           {done.stage && <p>{t('moved', { stage: done.stage })}</p>}
-          {done.amount && <p>{t('amountSet', { amount: formatMoney(done.amount, locale, 'VND') })}</p>}
+          {done.amount && <p>{t('amountSet', { amount: formatMoney(done.amount, locale, displayCurrency) })}</p>}
         </div>
       )}
       {(showMove || showAmount) && (
@@ -95,7 +113,7 @@ export function QuoteDealOffers({ dealId, quotes, canEdit }: { dealId: string; q
           {showAmount && (
             <div className="flex flex-wrap items-center justify-between gap-2" data-testid="quote-deal-offer-amount">
               <p id={`${id}-amount`} className="min-w-0 text-sm text-foreground">
-                {t('amountReason', { number: label(showAmount.quoteId), amount: formatMoney(current.amount, locale, 'VND'), total: formatMoney(showAmount.total, locale, 'VND') })}
+                {t('amountReason', { number: label(showAmount.quoteId), amount: formatMoney(current.amount, locale, dealCurrency), total: formatMoney(showAmount.total, locale, displayCurrency) })}
               </p>
               <div className="flex flex-wrap gap-1">
                 <Button

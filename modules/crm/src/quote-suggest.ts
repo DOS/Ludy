@@ -6,7 +6,7 @@
 //   none is read, and nothing of the customer reaches the model. No address, tax code, credential or bank account is read. The model is asked outside any transaction, by the API.
 // Nothing is written here, no agent runs it (it is not in the agent's allowlist), and it leaves no audit row: a read of the member's own records.
 import { sql } from 'kysely';
-import { zQuoteSuggestInput } from '@ludy/kernel-contract';
+import { zQuoteSuggestInput, type LocalizationPack } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
@@ -22,6 +22,8 @@ export interface QuoteSuggestSource {
   dealTitle: string;
   // The deal's amount as a decimal string; null when it is zero (a deal with no amount yet).
   dealAmount: string | null;
+  currency?: string;
+  localizationPack?: LocalizationPack;
   partyName: string;
   // Whether the org lets customers' words reach a model (the default is yes, as for reply drafts).
   wordsAllowed: boolean;
@@ -36,13 +38,24 @@ export const quoteSuggestSource = defineQuery({
   input: zQuoteSuggestInput,
   access: EDITORS,
   handler: async (ctx, input): Promise<QuoteSuggestSource> => {
-    const deal = await sql<{ title: string; amount: string; party_id: string; party_name: string }>`
-      SELECT d.title, d.amount::text AS amount, d.party_id, p.name AS party_name
+    const deal = await sql<{ title: string; amount: string; currency: string; party_id: string; party_name: string }>`
+      SELECT d.title, d.amount::text AS amount, d.currency, d.party_id, p.name AS party_name
       FROM ludy_crm.deal d
       JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
       WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${input.dealId}::uuid`.execute(ctx.trx);
     const row = deal.rows[0];
     if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const orgBaseCurrency = (tenant?.base_currency ?? 'VND').trim().toUpperCase();
+    const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
+    const storedDealCurrency = (row.currency || 'VND').trim().toUpperCase();
+    // Temporary fallback until #11193 switches deal creation to tenant.base_currency on global orgs.
+    const defaultQuoteCurrency = storedDealCurrency !== 'VND' ? storedDealCurrency : orgBaseCurrency;
+    const currency = (input.currency ?? defaultQuoteCurrency).trim().toUpperCase();
     const setting = await sql<{ auto_draft: boolean }>`SELECT auto_draft FROM ludy_kernel.conversation_setting WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
     const wordsAllowed = setting.rows[0]?.auto_draft ?? true;
     const messages: string[] = [];
@@ -60,17 +73,21 @@ export const quoteSuggestSource = defineQuery({
         SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, q.created_at
         FROM ludy_crm.quote_line l
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
-        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${row.party_id}::uuid AND l.kind = 'item'
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${row.party_id}::uuid AND q.currency = ${currency} AND l.kind = 'item'
         ORDER BY pg_catalog.lower(l.description), q.created_at DESC, l.line_no
       ) h
       ORDER BY h.created_at DESC, h.description
       LIMIT ${SUGGEST_EARLIER_MAX}`.execute(ctx.trx);
-    const presetRows = await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-      SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
-      FROM ludy_crm.quote_preset p
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
-      ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
-      LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx);
+    // Quote presets do not carry their own currency column yet; only offer them when the deal matches the org's base currency.
+    const presetRows =
+      currency === orgBaseCurrency
+        ? await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+            SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+            FROM ludy_crm.quote_preset p
+            WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
+            ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
+            LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx)
+        : { rows: [] };
     const presets = presetRows.rows.map((r) => ({
       name: r.name,
       description: r.description,
@@ -79,9 +96,13 @@ export const quoteSuggestSource = defineQuery({
       vatRate: r.vat_rate,
     }));
     const amount = money(row.amount);
+    // Never pass a deal's amount as a price source when the quote currency differs from the deal's actual stored currency.
+    const dealAmount = currency === storedDealCurrency && amount.greaterThan(0) ? amount.toFixed() : null;
     return {
       dealTitle: row.title,
-      dealAmount: amount.greaterThan(0) ? amount.toFixed() : null,
+      dealAmount,
+      currency,
+      localizationPack,
       partyName: row.party_name,
       wordsAllowed,
       messages,

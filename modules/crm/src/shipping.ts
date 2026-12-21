@@ -379,12 +379,15 @@ async function insertShipmentQuoteRow(ctx: CommandContext, input: OrderShipmentQ
   const orderId = input.orderId.toLowerCase();
   const order = await ctx.trx
     .selectFrom('ludy_crm.sales_order')
-    .select(['id', 'status'])
+    .select(['id', 'status', 'currency'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', orderId)
     .executeTakeFirst();
   if (!order) throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
   if (order.status !== 'confirmed') throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Chỉ tính phí vận chuyển cho đơn hàng đã xác nhận');
+  if ((order.currency ?? 'VND').trim().toUpperCase() !== 'VND') {
+    throw new DomainError('SHIPPING_CURRENCY_UNSUPPORTED', 422, 'GHN chỉ hỗ trợ đơn hàng bằng VND');
+  }
   const cfg = await ctx.trx
     .selectFrom('ludy_crm.shipping_carrier_config')
     .select(['channel_connection_id', 'enabled', 'default_service_type_id'])

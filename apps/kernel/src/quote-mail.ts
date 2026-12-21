@@ -14,15 +14,16 @@ import { readLogoFile } from './quote-link.ts';
 export { QUOTE_MAIL_TEMPLATE };
 
 // The file name of the attachment: the org's own quote number, reduced to what a file name can safely hold (as the download route does).
-export function quotePdfFilename(number: string | null, revision: number): string {
+export function quotePdfFilename(number: string | null, revision: number, lang: 'vi' | 'en' = 'vi'): string {
   const named = (number ?? '').replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  return `bao-gia-${named || 'bao-gia'}${revision > 1 ? `-R${revision}` : ''}.pdf`;
+  const prefix = lang === 'en' ? 'quote' : 'bao-gia';
+  return `${prefix}-${named || prefix}${revision > 1 ? `-R${revision}` : ''}.pdf`;
 }
 
 // The PDF of a sent quote for its mail: the document is read in the org's system context (`crm.quote.mail_document`), the letterhead's logo from the
 // store (left out when it cannot be read, as the download does), and the bytes by the same pure writer as the download route. 'gone' means the quote is no longer the current sent one (a revision was sent between the link and the document):
 // the mail is not sent, as for a replaced quote. Any other failure gives null and the mail goes with the link alone; nothing here throws.
-async function quotePdfAttachment(input: MailTemplateInput, quoteId: string): Promise<MailAttachment | null | 'gone'> {
+async function quotePdfAttachment(input: MailTemplateInput, quoteId: string, lang: 'vi' | 'en' = 'vi'): Promise<MailAttachment | null | 'gone'> {
   try {
     const data = await input.execute<QuoteDocumentData | null>('crm.quote.mail_document', { quoteId });
     if (!data) return 'gone';
@@ -38,7 +39,7 @@ async function quotePdfAttachment(input: MailTemplateInput, quoteId: string): Pr
       }
     }
     const content = renderQuotePdf({ ...document, logo });
-    return { filename: quotePdfFilename(document.quote.number, document.quote.revision), contentType: 'application/pdf', content };
+    return { filename: quotePdfFilename(document.quote.number, document.quote.revision, lang), contentType: 'application/pdf', content };
   } catch {
     // A code only: no price, name or line of the quote reaches a log.
     console.warn('[quote-mail] QUOTE_PDF_UNAVAILABLE: the mail goes with the link only');
@@ -54,7 +55,7 @@ export const quoteMailTemplate: MailTemplate = {
     // The link is made now, as the mail is sent, and kept nowhere but in the mail. A quote that was replaced meanwhile has none: the mail is not sent (TEMPLATE_DATA).
     const { token } = await input.execute<{ token: string | null }>('crm.quote.mail_data', { quoteId: parsed.quoteId });
     if (!token) return null;
-    const pdf = await quotePdfAttachment(input, parsed.quoteId);
+    const pdf = await quotePdfAttachment(input, parsed.quoteId, parsed.lang);
     if (pdf === 'gone') return null;
     const body = renderQuoteMail(parsed, { publicUrl: input.publicUrl, replyTo: input.conversationAddress ?? null, brand: input.brand, token, pdfAttached: pdf !== null });
     return { subject: input.subject, ...body, ...(pdf ? { attachments: [pdf] } : {}) };
