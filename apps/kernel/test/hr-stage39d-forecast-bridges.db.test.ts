@@ -348,7 +348,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       },
     });
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET ended_on = '2027-01-31' WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_hr.payroll_employee SET status = 'ended', ended_on = '2027-01-31' WHERE org_id = $1 AND id = $2`,
       [o.orgId, emp2.employeeId],
     );
 
@@ -768,14 +768,17 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       inspected.stringValues.some((v) => /^[\s\t\r\n]*[=+\-@]/.test(v)),
     ).toBe(false);
 
-    // Zero raw VND amounts or employee names in WORM audit_event.
-    const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
-      `SELECT detail FROM ludy_kernel.audit_event
+    // Zero raw VND amounts or employee names in WORM audit_event (across both denied and ok rows).
+    const { rows: auditRows } = await adminPool.query<{
+      outcome: string;
+      detail: Record<string, unknown>;
+    }>(
+      `SELECT outcome, detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command = 'hr.budget.export_xlsx'`,
       [o.orgId],
     );
-    expect(auditRows).toHaveLength(1);
-    const auditJson = JSON.stringify(auditRows[0]!.detail);
+    expect(auditRows.filter((r) => r.outcome === 'ok')).toHaveLength(1);
+    const auditJson = JSON.stringify(auditRows.map((r) => r.detail));
     expect(auditJson).not.toContain('25000000');
     expect(auditJson).not.toContain('80000000');
     expect(auditJson).not.toContain('Nhan Su Bi Mat XLSX');
@@ -836,11 +839,11 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     // 2. Metered AI call with pseudonymized D1/B1 aliases.
     const meterCalls: string[] = [];
     const stubMeter: AiMeter = {
-      admit: async (_orgId, feature) => {
-        meterCalls.push(`admit:${feature}`);
+      admit: async (call) => {
+        meterCalls.push(`admit:${call.feature}`);
       },
-      record: async (_orgId, feature) => {
-        meterCalls.push(`record:${feature}`);
+      record: async (call) => {
+        meterCalls.push(`record:${call.feature}`);
       },
     };
     const meteredRes = await generateHrBudgetBrief(
@@ -882,7 +885,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     // 3. Budget exhausted fallback.
     const exhaustedMeter: AiMeter = {
       admit: async () => {
-        throw new AiBudgetExhaustedError('hr', 'org');
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
     };
@@ -1318,10 +1321,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       employment: {
         effectiveFrom: '2026-11-01',
         contractType: 'fixed_term',
+        termMonths: 12,
         region: 'I',
         payBasis: 'hourly',
         hourlyRate: '50000',
         scheduledHoursPerDay: '8',
+        probationRoleTier: 'enterprise_manager',
         probationEndOn: '2026-12-31',
         probationWage: '45000',
       },
@@ -1874,6 +1879,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
         employment: {
           effectiveFrom: '2026-12-01',
           contractType: 'fixed_term',
+          termMonths: 12,
           region: 'I',
           baseWage: '20000000',
           probationRoleTier: 'enterprise_manager',
@@ -1913,5 +1919,47 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     );
     expect(probStepItem?.effectiveOn).toBe('2027-02-01');
     expect(probStepItem?.monthlyGrossDeltaVnd).toBe('3000000');
+
+    // 14. Negative net monthly revenue (sales return) must reduce ytdRevenueVnd instead of being dropped.
+    const negRevOrg = await setupOrg('neg-rev-ytd', { withDeptsAndBranches: false });
+    await negRevOrg.postRevenueVoucher('2026-10-10', '100000000');
+    // Post a 20M sales return in 2026-11 (debit 511, credit 112) -> -20,000,000 net revenue in Nov.
+    const returnVoucher: JournalVoucherRequest = {
+      date: '2026-11-10',
+      description: 'Hang ban tra lai 2026-11',
+      lines: [
+        { account: '511', debit: '20000000', credit: '0' },
+        { account: '112', debit: '0', credit: '20000000' },
+      ],
+    };
+    const { proposalId: retPropId } = await negRevOrg.exec<{ proposalId: string }>(
+      negRevOrg.admin,
+      'kernel.proposal.request',
+      { command: 'finance.journal_voucher.record', input: returnVoucher },
+    );
+    const retDetail = await negRevOrg.query<{ revision: number }>(
+      negRevOrg.owner,
+      'kernel.inbox.get',
+      { id: retPropId },
+    );
+    await negRevOrg.exec(negRevOrg.owner, 'kernel.proposal.approve', {
+      id: retPropId,
+      revision: retDetail.revision,
+    });
+    await negRevOrg.postRevenueVoucher('2026-12-10', '100000000');
+    const negRevForecast = await negRevOrg.query<HrBudgetForecastResult>(
+      negRevOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: negRevOrg.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    expect(negRevForecast.revenueBridge.revenueSource).toBe('finance_ledger');
+    expect(negRevForecast.revenueBridge.monthlyRevenueVnd).toBe('100000000');
+    expect(negRevForecast.revenueBridge.ytdRevenueVnd).toBe('180000000');
   });
 });

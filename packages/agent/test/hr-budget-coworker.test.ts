@@ -272,7 +272,7 @@ describe('HR Stage 39D Ly budget coworker (hr.budget_brief)', () => {
     // Budget exhausted fallback
     const overBudget = await askBudgetBrief(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr', 'org');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(overBudget.usedAi).toBe(false);

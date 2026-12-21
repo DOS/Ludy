@@ -47351,10 +47351,10 @@ export const vi = {
       },
       budget: {
         advisory_check: 'Kiểm tra tham vấn tác động quỹ lương và định biên nhân sự (không chặn thao tác)',
-        ai_status: 'Xem trạng thái bật/tắt AI của cộng sự Ly cho phân tích ngân sách lương',
+        ai_status: 'Xem trạng thái bật/tắt AI của cộng sự AI cho phân tích ngân sách lương',
         brief: {
-          audit: 'Ghi nhận nhật ký tóm tắt ngân sách lương của Ly (chỉ lưu siêu dữ liệu không có số tiền hoặc PII)',
-          read: 'Đọc dữ liệu tổng hợp đã ẩn danh cho bản tóm tắt ngân sách lương của Ly',
+          audit: 'Ghi nhận nhật ký tóm tắt ngân sách lương của cộng sự AI (chỉ lưu siêu dữ liệu không có số tiền hoặc PII)',
+          read: 'Đọc dữ liệu tổng hợp đã ẩn danh cho bản tóm tắt ngân sách lương của cộng sự AI',
         },
         export_xlsx: 'Xuất bảng tính Excel 3 trang đối chiếu ngân sách lương, cam kết tuyển dụng và dự báo dòng tiền 3/6/12 tháng',
         forecast: {

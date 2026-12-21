@@ -487,7 +487,7 @@ function requireOptionalDecimal(raw: string | null | undefined): string | null {
   return requireDecimal(raw);
 }
 
-function requireEnum<T extends string>(raw: string, allowed: ReadonlySet<string>): T {
+function requireEnum<T extends string>(raw: unknown, allowed: ReadonlySet<string>): T {
   if (typeof raw !== 'string' || !allowed.has(raw)) {
     throw new PayrollPromptLeakError();
   }

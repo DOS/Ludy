@@ -47327,10 +47327,10 @@ export const en = {
       },
       budget: {
         advisory_check: 'Run a non-blocking payroll cap and headcount budget advisory check',
-        ai_status: 'Check whether AI coworking is enabled for Ly payroll budget summaries',
+        ai_status: 'Check whether AI coworking is enabled for AI coworker payroll budget summaries',
         brief: {
-          audit: 'Record an audit entry for a Ly payroll budget summary (metadata only, no amounts or PII)',
-          read: 'Read pseudonymized payroll budget metrics for Ly executive summary generation',
+          audit: 'Record an audit entry for an AI coworker payroll budget summary (metadata only, no amounts or PII)',
+          read: 'Read pseudonymized payroll budget metrics for AI coworker executive summary generation',
         },
         export_xlsx: 'Export a 3-sheet Excel workbook for budget vs actual, committed pipeline, and 3/6/12-month cash outflow',
         forecast: {

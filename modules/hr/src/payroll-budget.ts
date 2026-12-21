@@ -1771,7 +1771,9 @@ async function loadReadOnlyFinanceBridge(
   ];
   for (const m of allOverviewMonths) {
     const rev = money(m.revenue);
-    if (rev.greaterThan(ZERO)) {
+    // Keep negative net revenue months (sales returns/deductions) so ytdLedgerRevenueVnd sums accurately;
+    // ratio calculations separately require a strictly positive revenue denominator.
+    if (!rev.isZero()) {
       monthlyRevenueByMonth.set(m.month, dongStr(rev));
     }
   }
@@ -3359,9 +3361,12 @@ async function computeBudgetForecastSnapshotInner(
   let priorPairMonthsCount = 0;
   for (const pm of prior3Months) {
     const pmPlan = resolveScopePlanForMonth(plansRaw, 'org', null, pm);
+    const pmLedgerRev = financeData.financeAppEnabled
+      ? (financeData.monthlyRevenueByMonth.get(pm) ?? null)
+      : null;
     const pmRev =
-      financeData.financeAppEnabled && financeData.monthlyRevenueByMonth.has(pm)
-        ? financeData.monthlyRevenueByMonth.get(pm)!
+      pmLedgerRev !== null && money(pmLedgerRev).greaterThan(ZERO)
+        ? pmLedgerRev
         : pmPlan.monthlyTargetRevenueVnd;
     if (pmRev !== null && money(pmRev).greaterThan(ZERO)) {
       const pmRevDec = money(pmRev);
@@ -3447,9 +3452,12 @@ async function computeBudgetForecastSnapshotInner(
   const enrichedMonths: HrBudgetForecastMonth[] = orgProjection.months.map((m, idx) => {
     const monthPlan = resolveScopePlanForMonth(plansRaw, 'org', null, m.month);
     const runActual = computeRunActualForMonth(m.month, monthPlan.employerBurdenIncluded);
+    const mLedgerRev = financeData.financeAppEnabled
+      ? (financeData.monthlyRevenueByMonth.get(m.month) ?? null)
+      : null;
     const monthRev =
-      financeData.financeAppEnabled && financeData.monthlyRevenueByMonth.has(m.month)
-        ? financeData.monthlyRevenueByMonth.get(m.month)!
+      mLedgerRev !== null && money(mLedgerRev).greaterThan(ZERO)
+        ? mLedgerRev
         : monthPlan.monthlyTargetRevenueVnd ?? (idx === 0 ? monthlyRevenueVnd : fallbackFutureRev);
     const monthRatio =
       monthRev !== null && money(monthRev).greaterThan(ZERO)
