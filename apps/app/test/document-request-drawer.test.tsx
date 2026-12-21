@@ -212,7 +212,11 @@ describe('DocumentRequestDrawer (#9562, #9597, #9726)', () => {
       </QueryClientProvider>,
     );
     expect(html).toContain('id="cit-doc-req-drawer-test"');
-    expect(sheetState.lastContentProps?.id).toBe('cit-doc-req-drawer-test');
-    expect(sheetState.lastContentProps?.finalFocus).toBe(focusTargetRef);
+    const captured = sheetState.lastContentProps as {
+      id?: string | undefined;
+      finalFocus?: unknown;
+    } | null;
+    expect(captured?.id).toBe('cit-doc-req-drawer-test');
+    expect(captured?.finalFocus).toBe(focusTargetRef);
   });
 });

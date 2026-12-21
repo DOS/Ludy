@@ -195,6 +195,7 @@ describe('Audit R13-3 (#11233): useUrlTab SPA navigation & #hash precedence', ()
 
   it('syncs active tab with TanStack Router pushState navigations to /stock#health and back to /stock', async () => {
     const body = domHarness.installScopedDom();
+    vi.stubGlobal('self', {});
     vi.stubGlobal('scrollTo', () => undefined);
     const history = createMemoryHistory({ initialEntries: ['/acme/stock'] });
     let capturedSetTab: ((next: (typeof STOCK_TABS)[number]) => void) | null = null;
@@ -272,9 +273,10 @@ describe('Audit R13-3 (#11233): AI query gating (ai.status === ready) & refetchO
   });
 
   const findRecorded = (prefix: string[]) =>
-    testState.recordedQueries.find(
-      (q) => Array.isArray(q.queryKey) && prefix.every((part, idx) => q.queryKey[idx] === part),
-    );
+    testState.recordedQueries.find((q) => {
+      const key = q.queryKey;
+      return Array.isArray(key) && prefix.every((part, idx) => key[idx] === part);
+    });
 
   const renderInRouter = async (node: ReactNode): Promise<string> => {
     const rootRoute = createRootRoute({
