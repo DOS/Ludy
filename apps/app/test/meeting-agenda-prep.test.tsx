@@ -214,7 +214,10 @@ describe('UpcomingAgenda prep DOM lifecycle, deduplication, and disclosure (#948
       Boolean(node && (node.hasAttribute('inert') || (node as unknown as { inert?: boolean }).inert === true));
 
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle?.getAttribute('aria-describedby')).toBe(`upcoming-event-${ev1.id}`);
+    const describedId = toggle?.getAttribute('aria-describedby') ?? '';
+    expect(describedId).toBeTruthy();
+    expect(describedId).not.toMatch(/\s/);
+    expect(container.querySelector(`[id="${describedId}"]`)?.textContent).toBe(ev1.title);
     expect(panel?.getAttribute('aria-hidden')).toBeNull();
     expect(isInert(panel)).toBe(false);
 
