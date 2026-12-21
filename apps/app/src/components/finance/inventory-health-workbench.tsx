@@ -714,17 +714,11 @@ export function InventoryHealthWorkbench({
     setProvisionSheetOpen(false);
     setTargetProvisionInput('');
     setProvisionNote('');
-    setSubmitIdempotencyKey(crypto.randomUUID());
     setSheetCreatedProposalId(null);
     setOptimisticPendingProposal(null);
     setSubmitError(null);
     requestResetRef.current();
   }, [legalEntityId, selectedPeriod]);
-
-  // Renew the per-draft idempotency key when locale changes (description/memo text changes with locale).
-  useEffect(() => {
-    setSubmitIdempotencyKey(crypto.randomUUID());
-  }, [locale]);
 
   const canCreateProvision = isAuthorizedForInventoryProvision(role, orgLoaded);
   const optimisticPendingId =
@@ -2137,7 +2131,6 @@ export function InventoryHealthWorkbench({
                       value={targetProvisionInput}
                       onChange={(e) => {
                         setTargetProvisionInput(e.target.value);
-                        setSubmitIdempotencyKey(crypto.randomUUID());
                         setSubmitError(null);
                       }}
                       aria-invalid={
@@ -2169,7 +2162,6 @@ export function InventoryHealthWorkbench({
                       value={provisionNote}
                       onChange={(e) => {
                         setProvisionNote(e.target.value);
-                        setSubmitIdempotencyKey(crypto.randomUUID());
                         setSubmitError(null);
                       }}
                       data-testid="inventory-health-provision-note-input"
