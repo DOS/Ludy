@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for #10329: Clarify-style 2-column Create Deal modal, 2-column Deal Detail page,
-// Apollo activity filter pills (including client-side Tasks filter), inline "+ Thêm \"<query>\""
-// contact creation even with partial matches, "Lưu & tạo tiếp", and ?deal=<uuid>&quote=<uuid> redirect.
+// Unit tests for #10329 and #11027: Clarify-style 2-column Create Deal modal, Wave 3 2-column Deal Detail page
+// with left sticky collapsible property rail, inline click-to-edit controls, weighted value (decimal.js),
+// server-side segmented Apollo timeline filters, inline "+ Thêm \"<query>\"" contact creation,
+// "Lưu & tạo tiếp", and ?deal=<uuid>&quote=<uuid> redirect.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CrmDealTimeline, CrmDealTimelineItem, Deal, PartyChoice, PipelineStage } from '@ludy/kernel-contract';
+import type { Contact, CrmDealTimeline, CrmDealTimelineItem, Deal, PartyChoice, PipelineStage } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -29,13 +30,18 @@ const state = vi.hoisted(() => ({
   navigateCalls: [] as Array<Record<string, unknown>>,
   stages: [] as PipelineStage[],
   deal: null as Deal | null,
+  partyContact: null as Contact | null,
+  linkedPeople: [] as Array<{ id: string; name: string; jobTitle: string | null }>,
   parties: [] as PartyChoice[],
   timeline: { items: [] as CrmDealTimelineItem[], nextCursor: null as null } as CrmDealTimeline,
+  timelineRequests: [] as Array<Record<string, unknown>>,
   createDealCalls: [] as Array<Record<string, unknown>>,
   createActivityCalls: [] as Array<Record<string, unknown>>,
   createActivityShouldFail: false,
   updateDealCalls: [] as Array<Record<string, unknown>>,
   moveDealCalls: [] as Array<Record<string, unknown>>,
+  followUpDoneCalls: [] as Array<Record<string, unknown>>,
+  followUpSnoozeCalls: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -45,7 +51,18 @@ vi.mock('@tanstack/react-router', () => ({
     state.navigateCalls.push(opts);
     return Promise.resolve();
   },
-  Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) => (
+  Link: ({
+    children,
+    to,
+    params: _params,
+    search: _search,
+    ...rest
+  }: {
+    children?: ReactNode;
+    to?: string;
+    params?: Record<string, string>;
+    search?: Record<string, unknown>;
+  } & Record<string, unknown>) => (
     <a href={to ?? '#'} {...rest}>
       {children}
     </a>
@@ -181,10 +198,28 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'org.get') return { role: state.role, members: [{ userId: USER_ID, displayName: 'Minh Sales', email: 'minh@example.com' }] };
                 if (route === 'crm.pipeline.stages') return state.stages;
                 if (route === 'crm.deals.get') return state.deal;
-                if (route === 'crm.deals.timeline') return state.timeline;
+                if (route === 'crm.deals.timeline') {
+                  const input = (opts?.input ?? {}) as { filter?: string };
+                  state.timelineRequests.push(input as Record<string, unknown>);
+                  if (input.filter === 'tasks') {
+                    return {
+                      items: state.timeline.items.filter(
+                        (item) =>
+                          (item.source === 'activity' && (item.activity.linkedTaskId !== null || Boolean(item.activity.nextStepText))) ||
+                          (item.source === 'ai_meeting' && item.openItems > 0) ||
+                          (item.source === 'deal_event' &&
+                            (item.eventKind === 'deal.next_step_raised' || item.eventKind === 'deal.next_step_resolved')),
+                      ),
+                      nextCursor: null,
+                    };
+                  }
+                  return state.timeline;
+                }
                 if (route === 'crm.deals.conversations') return [];
                 if (route === 'crm.deals.board') return { columns: [] };
                 if (route === 'crm.parties.search') return state.parties;
+                if (route === 'crm.contacts.get') return state.partyContact;
+                if (route === 'crm.contacts.list') return { items: state.linkedPeople, total: state.linkedPeople.length, nextCursor: null };
                 if (route === 'crm.contacts.hygiene') return null;
                 if (route === 'crm.contacts.hygieneBatch') return { items: [] };
                 if (route === 'projects.byCrmSource') return { projects: [] };
@@ -215,6 +250,14 @@ vi.mock('../src/lib/api.ts', async () => {
                   return state.deal;
                 }
                 if (route === 'crm.deals.delete') return { dealId: DEAL_ID, deleted: true };
+                if (route === 'crm.nextSteps.done') {
+                  state.followUpDoneCalls.push(input);
+                  return { ok: true };
+                }
+                if (route === 'crm.nextSteps.snooze') {
+                  state.followUpSnoozeCalls.push(input);
+                  return { ok: true };
+                }
                 return {};
               },
               ...opts,
@@ -270,6 +313,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { CreateDealDialog } = await import('../src/components/deal-create-dialog.tsx');
 const { DealActivityTimeline, isTaskTimelineItem } = await import('../src/components/deal-activity-timeline.tsx');
+const { computeWeightedDealValue, latestActivityNextStep } = await import('../src/components/deal-property-rail.tsx');
 const { DealDetailPage } = await import('../src/routes/deal-detail.tsx');
 const { DealsPage } = await import('../src/routes/deals.tsx');
 
@@ -305,6 +349,26 @@ const sampleDeal: Deal = {
   referralWonAt: null,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-05T00:00:00.000Z',
+};
+
+const sampleOrgContact: Contact = {
+  id: PARTY_ID,
+  kind: 'organization',
+  name: 'Công ty ABC',
+  email: 'sales@example.com',
+  phone: '0909 123 456',
+  taxCode: '0123456780',
+  address: 'Quận 1, TP.HCM',
+  jobTitle: null,
+  website: null,
+  version: 1,
+  createdAt: '2026-10-01T00:00:00.000Z',
+  company: null,
+  peopleCount: 2,
+  openDeals: 1,
+  referrals: { customers: 0, won: 0 },
+  actorOrigin: 'ui',
+  tainted: false,
 };
 
 const sampleTimeline: CrmDealTimeline = {
@@ -419,13 +483,18 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     state.navigateCalls = [];
     state.stages = stages;
     state.deal = sampleDeal;
+    state.partyContact = sampleOrgContact;
+    state.linkedPeople = [{ id: '01900000-0000-7000-8000-000000000055', name: 'Chị Hoa', jobTitle: 'Kế toán trưởng' }];
     state.parties = [{ id: PARTY_ID, name: 'Công ty ABC', kind: 'organization', taxCode: '0123456780' }];
     state.timeline = sampleTimeline;
+    state.timelineRequests = [];
     state.createDealCalls = [];
     state.createActivityCalls = [];
     state.createActivityShouldFail = false;
     state.updateDealCalls = [];
     state.moveDealCalls = [];
+    state.followUpDoneCalls = [];
+    state.followUpSnoozeCalls = [];
     state.client.clear();
   });
 
@@ -451,6 +520,16 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(isTaskTimelineItem(sampleTimeline.items[1]!)).toBe(false);
     expect(isTaskTimelineItem(sampleTimeline.items[2]!)).toBe(true);
     expect(isTaskTimelineItem(sampleTimeline.items[3]!)).toBe(false);
+
+    expect(computeWeightedDealValue('15000000.00', stages[1])).toBe('7500000');
+    expect(computeWeightedDealValue('15000000.00', stages[2])).toBe('15000000');
+    expect(computeWeightedDealValue('15000000.00', stages[3])).toBe('0');
+    expect(computeWeightedDealValue('3333333.00', { kind: 'open', winProbability: 33 })).toBe('1100000');
+    expect(latestActivityNextStep(sampleTimeline)).toEqual({
+      text: 'Gửi báo giá bản cuối',
+      dueOn: '2026-12-15',
+      linkedTaskId: TASK_ID,
+    });
 
     expect(Object.keys(viMessages.deals.detail).sort()).toEqual(Object.keys(en.deals.detail).sort());
     expect(Object.keys(viMessages.deals.form).sort()).toEqual(Object.keys(en.deals.form).sort());
@@ -577,11 +656,12 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(quoteStageBtn.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('renders 2-column DealDetailPage with breadcrumb, tabs, win probability, ?quote auto-selecting quotes tab, and zero Hỏi Dy triggers', () => {
+  it('renders 2-column DealDetailPage with left sticky rail, weighted value, contact links, collapsed record details, ?quote tab, and zero Hỏi Dy triggers', () => {
     state.search = { quote: QUOTE_ID };
     state.client.setQueryData(['org', 'get'], { role: 'owner', members: [{ userId: USER_ID, displayName: 'Minh Sales', email: 'minh@example.com' }] });
     state.client.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
     state.client.setQueryData(['crm', 'deals', 'get', { dealId: DEAL_ID }], sampleDeal);
+    state.client.setQueryData(['crm', 'contacts', 'get', { partyId: PARTY_ID }], sampleOrgContact);
     state.client.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], sampleTimeline);
     state.client.setQueryData(['crm', 'deals', 'conversations', { dealId: DEAL_ID }], []);
 
@@ -598,10 +678,28 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('data-testid="deal-detail-back-link"');
     expect(html).toContain('>Deals<');
     expect(html).toContain('Gói kế toán năm');
+    expect(html).toContain('data-testid="deal-detail-amount"');
+    expect(html).toContain('data-testid="deal-detail-stage-badge"');
+    expect(html).toContain('data-testid="deal-quick-log"');
+    expect(html).toContain('data-testid="deal-quick-email"');
+    expect(html).toContain('data-testid="deal-quick-task"');
+    expect(html).toContain('data-testid="deal-quick-note"');
     expect(html).toContain('data-testid="deal-detail-main"');
     expect(html).toContain('data-testid="deal-detail-sidebar"');
+    expect(html).toContain('lg:sticky lg:top-4');
+    // Left rail renders before right workspace in DOM order.
+    expect(html.indexOf('data-testid="deal-detail-sidebar"')).toBeLessThan(html.indexOf('data-testid="deal-detail-main"'));
     expect(html).toContain('data-testid="deal-detail-properties"');
     expect(html).toContain('50%');
+    expect(html).toContain('data-testid="deal-detail-weighted-value"');
+    expect(html).toContain('7.500.000');
+    expect(html).toContain('data-testid="deal-party-link"');
+    expect(html).toContain('href="/$slug/companies/$companyId"');
+    expect(html).toContain('href="mailto:sales@example.com"');
+    expect(html).toContain('href="tel:0909123456"');
+    // Record details collapsed by default behind See all fields toggle.
+    expect(html).toContain('data-testid="deal-detail-see-all-fields"');
+    expect(html).not.toContain('data-testid="deal-detail-extra-fields"');
     expect(html).toContain('data-testid="deal-tab-overview"');
     expect(html).toContain('data-testid="deal-tab-activity"');
     expect(html).toContain('data-testid="deal-tab-quotes"');
@@ -632,7 +730,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('data-initial-quote-id=""');
   });
 
-  it('filters timeline items client-side when clicking the Apollo Việc cần làm pill', async () => {
+  it('queries server-side segmented timeline filter when clicking the Apollo Việc cần làm pill', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -660,12 +758,18 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     await flush();
 
     expect(tasksPill.getAttribute('aria-pressed')).toBe('true');
+    expect(state.timelineRequests).toContainEqual({ dealId: DEAL_ID, filter: 'tasks', limit: 25 });
     expect(container.textContent).toContain('Họp chốt phạm vi có việc cần làm');
     expect(container.textContent).toContain('Hệ thống nhắc theo dõi');
     expect(container.textContent).not.toContain('Ghi chú thường không có việc');
   });
 
-  it('opens Lost reason dialog on stage change to lost and supports inline details edit on DealDetailPage', async () => {
+  it('supports Lost reason dialog, click-to-edit inline fields, next step setter, follow-up actions, and See all fields toggle on DealDetailPage', async () => {
+    const followUpId = '01900000-0000-7000-8000-000000000088';
+    state.deal = {
+      ...sampleDeal,
+      followUp: { id: followUpId, reason: 'no_activity', sinceOn: '2026-11-10' },
+    };
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -709,17 +813,17 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
       lostReason: 'Khách chọn đối thủ',
     });
 
-    // Inline edit form submits crm.deals.update.
-    const editBtn = container.querySelector('[data-testid="deal-detail-edit-btn"]')!;
+    // Inline amount click-to-edit submits crm.deals.update.
     await act(async () => {
-      editBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      container.querySelector('[data-testid="deal-inline-amount-trigger"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
-
-    const editForm = container.querySelector('[data-testid="deal-detail-edit-form"]')!;
-    expect(editForm).not.toBeNull();
+    const amountInput = container.querySelector('[data-testid="deal-inline-amount-input"]')!;
     await act(async () => {
-      editForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      setControlValue(amountInput, '20000000');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="deal-inline-amount-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flush();
 
@@ -727,8 +831,58 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(state.updateDealCalls[0]).toMatchObject({
       dealId: DEAL_ID,
       version: 2,
-      title: 'Gói kế toán năm',
+      amount: '20000000',
     });
+
+    // 1-click Owner select submits crm.deals.update directly.
+    const ownerSelect = container.querySelector('[data-testid="deal-inline-owner-select"]')!;
+    await act(async () => {
+      setControlValue(ownerSelect, '');
+    });
+    await flush();
+    expect(state.updateDealCalls).toHaveLength(2);
+    expect(state.updateDealCalls[1]).toMatchObject({
+      dealId: DEAL_ID,
+      version: 2,
+      ownerUserId: null,
+    });
+
+    // Inline Next Step setter logs a note activity with nextStepText & createNextStepTask.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-inline-next-step-trigger"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    await act(async () => {
+      setControlValue(container.querySelector('[data-testid="deal-inline-next-step-input"]')!, 'Gọi chốt điều khoản thanh toán');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="deal-inline-next-step-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(state.createActivityCalls).toHaveLength(1);
+    expect(state.createActivityCalls[0]).toMatchObject({
+      dealId: DEAL_ID,
+      partyId: PARTY_ID,
+      kind: 'note',
+      nextStepText: 'Gọi chốt điều khoản thanh toán',
+      createNextStepTask: true,
+    });
+
+    // Active follow-up Done button calls crm.nextSteps.done.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-follow-up-done"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(state.followUpDoneCalls).toEqual([{ nextStepIds: [followUpId] }]);
+
+    // Record details starts collapsed and expands on clicking See all fields.
+    expect(container.querySelector('[data-testid="deal-detail-extra-fields"]')).toBeNull();
+    await act(async () => {
+      container.querySelector('[data-testid="deal-detail-see-all-fields"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="deal-detail-extra-fields"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="stub-settlement"]')).not.toBeNull();
   });
 
   it('hides mutating controls for viewers on DealDetailPage', () => {
@@ -747,11 +901,19 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
       </QueryClientProvider>,
     );
 
+    expect(html).not.toContain('data-testid="deal-quick-log"');
+    expect(html).not.toContain('data-testid="deal-quick-task"');
     expect(html).not.toContain('data-testid="deal-quick-note"');
     expect(html).not.toContain('data-testid="deal-detail-delete"');
-    expect(html).not.toContain('data-testid="deal-detail-edit-btn"');
+    expect(html).not.toContain('data-testid="deal-inline-title-trigger"');
     expect(html).not.toContain('data-testid="deal-detail-stage-select"');
+    expect(html).not.toContain('data-testid="deal-inline-amount-trigger"');
+    expect(html).not.toContain('data-testid="deal-inline-close-trigger"');
+    expect(html).not.toContain('data-testid="deal-inline-owner-select"');
+    expect(html).not.toContain('data-testid="deal-inline-next-step-trigger"');
+    expect(html).not.toContain('data-testid="deal-inline-party-trigger"');
     expect(html).toContain('data-testid="deal-detail-kv"');
+    expect(html).toContain('data-testid="deal-detail-weighted-value"');
   });
 
   it('redirects legacy ?deal=<uuid>&quote=<uuid> deep links on DealsPage to /$slug/deals/$dealId?quote=<uuid>&tab=quotes', async () => {
