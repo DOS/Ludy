@@ -382,6 +382,61 @@ export function buildInventoryProvisionDraft(
   }
 }
 
+function fnv1a32(input: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Deterministic RFC-4122 v5-formatted UUID for TK 2294 provision idempotencyKey (passes z.uuid()).
+ * Concurrent users submitting the exact same entity, asOf date, baseline TK 2294 balance, and
+ * whole-VND target automatically produce the same idempotencyKey and deduplicate at inbox.request.
+ */
+export function buildInventoryProvisionIdempotencyKey(params: {
+  readonly legalEntityId: string;
+  readonly asOf: string;
+  readonly existing2294Balance: string;
+  readonly targetWholeVnd: string;
+}): string {
+  const seed = `inventory-provision-2294:${params.legalEntityId}:${params.asOf}:${params.existing2294Balance}:${params.targetWholeVnd}`;
+  const h1 = fnv1a32(`a:${seed}`, 0x811c9dc5);
+  const h2 = fnv1a32(`b:${seed}`, 0x9e3779b9);
+  const h3 = fnv1a32(`c:${seed}`, 0x85ebca6b);
+  const h4 = fnv1a32(`d:${seed}`, 0xc2b2ae35);
+
+  const p1 = h1.toString(16).padStart(8, '0');
+  const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
+  const p3 = (0x5000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
+  const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
+  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0')).slice(0, 12);
+  return `${p1}-${p2}-${p3}-${p4}-${p5}`;
+}
+
+/** Detects 409 / DUPLICATE_PROVISION_PROPOSAL conflicts so the workbench refreshes to show the concurrent pending proposal. */
+export function isInventoryProvisionConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { status?: unknown; code?: unknown; data?: { code?: unknown } };
+  if (e.status === 409) return true;
+  const codes = [e.code, e.data?.code];
+  for (const raw of codes) {
+    if (typeof raw === 'string') {
+      const upper = raw.toUpperCase();
+      if (
+        upper === 'CONFLICT' ||
+        upper === 'DUPLICATE_PROVISION_PROPOSAL' ||
+        upper.includes('DUPLICATE')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Pure decimal.js verifier confirming a TK 2294 draft is balanced (debit === credit === amount > 0) and tagged. */
 export function isBalancedProvisionDraft(
   draft: InventoryProvisionDraftSuccess,
@@ -560,7 +615,6 @@ export function InventoryHealthWorkbench({
   const [provisionSheetOpen, setProvisionSheetOpen] = useState(false);
   const [targetProvisionInput, setTargetProvisionInput] = useState('');
   const [provisionNote, setProvisionNote] = useState('');
-  const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState(() => crypto.randomUUID());
   const [sheetCreatedProposalId, setSheetCreatedProposalId] = useState<string | null>(null);
   const [optimisticPendingProposal, setOptimisticPendingProposal] = useState<{
     id: string;
@@ -712,19 +766,6 @@ export function InventoryHealthWorkbench({
       ? draftResult
       : null;
 
-  // Renew the per-draft idempotency key if background poll refreshes asOf / existing2294Balance while idle.
-  const draftPayloadSignature = validBalancedDraft
-    ? JSON.stringify(validBalancedDraft.request)
-    : '';
-  const prevPayloadSignatureRef = useRef(draftPayloadSignature);
-  useEffect(() => {
-    if (prevPayloadSignatureRef.current === draftPayloadSignature) return;
-    prevPayloadSignatureRef.current = draftPayloadSignature;
-    if (!requestMutation.isPending) {
-      setSubmitIdempotencyKey(crypto.randomUUID());
-    }
-  }, [draftPayloadSignature, requestMutation.isPending]);
-
   const slowDeadBucketCounts = useMemo(() => {
     const counts = buildEmptySlowDeadCounts();
     if (!data) return counts;
@@ -752,7 +793,6 @@ export function InventoryHealthWorkbench({
     provisionTriggerRef.current = triggerEl;
     setSheetCreatedProposalId(null);
     setSubmitError(null);
-    setSubmitIdempotencyKey(crypto.randomUUID());
     requestMutation.reset();
     setProvisionSheetOpen(true);
   };
@@ -771,11 +811,17 @@ export function InventoryHealthWorkbench({
     }
     const submittedScope = activeScopeRef.current;
     const baselineUpdatedAt = workbenchQuery.dataUpdatedAt;
+    const idempotencyKey = buildInventoryProvisionIdempotencyKey({
+      legalEntityId: data.legalEntityId,
+      asOf: data.asOf,
+      existing2294Balance: validBalancedDraft.existingVnd,
+      targetWholeVnd: validBalancedDraft.targetVnd,
+    });
     setSubmitError(null);
     requestMutation.mutate(
       {
         command: JOURNAL_VOUCHER_COMMAND,
-        idempotencyKey: submitIdempotencyKey,
+        idempotencyKey,
         input: validBalancedDraft.request,
       },
       {
@@ -783,10 +829,15 @@ export function InventoryHealthWorkbench({
           if (activeScopeRef.current !== submittedScope) return;
           setSheetCreatedProposalId(res.proposalId);
           setOptimisticPendingProposal({ id: res.proposalId, baselineUpdatedAt });
-          setSubmitIdempotencyKey(crypto.randomUUID());
           setSubmitError(null);
         },
         onError: (err) => {
+          if (isInventoryProvisionConflictError(err)) {
+            void queryClient.invalidateQueries({
+              queryKey: orpc.financeInventoryHealth.workbench.key(),
+            });
+            void queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() });
+          }
           if (activeScopeRef.current !== submittedScope) return;
           setSubmitError(errorMessage(err));
         },
