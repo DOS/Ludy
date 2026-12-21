@@ -321,7 +321,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Link trực tiếp tự nhập thông tin sang ký 1 luồng (khách điền biểu mẫu vào biến mẫu và ký ngay)',
               `Thống kê mức độ đọc từng trang của người ký tôn trọng quyền riêng tư (không mã theo dõi bên thứ ba) kèm ${N.gm} gợi ý nhắc ký`,
               'Tùy chọn tự mang chứng thư niêm phong PDF (PKCS#12 hoặc CSC Cloud HSM đạt dấu tích xanh Adobe AATL, giữ mặc định tự ký SHA-256 0 đ)',
-              'Cổng MISA Developer Open API (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) song song VNPT SmartCA, Viettel MySign (khách tự nối CA riêng; Ludy không phải CA/CeCA)',
+              'Cổng MISA Developer Open API (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) cùng VNPT SmartCA, Viettel MySign đã dựng sẵn adapter (kích hoạt CA thật chờ đối tác & pháp lý; Ludy không phải CA/CeCA)',
             ]
           : [
               'Folders',
@@ -450,13 +450,16 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Self-service Intake-to-Sign direct link (public form fills template variables and enters signing in one flow)',
               `Privacy-preserving page-by-page signer engagement telemetry (zero third-party tracking scripts) with metered ${N.gm} follow-up guidance`,
               'Opt-in Bring-Your-Own PDF Document Sealing (PKCS#12 or CSC Cloud HSM for Adobe AATL green tick; zero-cost self-signed SHA-256 seal stays default)',
-              'Official MISA Developer Open API gateway (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) support alongside VNPT SmartCA and Viettel MySign (customers connect their own CA; Ludy is not a licensed CA or CeCA)',
+              'MISA Developer Open API gateway (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) adapters built alongside VNPT SmartCA and Viettel MySign (live CA activation awaits partner & legal sign-off; Ludy is not a licensed CA or CeCA)',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
       }
       // Vy only drafts the re-engagement text (#8472): a person copies and sends it, so the page keeps the never-sends line.
       expect(copy.coworker.doesNot[0]).toContain(lang === 'vi' ? 'Không tự gửi hợp đồng hay tin nhắc' : 'Never sends envelopes/reminders');
+      // Live Vietnam public CA remains gated on #62; legal FAQ and integrations must keep the pending caveat and non-CA/CeCA disclaimer.
+      expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'CA công cộng chờ duyệt đối tác' : 'live public CA awaits partner activation');
+      expect(copy.fragments.integrations.sub).toContain(lang === 'vi' ? 'chờ đối tác & pháp lý' : 'awaits partner & legal sign-off');
     }
   });
 
