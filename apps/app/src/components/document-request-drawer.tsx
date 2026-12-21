@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type BankLine, type DocumentRequestCreateResult } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -29,6 +29,8 @@ export function DocumentRequestDrawer({
   legalEntityId,
   open,
   onOpenChange,
+  drawerId,
+  finalFocus,
   initialCreatedLink,
   initialRecipientName,
   initialNote,
@@ -38,6 +40,8 @@ export function DocumentRequestDrawer({
   legalEntityId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  drawerId?: string | undefined;
+  finalFocus?: ComponentProps<typeof SheetContent>['finalFocus'] | undefined;
   initialCreatedLink?: CreatedUploadLink | null | undefined;
   initialRecipientName?: string | undefined;
   initialNote?: string | undefined;
@@ -90,6 +94,8 @@ export function DocumentRequestDrawer({
       void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeBooksHealth.summary.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.citEvidenceChecklist.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.tbSupportingRollForward.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
       onCreated?.(result);
       if (result.uploadToken) {
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -161,7 +167,13 @@ export function DocumentRequestDrawer({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent closeLabel={t('cancel')} className="w-full sm:max-w-xl" aria-describedby="document-request-drawer-desc">
+      <SheetContent
+        id={drawerId}
+        closeLabel={t('cancel')}
+        {...(finalFocus === undefined ? {} : { finalFocus })}
+        className="w-full sm:max-w-xl"
+        aria-describedby="document-request-drawer-desc"
+      >
         <SheetHeader>
           <SheetTitle>{t('document_request_title')}</SheetTitle>
           <SheetDescription id="document-request-drawer-desc">{t('document_request_desc', { count: String(bankLines.length) })}</SheetDescription>

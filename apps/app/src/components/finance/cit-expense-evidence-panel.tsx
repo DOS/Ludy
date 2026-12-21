@@ -244,7 +244,9 @@ export function CitExpenseEvidencePanel({
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const panelBaseId = useId();
   const ownDrawerId = `cit-evidence-legal-drawer-${panelBaseId}`;
+  const docRequestDrawerId = `cit-evidence-doc-request-drawer-${panelBaseId}`;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const docRequestTriggerRef = useRef<HTMLButtonElement | null>(null);
   const feedbackRef = useRef<HTMLParagraphElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -265,6 +267,7 @@ export function CitExpenseEvidencePanel({
     setSelectedStatus('all');
     setExpandedIds(new Set());
     setDrawerTarget(null);
+    docRequestTriggerRef.current = null;
     setCopiedTargetId(null);
     setCopyFeedbackMessage(null);
     setLocalCitation(null);
@@ -314,7 +317,7 @@ export function CitExpenseEvidencePanel({
   );
 
   const ai = useAiAvailability('finance', { enabled: ready });
-  const aiAllowed = ai.status !== 'off' && ai.status !== 'budgetStop';
+  const aiAllowed = ai.status === 'ready';
   const summaryBase = orpc.financeMonthEnd.citEvidenceSummary.queryOptions({
     input: {
       ...queryInput,
@@ -327,6 +330,7 @@ export function CitExpenseEvidencePanel({
     queryKey: [...summaryBase.queryKey, checklistDigest] as const,
     enabled: ready && checklistDigest !== null && aiAllowed,
     staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
@@ -347,11 +351,16 @@ export function CitExpenseEvidencePanel({
   });
 
   useEffect(() => {
-    if (drawerBankLineId !== null && drawerBankLineQuery.isError) {
+    if (drawerBankLineId !== null && drawerBankLineQuery.isError && !drawerBankLineQuery.isFetching) {
       toast(errorMessage(drawerBankLineQuery.error), 'error');
       setDrawerTarget(null);
     }
-  }, [drawerBankLineId, drawerBankLineQuery.isError, drawerBankLineQuery.error]);
+  }, [
+    drawerBankLineId,
+    drawerBankLineQuery.isError,
+    drawerBankLineQuery.isFetching,
+    drawerBankLineQuery.error,
+  ]);
 
   const itemLabels = useMemo(() => {
     const out = {} as Record<CitEvidenceItemKindContract, string>;
@@ -838,7 +847,15 @@ export function CitExpenseEvidencePanel({
                       : null;
                   const showNonBankCopyFlow = supplierReminderDraft !== null;
                   const isLoadingThisBankLine =
-                    drawerTarget?.documentId === inv.documentId && drawerBankLineQuery.isPending;
+                    drawerTarget?.documentId === inv.documentId &&
+                    (drawerBankLineQuery.isPending || drawerBankLineQuery.isFetching);
+                  const isDocRequestOpenForThisInvoice = Boolean(
+                    canRequestDocs &&
+                      drawerTarget?.documentId === inv.documentId &&
+                      drawerBankLineId &&
+                      drawerBankLineQuery.data?.line &&
+                      effectiveLegalEntityId,
+                  );
                   const exposurePositive = money(inv.citExposure).greaterThan(0);
 
                   return (
@@ -1024,8 +1041,13 @@ export function CitExpenseEvidencePanel({
                                   variant="default"
                                   size="sm"
                                   disabled={isLoadingThisBankLine}
+                                  aria-expanded={isDocRequestOpenForThisInvoice}
+                                  aria-controls={isDocRequestOpenForThisInvoice ? docRequestDrawerId : undefined}
                                   className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
-                                  onClick={() => setDrawerTarget(inv)}
+                                  onClick={(e) => {
+                                    docRequestTriggerRef.current = e.currentTarget;
+                                    setDrawerTarget(inv);
+                                  }}
                                   data-testid={`cit-evidence-request-docs-${inv.documentId}`}
                                 >
                                   <NavIcon name="bank" className="mr-1.5 size-4 shrink-0" />
@@ -1116,29 +1138,34 @@ export function CitExpenseEvidencePanel({
         )}
       </Card>
 
-      {/* Wave 6A Closed-Loop DocumentRequestDrawer (confirmed match + real BankLine + fail-closed RBAC) */}
-      {canRequestDocs &&
-      drawerTarget &&
-      drawerBankLineId &&
-      drawerBankLineQuery.data?.line &&
-      effectiveLegalEntityId ? (
+      {/* Wave 6A Closed-Loop DocumentRequestDrawer (confirmed match + real BankLine + fail-closed RBAC; kept mounted for focus restoration) */}
+      {canRequestDocs && effectiveLegalEntityId ? (
         <DocumentRequestDrawer
-          key={drawerTarget.documentId}
-          bankLines={[drawerBankLineQuery.data.line]}
+          bankLines={drawerBankLineQuery.data?.line ? [drawerBankLineQuery.data.line] : []}
           legalEntityId={effectiveLegalEntityId}
-          open={true}
+          open={Boolean(drawerTarget && drawerBankLineId && drawerBankLineQuery.data?.line)}
+          drawerId={docRequestDrawerId}
+          finalFocus={docRequestTriggerRef}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setDrawerTarget(null);
+            if (!nextOpen) {
+              setDrawerTarget(null);
+            }
           }}
-          initialRecipientName={sanitizeSellerLabel(drawerTarget.sellerName, '')}
-          initialNote={buildMissingEvidenceNote(
-            drawerTarget,
-            itemLabels,
-            t('drawer.notePrefix', {
-              invoiceRef: formatCitInvoiceRef(drawerTarget),
-              date: formatLegalDate(drawerTarget.invoiceDate, locale),
-            }),
-          )}
+          initialRecipientName={
+            drawerTarget ? sanitizeSellerLabel(drawerTarget.sellerName, '') : ''
+          }
+          initialNote={
+            drawerTarget
+              ? buildMissingEvidenceNote(
+                  drawerTarget,
+                  itemLabels,
+                  t('drawer.notePrefix', {
+                    invoiceRef: formatCitInvoiceRef(drawerTarget),
+                    date: formatLegalDate(drawerTarget.invoiceDate, locale),
+                  }),
+                )
+              : ''
+          }
         />
       ) : null}
 
