@@ -2137,6 +2137,43 @@ const COMMISSION_BRIEF_SCHEMA_KEYWORDS = new Set<string>([
   'settlementstate',
 ]);
 
+function isOrderFullyCollected131(
+  order: Pick<SalesOrderCommissionFact, 'total'>,
+  settlement: SalesOrderSettlementItem | undefined,
+): boolean {
+  if (!settlement || settlement.state !== 'paid') return false;
+  const orderTotal = money(order.total);
+  const issuedTotal = money(settlement.issuedTotal);
+  // Require at least the full order total to have been invoiced and settled on AR 131
+  // so a paid partial deposit invoice never triggers 100% commission on the full order.
+  return orderTotal.greaterThan(ZERO) && issuedTotal.greaterThanOrEqualTo(orderTotal);
+}
+
+async function findFirstOpenCommissionMonth(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  startMonth: string,
+): Promise<string> {
+  const closedRuns = await trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['month'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('month', '>=', startMonth)
+    .where('status', '<>', 'draft')
+    .execute();
+  const closedMonths = new Set(closedRuns.map((r) => r.month));
+  let candidate = startMonth;
+  for (let i = 0; i < 12; i += 1) {
+    if (!closedMonths.has(candidate)) {
+      return candidate;
+    }
+    candidate = nextMonth(candidate);
+  }
+  return candidate;
+}
+
 function nextMonth(periodMonth: string): string {
   const [yStr, mStr] = periodMonth.split('-');
   const y = Number(yStr);
@@ -2702,7 +2739,7 @@ async function buildCommissionAttributionPlan(
             o.orderDate < periodStart &&
             o.status === 'confirmed' &&
             !alreadyAttributedOrderIds.has(o.orderId.toLowerCase()) &&
-            financeLookup.byOrderId.get(o.orderId.toLowerCase())?.state === 'paid',
+            isOrderFullyCollected131(o, financeLookup.byOrderId.get(o.orderId.toLowerCase())),
         )
         .map((o) => o.orderId)
     : [];
@@ -2767,12 +2804,12 @@ async function buildCommissionAttributionPlan(
         : undefined;
       const alreadyPaidBeforePeriod =
         priorEndFinanceLookup.available &&
-        priorEndFinanceLookup.byOrderId.get(orderIdLower)?.state === 'paid';
+        isOrderFullyCollected131(order, priorEndFinanceLookup.byOrderId.get(orderIdLower));
       if (
         order.status !== 'confirmed' ||
         recognitionBasis !== 'collected_131' ||
         alreadyAttributedOrderIds.has(orderIdLower) ||
-        priorSettlement?.state !== 'paid' ||
+        !isOrderFullyCollected131(order, priorSettlement) ||
         alreadyPaidBeforePeriod
       ) {
         continue;
@@ -2851,8 +2888,13 @@ async function buildCommissionAttributionPlan(
         skipReason = 'finance_unavailable';
       } else {
         const settlement = financeLookup.byOrderId.get(orderIdLower);
-        settlementState = settlement?.state ?? 'not_invoiced';
-        if (settlementState !== 'paid') {
+        if (isOrderFullyCollected131(order, settlement)) {
+          settlementState = 'paid';
+        } else {
+          // A paid partial deposit invoice (< order.total) is not full collection: record as
+          // partly_paid and mark unpaid_131 so 100% commission is never paid on a deposit alone.
+          settlementState =
+            settlement?.state === 'paid' ? 'partly_paid' : (settlement?.state ?? 'not_invoiced');
           skipReason = 'unpaid_131';
         }
       }
@@ -3361,11 +3403,10 @@ export const commissionClawbackScan = defineQuery({
         finFact.state !== 'paid'
       ) {
         reason = 'settlement_reversed';
-        if (finFact.state === 'partly_paid' && money(finFact.issuedTotal).greaterThan(ZERO)) {
-          const ratio = money(finFact.openAmount)
-            .mul(HUNDRED)
-            .div(money(finFact.issuedTotal))
-            .toDecimalPlaces(3);
+        const issuedDec = money(finFact.issuedTotal);
+        const openDec = money(finFact.openAmount);
+        if (issuedDec.greaterThan(ZERO) && openDec.greaterThan(ZERO) && openDec.lessThan(issuedDec)) {
+          const ratio = openDec.mul(HUNDRED).div(issuedDec).toDecimalPlaces(3);
           suggestedRefundRatioPct = ratio.greaterThan(HUNDRED)
             ? '100.000'
             : ratio.lessThanOrEqualTo(ZERO)
@@ -3504,6 +3545,23 @@ export const commissionClawbackCreate = defineCommand({
       }
     }
 
+    const closedTargetRun = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', input.periodMonth)
+      .where('status', '<>', 'draft')
+      .limit(1)
+      .executeTakeFirst();
+    if (closedTargetRun) {
+      throw new DomainError(
+        'HR_RUN_NOT_DRAFT',
+        409,
+        'Bảng lương kỳ này đã chốt duyệt; hãy lập dòng hoàn trừ sang kỳ lương nháp kế tiếp',
+      );
+    }
+
     const orderedItems = [...uniqueBySource.values()].sort((a, b) => {
       const empA = preById.get(a.sourceLineId)!.employee_id;
       const empB = preById.get(b.sourceLineId)!.employee_id;
@@ -3521,8 +3579,9 @@ export const commissionClawbackCreate = defineCommand({
       if (!emp || emp.erased_at !== null || emp.status !== 'active' || emp.legal_entity_id !== legalEntityId) {
         throw employeeInactive();
       }
-      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, input.periodMonth);
 
+      // Lock the source commission row BEFORE the target employee-period advisory lock so lock
+      // ordering matches commissionSyncPayroll (source-month row locks -> target-month period lock).
       const orig = await ctx.trx
         .selectFrom('ludy_hr.commission_statement_line')
         .select([
@@ -3547,6 +3606,8 @@ export const commissionClawbackCreate = defineCommand({
         .where('id', '=', item.sourceLineId)
         .forUpdate()
         .executeTakeFirst();
+
+      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, input.periodMonth);
 
       if (
         !orig ||
@@ -3729,12 +3790,20 @@ export const commissionSyncPayroll = defineCommand({
       runId: input.runId,
     });
 
-    // Reconcile VN Labor Code Art. 102 unrecovered clawback carryovers into the next periodMonth
-    // as human-approved draft clawback lines (zero schema change, idempotent on re-sync):
+    // Reconcile VN Labor Code Art. 102 unrecovered clawback carryovers into the first open
+    // future payroll month as human-approved draft lines (zero schema change, idempotent on re-sync):
     // - cancel stale draft carryovers when an employee is no longer floored or carryover shrinks;
-    // - refuse sync with 409 if an already-approved carryover in next month exceeds the new target.
-    const nextPeriodMonth = nextMonth(input.periodMonth);
+    // - if already-approved carryovers exceed the new target (e.g. extra commission approved in M),
+    //   reconcile an idempotent compensating positive draft adjustment (`CARRYOVER-OFFSET-<M>`)
+    //   instead of deadlocking future syncs of month M.
+    const carryoverMonth = await findFirstOpenCommissionMonth(
+      ctx.trx,
+      ctx.orgId,
+      legalEntityId,
+      nextMonth(input.periodMonth),
+    );
     const carryoverMarker = `CARRYOVER-${input.periodMonth}`;
+    const offsetMarker = `CARRYOVER-OFFSET-${input.periodMonth}`;
     const targetCarryoverByEmployee = new Map<string, ReturnType<typeof money>>();
     for (const floored of result.art102FlooredEmployees) {
       const amt = money(floored.carryoverClawbackVnd);
@@ -3748,10 +3817,9 @@ export const commissionSyncPayroll = defineCommand({
       .select(['employee_id'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
-      .where('period_month', '=', nextPeriodMonth)
-      .where('line_kind', '=', 'clawback')
+      .where('period_month', '>', input.periodMonth)
       .where('source_kind', '=', 'manual_batch')
-      .where('source_order_number', '=', carryoverMarker)
+      .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
       .where('status', 'in', ['draft', 'approved'])
       .execute();
 
@@ -3769,102 +3837,160 @@ export const commissionSyncPayroll = defineCommand({
         continue;
       }
 
-      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, nextPeriodMonth);
+      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, carryoverMonth);
 
-      const existingCarryovers = await ctx.trx
+      const existingRows = await ctx.trx
         .selectFrom('ludy_hr.commission_statement_line')
-        .select(['id', 'status', 'commission_amount_vnd'])
+        .select(['id', 'period_month', 'line_kind', 'source_order_number', 'status', 'commission_amount_vnd'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('employee_id', '=', emp.id)
-        .where('period_month', '=', nextPeriodMonth)
-        .where('line_kind', '=', 'clawback')
+        .where('period_month', '>', input.periodMonth)
         .where('source_kind', '=', 'manual_batch')
-        .where('source_order_number', '=', carryoverMarker)
+        .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
         .where('status', 'in', ['draft', 'approved'])
         .orderBy('created_at', 'asc')
         .execute();
 
       let approvedCarried = ZERO;
-      const draftRows: Array<(typeof existingCarryovers)[number]> = [];
-      for (const row of existingCarryovers) {
-        if (row.status === 'approved') {
-          approvedCarried = approvedCarried.plus(money(row.commission_amount_vnd).abs());
-        } else {
-          draftRows.push(row);
+      let approvedOffset = ZERO;
+      const draftClawbacks: Array<(typeof existingRows)[number]> = [];
+      const draftOffsets: Array<(typeof existingRows)[number]> = [];
+      for (const row of existingRows) {
+        if (row.source_order_number === carryoverMarker && row.line_kind === 'clawback') {
+          if (row.status === 'approved') {
+            approvedCarried = approvedCarried.plus(money(row.commission_amount_vnd).abs());
+          } else {
+            draftClawbacks.push(row);
+          }
+        } else if (row.source_order_number === offsetMarker && row.line_kind === 'adjustment') {
+          if (row.status === 'approved') {
+            approvedOffset = approvedOffset.plus(money(row.commission_amount_vnd));
+          } else {
+            draftOffsets.push(row);
+          }
         }
       }
 
-      if (approvedCarried.greaterThan(targetCarryover)) {
-        throw new DomainError(
-          'HR_COMMISSION_CARRYOVER_OVER_APPROVED',
-          409,
-          'Đã có dòng hoàn trừ chuyển kỳ sang tháng sau được duyệt vượt quá số dư cần chuyển; cần điều chỉnh trước khi đồng bộ lại',
-        );
-      }
-
-      const remainingToCarry = targetCarryover.minus(approvedCarried);
-      if (!remainingToCarry.greaterThan(ZERO)) {
-        for (const staleDraft of draftRows) {
+      const cancelDrafts = async (rowsToCancel: readonly (typeof existingRows)[number][]) => {
+        for (const staleDraft of rowsToCancel) {
           await ctx.trx
             .updateTable('ludy_hr.commission_statement_line')
-            .set({
-              status: 'cancelled',
-              updated_at: ctx.now,
-            })
+            .set({ status: 'cancelled', updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', staleDraft.id)
             .execute();
         }
+      };
+
+      const netApprovedCarried = approvedCarried.minus(approvedOffset);
+      const delta = targetCarryover.minus(netApprovedCarried);
+
+      if (delta.isZero()) {
+        await cancelDrafts(draftClawbacks);
+        await cancelDrafts(draftOffsets);
         continue;
       }
 
-      if (emp.status !== 'active') {
+      if (delta.lessThan(ZERO)) {
+        // Already-approved carryovers exceed the new target: cancel any draft clawbacks and
+        // maintain one compensating positive draft adjustment in carryoverMonth for human approval.
+        await cancelDrafts(draftClawbacks);
+        if (emp.status !== 'active') continue;
+        const offsetVnd = delta.abs().toFixed(0);
+        const matchingDraft = draftOffsets.find((r) => r.period_month === carryoverMonth);
+        if (matchingDraft) {
+          if (!money(matchingDraft.commission_amount_vnd).equals(money(offsetVnd))) {
+            await ctx.trx
+              .updateTable('ludy_hr.commission_statement_line')
+              .set({ commission_amount_vnd: offsetVnd, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', matchingDraft.id)
+              .execute();
+          }
+          await cancelDrafts(draftOffsets.filter((r) => r.id !== matchingDraft.id));
+          continue;
+        }
+        await cancelDrafts(draftOffsets);
+        const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
+          ctx.trx,
+          ctx.orgId,
+          legalEntityId,
+          emp.id,
+          carryoverMonth,
+        );
+        const insertedOffset = await ctx.trx
+          .insertInto('ludy_hr.commission_statement_line')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: legalEntityId,
+            period_month: carryoverMonth,
+            employee_id: emp.id,
+            plan_id: null,
+            department_id: emp.department_id,
+            line_kind: 'adjustment',
+            source_kind: 'manual_batch',
+            source_order_id: null,
+            source_order_number: offsetMarker,
+            source_deal_id: null,
+            order_date: null,
+            settlement_state: 'manual',
+            split_pct: '100.000',
+            eligible_revenue_vnd: '0',
+            quota_target_vnd: null,
+            quota_attainment_pct: null,
+            effective_rate_pct: '0.000',
+            commission_amount_vnd: offsetVnd,
+            clawback_of_line_id: null,
+            status: 'draft',
+            note: `Art. 102 carryover offset adjustment for ${input.periodMonth}`,
+            created_by: callerUserId,
+            created_at: orderedCreatedAt,
+            updated_at: ctx.now,
+          })
+          .returning(['id'])
+          .executeTakeFirstOrThrow();
+        await emitCommissionApprovalWaiting(ctx, {
+          lineId: insertedOffset.id,
+          legalEntityId,
+          departmentId: emp.department_id,
+        });
         continue;
       }
 
-      const signedCarryoverVnd = remainingToCarry.negated().toFixed(0);
+      // delta > 0: cancel any stale draft offsets and maintain one draft carryover clawback.
+      await cancelDrafts(draftOffsets);
+      if (emp.status !== 'active') continue;
 
-      if (draftRows.length > 0) {
-        const primaryDraft = draftRows[0]!;
+      const signedCarryoverVnd = delta.negated().toFixed(0);
+      const primaryDraft = draftClawbacks.find((r) => r.period_month === carryoverMonth);
+      if (primaryDraft) {
         if (!money(primaryDraft.commission_amount_vnd).equals(money(signedCarryoverVnd))) {
           await ctx.trx
             .updateTable('ludy_hr.commission_statement_line')
-            .set({
-              commission_amount_vnd: signedCarryoverVnd,
-              updated_at: ctx.now,
-            })
+            .set({ commission_amount_vnd: signedCarryoverVnd, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', primaryDraft.id)
             .execute();
         }
-        for (const extraDraft of draftRows.slice(1)) {
-          await ctx.trx
-            .updateTable('ludy_hr.commission_statement_line')
-            .set({
-              status: 'cancelled',
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', extraDraft.id)
-            .execute();
-        }
+        await cancelDrafts(draftClawbacks.filter((r) => r.id !== primaryDraft.id));
         continue;
       }
+      await cancelDrafts(draftClawbacks);
 
       const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
         ctx.trx,
         ctx.orgId,
         legalEntityId,
         emp.id,
-        nextPeriodMonth,
+        carryoverMonth,
       );
       const insertedCarryover = await ctx.trx
         .insertInto('ludy_hr.commission_statement_line')
         .values({
           org_id: ctx.orgId,
           legal_entity_id: legalEntityId,
-          period_month: nextPeriodMonth,
+          period_month: carryoverMonth,
           employee_id: emp.id,
           plan_id: null,
           department_id: emp.department_id,

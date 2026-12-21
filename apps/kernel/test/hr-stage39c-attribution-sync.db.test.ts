@@ -662,6 +662,39 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(lateInOct!.eligible).toBe(false);
     expect(lateInOct!.skipReason).toBe('unpaid_131');
 
+    // Partial 10% deposit order in 2026-11: Finance returns state='paid' for the 5M deposit invoice,
+    // but issuedTotal (5M) < order.total (50M) so collected_131 MUST mark it unpaid_131 / partly_paid.
+    const custDeposit = await o.createCustomer('Cong ty Dat Coc 10%');
+    const orderDeposit = await o.createSalesOrder({
+      buyerPartyId: custDeposit,
+      buyerName: 'Cong ty Dat Coc 10%',
+      ownerUserId: o.repA,
+      orderDate: '2026-11-10',
+      subtotalVnd: '50000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custDeposit,
+      orderId: orderDeposit.orderId,
+      invoiceNumber: '0000104',
+      date: '2026-11-11',
+      totalVnd: '5000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: custDeposit,
+      date: '2026-11-12',
+      amountVnd: '5000000',
+    });
+    const novPreview = await o.query<HrCommissionStatementPreviewResult>(
+      o.owner,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-11' },
+    );
+    const depositInNov = novPreview.lines.find((c) => c.sourceOrderId === orderDeposit.orderId);
+    expect(depositInNov).toBeDefined();
+    expect(depositInNov!.eligible).toBe(false);
+    expect(depositInNov!.skipReason).toBe('unpaid_131');
+    expect(depositInNov!.settlementState).toBe('partly_paid');
+
     const genLateNov = await o.exec<HrCommissionStatementGenerateResult>(
       o.owner,
       'hr.commission.statement.generate',
@@ -916,10 +949,17 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     );
     await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: novComm.lineId });
 
-    // Clawback in a period earlier than the original commission line (2026-09 < 2026-10) MUST fail 422.
+    // Clawback targeting a frozen payroll month (2026-09) MUST fail 409 HR_RUN_NOT_DRAFT;
+    // clawback in an earlier open period (2026-08 < 2026-10) MUST fail 422 HR_COMMISSION_AMOUNT_INVALID.
     await expect(
       o.exec(o.owner, 'hr.commission.clawback.create', {
         periodMonth: '2026-09',
+        items: [{ sourceLineId: octLineId, refundRatioPct: '100' }],
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_RUN_NOT_DRAFT' });
+    await expect(
+      o.exec(o.owner, 'hr.commission.clawback.create', {
+        periodMonth: '2026-08',
         items: [{ sourceLineId: octLineId, refundRatioPct: '100' }],
       }),
     ).rejects.toMatchObject({ status: 422, code: 'HR_COMMISSION_AMOUNT_INVALID' });
@@ -1094,8 +1134,10 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     );
     expect(empBCarryAfter.map((r) => r.status)).toEqual(['cancelled']);
 
-    // Over-approved carryover protection: empA already has an APPROVED -3,000,000 carryover in 2026-12.
-    // Approving an extra 2026-11 commission for empA shrinks target carryover below approved -> 409 conflict!
+    // Over-approved carryover reconciliation: empA already has an APPROVED -3,000,000 carryover in 2026-12.
+    // Approving an extra +2,000,000 commission for empA in 2026-11 shrinks target carryover to 1,000,000 ->
+    // re-sync succeeds (never deadlocks 2026-11) and creates an idempotent compensating positive draft
+    // adjustment (CARRYOVER-OFFSET-2026-11, +2,000,000) in 2026-12 for human approval.
     const empANovExtra = await o.exec<HrCommissionStatementActionResult>(
       o.owner,
       'hr.commission.statement.create_manual',
@@ -1106,12 +1148,23 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       },
     );
     await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: empANovExtra.lineId });
-    await expect(
-      o.exec(o.owner, 'hr.commission.sync_payroll', {
-        periodMonth: '2026-11',
-        runId: novRun.runId,
-      }),
-    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_CARRYOVER_OVER_APPROVED' });
+    await o.exec(o.owner, 'hr.commission.sync_payroll', {
+      periodMonth: '2026-11',
+      runId: novRun.runId,
+    });
+    const { rows: empAOffsetRows } = await adminPool.query<{
+      line_kind: string;
+      status: string;
+      commission_amount_vnd: string;
+    }>(
+      `SELECT line_kind, status, commission_amount_vnd FROM ludy_hr.commission_statement_line
+       WHERE org_id = $1 AND employee_id = $2 AND period_month = '2026-12'
+         AND source_order_number = 'CARRYOVER-OFFSET-2026-11'`,
+      [o.orgId, o.empAId],
+    );
+    expect(empAOffsetRows).toHaveLength(1);
+    expect(empAOffsetRows[0]).toMatchObject({ line_kind: 'adjustment', status: 'draft' });
+    expect(money(empAOffsetRows[0]!.commission_amount_vnd).eq(money('2000000'))).toBe(true);
 
     // Manual kpiCommission override protection: refuse sync with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED.
     const janComm = await o.exec<HrCommissionStatementActionResult>(
