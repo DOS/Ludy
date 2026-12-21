@@ -1327,9 +1327,9 @@ describe('MeetingNotesCard hardening (#11415)', () => {
                 key: 'summary',
                 lines: [
                   { text: 'Âm giây', own: false, seconds: -10 },
-                  { text: 'NaN giây', own: false, seconds: Number.NaN },
-                  { text: 'Infinity giây', own: false, seconds: Number.POSITIVE_INFINITY },
-                  { text: 'NegInfinity giây', own: false, seconds: Number.NEGATIVE_INFINITY },
+                  { text: 'Giây không hợp lệ', own: false, seconds: Number.NaN },
+                  { text: 'Vô cực dương', own: false, seconds: Number.POSITIVE_INFINITY },
+                  { text: 'Vô cực âm', own: false, seconds: Number.NEGATIVE_INFINITY },
                   { text: 'Hợp lệ 0 giây', own: false, seconds: 0 },
                 ],
               },
