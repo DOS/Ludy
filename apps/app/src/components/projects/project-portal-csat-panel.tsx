@@ -30,6 +30,7 @@ import {
   type PortalOrgEpochContext,
 } from '../../lib/project-portal-admin.ts';
 import { toast } from '../../lib/toast.ts';
+import { ProjectPortalCashCsatVyDialog } from './project-portal-cash-csat-vy-dialog.tsx';
 
 export type PortalCsatFilter = 'all' | 'needs_recovery' | 'acknowledged' | 'resolved';
 
@@ -43,6 +44,7 @@ const CSAT_FILTERS: readonly PortalCsatFilter[] = [
 export interface ProjectPortalCsatPanelProps {
   projectId: string;
   portalLinkId: string;
+  slug?: string | undefined;
   canManageLink: boolean;
   isArchived?: boolean | undefined;
   initialData?: ProjectPortalCsatListResult | undefined;
@@ -94,12 +96,14 @@ function deriveSummaryFallback(ratings: readonly ProjectPortalCsatItem[]): Proje
 export function ProjectPortalCsatPanel({
   projectId,
   portalLinkId,
+  slug,
   canManageLink,
   isArchived = false,
   initialData,
   initialFilter = 'all',
 }: ProjectPortalCsatPanelProps) {
   const t = useTranslations('projects.portal.admin.csatPanel');
+  const tv = useTranslations('projects.portal.vyCashCsat');
   const f = useFormat();
   const queryClient = useQueryClient();
   const idPrefix = useId();
@@ -118,6 +122,10 @@ export function ProjectPortalCsatPanel({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [resolvingIds, setResolvingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lastMutationError, setLastMutationError] = useState<unknown>(null);
+  const [vyDraftTarget, setVyDraftTarget] = useState<{
+    ratingId: string;
+    mode: 'csat_recovery' | 'testimonial_request';
+  } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -132,6 +140,7 @@ export function ProjectPortalCsatPanel({
     setNoteDrafts({});
     setResolvingIds(new Set());
     setLastMutationError(null);
+    setVyDraftTarget(null);
   }, [selectionKey, initialFilter]);
 
   const listQuery = useQuery({
@@ -426,6 +435,32 @@ export function ProjectPortalCsatPanel({
                         </div>
                       )}
 
+                      {canManage && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11"
+                            data-testid={
+                              item.rating <= 3
+                                ? `portal-csat-vy-recovery-btn-${item.id}`
+                                : `portal-csat-vy-testimonial-btn-${item.id}`
+                            }
+                            onClick={() =>
+                              setVyDraftTarget({
+                                ratingId: item.id,
+                                mode: item.rating <= 3 ? 'csat_recovery' : 'testimonial_request',
+                              })
+                            }
+                          >
+                            {item.rating <= 3
+                              ? tv('modes.csat_recovery.triggerBtn')
+                              : tv('modes.testimonial_request.triggerBtn')}
+                          </Button>
+                        </div>
+                      )}
+
                       {canAction && (
                         <div className="space-y-2 border-t border-border pt-2.5">
                           <div className="space-y-1">
@@ -480,6 +515,20 @@ export function ProjectPortalCsatPanel({
           </>
         )}
       </CardContent>
+
+      {vyDraftTarget && (
+        <ProjectPortalCashCsatVyDialog
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setVyDraftTarget(null);
+          }}
+          slug={slug}
+          projectId={projectId}
+          portalLinkId={portalLinkId}
+          mode={vyDraftTarget.mode}
+          ratingId={vyDraftTarget.ratingId}
+        />
+      )}
     </Card>
   );
 }
