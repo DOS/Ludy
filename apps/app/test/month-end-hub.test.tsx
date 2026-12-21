@@ -10,6 +10,7 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AiMeter,
+  CapitalizationGuardReport,
   FinanceMonthEndSummaryOut,
   ManagerialPnlOut,
   MonthClose,
@@ -21,6 +22,7 @@ import {
   filterManagerialPnlRows,
   pairTotalDiffAmount,
   resolveMonthEndHashTab,
+  resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
@@ -29,7 +31,9 @@ import {
 } from '../src/lib/month-end-hub.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
-const recordedQueries = vi.hoisted(() => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown }>);
+const recordedQueries = vi.hoisted(
+  () => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown; input?: unknown }>,
+);
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
@@ -40,6 +44,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
         queryKey: options.queryKey,
         enabled: options.enabled,
         refetchInterval: options.refetchInterval,
+        input: (options.meta as { input?: unknown } | undefined)?.input,
       });
       return actual.useQuery(options, clientArg);
     },
@@ -53,10 +58,11 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return () => ({
+          return (opts?: { input?: unknown }) => ({
             queryKey: path,
             queryFn: () => Promise.reject(new Error('not fetched')),
             retryOnMount: false,
+            meta: opts?.input !== undefined ? { input: opts.input } : undefined,
           });
         }
         if (prop === 'key') return () => path;
@@ -313,11 +319,16 @@ async function renderHub(opts: {
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
+  capGuard?: CapitalizationGuardReport | null;
+  localizationPack?: 'vn' | 'global' | undefined;
   today?: Date | undefined;
 }): Promise<string> {
   recordedQueries.length = 0;
   cache.current.clear();
-  cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
+  cache.current.setQueryData(['org', 'get'], {
+    role: opts.role ?? 'owner',
+    ...(opts.localizationPack ? { localizationPack: opts.localizationPack } : {}),
+  });
   cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
   cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], SAMPLE_AUDIT);
   cache.current.setQueryData(['financeMonthEnd', 'managerialPnl'], SAMPLE_PNL);
@@ -327,6 +338,9 @@ async function renderHub(opts: {
   }
   if (opts.summary) {
     cache.current.setQueryData(['financeMonthEnd', 'summary'], opts.summary);
+  }
+  if (opts.capGuard) {
+    cache.current.setQueryData(['fixedAssets', 'capitalizationGuard'], opts.capGuard);
   }
 
   const locale = opts.locale ?? 'vi';
@@ -634,5 +648,128 @@ describe('MonthEndHubView rendering', () => {
     expect(findQuery(['financeMonthEnd', 'crossAudit'])).toMatchObject({ enabled: true, refetchInterval: false });
     expect(findQuery(['financeMonthEnd', 'taxFilingReceipts', 'list'])).toMatchObject({ enabled: false, refetchInterval: false });
     expect(findQuery(['financeMonthClose', 'get'])).toMatchObject({ enabled: false, refetchInterval: false });
+  });
+
+  it('resolves valid ?month=YYYY-MM query param and rejects invalid values (#9672)', () => {
+    expect(resolveMonthEndHubMonth('?tab=cross_audit&month=2026-12')).toBe('2026-12');
+    expect(resolveMonthEndHubMonth('?month=2026-01')).toBe('2026-01');
+    expect(resolveMonthEndHubMonth('?month=2026-13')).toBeNull();
+    expect(resolveMonthEndHubMonth('?month=not-a-month')).toBeNull();
+    expect(resolveMonthEndHubMonth('')).toBeNull();
+  });
+
+  it('surfaces compact TT45 capitalization guard alert badge with includeAi:false and Fixed Assets deep-link (#10817)', async () => {
+    const capGuard: CapitalizationGuardReport = {
+      legalEntityId: ENTITY_ID,
+      regime: 'tt99',
+      chartVersion: 'tt99-v1',
+      fromDate: '2026-10-01',
+      toDate: '2026-10-31',
+      thresholds: { tscdMinVnd: '30000000', prepaidMinVnd: '10000000', prepaidMaxVnd: '29999999' },
+      summary: {
+        totalCandidates: 2,
+        tscdCount: 1,
+        prepaidCount: 1,
+        totalAtRiskVnd: '63000000',
+        tscdExposureVnd: '45000000',
+        prepaidExposureVnd: '18000000',
+        truncated: false,
+      },
+      ai: 'off',
+      fallback: true,
+      candidates: [],
+    };
+    const html = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      capGuard,
+    });
+    expect(html).toContain('data-testid="month-end-cap-guard-alert"');
+    expect(html).toContain('data-testid="month-end-cap-guard-link"');
+    expect(html).toContain('href="/demo/fixed-assets?period=2026-10#capitalization-guard"');
+    expect(html).toMatch(/63[.,\s]000[.,\s]000/);
+
+    const capQuery = recordedQueries.find(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'fixedAssets' && q.queryKey[1] === 'capitalizationGuard',
+    );
+    expect(capQuery?.enabled).toBe(true);
+    expect((capQuery?.input as { includeAi?: boolean; period?: string } | undefined)?.includeAi).toBe(false);
+    expect((capQuery?.input as { includeAi?: boolean; period?: string } | undefined)?.period).toBe('2026-10');
+
+    // Hidden cleanly when 0 candidates exist.
+    const cleanHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      capGuard: {
+        ...capGuard,
+        summary: {
+          totalCandidates: 0,
+          tscdCount: 0,
+          prepaidCount: 0,
+          totalAtRiskVnd: '0',
+          tscdExposureVnd: '0',
+          prepaidExposureVnd: '0',
+          truncated: false,
+        },
+      },
+    });
+    expect(cleanHtml).not.toContain('data-testid="month-end-cap-guard-alert"');
+  });
+
+  it('registers the dossier tab in MONTH_END_HUB_TABS and mounts TbSupportingDossierPanel only when active (#11097)', async () => {
+    expect(resolveMonthEndHubTab('?tab=dossier', '')).toBe('dossier');
+    expect(resolveMonthEndHashTab('#dossier')).toBe('dossier');
+
+    const dossierHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'dossier',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(dossierHtml).toContain('id="month-end-tab-dossier"');
+    expect(dossierHtml).toContain('aria-controls="month-end-tabpanel-dossier"');
+    expect(dossierHtml).toContain('data-testid="tb-supporting-dossier-panel"');
+
+    const crossAuditHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(crossAuditHtml).toContain('id="month-end-tab-dossier"');
+    expect(crossAuditHtml).not.toContain('data-testid="tb-supporting-dossier-panel"');
+  });
+
+  it('gates Vietnam HTKK/CIT month-end hub with VnOnlyRouteNotice for Global orgs while keeping Vietnam orgs unchanged (#11156)', async () => {
+    const globalHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'global',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(globalHtml).toContain('data-testid="vn-only-route-notice"');
+    expect(globalHtml).not.toContain('data-testid="month-end-stat-strip"');
+    expect(globalHtml).not.toContain('data-testid="month-end-hard-blockers"');
+
+    // No Vietnam HTKK/CIT queries fire for Global orgs.
+    const gatedQueries = recordedQueries.filter(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] !== 'org' && q.queryKey[0] !== 'ai',
+    );
+    expect(gatedQueries.length).toBeGreaterThan(0);
+    for (const q of gatedQueries) {
+      expect(q.enabled).toBe(false);
+    }
+
+    const vnHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'vn',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(vnHtml).not.toContain('data-testid="vn-only-route-notice"');
+    expect(vnHtml).toContain('data-testid="month-end-stat-strip"');
   });
 });

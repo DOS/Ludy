@@ -211,7 +211,7 @@ export function NoteEmbedPickerDialog({
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault();
                   setActiveIndex((safeIndex - 1 + itemCount) % itemCount);
-                } else if (e.key === 'Enter') {
+                } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();
                   pickAt(safeIndex);
                 }

@@ -360,8 +360,8 @@ describe('capture controller: suggestion, attach only on choice, event refused, 
     expect(pillWindowBounds({ x: 100, y: 50, width: 300, height: 100 }, { warning: 'warn', eventTitle: 'Họp' })).toEqual({
       x: 100,
       y: 50,
-      width: 360,
-      height: 188,
+      width: 300,
+      height: 100,
     });
   });
 
@@ -582,6 +582,7 @@ describe('start window: the question about the suggested event', () => {
       pushState(baseConsentState({ suggestedEventId: 'ev-a', busy: true }));
       expect(byId.get('suggest-box')!.hidden()).toBe(true);
       expect(byId.get('agenda-hint')!.hidden()).toBe(false);
+      pushState(baseConsentState({ suggestedEventId: 'ev-a', busy: false }));
       (byId.get('title-input') as unknown as { value: string }).value = 'Họp';
       submitForm(byId);
       expect('agendaId' in submitted[0]!).toBe(false);

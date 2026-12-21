@@ -10,6 +10,8 @@
 //
 // Refreshing the times: sum the per-test durations of a green run by file (the `list` reporter prints
 // `tests/<file>:<line> › title (N.Ns)`) and rewrite e2e-test-times.json. A stale file only makes the split less even.
+// The #9387 refresh took each test's wall time instead (the log timestamp of its result line minus the one before it in
+// the same shard), so the hooks and setup between tests count too; both sums were within 1% on that run.
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assignShards } from './db-shards.mjs';

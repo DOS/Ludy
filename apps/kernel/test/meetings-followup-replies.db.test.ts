@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { AiBudgetExhaustedError, type AiMeter } from '@ludy/agent';
 import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
@@ -16,7 +17,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyFacts, FollowupReplyStatus } from '@ludy/kernel-contract';
-import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { followupRepliesQuery, meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { processInboundEmail } from '../src/inbound.ts';
@@ -1006,5 +1007,383 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const out = await runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), m);
     expect(out).toEqual({ state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2 });
     expect(runner.calls()).toBe(0);
+  });
+
+  // #10227 (1): case-insensitive and whitespace-safe Amazon SES provider ID matching across SQL and JS.
+  it('matches mixed-case and whitespace-padded Amazon SES provider IDs in both replies and reply_facts (#10227)', async () => {
+    const m = await seedMeeting();
+    await seedActionItem(m, 'Chốt điều khoản giao hàng');
+    const sent = await seedSentMail(m, 'sescase10227@mau.test', { provider: 'ses', providerId: '  SeS-CaSe-10227-AbC  ' });
+    const upperRef = `<${sent.providerId.trim().toUpperCase()}@EU-WEST-1.AMAZONSES.COM>`;
+    await deliver(raw({ from: 'sescase10227@mau.test', to: inboxAddress, inReplyTo: upperRef, references: upperRef, body: 'Anh xác nhận điều khoản giao hàng rồi.' }));
+
+    const r1 = await replies('recorder', m);
+    expect(r1.recipients).toEqual([{ address: 'sescase10227@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+    const f1 = await factsOf('recorder', m);
+    expect(f1.replies).toHaveLength(1);
+    expect(f1.replies[0]?.text).toContain('điều khoản giao hàng');
+
+    // Pad the stored email_refs entry with leading/trailing whitespace to verify both SQL btrim and JS trim().
+    await sql(
+      "UPDATE ludy_kernel.conversation_message SET email_refs = ARRAY[$2]::text[] WHERE org_id = $1 AND conversation_id = $3 AND direction = 'in'",
+      [orgId, `  ${upperRef}  `, r1.recipients[0]!.conversationId],
+    );
+    const r2 = await replies('recorder', m);
+    expect(r2.recipients).toEqual([{ address: 'sescase10227@mau.test', repliedAt: expect.any(String), conversationId: r1.recipients[0]!.conversationId }]);
+    const f2 = await factsOf('recorder', m);
+    expect(f2.replies).toHaveLength(1);
+    expect(f2.replies[0]?.address).toBe('sescase10227@mau.test');
+  });
+
+  // #10227 (2): filter platform-removed messages and resolve equal-timestamp ties deterministically by highest message id in meetings.followup.replies.
+  it('excludes platform-removed replies and breaks equal-timestamp ties by highest message id in meetings.followup.replies (#10227)', async () => {
+    const m = await seedMeeting();
+    const mailVer = await seedSentMail(m, 'rmver10227@mau.test');
+    const mailUnv = await seedSentMail(m, 'rmunv10227@mau.test');
+    await deliver(raw({ from: 'rmver10227@mau.test', to: inboxAddress, inReplyTo: mailVer.messageId, references: mailVer.messageId }));
+    await deliver(raw({ from: 'rmunv10227@mau.test', to: inboxAddress, inReplyTo: mailUnv.messageId, references: mailUnv.messageId, auth: 'none' }));
+
+    const before = await replies('recorder', m);
+    expect(before.unverified).toBe(1);
+    expect(before.recipients.find((r) => r.address === 'rmver10227@mau.test')?.repliedAt).toEqual(expect.any(String));
+
+    await sql(
+      "UPDATE ludy_kernel.conversation_message SET platform_removed_at = now(), body = '', attachments = '{}' WHERE org_id = $1 AND direction = 'in' AND (email_refs @> ARRAY[$2]::text[] OR email_refs @> ARRAY[$3]::text[])",
+      [orgId, mailVer.messageId, mailUnv.messageId],
+    );
+    const after = await replies('recorder', m);
+    expect(after.unverified).toBe(0);
+    expect(after.recipients).toEqual([
+      { address: 'rmunv10227@mau.test', repliedAt: null, conversationId: null },
+      { address: 'rmver10227@mau.test', repliedAt: null, conversationId: null },
+    ]);
+
+    // Equal-timestamp tie across two distinct conversations of the same recipient: highest m.id wins deterministically.
+    const mTie = await seedMeeting();
+    const tieMail1 = await seedSentMail(mTie, 'tie10227@mau.test');
+    const tieMail2 = await seedSentMail(mTie, 'tie10227@mau.test');
+    await deliver(raw({ from: 'tie10227@mau.test', to: inboxAddress, inReplyTo: tieMail1.messageId, references: tieMail1.messageId }));
+    await deliver(raw({ from: 'tie10227@mau.test', to: inboxAddress, inReplyTo: tieMail2.messageId, references: tieMail2.messageId }));
+    const tiedRows = await sql<{ id: string; conversation_id: string }>(
+      "SELECT id, conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND direction = 'in' AND (email_refs @> ARRAY[$2]::text[] OR email_refs @> ARRAY[$3]::text[]) ORDER BY id DESC",
+      [orgId, tieMail1.messageId, tieMail2.messageId],
+    );
+    expect(tiedRows).toHaveLength(2);
+    expect(tiedRows[0]!.conversation_id).not.toBe(tiedRows[1]!.conversation_id);
+    await sql(
+      "UPDATE ludy_kernel.conversation_message SET received_at = now() + interval '2 seconds' WHERE org_id = $1 AND id = ANY($2::uuid[])",
+      [orgId, tiedRows.map((row) => row.id)],
+    );
+    const tieRes = await replies('recorder', mTie);
+    expect(tieRes.recipients[0]?.conversationId).toBe(tiedRows[0]!.conversation_id);
+  });
+
+  // #10227 (3): case-insensitive identity lookup, accurate inboxAccess on 0-mail meetings, and ignoring blank provider_message_id matchers.
+  it('matches mixed-case Inbox identities, checks inboxAccess when zero mails exist, and skips blank provider_message_id matchers (#10227)', async () => {
+    const mZeroPlain = await seedMeeting('plain');
+    expect(await replies('plain', mZeroPlain)).toEqual({ meetingId: mZeroPlain, recipients: [], unverified: 0, inboxAccess: false });
+    const mZeroAdmin = await seedMeeting('recorder');
+    expect(await replies('recorder', mZeroAdmin)).toEqual({ meetingId: mZeroAdmin, recipients: [], unverified: 0, inboxAccess: true });
+
+    const mCase = await seedMeeting();
+    await seedActionItem(mCase, 'Xác nhận lịch nghiệm thu');
+    const mailCase = await seedSentMail(mCase, 'mixedcase10227@mau.test');
+    await deliver(raw({ from: 'mixedcase10227@mau.test', to: inboxAddress, inReplyTo: mailCase.messageId, references: mailCase.messageId, body: 'Anh đồng ý lịch nghiệm thu.' }));
+    await sql(
+      "UPDATE ludy_kernel.conversation_identity SET external_user_id = '  MixedCase10227@Mau.Test  ' WHERE org_id = $1 AND provider = 'email' AND external_user_id = 'mixedcase10227@mau.test'",
+      [orgId],
+    );
+    const caseReplies = await replies('recorder', mCase);
+    expect(caseReplies.recipients).toEqual([{ address: 'mixedcase10227@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+    const caseFacts = await factsOf('recorder', mCase);
+    expect(caseFacts.replies).toHaveLength(1);
+    expect(caseFacts.replies[0]?.address).toBe('mixedcase10227@mau.test');
+
+    // A blank/whitespace provider_message_id must not generate a bogus SES regex matching empty-local-part refs.
+    const mBlank = await seedMeeting();
+    await seedActionItem(mBlank, 'Kiểm tra mã nhà cung cấp rỗng');
+    await seedSentMail(mBlank, 'blank10227@mau.test', { provider: 'ses', providerId: '   ' });
+    await deliver(raw({ from: 'blank10227@mau.test', to: inboxAddress, body: 'Thư không liên quan' }));
+    await sql(
+      `UPDATE ludy_kernel.conversation_message m
+          SET email_refs = ARRAY['<@eu-west-1.amazonses.com>', '<   @eu-west-1.amazonses.com>']::text[]
+         FROM ludy_kernel.conversation c
+         JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
+        WHERE m.org_id = $1 AND c.org_id = m.org_id AND c.id = m.conversation_id
+          AND i.external_user_id = 'blank10227@mau.test' AND m.direction = 'in'`,
+      [orgId],
+    );
+    expect(await replies('recorder', mBlank)).toEqual({
+      meetingId: mBlank,
+      recipients: [{ address: 'blank10227@mau.test', repliedAt: null, conversationId: null }],
+      unverified: 0,
+      inboxAccess: true,
+    });
+    expect(await factsOf('recorder', mBlank)).toMatchObject({ inboxAccess: true, items: [], replies: [] });
+  });
+
+  // #10227 (4a): prevent FOLLOWUP_REPLY_MESSAGES_MAX cap starvation when 10+ addresses have newer itemIds: [] replies above older item-carrying replies alongside direct answers.
+  it('prevents cap starvation by prioritizing direct item replies ahead of retraction bundles (#10227)', async () => {
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
+
+    const mMix = await seedMeeting();
+    const itemMix = await seedActionItem(mMix, 'Gửi phụ lục hợp đồng đợt 2');
+    const fpMix = await fingerprint(itemMix);
+    const stalePayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: [{ id: itemMix, fp: '0'.repeat(32) }] });
+    const freshPayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: [{ id: itemMix, fp: fpMix }] });
+
+    const directMails = Array.from({ length: 2 }, (_, i) => ({
+      addr: `direct10227-${i}@mau.test`,
+      messageId: `<fu-${randomUUID()}@ludy.test>`,
+      offsetSec: 10 + i,
+      body: `Khách trực tiếp ${i} đồng ý phụ lục.`,
+    }));
+    const retractPairs = Array.from({ length: 10 }, (_, i) => ({
+      addr: `retract10227-${i}@mau.test`,
+      currentId: `<fu-${randomUUID()}@ludy.test>`,
+      staleId: `<fu-${randomUUID()}@ludy.test>`,
+      currentOffsetSec: 20 + i,
+      staleOffsetSec: 50 + i,
+      currentBody: `Khách ${i} đồng ý ban đầu.`,
+      staleBody: `Khách ${i} rút lại ý kiến.`,
+    }));
+
+    // Bulk-seed all sent mails in one connection to avoid per-row TCP handshakes.
+    await admin(async (c) => {
+      for (const d of directMails) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued')`,
+          [orgId, mMix, d.addr, freshPayload, d.messageId],
+        );
+      }
+      for (const p of retractPairs) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued'),
+                  ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $6::jsonb, $7, 'queued')`,
+          [orgId, mMix, p.addr, freshPayload, p.currentId, stalePayload, p.staleId],
+        );
+      }
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source_id = $2", [orgId, mMix]);
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'other', provider_message_id = 'p-' || id::text WHERE org_id = $1 AND source_id = $2", [orgId, mMix]);
+    });
+
+    for (const d of directMails) {
+      await deliver(raw({ from: d.addr, to: inboxAddress, inReplyTo: d.messageId, references: d.messageId, body: d.body }));
+    }
+    for (const p of retractPairs) {
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.currentId, references: p.currentId, body: p.currentBody }));
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.staleId, references: p.staleId, body: p.staleBody }));
+    }
+
+    await admin(async (c) => {
+      for (const d of directMails) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, d.messageId, d.offsetSec],
+        );
+      }
+      for (const p of retractPairs) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.currentId, p.currentOffsetSec],
+        );
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.staleId, p.staleOffsetSec],
+        );
+      }
+    });
+
+    const mixFacts = await factsOf('recorder', mMix);
+    expect(mixFacts.items.map((i) => i.id)).toEqual([itemMix]);
+    expect(mixFacts.replies).toHaveLength(10);
+    expect(mixFacts.repliesCut).toBe(12);
+    // Both direct 1-slot addresses are prioritized ahead of 2-slot retraction bundles.
+    expect(mixFacts.replies.filter((r) => r.address === 'direct10227-0@mau.test')).toHaveLength(1);
+    expect(mixFacts.replies.filter((r) => r.address === 'direct10227-1@mau.test')).toHaveLength(1);
+    // Every selected retract address keeps both its newer itemIds: [] reply and its older item-carrying reply; no orphan itemIds: [] entries.
+    const byAddrMix = new Map<string, FollowupReplyFacts['replies']>();
+    for (const r of mixFacts.replies) {
+      const list = byAddrMix.get(r.address) ?? [];
+      list.push(r);
+      byAddrMix.set(r.address, list);
+    }
+    for (const [addr, list] of byAddrMix) {
+      if (addr.startsWith('retract10227-')) {
+        expect(list).toHaveLength(2);
+        expect(list[0]!.itemIds).toEqual([]);
+        expect(list[1]!.itemIds).toEqual([itemMix]);
+        expect(Date.parse(list[0]!.receivedAt)).toBeGreaterThan(Date.parse(list[1]!.receivedAt));
+      }
+    }
+  }, 60_000);
+
+  // #10227 (4b): when all 10+ addresses have newer itemIds: [] replies above older item-carrying replies, select complete retraction+item bundles without starvation and preserve retraction safety end-to-end.
+  it('selects complete retraction+item bundles without starvation when every address has a newer retraction (#10227)', async () => {
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
+
+    const mAll = await seedMeeting();
+    const itemAll = await seedActionItem(mAll, 'Chốt tiến độ bàn giao');
+    const fpAll = await fingerprint(itemAll);
+    const freshPayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: [{ id: itemAll, fp: fpAll }] });
+    const stalePayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: [{ id: itemAll, fp: '0'.repeat(32) }] });
+
+    const bundlePairs = Array.from({ length: 10 }, (_, i) => ({
+      addr: `bundle10227-${i}@mau.test`,
+      currentId: `<fu-${randomUUID()}@ludy.test>`,
+      staleId: `<fu-${randomUUID()}@ludy.test>`,
+      currentOffsetSec: 10 + i,
+      staleOffsetSec: 40 + i,
+      currentBody: `Khách gói ${i} xác nhận tiến độ bàn giao.`,
+      staleBody: `Khách gói ${i} tạm hoãn lại nhé.`,
+    }));
+
+    await admin(async (c) => {
+      for (const p of bundlePairs) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued'),
+                  ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $6::jsonb, $7, 'queued')`,
+          [orgId, mAll, p.addr, freshPayload, p.currentId, stalePayload, p.staleId],
+        );
+      }
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source_id = $2", [orgId, mAll]);
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'other', provider_message_id = 'p-' || id::text WHERE org_id = $1 AND source_id = $2", [orgId, mAll]);
+    });
+
+    for (const p of bundlePairs) {
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.currentId, references: p.currentId, body: p.currentBody }));
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.staleId, references: p.staleId, body: p.staleBody }));
+    }
+
+    await admin(async (c) => {
+      for (const p of bundlePairs) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.currentId, p.currentOffsetSec],
+        );
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.staleId, p.staleOffsetSec],
+        );
+      }
+    });
+
+    const allFacts = await factsOf('recorder', mAll);
+    expect(allFacts.items.map((i) => i.id)).toEqual([itemAll]);
+    expect(allFacts.replies).toHaveLength(10);
+    expect(allFacts.repliesCut).toBe(10);
+    const olderIdx = allFacts.replies.findIndex((r) => (r.itemIds?.length ?? 0) > 0);
+    expect(olderIdx).toBeGreaterThanOrEqual(0);
+    const olderReply = allFacts.replies[olderIdx]!;
+    // Retraction safety end-to-end: trying to confirm via the older reply is dropped because the strictly newer retraction of the same address is present.
+    const runner = replyRunner(() => JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: olderIdx + 1, quote: olderReply.text }] }));
+    const checked = await runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), mAll);
+    expect(checked.state).toBe('checked');
+    expect(checked.dropped).toBe(1);
+    expect(checked.items[0]).toMatchObject({ itemId: itemAll, status: 'no_word', quote: null });
+  }, 60_000);
+
+  // #10227 (5): lock meeting row and re-verify retention under lock in meetings.followup.reply_start, and guard isConversationAutoDraftEnabled errors.
+  it('locks the meeting row in reply_start to block retention races and guards auto_draft lookup errors (#10227)', async () => {
+    const mLock = await seedMeeting();
+    const locker = new pg.Client({ connectionString: adminUrl });
+    await locker.connect();
+    let settled = false;
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, mLock]);
+
+      const startPromise = runtime.execute('meetings.followup.reply_start', { meetingId: mLock }, { actor: asUser('recorder'), orgId });
+      void startPromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+
+      // Wait deterministically until reply_start blocks on the meeting row lock.
+      const deadline = Date.now() + 5000;
+      let waiting = false;
+      while (Date.now() < deadline) {
+        const rows = await sql<{ n: string }>(
+          "SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'",
+        );
+        if (Number(rows[0]?.n ?? 0) > 0) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(waiting).toBe(true);
+      expect(settled).toBe(false);
+
+      // Expire text retention while holding the lock, then commit: reply_start must re-verify and reject with MEETING_NOT_FOUND.
+      await locker.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, mLock]);
+      await locker.query('COMMIT');
+
+      expect(await refuses(startPromise)).toBe('MEETING_NOT_FOUND');
+      const startedAudits = await sql<{ id: string }>(
+        "SELECT id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.reply_start' AND target_id = $2 AND outcome = 'ok'",
+        [orgId, mLock],
+      );
+      expect(startedAudits).toEqual([]);
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined);
+      await locker.end();
+    }
+
+    // isConversationAutoDraftEnabled degrades DomainError(MODULE_OFF | FORBIDDEN) to false while propagating unexpected errors.
+    const mGuard = await seedMeeting();
+    let autoDraftMode: 'module_off' | 'forbidden' | 'domain_other' | 'unexpected' = 'module_off';
+    const stubAutoDraft = defineQuery({
+      name: 'kernel.conversation.auto_draft',
+      input: z.strictObject({}),
+      access: ['owner', 'admin', 'member', 'viewer'],
+      handler: async () => {
+        if (autoDraftMode === 'module_off') throw new DomainError('MODULE_OFF', 404, 'Module disabled');
+        if (autoDraftMode === 'forbidden') throw new DomainError('FORBIDDEN', 403, 'Forbidden');
+        if (autoDraftMode === 'domain_other') throw new DomainError('UPSTREAM_FAIL', 503, 'Upstream error');
+        throw new Error('auto-draft boom');
+      },
+    });
+    const guarded = new Runtime(createDb(pools[0]!), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: DOMAIN }).filter((q) => q.name !== 'kernel.conversation.auto_draft'), stubAutoDraft, ...meetingsQueries],
+    });
+
+    autoDraftMode = 'module_off';
+    expect(await guarded.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: mGuard }, { actor: asUser('recorder'), orgId })).toEqual({
+      meetingId: mGuard,
+      enabled: false,
+      reason: 'auto_draft_off',
+    });
+    expect(await refuses(guarded.query('meetings.followup.reply_facts', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+    expect(await refuses(guarded.execute('meetings.followup.reply_start', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+
+    autoDraftMode = 'forbidden';
+    expect(await guarded.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: mGuard }, { actor: asUser('recorder'), orgId })).toEqual({
+      meetingId: mGuard,
+      enabled: false,
+      reason: 'auto_draft_off',
+    });
+    expect(await refuses(guarded.query('meetings.followup.reply_facts', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+    expect(await refuses(guarded.execute('meetings.followup.reply_start', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('FOLLOWUP_REPLY_AUTO_DRAFT_OFF');
+
+    autoDraftMode = 'domain_other';
+    expect(await refuses(guarded.query('meetings.followup.reply_status', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('UPSTREAM_FAIL');
+
+    autoDraftMode = 'unexpected';
+    expect(await refuses(guarded.query('meetings.followup.reply_status', { meetingId: mGuard }, { actor: asUser('recorder'), orgId }))).toBe('INTERNAL');
   });
 });

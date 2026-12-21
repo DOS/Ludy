@@ -168,11 +168,7 @@ test('the recorder works from the keyboard: Start, Pause, Resume and Stop keep t
 
   await test.step('the form is filled and Start pressed with the keyboard; the focus goes to the recording status, not to the top of the page', async () => {
     await page.getByLabel('Tiêu đề cuộc họp').fill('Họp bằng bàn phím');
-    await page.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    const agreed = page.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ });
-    await agreed.focus();
-    await page.keyboard.press('Space');
-    await expect(agreed).toBeChecked();
+    await expect(page.locator('#record-consent-method')).toHaveCount(0);
     const start = page.getByRole('button', { name: 'Bắt đầu ghi' });
     await expect(start).toBeEnabled();
     await start.focus();

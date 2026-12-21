@@ -11,6 +11,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
+  HR_KIOSK_TOKEN_HEADER,
   brandSlug,
   ACCEPTED_ARCHIVE_TYPES,
   ACCEPTED_UPLOAD_TYPES,
@@ -28,7 +29,13 @@ import {
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
   NOTE_SHARE_SESSION_HEADER,
+  NOTEBOOK_SHARE_PAGE_PREFIX,
+  NOTEBOOK_SHARE_SESSION_HEADER,
+  NOTEBOOK_SHARE_TOKEN_HEADER,
   PORTAL_SESSION_HEADER,
+  PORTAL_TOKEN_HEADER,
+  PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_PORTAL_TOKEN_PATTERN,
   NOTE_SHARE_PAGE_PREFIX,
   PROJECT_INTAKE_PAGE_PREFIX,
   PROJECT_PORTAL_PAGE_PREFIX,
@@ -74,6 +81,14 @@ import {
   type VoucherType,
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
+  BALANCE_CONFIRMATION_TOKEN_PATTERN,
+  DOCUMENT_REQUEST_TOKEN_PATTERN,
+  PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES,
+  PROJECT_WORK_ORDER_TOKEN_PATTERN,
+  WORK_ORDER_TOKEN_HEADER,
+  conversationAttachmentMaxBytes,
+  type ConversationAttachmentKind,
+  type ConversationAttachmentType,
 } from '@ludy/kernel-contract';
 import {
   BlobConflictError,
@@ -84,9 +99,11 @@ import {
   archiveKey,
   EXTENSION_SCOPES,
   fileKey,
+  openVerified,
   putFile,
   readVerified,
   sha256Hex,
+  stagedWriteFor,
   decryptBlobChunks,
   generateMediaDataKey,
   hasFreshMfa,
@@ -160,7 +177,7 @@ import {
   type VatReport,
 } from '@ludy/mod-finance';
 import { readLogoImage, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
-import { buildBankFileWorkbook, buildDeclarationWorkbook } from '@ludy/mod-hr';
+import { buildBankFileWorkbook, buildDeclarationWorkbook, hashKioskDeviceToken } from '@ludy/mod-hr';
 import { readYearArchiveManifest, verifyYearArchive } from './year-archive.ts';
 import { readPeriodArchiveManifest, verifyPeriodArchive } from './period-archive.ts';
 import { hostedLoginTokenOrigin, hostedLoginView } from './auth-hosted-login.ts';
@@ -205,7 +222,8 @@ import {
 } from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
-import { appUrl, publicAuthUrl, type Config } from './config.ts';
+import { apiOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
+import { buildEmailApiV1OpenApiSpec } from './email-api-v1-openapi.ts';
 import { corsMiddleware } from './cors.ts';
 import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
@@ -213,6 +231,16 @@ import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
+import {
+  MAX_PAYMENT_COLLECTION_HOOK_BYTES,
+  PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
+  acceptPaymentCollectionWebhook,
+} from './payment-collection-hook.ts';
+import {
+  SANDBOX_COLLECTION_SECRET,
+  sandboxPaymentCollection,
+  type PaymentCollectionProvider,
+} from '@ludy/payment-collection';
 import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
@@ -237,6 +265,19 @@ import {
   isGithubHookKey,
   type GithubAppWebhookConfig,
 } from './projects-github-webhook.ts';
+import {
+  ListeningDeliveryReplayCache,
+  MAX_SOCIAL_LISTENING_WEBHOOK_BYTES,
+  SOCIAL_LISTENING_DELIVERY_HEADER,
+  SOCIAL_LISTENING_SIGNATURE_HEADER,
+  SOCIAL_LISTENING_TIMESTAMP_HEADER,
+  SOCIAL_LISTENING_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE,
+  SOCIAL_LISTENING_WEBHOOK_PATH,
+  SOCIAL_LISTENING_WEBHOOK_SOURCE_LIMIT_PER_MINUTE,
+  acceptSocialListeningWebhook,
+  isValidListeningHookKey,
+  verifyListeningWebhookHeaders,
+} from './social-listening-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -253,12 +294,35 @@ import { createInviteMailSender } from './invite-mail.ts';
 import { createCredentialBroker } from './credentials.ts';
 import { pgBossSchemaVersion } from './jobs-schema.ts';
 import type { MailProvider } from './mail.ts';
-import { RateLimiter } from './rate-limit.ts';
+import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
-import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
+import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
+import {
+  DOCUMENT_REQUEST_TOKEN_HEADER,
+  DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
+  DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE,
+  DOCUMENT_REQUEST_UPLOAD_MAX_BYTES,
+  DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT,
+  DOCUMENT_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+  DOCUMENT_REQUEST_UPLOADS_PER_MINUTE,
+  DOCUMENT_REQUEST_VIEWS_PER_MINUTE,
+  documentRequestPublicUpload,
+  documentRequestPublicView,
+} from './document-request-link.ts';
+import {
+  BALANCE_CONFIRM_RESPOND_MAX_CONCURRENT,
+  BALANCE_CONFIRM_RESPOND_PER_IP_CONCURRENT,
+  BALANCE_CONFIRM_RESPONDS_PER_MINUTE,
+  BALANCE_CONFIRM_TOKEN_HEADER,
+  BALANCE_CONFIRM_TOKEN_RESPONDS_PER_MINUTE,
+  BALANCE_CONFIRM_TOKEN_VIEWS_PER_MINUTE,
+  BALANCE_CONFIRM_VIEWS_PER_MINUTE,
+  balanceConfirmationPublicRespond,
+  balanceConfirmationPublicView,
+} from './balance-confirm-link.ts';
 import {
   CAREERS_CV_MAX_BYTES,
   CAREERS_JSON_MAX_BYTES,
@@ -287,7 +351,22 @@ import {
   runPublicPreboardingSubmit,
   runPublicPreboardingView,
 } from './hr-preboarding-http.ts';
-import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import {
+  KIOSK_OFFLINE_SYNC_MAX_BYTES,
+  KIOSK_OFFLINE_SYNC_PER_MINUTE,
+  KIOSK_PUNCH_MAX_BYTES,
+  KIOSK_PUNCH_PER_MINUTE,
+  KIOSK_QR_MAX_BYTES,
+  KIOSK_QR_PER_MINUTE,
+  KIOSK_STATUS_MAX_BYTES,
+  KIOSK_STATUS_PER_MINUTE,
+  extractKioskDeviceToken,
+  runKioskOfflineSync,
+  runKioskPunch,
+  runKioskQr,
+  runKioskStatus,
+} from './hr-kiosk-http.ts';
+import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -318,12 +397,29 @@ import {
   runSignPublicHubList,
 } from './sign-public-hub.ts';
 import {
+  EMAIL_API_V1_IP_PER_MINUTE,
+  EMAIL_API_V1_KEY_PER_MINUTE,
+  EMAIL_API_V1_MAX_BODY_BYTES,
+  runEmailApiV1AudienceMembersMutate,
+  runEmailApiV1ContactUpsert,
+  runEmailApiV1DomainsList,
+  runEmailApiV1MessageGet,
+  runEmailApiV1Send,
+  runEmailApiV1SequenceEnroll,
+  runEmailApiV1SubscriptionRecord,
+  runEmailApiV1TemplateGet,
+  runEmailApiV1TemplatesList,
+  type EmailApiV1Outcome,
+} from './email-api-v1.ts';
+import {
   SIGN_API_V1_IP_PER_MINUTE,
   SIGN_API_V1_KEY_DRAFT_PER_MINUTE,
   SIGN_API_V1_KEY_READ_PER_MINUTE,
+  SIGN_API_V1_KEY_SEND_PER_MINUTE,
   readSignApiV1ArtifactBytes,
   resolveSignApiV1FileSource,
   runSignApiV1EnvelopeGet,
+  runSignApiV1EnvelopeSend,
   runSignApiV1EnvelopesList,
   runSignApiV1FromTemplate,
   runSignApiV1TemplatesList,
@@ -347,7 +443,15 @@ import {
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
 import {
+  PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
@@ -357,7 +461,11 @@ import {
   derivePortalSessionKey,
   formatClearPortalSessionCookie,
   formatPortalSessionSetCookie,
+  handleProjectPortalDocumentRequestDownload,
+  portalChangeOrderDecide,
+  portalCsatSubmit,
   portalDeliverableDownload,
+  portalDocumentRequestUpload,
   portalFeedbackSubmit,
   portalOtpRequest,
   portalOtpVerify,
@@ -372,18 +480,46 @@ import {
   projectIntakeView,
 } from './projects-intake-link.ts';
 import {
+  WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
+  WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
+  WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE,
+  handleProjectWorkOrderAttachmentDownload,
+  workOrderPublicAttachmentUpload,
+  workOrderPublicSubmit,
+  workOrderPublicView,
+} from './projects-work-order-link.ts';
+import {
   NOTE_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   NOTE_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
   NOTE_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE,
   NOTE_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE,
   NOTE_SHARE_PUBLIC_VIEWS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_VIEWS_PER_MINUTE,
   deriveNoteShareSessionKey,
+  deriveWikiShareSessionKey,
+  extractWikiBodyWithToken,
   formatClearNoteShareSessionCookie,
+  formatClearWikiShareSessionCookie,
   formatNoteShareSessionSetCookie,
+  formatWikiShareSessionSetCookie,
   noteShareOtpRequest,
   noteShareOtpVerify,
   noteShareView,
   verifyNoteShareSessionForBody,
+  verifyWikiShareSessionForBody,
+  wikiShareOtpRequest,
+  wikiShareOtpVerify,
+  wikiShareView,
 } from './notes-share-link.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
@@ -421,6 +557,7 @@ import {
   runSignComment,
   runSignDecline,
   runSignDelegate,
+  resolveSignEmbedFrameAncestors,
   runSignDepositNotice,
   runSignOtpRequest,
   runSignOtpVerify,
@@ -433,6 +570,7 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
+import { projectCalendarFeed, renderProjectCalendarFeedIcs } from './projects-calendar-feed.ts';
 import {
   BIO_HITS_PER_MINUTE,
   BIO_IMAGE_MAX_CONCURRENT_READS,
@@ -518,6 +656,7 @@ import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
@@ -536,10 +675,10 @@ import {
 import type { ConversationReader } from './conversations-ai.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
-import { hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
+import { createVideoStreamProbe, hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
-import { sniffConversationImage } from './conversation-media.ts';
-import { formatAttachmentContentDisposition } from './attachment-helpers.ts';
+import { matchesConversationAttachmentSignature, sniffConversationAttachment } from './conversation-media.ts';
+import { formatAttachmentContentDisposition, sanitizeAttachmentFilename } from './attachment-helpers.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
 import {
   PROJECT_ATTACHMENT_CSP,
@@ -621,6 +760,18 @@ export interface HttpDeps {
   // Requests per minute per client address, checked before the body is read, and notices per minute per hook, checked once the hook is found.
   bankFeedHookLimit?: RateLimiter;
   bankFeedHookBudget?: RateLimiter;
+  // Payment collection webhook handlers (Tingee and offline sandbox; Issue #9532):
+  // POST /api/payment-collection/:provider/webhook/:orgId validates raw-body HMAC-SHA512 + +/-5 min replay window.
+  paymentCollectionHooks?: Readonly<
+    Record<
+      string,
+      {
+        provider: PaymentCollectionProvider;
+        resolveSecret: (orgId: string) => Promise<string | null>;
+      }
+    >
+  >;
+  paymentCollectionHookLimit?: RateLimiter;
   // The marketplaces whose push (webhook) the route takes (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315): POST /api/marketplace/<adapter>/webhook/<hookKey> exists for these alone, with finance installed, and only where
   // the deployment runs the adapter (MARKETPLACE_PROVIDERS) and holds a credential broker (the worker's relay opens the connection's secret). Unset or empty: the route does not exist.
   // `apps` (#5491, slice 4): the adapters this deployment runs on Ludy's OWN partner app, with the app (its key and secret, from the environment): each gets ONE callback address without a hook key, verified here
@@ -712,12 +863,14 @@ export interface HttpDeps {
   signupRefusalLimiter?: RefusalLimiter;
   // Per-user request limit on /api (issue #162). Default: built from API_RATE_LIMIT_PER_MINUTE; null turns it off.
   rateLimiter?: RateLimiter | null;
-  // Per-client budgets of the public review page (#589). Unset: REVIEW_VIEWS_PER_MINUTE and REVIEW_ANSWERS_PER_MINUTE.
-  reviewLimits?: { views: RateLimiter; answers: RateLimiter; files?: RateLimiter };
+  // Per-client budgets of the public review page (#589, #9796). Unset: REVIEW_VIEWS_PER_MINUTE, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE.
+  reviewLimits?: { views: RateLimiter; answers: RateLimiter; answerTokens?: RateLimiter; files?: RateLimiter };
   // The public report page's budget per client (#643). Unset: REPORT_VIEWS_PER_MINUTE.
   reportLimit?: RateLimiter;
   // The public quote page's budget per client (#2694). Unset: QUOTE_VIEWS_PER_MINUTE.
   quoteLimit?: RateLimiter;
+  quoteAcceptLimit?: RateLimiter;
+  quoteAcceptTokenLimit?: RateLimiter;
   // The public minutes page's budget per client (#4822), apart from the quote page's. Unset: MINUTES_VIEWS_PER_MINUTE.
   minutesLimit?: RateLimiter;
   // The public quote page's logo budget per client (#2814), apart from the page's. Unset: QUOTE_VIEWS_PER_MINUTE.
@@ -779,7 +932,13 @@ export interface HttpDeps {
     ip: RateLimiter;
     keyRead: RateLimiter;
     keyDraft: RateLimiter;
+    keySend: RateLimiter;
     pdfReads: ConcurrencyLimiter;
+  }>;
+  // Per-client and per-key-hash rate limiters for external /api/v1/email/* API routes (#10368).
+  emailApiV1Limits?: Partial<{
+    ip: RateLimiter;
+    key: RateLimiter;
   }>;
   // Per-client and per-email rate limiters for Projects Public Roadmap public routes (#4399).
   roadmapLimits?: Partial<{
@@ -800,9 +959,23 @@ export interface HttpDeps {
     feedback: RateLimiter;
     deliverableDownload: RateLimiter;
     deliverableSlots: ConcurrencyLimiter;
+    docRequestUploads: RateLimiter;
+    docRequestTokenUploads: RateLimiter;
+    docRequestUploadSlots: ConcurrencyLimiter;
+    changeOrderDecides: RateLimiter;
+    changeOrderTokenDecides: RateLimiter;
+    csatSubmit: RateLimiter;
+    csatTokenSubmit: RateLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
+    workOrderViews: RateLimiter;
+    workOrderTokenViews: RateLimiter;
+    workOrderSubmits: RateLimiter;
+    workOrderTokenSubmits: RateLimiter;
+    workOrderUploads: RateLimiter;
+    workOrderTokenUploads: RateLimiter;
+    workOrderUploadSlots: ConcurrencyLimiter;
   }>;
   // Per-client rate limiters for Notes public read-only share link routes (#8344, Wave 17A Slice 2).
   noteShareLimits?: Partial<{
@@ -810,6 +983,17 @@ export interface HttpDeps {
     otpRequest: RateLimiter;
     emailOtpRequest: RateLimiter;
     otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
+  }>;
+  // Per-client, per-token-hash, and per-email rate limiters for Notes public multi-page wiki routes (#10619, Wave 34D Slice 1).
+  wikiShareLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    otpRequest: RateLimiter;
+    tokenOtpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    tokenOtpVerify: RateLimiter;
     emailOtpVerify: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
@@ -823,6 +1007,33 @@ export interface HttpDeps {
     preboardingViews: RateLimiter;
     preboardingSubmits: RateLimiter;
     preboardingOcr: RateLimiter;
+  }>;
+  // Per-IP and per-device-hash rate limiters for HR Stage 38B paired kiosk HTTP edge (#10095).
+  kioskLimits?: Partial<{
+    statusIp: RateLimiter;
+    statusDevice: RateLimiter;
+    qrIp: RateLimiter;
+    qrDevice: RateLimiter;
+    punchIp: RateLimiter;
+    punchDevice: RateLimiter;
+    offlineSyncIp: RateLimiter;
+    offlineSyncDevice: RateLimiter;
+  }>;
+  // Per-IP, per-token-hash, and upload concurrency limiters for Finance public document-request upload links (#9725, #9824).
+  documentRequestLinkLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    uploads: RateLimiter;
+    tokenUploads: RateLimiter;
+    uploadLimiter: ConcurrencyLimiter;
+  }>;
+  // Per-IP, per-token-hash, and respond concurrency limiters for Finance public balance-confirmation links (#9888).
+  balanceConfirmLinkLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    responds: RateLimiter;
+    tokenResponds: RateLimiter;
+    respondLimiter: ConcurrencyLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -902,6 +1113,10 @@ export interface HttpDeps {
   // Projects GitHub Integration (#5158, ADR-0060): App webhook secrets; unset disables App webhook while PAT hooks stay org/module-gated.
   githubWebhook?: GithubAppWebhookConfig;
   githubWebhookLimits?: Partial<{ address: RateLimiter; hook: RateLimiter }>;
+  // BYO social listening & review webhook limits/replays/clock (#9894).
+  socialListeningWebhookLimits?: Partial<{ address: RateLimiter; source: RateLimiter }>;
+  socialListeningReplays?: ListeningDeliveryReplayCache;
+  socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -972,6 +1187,121 @@ function held(bytes: Uint8Array, release: () => void): ReadableStream<Uint8Array
     },
     cancel() {
       release();
+    },
+  });
+}
+
+export const HELD_STREAM_FAILSAFE_MS = 15 * 60_000;
+export const HELD_STREAM_CLEANUP_TIMEOUT_MS = 5_000;
+
+// Streams verified blob chunks directly to an HTTP response while holding the large-transfer slot until EOF, cancel, or failsafe timeout (#414, #9818).
+export function heldStream(
+  chunks: AsyncIterable<Uint8Array>,
+  release: () => void,
+  close?: () => Promise<void>,
+  failsafeMs: number = HELD_STREAM_FAILSAFE_MS,
+  cleanupTimeoutMs: number = HELD_STREAM_CLEANUP_TIMEOUT_MS,
+): ReadableStream<Uint8Array> {
+  const iterator = chunks[Symbol.asyncIterator]();
+  let released = false;
+  let closing: Promise<void> | null = null;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let streamClosedOrErrored = false;
+
+  const releaseSlot = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
+    release();
+  };
+
+  const runStep = (fn: (() => unknown) | undefined): Promise<unknown> => {
+    if (!fn) return Promise.resolve();
+    try {
+      return Promise.resolve(fn());
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+
+  const cleanup = (returnIterator: boolean): Promise<void> => {
+    if (closing) return closing;
+    clearTimeout(timer);
+    closing = (async () => {
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Kick off iterator.return() and close() together so closing the underlying handle/socket unblocks any
+        // pending iterator.next(), bounded by a short grace timeout so a hung teardown cannot leak the slot.
+        const returnDone = returnIterator ? runStep(() => iterator.return?.()) : Promise.resolve();
+        const closeDone = runStep(close);
+        const settled = Promise.allSettled([returnDone, closeDone]);
+        const grace = new Promise<void>((resolve) => {
+          graceTimer = setTimeout(resolve, cleanupTimeoutMs);
+          graceTimer.unref();
+        });
+        await Promise.race([settled, grace]);
+      } finally {
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+        releaseSlot();
+      }
+    })();
+    return closing;
+  };
+
+  const onFailsafeTimeout = () => {
+    void cleanup(true).finally(() => {
+      if (streamController && !streamClosedOrErrored) {
+        streamClosedOrErrored = true;
+        try {
+          streamController.error(new DOMException('Stream download timed out.', 'TimeoutError'));
+        } catch {
+          // Stream may already be closed or errored.
+        }
+      }
+    });
+  };
+
+  const timer = setTimeout(onFailsafeTimeout, failsafeMs);
+  timer.unref();
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
+    async pull(controller) {
+      if (closing) return;
+      try {
+        const step = await iterator.next();
+        if (closing) return;
+        if (step.done) {
+          await cleanup(false);
+          if (!streamClosedOrErrored) {
+            streamClosedOrErrored = true;
+            try {
+              controller.close();
+            } catch {
+              // Stream may already be closed or cancelled.
+            }
+          }
+          return;
+        }
+        controller.enqueue(step.value);
+      } catch (error) {
+        const wasClosing = closing !== null;
+        await cleanup(true);
+        if (!wasClosing && !streamClosedOrErrored) {
+          streamClosedOrErrored = true;
+          try {
+            controller.error(error);
+          } catch {
+            // Stream may already be closed or errored.
+          }
+        }
+      }
+    },
+    async cancel() {
+      streamClosedOrErrored = true;
+      await cleanup(true);
     },
   });
 }
@@ -1296,8 +1626,13 @@ const ADS_DELETION_PER_MINUTE = 60;
 // Quote PDFs one member may take a minute (#2695).
 const QUOTE_PDFS_PER_MINUTE = 30;
 const MAX_FILES_PER_UPLOAD = 5;
-// A Social video (#409) is one file of up to 100 MB; a batch of documents stays under 60 MB.
-const UPLOAD_BODY_LIMIT = MAX_SOCIAL_VIDEO_BYTES + 2 * 1024 * 1024;
+// Multipart POST /api/files buffers the form whole (parseBody), so it stays capped at 100 MiB (+ 2 MiB overhead).
+// Larger Social videos (> 100 MiB up to SOCIAL_VIDEO_MAX_BYTES = 500 MiB, #414) stream as a raw request body or
+// through presigned staging without buffering in RAM.
+const MULTIPART_SOCIAL_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+const UPLOAD_BODY_LIMIT = MULTIPART_SOCIAL_VIDEO_MAX_BYTES + 2 * 1024 * 1024;
+const RAW_SOCIAL_VIDEO_CONTENT_TYPE = /^(?:video\/(?:mp4|quicktime)|application\/octet-stream)(?:;|$)/i;
+const SOCIAL_VIDEO_SNIFF_MAX_BYTES = 4096;
 // What a completion refused for lack of a slot tells the client to wait; the grant stays unused for 5 minutes.
 export const UPLOAD_BUSY_RETRY_SECONDS = 3;
 export const EXPORT_BUSY_RETRY_SECONDS = 5;
@@ -1457,6 +1792,17 @@ export function createHttpApp(deps: HttpDeps) {
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
+  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
+  app.use('*', async (c, next) => {
+    await next();
+    if (c.req.path === SIGN_PAGE_PATH) {
+      const csp = c.res.headers.get('content-security-policy') ?? '';
+      if (csp.includes('frame-ancestors https://')) {
+        c.res.headers.delete('x-frame-options');
+        c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+      }
+    }
+  });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
   // A web app on another origin (APP_URL, #2261) calls this API cross-origin: the allowlisted origins get CORS headers and
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
@@ -1563,6 +1909,8 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
+      // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
+      socialVideoMaxBytes: config.SOCIAL_VIDEO_MAX_BYTES,
       // The store can sign a short-lived URL for a platform that fetches media (Zalo OA, Instagram, Threads), also when
       // uploads are direct (R2, #2192): the composer then lets those channels take images.
       platformMediaUrls: Boolean(store.fetchUrls),
@@ -1894,6 +2242,88 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
+  // Inbound payment collection webhooks (Tingee and explicit opt-in offline sandbox; Issue #9532).
+  // Never mount the sandbox provider by default in production: only mount when deps.paymentCollectionHooks
+  // is explicitly supplied or LUDY_PAYMENT_COLLECTION_SANDBOX=1 is enabled for local docker compose / tests.
+  const collectionHooks:
+    | Readonly<
+        Record<
+          string,
+          {
+            provider: PaymentCollectionProvider;
+            resolveSecret: (orgId: string) => Promise<string | null>;
+          }
+        >
+      >
+    | undefined =
+    deps.paymentCollectionHooks ??
+    (process.env.LUDY_PAYMENT_COLLECTION_SANDBOX === '1' && process.env.NODE_ENV !== 'production'
+      ? {
+          sandbox: {
+            provider: sandboxPaymentCollection(),
+            resolveSecret: async () => SANDBOX_COLLECTION_SECRET,
+          },
+        }
+      : undefined);
+  if (collectionHooks && Object.keys(collectionHooks).length > 0 && runtime.installed('finance')) {
+    const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+    app.post(
+      '/api/payment-collection/:provider/webhook/:orgId',
+      async (c, next) => {
+        if (!Object.hasOwn(collectionHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const decision = collectionHookLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
+      async (c) => {
+        try {
+          const entry = collectionHooks[c.req.param('provider')];
+          if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
+          const orgId = c.req.param('orgId');
+          const secret = await entry.resolveSecret(orgId);
+          if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
+            orgId,
+            headers,
+            body: new Uint8Array(await c.req.arrayBuffer()),
+          });
+          if (outcome.status === 200) {
+            return c.json(
+              {
+                code: '00',
+                message: 'Success',
+                duplicate: outcome.result.duplicate,
+                matched: outcome.result.matched,
+                proposalId: outcome.result.proposalId,
+              },
+              200,
+            );
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
   // A marketplace's signed push at the address of one connection (#4346, S2 of #4315; the verifiers and the worker relay are #4344): public like the routes above, and signed with each seller's own app secret that only the worker
   // can open, so the address carries a hook key of the connection. In order: the adapter must be one the deployment runs (else a 404 and nothing is stored), the per-address limit (ahead of the body cap), the 16 KB cap, then
   // acceptMarketplacePush: the key's SHA-256 is looked up (the org and the connection come from our own row, never from the body), and the RAW bytes are stored for the worker. Every answer is an empty 2xx or a bare 404, never a 429
@@ -2082,6 +2512,101 @@ export function createHttpApp(deps: HttpDeps) {
         'bitbucket_token',
         { sig: BITBUCKET_SIGNATURE_HEADER, event: BITBUCKET_EVENT_HEADER, delivery: BITBUCKET_REQUEST_UUID_HEADER },
         'projects-bitbucket-hook',
+      );
+    }
+  }
+
+  // BYO social listening & review webhook receiver (#9894): public per-source signed webhook.
+  // Order before reading the body: hookKey syntax (404) -> per-IP rate limit (429 + Retry-After) -> required headers & replay timestamp (400/401)
+  // -> bodyLimit (64 KB) -> constant-time HMAC-SHA256 verification against CredentialBroker-sealed secret -> deterministic classify -> ingest.
+  if (runtime.installed('social')) {
+    const listeningBroker = deps.channels?.broker ?? deps.broker;
+    if (listeningBroker && listeningBroker.id !== 'none') {
+      const listeningBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const listeningAddressLimit =
+        deps.socialListeningWebhookLimits?.address ?? new RateLimiter({ perMinute: SOCIAL_LISTENING_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE });
+      const listeningSourceLimit =
+        deps.socialListeningWebhookLimits?.source ?? new RateLimiter({ perMinute: SOCIAL_LISTENING_WEBHOOK_SOURCE_LIMIT_PER_MINUTE });
+      const listeningReplays = deps.socialListeningReplays ?? new ListeningDeliveryReplayCache();
+      const listeningNow = deps.socialListeningNow ?? Date.now;
+
+      app.post(
+        SOCIAL_LISTENING_WEBHOOK_PATH,
+        async (c, next) => {
+          if (!isValidListeningHookKey(c.req.param('hookKey') ?? '')) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const decision = listeningAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          const hdr = verifyListeningWebhookHeaders(
+            {
+              signature: c.req.header(SOCIAL_LISTENING_SIGNATURE_HEADER),
+              timestamp: c.req.header(SOCIAL_LISTENING_TIMESTAMP_HEADER),
+              delivery: c.req.header(SOCIAL_LISTENING_DELIVERY_HEADER),
+            },
+            listeningNow(),
+          );
+          if (!hdr.ok) {
+            c.header('connection', 'close');
+            return c.json({ code: hdr.code }, hdr.status);
+          }
+          await next();
+        },
+        bodyLimit({ maxSize: MAX_SOCIAL_LISTENING_WEBHOOK_BYTES }),
+        async (c) => {
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const outcome = await acceptSocialListeningWebhook(
+              runtime,
+              listeningBroker,
+              {
+                hookKey: c.req.param('hookKey') ?? '',
+                signature: c.req.header(SOCIAL_LISTENING_SIGNATURE_HEADER),
+                timestamp: c.req.header(SOCIAL_LISTENING_TIMESTAMP_HEADER),
+                delivery: c.req.header(SOCIAL_LISTENING_DELIVERY_HEADER),
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              listeningSourceLimit,
+              listeningReplays,
+              listeningBilling,
+              listeningNow,
+            );
+            if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+            if (outcome.status === 429) {
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              c.header('connection', 'close');
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+            }
+            if (outcome.status === 202) {
+              return c.json(
+                {
+                  accepted: outcome.accepted,
+                  deduplicated: outcome.deduplicated,
+                  urgentAlerts: outcome.urgentAlerts,
+                  replayed: outcome.replayed,
+                },
+                202,
+              );
+            }
+            return c.json({ code: outcome.code }, outcome.status);
+          } catch (error) {
+            console.error('[social-listening-webhook] request failed:', error instanceof Error ? error.name : 'error');
+            return c.json({ code: 'INTERNAL' }, 500);
+          }
+        },
       );
     }
   }
@@ -2660,7 +3185,8 @@ export function createHttpApp(deps: HttpDeps) {
   const socialFeeds = runtime.installed('social');
   const bookingFeeds = runtime.installed('crm');
   const todoFeeds = runtime.installed('notes');
-  if (socialFeeds || bookingFeeds || todoFeeds) {
+  const projectFeeds = runtime.installed('projects');
+  if (socialFeeds || bookingFeeds || todoFeeds || projectFeeds) {
     const calendarFeedLimit = deps.calendarFeedLimit ?? new RateLimiter({ perMinute: CALENDAR_FEED_HITS_PER_MINUTE });
     app.get('/cal/:file', async (c) => {
       const decision = calendarFeedLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
@@ -2675,6 +3201,7 @@ export function createHttpApp(deps: HttpDeps) {
         const token = file.endsWith('.ics') ? file.slice(0, -4) : null;
         const now = new Date();
         let ics: string | null = null;
+        let isProjectFeed = false;
         if (token && socialFeeds) {
           const feed = await calendarFeed(runtime, token);
           if (feed) ics = renderIcs(feed, appUrl(config), now, config.BRAND_NAME);
@@ -2687,8 +3214,19 @@ export function createHttpApp(deps: HttpDeps) {
           const feed = await notesTodoFeed(runtime, token);
           if (feed) ics = renderTodoFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
         }
+        if (token && ics === null && projectFeeds) {
+          const feed = await projectCalendarFeed(runtime, token);
+          if (feed) {
+            ics = renderProjectCalendarFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
+            isProjectFeed = true;
+          }
+        }
         if (ics === null) return c.text('Không tìm thấy lịch này', 404, headers);
-        return c.body(ics, 200, { ...headers, 'content-type': 'text/calendar; charset=utf-8' });
+        return c.body(ics, 200, {
+          ...headers,
+          ...(isProjectFeed ? { 'cache-control': 'private, no-store' } : {}),
+          'content-type': 'text/calendar; charset=utf-8',
+        });
       } catch (error) {
         return problem(c, error);
       }
@@ -2746,6 +3284,39 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Public quote direct customer self-accept (#9750): fragment token in POST JSON body (never URL), strict per-IP and
+    // per-token-hash rate limits, 4 KB body cap, no-store/no-referrer headers, atomic quote_link_accept(...) recalculation,
+    // and worker sales-order finalization inside Runtime.execute().
+    const quoteAcceptLimit = deps.quoteAcceptLimit ?? new RateLimiter({ perMinute: QUOTE_ACCEPTS_PER_MINUTE });
+    const quoteAcceptTokenLimit = deps.quoteAcceptTokenLimit ?? new RateLimiter({ perMinute: QUOTE_ACCEPTS_PER_MINUTE });
+    const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+    app.post('/api/quote/accept', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = quoteAcceptLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const rawKey = c.req.header('idempotency-key')?.trim();
+      const idempotencyKey = rawKey && IDEMPOTENCY_KEY_RE.test(rawKey) ? rawKey : undefined;
+      try {
+        const accepted = await quoteAcceptPublic(runtime, await c.req.json().catch(() => null), {
+          tokenLimit: quoteAcceptTokenLimit,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
+        return accepted
+          ? c.json(accepted)
+          : c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        if (error instanceof QuoteAcceptError) {
+          return c.json({ code: error.code, message: error.message }, error.status);
+        }
+        return problem(c, error);
+      }
+    });
   }
 
   // The published minutes a link shares with a person outside the org (#4822, meetings module): the same edge as the quote page, with its own budget per client. The link's token is the only
@@ -2770,6 +3341,292 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Orgless public Finance document-request upload links (#9725, Wave 4B Step 2-1):
+  // 256-bit capability token in POST body (never query string), uniform opaque 404 on invalid/expired/revoked/
+  // cancelled/completed/unentitled tokens, per-IP + per-token-hash rate limits, bounded upload concurrency,
+  // 10 MiB cap, magic-byte sniffing, and no-store/no-referrer/nosniff/noindex headers.
+  if (runtime.installed('finance')) {
+    const docReqViewLimit = deps.documentRequestLinkLimits?.views ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_VIEWS_PER_MINUTE });
+    const docReqTokenViewLimit = deps.documentRequestLinkLimits?.tokenViews ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE });
+    const docReqUploadLimit = deps.documentRequestLinkLimits?.uploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_UPLOADS_PER_MINUTE });
+    const docReqTokenUploadLimit = deps.documentRequestLinkLimits?.tokenUploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE });
+    const docReqUploadLimiter =
+      deps.documentRequestLinkLimits?.uploadLimiter ??
+      new ConcurrencyLimiter({
+        total: DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT,
+        perKey: DOCUMENT_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+      });
+
+    const setDocReqSecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+
+    const docReqOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'DOCUMENT_REQUEST_LINK_INVALID',
+          message: 'Liên kết gửi chứng từ không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const docReqRateLimited = (c: Context, retryAfterSeconds: number) => {
+      c.header('retry-after', String(retryAfterSeconds));
+      return c.json(
+        {
+          code: 'RATE_LIMITED',
+          message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+          retryAfterSeconds,
+        },
+        429,
+      );
+    };
+
+    const docReqEdgeGuard = (ipLimit: RateLimiter, preTokenLimit?: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return docReqOpaqueInvalid(c);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return docReqRateLimited(c, decision.retryAfterSeconds);
+      }
+      if (preTokenLimit) {
+        const headerToken = c.req.header(DOCUMENT_REQUEST_TOKEN_HEADER)?.trim() ?? '';
+        if (!DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
+          return docReqOpaqueInvalid(c);
+        }
+        const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
+        if (!tokenDecision.allowed) {
+          return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
+        }
+      }
+      await next();
+    };
+
+    const docReqBodyLimit = (maxSize: number, message: string) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setDocReqSecurityHeaders(c);
+          return c.json({ code: 'TOO_LARGE', message }, 413);
+        },
+      });
+
+    const docReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      const ct = (c.req.header('content-type') ?? '').toLowerCase();
+      if (!ct.includes('multipart/form-data')) {
+        return c.json({ code: 'UNSUPPORTED_TYPE', message: 'Yêu cầu phải sử dụng multipart/form-data' }, 415);
+      }
+      const release = docReqUploadLimiter.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'BUSY', message: 'Hệ thống đang bận xử lý chứng từ, vui lòng thử lại sau' }, 503);
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    // Parse multipart body in a dedicated frame so form/File buffers are eligible for GC before putFile/SQL (#9824).
+    const parseDocReqUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | { status: 'ok'; itemId: unknown; filename: unknown; bytes: Uint8Array | null; oversize: boolean }
+    > => {
+      const form = await c.req.parseBody().catch(() => null);
+      if (!form) return { status: 'invalid' };
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        const formToken = form.token.trim();
+        if (formToken.length > 0 && formToken !== headerToken) {
+          return { status: 'invalid' };
+        }
+      }
+      const itemId = form.itemId;
+      const file = form.file;
+      let filename: unknown = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (file instanceof File) {
+        filename = file.name;
+        if (file.size > DOCUMENT_REQUEST_UPLOAD_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return { status: 'ok', itemId, filename, bytes, oversize };
+    };
+
+    app.post(
+      '/api/finance/document-request/view',
+      docReqEdgeGuard(docReqViewLimit),
+      docReqBodyLimit(2048, 'Yêu cầu vượt quá dung lượng cho phép'),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await documentRequestPublicView(runtime, rawBody, (hash) => docReqTokenViewLimit.take(hash));
+          if (res.status === 'not_found') return docReqOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/finance/document-request/upload',
+      docReqEdgeGuard(docReqUploadLimit, docReqTokenUploadLimit),
+      docReqUploadConcurrencyGuard,
+      docReqBodyLimit(DOCUMENT_REQUEST_UPLOAD_MAX_BYTES + 256 * 1024, 'Tệp chứng từ vượt quá giới hạn 10 MB'),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(DOCUMENT_REQUEST_TOKEN_HEADER)?.trim() ?? '';
+          if (!DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
+            return docReqOpaqueInvalid(c);
+          }
+          const parsed = await parseDocReqUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return docReqOpaqueInvalid(c);
+          const res = await documentRequestPublicUpload(
+            runtime,
+            store,
+            {
+              token: headerToken,
+              itemId: parsed.itemId,
+              filename: parsed.filename,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+            },
+            // Token bucket was already charged in docReqEdgeGuard before concurrency/body parsing.
+            () => ({ allowed: true, retryAfterSeconds: 0 }),
+          );
+          if (res.status === 'not_found') return docReqOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Orgless public Finance online balance-confirmation links (#9888, Wave 5B-1):
+    // 256-bit capability token in POST body (/view) or mandatory x-balance-confirm-token header (/respond),
+    // uniform opaque 404 on invalid/expired/revoked/cancelled/unentitled tokens, per-IP + per-token-hash
+    // rate limits, bounded respond concurrency, 2 KiB / 8 KiB caps, and no-store/no-referrer/nosniff/noindex headers.
+    const balConfirmViewLimit = deps.balanceConfirmLinkLimits?.views ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_VIEWS_PER_MINUTE });
+    const balConfirmTokenViewLimit = deps.balanceConfirmLinkLimits?.tokenViews ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_TOKEN_VIEWS_PER_MINUTE });
+    const balConfirmRespondLimit = deps.balanceConfirmLinkLimits?.responds ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_RESPONDS_PER_MINUTE });
+    const balConfirmTokenRespondLimit = deps.balanceConfirmLinkLimits?.tokenResponds ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_TOKEN_RESPONDS_PER_MINUTE });
+    const balConfirmRespondLimiter =
+      deps.balanceConfirmLinkLimits?.respondLimiter ??
+      new ConcurrencyLimiter({
+        total: BALANCE_CONFIRM_RESPOND_MAX_CONCURRENT,
+        perKey: BALANCE_CONFIRM_RESPOND_PER_IP_CONCURRENT,
+      });
+
+    const balConfirmOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'BALANCE_CONFIRMATION_LINK_INVALID',
+          message: 'Liên kết đối chiếu công nợ không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const balConfirmEdgeGuard = (ipLimit: RateLimiter, preTokenLimit?: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return balConfirmOpaqueInvalid(c);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return docReqRateLimited(c, decision.retryAfterSeconds);
+      }
+      if (preTokenLimit) {
+        const headerToken = c.req.header(BALANCE_CONFIRM_TOKEN_HEADER)?.trim() ?? '';
+        if (!BALANCE_CONFIRMATION_TOKEN_PATTERN.test(headerToken)) {
+          return balConfirmOpaqueInvalid(c);
+        }
+        const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
+        if (!tokenDecision.allowed) {
+          return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
+        }
+      }
+      await next();
+    };
+
+    const balConfirmRespondConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      const release = balConfirmRespondLimiter.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'BUSY', message: 'Hệ thống đang bận xử lý phản hồi, vui lòng thử lại sau' }, 503);
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    app.post(
+      '/api/finance/balance-confirm/view',
+      balConfirmEdgeGuard(balConfirmViewLimit),
+      docReqBodyLimit(2048, 'Yêu cầu vượt quá dung lượng cho phép'),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await balanceConfirmationPublicView(runtime, rawBody, (hash) => balConfirmTokenViewLimit.take(hash));
+          if (res.status === 'not_found') return balConfirmOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/finance/balance-confirm/respond',
+      balConfirmEdgeGuard(balConfirmRespondLimit, balConfirmTokenRespondLimit),
+      balConfirmRespondConcurrencyGuard,
+      docReqBodyLimit(8192, 'Nội dung phản hồi vượt quá giới hạn 8 KB'),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(BALANCE_CONFIRM_TOKEN_HEADER)?.trim() ?? '';
+          if (!BALANCE_CONFIRMATION_TOKEN_PATTERN.test(headerToken)) {
+            return balConfirmOpaqueInvalid(c);
+          }
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await balanceConfirmationPublicRespond(
+            runtime,
+            headerToken,
+            rawBody,
+            // Token bucket was already charged in balConfirmEdgeGuard before concurrency/body parsing.
+            () => ({ allowed: true, retryAfterSeconds: 0 }),
+          );
+          if (res.status === 'not_found') return balConfirmOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Orgless public eSign link endpoints (#3324, docs/plan/esign.md): credentials stay out of query strings,
@@ -3464,6 +4321,7 @@ export function createHttpApp(deps: HttpDeps) {
     const signApiV1IpLimit = deps.signApiV1Limits?.ip ?? new RateLimiter({ perMinute: SIGN_API_V1_IP_PER_MINUTE });
     const signApiV1KeyReadLimit = deps.signApiV1Limits?.keyRead ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_READ_PER_MINUTE });
     const signApiV1KeyDraftLimit = deps.signApiV1Limits?.keyDraft ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_DRAFT_PER_MINUTE });
+    const signApiV1KeySendLimit = deps.signApiV1Limits?.keySend ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_SEND_PER_MINUTE });
     const signApiV1PdfReads = deps.signApiV1Limits?.pdfReads ?? new ConcurrencyLimiter({ total: SIGN_PDF_READS_MAX });
     const tryAcquireApiV1SignPdfSlot = (orgId: string): (() => void) | null => {
       const releaseLimiter = signApiV1PdfReads.tryAcquire(orgId);
@@ -3530,7 +4388,13 @@ export function createHttpApp(deps: HttpDeps) {
       }
       if (res.status === 'not_found') return signOpaqueNotFound(c);
       if (res.status === 'forbidden') {
-        return c.json({ code: 'FORBIDDEN', message: `API key requires scope ${res.requiredScope}` }, 403);
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope}`,
+          },
+          403,
+        );
       }
       c.header('retry-after', String(res.retryAfterSeconds));
       return c.json(
@@ -3690,6 +4554,336 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
         return c.json(res.data, 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/sign/envelopes/:id/send', signApiV1Guard, signBodyLimit(8 * 1024), async (c) => {
+      try {
+        const res = await runSignApiV1EnvelopeSend(
+          runtime,
+          signBilling,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          appUrl(config),
+          signMeta(c),
+          (hash) => signApiV1KeySendLimit.take(hash),
+          (hash) => signApiV1KeySendLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Scoped external transactional Email REST API (/api/v1/email/*, #10368):
+  // Bearer ludy_ak_... unified org API key hashed via SHA-256 against ludy_kernel.api_key_authenticate,
+  // org_app_on('email') + billing entitlement opaque 404, email:send / email:read scope checks,
+  // per-IP (120/min) + per-key (60/min) rate limits, 64 KB body limit, Cache-Control: no-store,
+  // Idempotency-Key deduplication, deterministic transactional content linting, and O(1) daily cap.
+  const emailApiV1Billing: SignBilling = deps.billing ?? { entitlements: async () => ['full'] };
+  if (runtime.installed('email')) {
+    const emailApiV1IpLimit = deps.emailApiV1Limits?.ip ?? new RateLimiter({ perMinute: EMAIL_API_V1_IP_PER_MINUTE });
+    const emailApiV1KeyLimit = deps.emailApiV1Limits?.key ?? new RateLimiter({ perMinute: EMAIL_API_V1_KEY_PER_MINUTE });
+
+    const emailApiV1IpDecision = new WeakMap<Request, RateLimitDecision>();
+
+    const setEmailApiV1RateLimitHeaders = (c: Context, decision: RateLimitDecision) => {
+      if (decision.limit !== undefined) c.header('x-ratelimit-limit', String(decision.limit));
+      if (decision.remaining !== undefined) c.header('x-ratelimit-remaining', String(decision.remaining));
+      if (decision.resetEpochSeconds !== undefined) c.header('x-ratelimit-reset', String(decision.resetEpochSeconds));
+    };
+
+    const applyEmailApiV1KeyLimit = (c: Context, decision: RateLimitDecision): RateLimitDecision => {
+      const ipDecision = emailApiV1IpDecision.get(c.req.raw);
+      const ipRemaining = ipDecision?.remaining ?? Number.POSITIVE_INFINITY;
+      if (!decision.allowed || (decision.remaining !== undefined && decision.remaining <= ipRemaining)) {
+        setEmailApiV1RateLimitHeaders(c, decision);
+      }
+      return decision;
+    };
+
+    const takeEmailApiV1KeyLimit = (c: Context) => (hash: string) =>
+      applyEmailApiV1KeyLimit(c, emailApiV1KeyLimit.take(hash));
+
+    const peekEmailApiV1KeyLimit = (c: Context) => (hash: string) => {
+      const decision = emailApiV1KeyLimit.peek(hash);
+      if (!decision.allowed) setEmailApiV1RateLimitHeaders(c, decision);
+      return decision;
+    };
+
+    const setEmailApiV1SecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+    };
+
+    const emailApiV1BodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setEmailApiV1SecurityHeaders(c);
+          return c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds maximum allowed size' }, 413);
+        },
+      });
+
+    const emailApiV1Guard: MiddlewareHandler = async (c, next) => {
+      setEmailApiV1SecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('api_key') !== undefined ||
+        c.req.query('apiKey') !== undefined ||
+        c.req.query('access_token') !== undefined ||
+        c.req.query('key') !== undefined
+      ) {
+        return c.json(
+          { code: 'EMAIL_QUERY_TOKEN_FORBIDDEN', message: 'API keys must be sent in the Authorization: Bearer header' },
+          400,
+        );
+      }
+      const decision = emailApiV1IpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      setEmailApiV1RateLimitHeaders(c, decision);
+      emailApiV1IpDecision.set(c.req.raw, decision);
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const replyEmailApiV1NonOk = (c: Context, res: Exclude<EmailApiV1Outcome<unknown>, { status: 'ok' }>) => {
+      if (res.status === 'unauthorized') {
+        c.header('www-authenticate', 'Bearer');
+        return c.json({ code: 'UNAUTHENTICATED', message: 'Invalid or expired API key' }, 401);
+      }
+      if (res.status === 'not_found') {
+        return c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+      }
+      if (res.status === 'forbidden') {
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope}`,
+          },
+          403,
+        );
+      }
+      c.header('retry-after', String(res.retryAfterSeconds));
+      return c.json(
+        {
+          code: res.code ?? 'RATE_LIMITED',
+          message: res.message ?? 'Too many requests, please retry later',
+          retryAfterSeconds: res.retryAfterSeconds,
+        },
+        429,
+      );
+    };
+
+    app.post('/api/v1/email/send', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1Send(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          {
+            publicUrl: config.PUBLIC_URL,
+            mailProvider: config.MAIL_PROVIDER,
+            smtpFrom: config.SMTP_FROM,
+          },
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, 202);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/messages/:id', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1MessageGet(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/templates', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1TemplatesList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            slug: c.req.query('slug'),
+            locale: c.req.query('locale'),
+            limit: c.req.query('limit'),
+            offset: c.req.query('offset'),
+          },
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/templates/:id', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1TemplateGet(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/domains', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1DomainsList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            publicUrl: config.PUBLIC_URL,
+            mailProvider: config.MAIL_PROVIDER,
+            smtpFrom: config.SMTP_FROM,
+          },
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/contacts/upsert', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1ContactUpsert(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.created ? 201 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/subscriptions', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SubscriptionRecord(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.confirmationQueued ? 202 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'add',
+          rawBody,
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.delete('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'remove',
+          rawBody,
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/sequences/:id/enroll', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SequenceEnroll(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          c.req.param('id'),
+          rawBody,
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.alreadyEnrolled ? 200 : 201);
       } catch (error) {
         return problem(c, error);
       }
@@ -3886,12 +5080,56 @@ export function createHttpApp(deps: HttpDeps) {
       deps.portalLimits?.deliverableDownload ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE });
     const portalDeliverableSlots =
       deps.portalLimits?.deliverableSlots ?? new ConcurrencyLimiter({ total: 8, perKey: 2 });
+    const portalDocReqUploadLimit =
+      deps.portalLimits?.docRequestUploads ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE });
+    const portalDocReqTokenUploadLimit =
+      deps.portalLimits?.docRequestTokenUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE });
+    const portalDocReqUploadSlots =
+      deps.portalLimits?.docRequestUploadSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+      });
+    const portalChangeOrderDecideLimit =
+      deps.portalLimits?.changeOrderDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE });
+    const portalChangeOrderTokenDecideLimit =
+      deps.portalLimits?.changeOrderTokenDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE });
+    const portalCsatSubmitLimit =
+      deps.portalLimits?.csatSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE });
+    const portalCsatTokenSubmitLimit =
+      deps.portalLimits?.csatTokenSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
       deps.portalLimits?.intakeSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_SUBMITS_PER_MINUTE });
     const intakeFormSubmitLimit =
       deps.portalLimits?.intakeFormSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_FORM_SUBMITS_PER_MINUTE });
+    const workOrderViewLimit =
+      deps.portalLimits?.workOrderViews ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE });
+    const workOrderTokenViewLimit =
+      deps.portalLimits?.workOrderTokenViews ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE });
+    const workOrderSubmitLimit =
+      deps.portalLimits?.workOrderSubmits ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE });
+    const workOrderTokenSubmitLimit =
+      deps.portalLimits?.workOrderTokenSubmits ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE });
+    const workOrderUploadLimit =
+      deps.portalLimits?.workOrderUploads ?? new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE });
+    const workOrderTokenUploadLimit =
+      deps.portalLimits?.workOrderTokenUploads ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE });
+    const workOrderUploadSlots =
+      deps.portalLimits?.workOrderUploadSlots ??
+      new ConcurrencyLimiter({
+        total: WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
+        perKey: WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
+      });
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
@@ -4092,6 +5330,272 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    // Public Client Portal document request tainted upload (#10250 Wave 32B Slice 1):
+    // token in x-portal-token header or multipart form field (never URL query), per-IP + per-token
+    // rate limits and concurrency cap BEFORE bodyLimit, magic-byte MIME allowlist, 10 MiB cap.
+    const portalDocReqPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        const decision = portalDocReqTokenUploadLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const portalDocReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDocReqUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    const parsePortalDocReqUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | {
+          status: 'ok';
+          token: string;
+          requestId: unknown;
+          uploaderName: unknown;
+          filename: unknown;
+          declaredType: string | null;
+          bytes: Uint8Array | null;
+          oversize: boolean;
+          tooManyFiles: boolean;
+        }
+    > => {
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
+      if (!form) return { status: 'invalid' };
+      let formToken = '';
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        formToken = form.token.trim();
+      }
+      if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+        return { status: 'invalid' };
+      }
+      const token = headerToken.length > 0 ? headerToken : formToken;
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+        return { status: 'invalid' };
+      }
+      if (Array.isArray(form.requestId) || Array.isArray(form.uploaderName)) {
+        return { status: 'invalid' };
+      }
+      const requestId = form.requestId;
+      const uploaderName = form.uploaderName;
+      const file = form.file;
+      const tooManyFiles = Array.isArray(file);
+      let filename: unknown = null;
+      let declaredType: string | null = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (!tooManyFiles && file instanceof File) {
+        filename = file.name;
+        declaredType = file.type || null;
+        if (file.size > PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return {
+        status: 'ok',
+        token,
+        requestId,
+        uploaderName,
+        filename,
+        declaredType,
+        bytes,
+        oversize,
+        tooManyFiles,
+      };
+    };
+
+    app.post(
+      '/api/projects/portal/document-request/upload',
+      portalEdgeGuard(portalDocReqUploadLimit),
+      portalDocReqPreBodyTokenGuard,
+      portalDocReqUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken);
+          const parsed = await parsePortalDocReqUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return portalOpaqueInvalid(c);
+          const res = await portalDocumentRequestUpload(
+            runtime,
+            store,
+            {
+              token: parsed.token,
+              requestId: parsed.requestId,
+              uploaderName: parsed.uploaderName,
+              filename: parsed.filename,
+              declaredType: parsed.declaredType,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+              tooManyFiles: parsed.tooManyFiles,
+            },
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => portalDocReqTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal scope change order decision (#10401, Wave 33B Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, writes tainted = true
+    // only via portalChangeOrderDecide, never mutates project budget/schedule.
+    const portalChangeOrderPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalChangeOrderTokenDecideLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/change-order/decide',
+      portalEdgeGuard(portalChangeOrderDecideLimit),
+      portalChangeOrderPreBodyTokenGuard,
+      portalBodyLimit(8192),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalChangeOrderDecide(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal Handover / Milestone CSAT submission (#10803, Wave 35A Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(4096), optional OTP session, tainted = true only.
+    const portalCsatPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalCsatTokenSubmitLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/csat',
+      portalEdgeGuard(portalCsatSubmitLimit),
+      portalCsatPreBodyTokenGuard,
+      portalBodyLimit(4096),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalCsatSubmit(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
     const intakeOpaqueInvalid = (c: Context) =>
       c.json(
         {
@@ -4128,6 +5632,175 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+
+    // External Subcontractor / Freelancer Work Orders zero-login magic-link routes (#11031, Wave 36A Slice 1):
+    // 256-bit capability token in x-work-order-token header or body (never URL query), per-IP + pre-body
+    // per-token-hash rate limits, bounded upload concurrency, magic-byte MIME allowlist, and tainted = true writes.
+    const workOrderOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'WORK_ORDER_LINK_INVALID',
+          message: 'Liên kết lệnh giao việc không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const workOrderPreBodyTokenGuard = (tokenLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken)) {
+        const decision = tokenLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const workOrderUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = workOrderUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    app.post(
+      '/api/projects/work-order/view',
+      portalEdgeGuard(workOrderViewLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenViewLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await workOrderPublicView(
+            runtime,
+            rawBody,
+            headerToken || undefined,
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenViewLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/work-order/attachment',
+      portalEdgeGuard(workOrderUploadLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenUploadLimit),
+      workOrderUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const form = await c.req.parseBody({ all: true }).catch(() => null);
+          if (!form) return workOrderOpaqueInvalid(c);
+          let formToken = '';
+          if (form.token !== undefined) {
+            if (typeof form.token !== 'string') return workOrderOpaqueInvalid(c);
+            formToken = form.token.trim();
+          }
+          if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+            return workOrderOpaqueInvalid(c);
+          }
+          const token = headerToken.length > 0 ? headerToken : formToken;
+          if (!PROJECT_WORK_ORDER_TOKEN_PATTERN.test(token)) {
+            return workOrderOpaqueInvalid(c);
+          }
+          const file = form.file;
+          const tooManyFiles = Array.isArray(file);
+          let filename: unknown = null;
+          let bytes: Uint8Array | null = null;
+          let oversize = false;
+          if (!tooManyFiles && file instanceof File) {
+            filename = file.name;
+            if (file.size > PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES) {
+              oversize = true;
+            } else {
+              bytes = new Uint8Array(await file.arrayBuffer());
+            }
+          }
+          const res = await workOrderPublicAttachmentUpload(
+            runtime,
+            store,
+            {
+              token,
+              filename,
+              bytes,
+              oversize,
+              tooManyFiles,
+            },
+            clientIp(c, config.TRUSTED_PROXY_HOPS),
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/work-order/submit',
+      portalEdgeGuard(workOrderSubmitLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenSubmitLimit),
+      portalBodyLimit(65536),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await workOrderPublicSubmit(
+            runtime,
+            rawBody,
+            headerToken || undefined,
+            clientIp(c, config.TRUSTED_PROXY_HOPS),
+            headerTokenAlreadyCharged ? undefined : (tokenHash) => workOrderTokenSubmitLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Orgless public read-only Notes share-to-web routes (#8344, Wave 17A Slice 2, ADR-0053, ADR-0062):
@@ -4266,6 +5939,134 @@ export function createHttpApp(deps: HttpDeps) {
           c.header(
             'set-cookie',
             formatNoteShareSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isNoteShareHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        return c.json({ verified: false, reason: 'invalid' }, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Orgless public read-only Multi-Page Wiki Notebook share routes (#10619, Wave 34D Slice 1, ADR-0053, ADR-0062):
+    // 43-char 256-bit capability token in x-ludy-wiki-token header or POST JSON body (never ?token= query param),
+    // isolated HKDF session key (ws1.) + HttpOnly cookie scoped to Path=/api/notes/wiki, uniform 404, per-IP/token/email limits.
+    const wikiShareSessionKey = deriveWikiShareSessionKey(deps.broker, config.AUTH_JWT_SECRET);
+    const wikiShareViewLimit = deps.wikiShareLimits?.views ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_VIEWS_PER_MINUTE });
+    const wikiShareTokenViewLimit =
+      deps.wikiShareLimits?.tokenViews ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_TOKEN_VIEWS_PER_MINUTE });
+    const wikiShareOtpReqLimit =
+      deps.wikiShareLimits?.otpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const wikiShareTokenOtpReqLimit =
+      deps.wikiShareLimits?.tokenOtpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE * 4 });
+    const wikiShareOtpEmailLimit =
+      deps.wikiShareLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const wikiShareOtpVerifyLimit =
+      deps.wikiShareLimits?.otpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const wikiShareTokenOtpVerifyLimit =
+      deps.wikiShareLimits?.tokenOtpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE * 4 });
+    const wikiShareOtpVerifyEmailLimit =
+      deps.wikiShareLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
+
+    const wikiShareEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setNoteShareSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'WIKI_SHARE_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return noteShareRateLimited(c, decision.retryAfterSeconds);
+      }
+      await next();
+    };
+
+    const wikiShareOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'WIKI_SHARE_LINK_INVALID',
+          message: 'Liên kết tài liệu wiki không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const wikiShareTokenMismatch = (c: Context) =>
+      c.json(
+        {
+          code: 'WIKI_SHARE_TOKEN_MISMATCH',
+          message: 'Mã truy cập không khớp giữa header và nội dung yêu cầu',
+        },
+        400,
+      );
+
+    app.post('/api/notes/wiki/view', wikiShareEdgeGuard(wikiShareViewLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const verifiedSession = verifyWikiShareSessionForBody(
+          extracted.body,
+          c.req.header(NOTEBOOK_SHARE_SESSION_HEADER),
+          c.req.header('cookie'),
+          wikiShareSessionKey,
+        );
+        const res = await wikiShareView(
+          runtime,
+          extracted.body,
+          verifiedSession?.emailHash ?? null,
+          (bucket) => wikiShareTokenViewLimit.take(bucket),
+        );
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (verifiedSession && (res.status !== 'ok' || res.view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearWikiShareSessionCookie(isNoteShareHttpsRequest(c)));
+        }
+        return res.status === 'ok' ? c.json(res.view) : wikiShareOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/wiki/otp/request', wikiShareEdgeGuard(wikiShareOtpReqLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const res = await wikiShareOtpRequest(
+          runtime,
+          extracted.body,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => wikiShareOtpEmailLimit.take(bucket),
+          (bucket) => wikiShareTokenOtpReqLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return wikiShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/wiki/otp/verify', wikiShareEdgeGuard(wikiShareOtpVerifyLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const res = await wikiShareOtpVerify(
+          runtime,
+          extracted.body,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          wikiShareSessionKey,
+          (bucket) => wikiShareOtpVerifyEmailLimit.take(bucket),
+          (bucket) => wikiShareTokenOtpVerifyLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return wikiShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatWikiShareSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isNoteShareHttpsRequest(c)),
           );
           return c.json(res.result, 200);
         }
@@ -4586,6 +6387,139 @@ export function createHttpApp(deps: HttpDeps) {
               404,
             );
           }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 38B S38B-2 (#10095): Paired shared-device kiosk HTTP edge (POST only, header/body token, opaque 404).
+    const kioskStatusIpLimit = deps.kioskLimits?.statusIp ?? new RateLimiter({ perMinute: KIOSK_STATUS_PER_MINUTE });
+    const kioskStatusDeviceLimit = deps.kioskLimits?.statusDevice ?? new RateLimiter({ perMinute: KIOSK_STATUS_PER_MINUTE });
+    const kioskQrIpLimit = deps.kioskLimits?.qrIp ?? new RateLimiter({ perMinute: KIOSK_QR_PER_MINUTE });
+    const kioskQrDeviceLimit = deps.kioskLimits?.qrDevice ?? new RateLimiter({ perMinute: KIOSK_QR_PER_MINUTE });
+    const kioskPunchIpLimit = deps.kioskLimits?.punchIp ?? new RateLimiter({ perMinute: KIOSK_PUNCH_PER_MINUTE });
+    const kioskPunchDeviceLimit = deps.kioskLimits?.punchDevice ?? new RateLimiter({ perMinute: KIOSK_PUNCH_PER_MINUTE });
+    const kioskOfflineSyncIpLimit = deps.kioskLimits?.offlineSyncIp ?? new RateLimiter({ perMinute: KIOSK_OFFLINE_SYNC_PER_MINUTE });
+    const kioskOfflineSyncDeviceLimit = deps.kioskLimits?.offlineSyncDevice ?? new RateLimiter({ perMinute: KIOSK_OFFLINE_SYNC_PER_MINUTE });
+
+    const kioskEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setCareersSecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('kioskToken') !== undefined ||
+        c.req.query('kiosk_token') !== undefined ||
+        c.req.query('access_token') !== undefined
+      ) {
+        return c.json(
+          { code: 'HR_KIOSK_QUERY_TOKEN_FORBIDDEN', message: 'Kiosk credentials must not be passed in URL query parameters' },
+          400,
+        );
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Thiết bị gửi quá nhiều yêu cầu, vui lòng thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const kioskBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setCareersSecurityHeaders(c);
+          return c.json({ code: 'HR_KIOSK_PAYLOAD_TOO_LARGE', message: 'Kích thước dữ liệu gửi từ kiosk vượt giới hạn cho phép' }, 413);
+        },
+      });
+
+    const enforceKioskDeviceLimit = (c: Context, deviceLimit: RateLimiter, rawToken: string | null) => {
+      if (!rawToken) return null;
+      const decision = deviceLimit.take(hashKioskDeviceToken(rawToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Thiết bị kiosk gửi quá nhiều yêu cầu, vui lòng thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      return null;
+    };
+
+    app.post(
+      '/api/hr/kiosk/status',
+      kioskEdgeGuard(kioskStatusIpLimit),
+      kioskBodyLimit(KIOSK_STATUS_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskStatusDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskStatus(runtime, roadmapBilling, rawToken);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/qr',
+      kioskEdgeGuard(kioskQrIpLimit),
+      kioskBodyLimit(KIOSK_QR_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskQrDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskQr(runtime, roadmapBilling, rawToken);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/punch',
+      kioskEdgeGuard(kioskPunchIpLimit),
+      kioskBodyLimit(KIOSK_PUNCH_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskPunchDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskPunch(runtime, roadmapBilling, rawToken, body);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/offline-sync',
+      kioskEdgeGuard(kioskOfflineSyncIpLimit),
+      kioskBodyLimit(KIOSK_OFFLINE_SYNC_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskOfflineSyncDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskOfflineSync(runtime, roadmapBilling, rawToken, body);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
           return c.json(res.result);
         } catch (error) {
           return problem(c, error);
@@ -4993,10 +6927,16 @@ export function createHttpApp(deps: HttpDeps) {
       c.header('retry-after', String(decision.retryAfterSeconds));
       return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
+    const setReviewSecurityHeaders = (c: Context) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+    const reviewAnswerTokens = deps.reviewLimits?.answerTokens ?? new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE });
     app.post('/api/review/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.views);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
         const view = await reviewView(runtime, await c.req.json().catch(() => null));
         return view ? c.json(view) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
@@ -5263,9 +7203,9 @@ export function createHttpApp(deps: HttpDeps) {
     let reviewStreams = 0;
     const REVIEW_STREAMS_MAX = 4;
     app.post('/api/review/media', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.views);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
         const media = await reviewMedia(runtime, await c.req.json().catch(() => null));
         return media ? c.json({ channels: media }) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
@@ -5274,6 +7214,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     app.post('/api/review/file', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewFiles);
       if (limited) return limited;
       try {
@@ -5286,12 +7227,10 @@ export function createHttpApp(deps: HttpDeps) {
           reviewStreams -= 1;
         }
         if (!file) {
-          c.header('cache-control', 'no-store');
           return c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
         }
         // A presigned GET of the exact version: the page fetches it itself, without this request's headers.
         if ('url' in file) {
-          c.header('cache-control', 'no-store');
           return c.json({ url: file.url });
         }
         return new Response(body(file.bytes), {
@@ -5302,6 +7241,7 @@ export function createHttpApp(deps: HttpDeps) {
             'x-content-type-options': 'nosniff',
             'cache-control': 'no-store',
             'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
           },
         });
       } catch (error) {
@@ -5309,13 +7249,20 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     app.post('/api/review/answer', bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.answers);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
-        const done = await reviewAnswer(runtime, await c.req.json().catch(() => null));
+        const done = await reviewAnswer(runtime, await c.req.json().catch(() => null), { tokenLimit: reviewAnswerTokens });
         return done ? c.json(done) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'RATE_LIMITED') {
+          const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+          if (typeof wait === 'number' && Number.isFinite(wait) && wait > 0) {
+            c.header('retry-after', String(Math.ceil(wait)));
+          }
+          return c.json({ code: 'RATE_LIMITED', message: error.message, retryAfterSeconds: typeof wait === 'number' ? Math.ceil(wait) : 60 }, 429);
+        }
         return problem(c, error);
       }
     });
@@ -5607,7 +7554,7 @@ export function createHttpApp(deps: HttpDeps) {
   };
   const previewFrameAncestors = [
     ...new Set(
-      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.APP_URL_ALIASES, ...config.CORS_ALLOWED_ORIGINS].filter(
         (origin): origin is string => Boolean(origin),
       ),
     ),
@@ -5997,6 +7944,35 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind session bearer auth.
+  // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
+  // Intentionally skips `resolveOrg` / org membership checks (and ignores `x-ludy-org`) because the OpenAPI document
+  // is static, tenant-free API contract metadata and leaks zero organization data.
+  const allowedApiOrigins = apiOrigins(config);
+  app.get('/api/email/openapi.json', (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('referrer-policy', 'no-referrer');
+    c.header('x-content-type-options', 'nosniff');
+    c.header('vary', 'Host', { append: true });
+    if (config.TRUSTED_PROXY_HOPS > 0) {
+      c.header('vary', 'X-Forwarded-Host', { append: true });
+    }
+    if (!runtime.installed('email')) return c.notFound();
+    const activeOrigin = resolveAllowedApiOrigin(
+      config,
+      {
+        host: c.req.header('host'),
+        xForwardedHost: c.req.header('x-forwarded-host'),
+      },
+      allowedApiOrigins,
+    );
+    const spec = buildEmailApiV1OpenApiSpec({
+      activeOrigin,
+      allowedOrigins: allowedApiOrigins,
+    });
+    return c.json(spec, 200);
+  });
+
   // The member approves the Ludy extension for the org of the request (issue #2582): the sign-in page of the app calls this
   // with the member's own session after they chose the org and pressed "Cho phép". The code is made here and returned
   // here only; the command gets its hash, the PKCE challenge, the scopes and a device name. Never with an extension token.
@@ -6100,7 +8076,7 @@ export function createHttpApp(deps: HttpDeps) {
     try {
       const { matched, response } = await rpc.handle(c.req.raw, {
         prefix: '/api/rpc',
-        context: { user: c.get('user'), orgSlug: readOrgHeader(c) },
+        context: { user: c.get('user'), orgSlug: readOrgHeader(c), acceptLanguage: c.req.header('accept-language') ?? null },
       });
       return matched ? response : c.json({ code: 'NOT_FOUND' }, 404);
     } catch (error) {
@@ -6135,6 +8111,8 @@ export function createHttpApp(deps: HttpDeps) {
     return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
   }
 
+  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
+
   async function ingest(
     user: AuthUser,
     orgId: string,
@@ -6163,7 +8141,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
       if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
     } else if (video) {
-      if (bytes.byteLength > MAX_SOCIAL_VIDEO_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 100 MB`);
+      if (bytes.byteLength > socialVideoMaxBytes) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(socialVideoMaxBytes)}`);
       const ms = videoDurationMs(bytes);
       if (ms === null || ms === 0) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không đọc được thời lượng video`);
       if (!hasVideoTrack(bytes)) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: tệp không có hình, chỉ có âm thanh`);
@@ -6204,6 +8182,139 @@ export function createHttpApp(deps: HttpDeps) {
       },
       { actor: actorOf(user), orgId },
     );
+  }
+
+  // Streams a Social video upload (up to socialVideoMaxBytes, #414) directly into StagedWrite (local temp file + hard
+  // link/rename, or S3 8 MiB multipart + server-side CopyObject) with running SHA-256 and streaming MP4/MOV box probing:
+  // validates the leading ftyp container on chunk 0, enforces org upload quota before writing bytes, skips mdat payloads
+  // in O(1) RAM, verifies duration/video track from moov, and aborts/cleans up any partial write on error or disconnect.
+  async function ingestSocialVideoStream(input: {
+    user: AuthUser;
+    orgId: string;
+    name: string;
+    source: AsyncIterable<Uint8Array>;
+    declaredLength: number;
+    maxBytes: number;
+    leadingChunks?: readonly Uint8Array[];
+  }): Promise<{ fileId: string; duplicate: boolean }> {
+    const { user, orgId, name, declaredLength, maxBytes } = input;
+    const cap = Math.min(maxBytes, socialVideoMaxBytes);
+    if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) {
+      throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+    }
+    if (declaredLength > cap) {
+      throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+    }
+    const probe = createVideoStreamProbe();
+    const iterator = input.source[Symbol.asyncIterator]();
+    const heldLeading: Uint8Array[] = [];
+    let total = 0;
+    let streamDone = false;
+    const nextPiece = async (): Promise<IteratorResult<Uint8Array>> => {
+      try {
+        return await iterator.next();
+      } catch (error) {
+        if (error instanceof BlobTooLargeError) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+        throw error;
+      }
+    };
+    const pushLeading = (piece: Uint8Array) => {
+      if (piece.byteLength === 0) return;
+      total += piece.byteLength;
+      if (total > cap) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+      if (total > declaredLength) {
+        throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+      }
+      heldLeading.push(piece);
+      probe.push(piece);
+    };
+    try {
+      for (const piece of input.leadingChunks ?? []) {
+        pushLeading(piece);
+        if (probe.status() === 'invalid') {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+      }
+      while (probe.status() === 'pending') {
+        const step = await nextPiece();
+        if (step.done) {
+          streamDone = true;
+          break;
+        }
+        pushLeading(step.value);
+        if (probe.status() === 'invalid') {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+      }
+      if (total === 0) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+      const detected = probe.status();
+      if (detected !== 'video/mp4' && detected !== 'video/quicktime') {
+        throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+      }
+
+      // Enforce the org's 24h upload quota BEFORE writing bytes to disk or S3.
+      await admitUploadBytes(user, orgId, declaredLength);
+
+      const write = await stagedWriteFor(store, `org/${orgId}`);
+      try {
+        for (const piece of heldLeading) {
+          await write.write(piece);
+        }
+        heldLeading.length = 0;
+        while (!streamDone) {
+          const step = await nextPiece();
+          if (step.done) break;
+          const piece = step.value;
+          if (piece.byteLength === 0) continue;
+          total += piece.byteLength;
+          if (total > cap) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+          if (total > declaredLength) {
+            throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+          }
+          probe.push(piece);
+          await write.write(piece);
+        }
+        if (total !== declaredLength) {
+          throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+        }
+        const probed = probe.finish();
+        if (!probed.contentType) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+        if (probed.moovTooLarge) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: phần tiêu đề video quá lớn, không đọc được`);
+        }
+        if (probed.durationMs === null || probed.durationMs === 0) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không đọc được thời lượng video`);
+        }
+        if (!probed.hasVideoTrack) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: tệp không có hình, chỉ có âm thanh`);
+        }
+        if (probed.durationMs > MAX_SOCIAL_VIDEO_MS) {
+          throw new DomainError('VIDEO_TOO_LONG', 422, `${name}: video dài quá 3 giờ`);
+        }
+        const stored = await write.commit(({ sha256 }) => fileKey(orgId, sha256), probed.contentType);
+        return await runtime.execute<{ fileId: string; duplicate: boolean }>(
+          'kernel.file.ingest',
+          {
+            filename: safeFilename(name, probed.contentType),
+            contentType: probed.contentType,
+            sizeBytes: stored.size,
+            sha256: stored.sha256,
+            storageKey: stored.key,
+            generation: stored.generation,
+            source: 'social',
+            durationMs: probed.durationMs,
+          },
+          { actor: actorOf(user), orgId },
+        );
+      } catch (error) {
+        await write.abort().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      await iterator.return?.().catch(() => undefined);
+    }
   }
 
   // A body larger than a document may be (a Social video) is held whole in memory while it is hashed and stored, so
@@ -6252,6 +8363,9 @@ export function createHttpApp(deps: HttpDeps) {
     if (purpose === 'sign_document' && !(await requireAppOn(orgId, 'sign'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
+    if (purpose === 'social' && runtime.installed('social') && !(await requireAppOn(orgId, 'social'))) {
+      throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
+    }
     return purpose;
   }
 
@@ -6265,10 +8379,22 @@ export function createHttpApp(deps: HttpDeps) {
     return { user, orgId: membership.orgId };
   }
 
+  const assertUploadOrigin = (c: Context) => {
+    const origin = c.req.header('origin');
+    if (origin === undefined) return;
+    const reqOrigin = new URL(c.req.url).origin;
+    if (!isAllowedAppOrigin(origin, config, reqOrigin)) {
+      throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
+    }
+  };
+
+  const isRawSocialVideoUpload = (c: Context): boolean =>
+    c.req.query('purpose') === 'social' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(c.req.header('content-type') ?? '');
+
   // Every body this route reads holds a slot from before its first byte until the answer (#432): a large slot when it
-  // may be larger than a batch of documents (no length, or more than 25 MB), otherwise a direct-upload slot. The slot
-  // is taken in front of bodyLimit, which reads a body without a length whole before the handler runs, and after the
-  // membership check, so only a member who may upload can hold one.
+  // may be larger than a batch of documents (no length, raw social video stream, or more than 25 MB), otherwise a
+  // direct-upload slot. The slot is taken in front of bodyLimit, which reads a body without a length whole before the
+  // handler runs, and after the membership check, so only a member who may upload can hold one.
   const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
   const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string }>();
   const uploadSlot: MiddlewareHandler<{ Variables: { user: AuthUser } }> = async (c, next) => {
@@ -6280,7 +8406,7 @@ export function createHttpApp(deps: HttpDeps) {
     }
     // Like bodyLimit, a length counts only without Transfer-Encoding.
     const length = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
-    const slots = !Number.isFinite(length) || length > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
+    const slots = isRawSocialVideoUpload(c) || !Number.isFinite(length) || length > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
     const release = slots.tryAcquire(who.user.userId);
     if (!release) return problem(c, busy(c));
     uploaders.set(c, who);
@@ -6290,12 +8416,51 @@ export function createHttpApp(deps: HttpDeps) {
       release();
     }
   };
+  const multipartFilesBodyLimit = bodyLimit({ maxSize: UPLOAD_BODY_LIMIT });
+  const filesBodyLimit: MiddlewareHandler<{ Variables: { user: AuthUser } }> = (c, next) =>
+    isRawSocialVideoUpload(c) ? next() : multipartFilesBodyLimit(c, next);
   // Bytes through the kernel: always on local disk, and still accepted with S3 (the server hashes them either way).
-  app.post('/api/files', uploadSlot, bodyLimit({ maxSize: UPLOAD_BODY_LIMIT }), async (c) => {
+  // Raw Social video bodies (?purpose=social with Content-Type video/mp4, video/quicktime, or application/octet-stream)
+  // stream directly into StagedWrite up to SOCIAL_VIDEO_MAX_BYTES without buffering the file in RAM (#414).
+  app.post('/api/files', uploadSlot, filesBodyLimit, async (c) => {
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       const { user, orgId } = who;
+      if (isRawSocialVideoUpload(c)) {
+        if (user.extension) {
+          throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+        }
+        assertUploadOrigin(c);
+        await uploadPurposeFor('social', orgId);
+        if (c.req.header('transfer-encoding') !== undefined) {
+          throw new DomainError('BAD_REQUEST', 400, 'Tải video trực tiếp cần tiêu đề Content-Length hợp lệ');
+        }
+        const rawLength = c.req.header('content-length');
+        if (!rawLength || !/^\d+$/.test(rawLength.trim())) {
+          throw new DomainError('BAD_REQUEST', 400, 'Tải video trực tiếp cần tiêu đề Content-Length hợp lệ');
+        }
+        const declaredLength = Number(rawLength.trim());
+        if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) {
+          throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+        }
+        if (declaredLength > socialVideoMaxBytes) {
+          throw new DomainError('TOO_LARGE', 413, `Video vượt quá ${sizeText(socialVideoMaxBytes)}`);
+        }
+        const rawBody = c.req.raw.body;
+        if (!rawBody) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+        const rawFilename = c.req.query('filename');
+        const filename = typeof rawFilename === 'string' && rawFilename.trim() ? rawFilename.trim().slice(0, 255) : 'video.mp4';
+        const stored = await ingestSocialVideoStream({
+          user,
+          orgId,
+          name: filename,
+          source: streamPieces(rawBody as ReadableStream<Uint8Array>, mediaStallMs),
+          declaredLength,
+          maxBytes: socialVideoMaxBytes,
+        });
+        return c.json({ files: [stored] });
+      }
       const body = await c.req.parseBody({ all: true });
       const files = ([] as unknown[]).concat(body.file ?? []).filter((f): f is File => f instanceof File);
       const purpose = await uploadPurposeFor(body.purpose, orgId);
@@ -6305,6 +8470,7 @@ export function createHttpApp(deps: HttpDeps) {
       const legalEntityId = uploadEntity(body.legalEntityId);
       if (files.length === 0) throw new DomainError('NO_FILE', 400, 'Chưa chọn tệp');
       if (files.length > MAX_FILES_PER_UPLOAD) throw new DomainError('TOO_MANY_FILES', 413, `Tối đa ${MAX_FILES_PER_UPLOAD} tệp mỗi lần`);
+      const multipartSocialCap = Math.min(socialVideoMaxBytes, MULTIPART_SOCIAL_VIDEO_MAX_BYTES);
       const results = [];
       for (const file of files) {
         // With presigned uploads a document comes this way only up to DIRECT_UPLOAD_MAX_BYTES (#432); the SPA sends a
@@ -6312,8 +8478,10 @@ export function createHttpApp(deps: HttpDeps) {
         if (purpose === 'document' && store.direct && file.size > DIRECT_UPLOAD_MAX_BYTES) {
           throw new DomainError('TOO_LARGE', 413, `${file.name} lớn hơn ${DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024)} MB; máy chủ này nhận tệp lớn qua kho lưu trữ (POST /api/files/uploads)`);
         }
-        // A Social video may be up to 100 MB; ingest checks the size against the type it reads from the bytes.
-        if (file.size > (purpose === 'social' ? MAX_SOCIAL_VIDEO_BYTES : MAX_UPLOAD_BYTES)) throw new DomainError('TOO_LARGE', 413, `${file.name} vượt quá ${purpose === 'social' ? 100 : 25} MB`);
+        // Multipart forms buffer in RAM, so Social videos over 100 MB must use raw streaming or staged upload (#414).
+        if (file.size > (purpose === 'social' ? multipartSocialCap : MAX_UPLOAD_BYTES)) {
+          throw new DomainError('TOO_LARGE', 413, `${file.name} vượt quá ${purpose === 'social' ? sizeText(multipartSocialCap) : '25 MB'}`);
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         results.push(await ingest(user, orgId, file.name, bytes, sha256Hex(bytes), purpose, legalEntityId));
       }
@@ -6330,7 +8498,7 @@ export function createHttpApp(deps: HttpDeps) {
   // most UPLOAD_COMPLETE_CONCURRENCY of them at once, and one user at most half of them (issue #223).
   const completes = deps.uploadCompletes ?? new ConcurrencyLimiter({ total: config.UPLOAD_COMPLETE_CONCURRENCY });
 
-  // Step 1: a single-use grant and a presigned POST form for a random staging key, 5 minutes, 1 byte to 25 MB.
+  // Step 1: a single-use grant and a presigned POST form for a random staging key, 5 minutes, 1 byte to maxBytes.
   app.post('/api/files/uploads', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
@@ -6341,8 +8509,13 @@ export function createHttpApp(deps: HttpDeps) {
         actor: actorOf(user),
         orgId,
       });
-      // A meeting's media grant is no larger than crove-media takes (#2989): a recording over it is refused here, before the browser sends it to the bucket.
-      const grantBytes = purpose === 'meeting_audio' || purpose === 'meeting_video' ? Math.min(grant.maxBytes, meetingMediaCap(purpose === 'meeting_video' ? 'video' : 'audio')) : grant.maxBytes;
+      // A meeting's media grant is no larger than crove-media takes (#2989), and a Social grant respects SOCIAL_VIDEO_MAX_BYTES (#414).
+      const grantBytes =
+        purpose === 'meeting_audio' || purpose === 'meeting_video'
+          ? Math.min(grant.maxBytes, meetingMediaCap(purpose === 'meeting_video' ? 'video' : 'audio'))
+          : purpose === 'social'
+            ? Math.min(grant.maxBytes, socialVideoMaxBytes)
+            : grant.maxBytes;
       const form = await direct.presignUpload(grant.stagingKey, grantBytes);
       c.header('cache-control', 'private, no-store');
       return c.json({ uploadId: grant.uploadId, url: form.url, fields: form.fields, expiresAt: form.expiresAt.toISOString(), maxBytes: form.maxBytes });
@@ -6374,7 +8547,7 @@ export function createHttpApp(deps: HttpDeps) {
         release();
         throw new DomainError('INVALID_PURPOSE', 400, 'Tệp phương tiện cuộc họp phải được ghi nhận qua kênh meetings để mã hóa đầu-cuối');
       }
-      // A Social upload may be a video of up to 100 MB: it also takes a large slot, before the grant is used.
+      // A Social upload may be a video of up to SOCIAL_VIDEO_MAX_BYTES: it also takes a large slot, before the grant is used.
       const releaseLarge = purpose === 'social' ? large.tryAcquire(user.userId) : () => undefined;
       if (!releaseLarge) {
         release();
@@ -6393,8 +8566,91 @@ export function createHttpApp(deps: HttpDeps) {
           if (claim.purpose === 'meeting_audio' || claim.purpose === 'meeting_video') {
             throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với lượt đăng ký tải lên');
           }
+          // Streamed Social completion (#414): inspect leading bytes via openStaged so MP4/MOV videos up to 500 MB
+          // stream straight through StagedWrite without ever buffering the full video in RAM, while images/PDFs
+          // remain bounded by MAX_UPLOAD_BYTES (25 MB) and flow through ingest() unchanged.
+          if (purpose === 'social' && direct.openStaged) {
+            const cap = Math.min(claim.maxBytes, socialVideoMaxBytes);
+            const opened = await direct.openStaged(claim.stagingKey, cap).catch((error: unknown) => {
+              if (error instanceof BlobNotFoundError) throw new DomainError('UPLOAD_MISSING', 409, 'Chưa nhận được tệp cho lượt tải lên này');
+              throw error;
+            });
+            if (opened.size === 0) {
+              const it = opened.chunks[Symbol.asyncIterator]();
+              await it.return?.().catch(() => undefined);
+              throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            }
+            const iterator = opened.chunks[Symbol.asyncIterator]();
+            const leading: Uint8Array[] = [];
+            let leadingBytes = 0;
+            let done = false;
+            try {
+              while (leadingBytes < SOCIAL_VIDEO_SNIFF_MAX_BYTES) {
+                const step = await iterator.next();
+                if (step.done) {
+                  done = true;
+                  break;
+                }
+                if (step.value.byteLength === 0) continue;
+                leading.push(step.value);
+                leadingBytes += step.value.byteLength;
+              }
+            } catch (error) {
+              await iterator.return?.().catch(() => undefined);
+              throw error;
+            }
+            if (leadingBytes === 0) {
+              await iterator.return?.().catch(() => undefined);
+              throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            }
+            const head = Buffer.concat(leading);
+            const isVideo = sniffVideo(head) !== null;
+            if (isVideo) {
+              const rest: AsyncIterable<Uint8Array> = {
+                [Symbol.asyncIterator]: () => (done ? { next: async () => ({ done: true as const, value: undefined }), return: async () => ({ done: true as const, value: undefined }) } : iterator),
+              };
+              return c.json(
+                await ingestSocialVideoStream({
+                  user,
+                  orgId,
+                  name: filename,
+                  source: rest,
+                  declaredLength: opened.size,
+                  maxBytes: cap,
+                  leadingChunks: leading,
+                }),
+              );
+            }
+            // Non-video Social uploads (images and LinkedIn PDFs) are capped at MAX_UPLOAD_BYTES (25 MB).
+            const nonVideoCap = Math.min(cap, MAX_UPLOAD_BYTES);
+            if (opened.size > nonVideoCap || leadingBytes > nonVideoCap) {
+              await iterator.return?.().catch(() => undefined);
+              throw new DomainError('TOO_LARGE', 413, `${filename} vượt quá 25 MB`);
+            }
+            const parts: Uint8Array[] = [...leading];
+            let total = leadingBytes;
+            try {
+              while (!done) {
+                const step = await iterator.next();
+                if (step.done) break;
+                if (step.value.byteLength === 0) continue;
+                total += step.value.byteLength;
+                if (total > nonVideoCap) throw new DomainError('TOO_LARGE', 413, `${filename} vượt quá 25 MB`);
+                parts.push(step.value);
+              }
+            } finally {
+              await iterator.return?.().catch(() => undefined);
+            }
+            const bytes = new Uint8Array(total);
+            let at = 0;
+            for (const part of parts) {
+              bytes.set(part, at);
+              at += part.byteLength;
+            }
+            return c.json(await ingest(user, orgId, filename, bytes, sha256Hex(bytes), purpose, legalEntityId));
+          }
           // A document is read up to 25 MB whatever its grant allowed.
-          const staged = await direct.readStaged(claim.stagingKey, Math.min(claim.maxBytes, purpose === 'social' ? MAX_SOCIAL_VIDEO_BYTES : MAX_UPLOAD_BYTES)).catch((error: unknown) => {
+          const staged = await direct.readStaged(claim.stagingKey, Math.min(claim.maxBytes, purpose === 'social' ? socialVideoMaxBytes : MAX_UPLOAD_BYTES)).catch((error: unknown) => {
             if (error instanceof BlobNotFoundError) throw new DomainError('UPLOAD_MISSING', 409, 'Chưa nhận được tệp cho lượt tải lên này');
             throw error;
           });
@@ -6438,35 +8694,36 @@ export function createHttpApp(deps: HttpDeps) {
       if (presigned) {
         return new Response(null, { status: 302, headers: { location: presigned, 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } });
       }
-      // A file larger than a document (a Social video) is read whole to check its hash: it takes a large slot.
-      let releaseLarge: (() => void) | null = null;
-      if (Number(file.size_bytes) > MAX_UPLOAD_BYTES) {
-        releaseLarge = large.tryAcquire(user.userId);
-        if (!releaseLarge) throw busy(c);
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = await readVerified(store, ref);
-      } catch (error) {
-        releaseLarge?.();
-        throw error;
-      }
-      // A large body keeps its slot until it is handed to the connection (or the client goes away).
-      const payload = releaseLarge ? held(bytes, releaseLarge) : body(bytes);
       const isSignAttachment = file.source === 'sign_attachment';
-      return new Response(payload, {
-        headers: {
-          'content-type': file.content_type,
-          'content-disposition': isSignAttachment
-            ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
-            : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-          'content-security-policy': isSignAttachment
-            ? "default-src 'none'; sandbox"
-            : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-          'x-content-type-options': 'nosniff',
-          'cache-control': 'private, no-store',
-        },
-      });
+      const responseHeaders: Record<string, string> = {
+        'content-type': file.content_type,
+        'content-disposition': isSignAttachment
+          ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
+          : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+        'content-security-policy': isSignAttachment
+          ? "default-src 'none'; sandbox"
+          : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+      };
+      // A file larger than a document (a Social video, #414) verifies its sha256 while streaming and streams directly
+      // to the response without buffering the whole blob in RAM, holding a large slot until the stream finishes.
+      const recordedSize = Number(file.size_bytes);
+      if (recordedSize > MAX_UPLOAD_BYTES) {
+        const releaseLarge = large.tryAcquire(user.userId);
+        if (!releaseLarge) throw busy(c);
+        try {
+          const cap = Number.isSafeInteger(recordedSize) && recordedSize >= 0 ? recordedSize : undefined;
+          const verified = await openVerified(store, ref, cap);
+          responseHeaders['content-length'] = String(verified.size);
+          return new Response(heldStream(verified.chunks, releaseLarge, verified.close), { headers: responseHeaders });
+        } catch (error) {
+          releaseLarge();
+          throw error;
+        }
+      }
+      const bytes = await readVerified(store, ref);
+      return new Response(body(bytes), { headers: responseHeaders });
     } catch (error) {
       return problem(c, error);
     }
@@ -6475,21 +8732,7 @@ export function createHttpApp(deps: HttpDeps) {
   // Isolated note attachments (#3561, docs/plan/notes-v2.md V2-5, owner decision A3, ADR-0037):
   // never touches ludy_kernel.file, refuses extension tokens (403), checks Origin on POST, streams <= 25 MiB,
   // and serves downloads with strict sandbox CSP, X-Content-Type-Options: nosniff, and safe Content-Disposition.
-  const assertNoteUploadOrigin = (c: Context) => {
-    const origin = c.req.header('origin');
-    if (origin === undefined) return;
-    const reqOrigin = new URL(c.req.url).origin;
-    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
-    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
-    const permitted =
-      origin === reqOrigin ||
-      origin === publicOrigin ||
-      origin === appOrigin ||
-      config.CORS_ALLOWED_ORIGINS.includes(origin);
-    if (!permitted) {
-      throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
-    }
-  };
+  const assertNoteUploadOrigin = assertUploadOrigin;
 
   app.post('/api/notes/:noteId/attachments', uploadSlot, async (c) => {
     try {
@@ -6589,6 +8832,52 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         attachmentId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/portal/document-requests/:id/download', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PORTAL_DOC_REQUEST_NOT_FOUND', 404, 'Không tìm thấy tài liệu này');
+      }
+      return await handleProjectPortalDocumentRequestDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        requestId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/work-orders/attachments/:attachmentId', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+      }
+      return await handleProjectWorkOrderAttachmentDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        attachmentId: c.req.param('attachmentId'),
       });
     } catch (error) {
       return problem(c, error);
@@ -6772,6 +9061,33 @@ export function createHttpApp(deps: HttpDeps) {
         runInAiScope: (fn) => (deps.aiMeter ? withAiScope({ orgId, meter: deps.aiMeter(actor) }, fn) : fn()),
       });
       return c.json(res, res.status === 'ready' ? 200 : 202);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Partner pitch deck & company profile multipart upload (PDF/PPTX <= 25 MiB, DOCX <= 10 MiB; #9552 Slice 2b).
+  app.post('/api/crm/company-dossier/upload', uploadSlot, bodyLimit({ maxSize: CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES }), async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('crm') || !(await requireAppOn(orgId, 'crm'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun CRM chưa được bật');
+      }
+      const actor = actorOf(user);
+      const res = await handleCrmCompanyDossierUpload({
+        runtime,
+        orgId,
+        actor,
+        req: c.req.raw,
+      });
+      return c.json(res, 200);
     } catch (error) {
       return problem(c, error);
     }
@@ -7830,33 +10146,286 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // A customer's image of a conversation message (CV5c, #2357): the bytes of one stored image, to the member who may read its message. The
-  // authorization is the database's (kernel.conversation.attachment_get reads under the row policy of the thread, so a member limited to
-  // other channels, one without the direct-message permission, and an agent get the same 404 as an id that does not exist). Only an image is
-  // ever served: the type is read from the bytes again here (never the stored label alone), anything else is 404, and the answer can neither
-  // be rendered as a page nor run a script (nosniff, a CSP that allows nothing, sandbox, no store in any cache).
+  // A customer's attachment of a conversation message (CV5c #2357, #9833): serves one stored image, voice note, video,
+  // or PDF/OOXML document to the member who may read its thread (row policy + erased-party check in kernel.conversation.attachment_get).
+  // Byte signatures are re-checked on read (never trusting stored metadata alone), documents are always served as
+  // Content-Disposition: attachment (never inline), strict nosniff + sandbox CSP headers apply to every response,
+  // large blobs (> 2 MiB) stream via openVerified (#414), and Range requests serve 206/416 for audio/video playback.
+  const CONVERSATION_ATTACHMENT_STREAM_THRESHOLD = 2 * 1024 * 1024;
+  const CONVERSATION_ATTACHMENT_RANGE_WINDOW = 2 * 1024 * 1024;
+  const CONVERSATION_ATTACHMENT_HEAD_BYTES = 64;
+  const CONVERSATION_ATTACHMENT_EXT: Record<ConversationAttachmentType, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+    'audio/mp4': 'm4a',
+    'audio/aac': 'aac',
+    'audio/wav': 'wav',
+    'audio/webm': 'webm',
+    'audio/amr': 'amr',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+    'video/3gpp': '3gp',
+    'application/pdf': 'pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  };
+  const CONVERSATION_ALLOWED_EXTS: Record<ConversationAttachmentType, readonly string[]> = {
+    'image/jpeg': ['jpg', 'jpeg'],
+    'image/png': ['png'],
+    'image/webp': ['webp'],
+    'image/gif': ['gif'],
+    'audio/ogg': ['ogg', 'oga', 'opus'],
+    'audio/mpeg': ['mp3'],
+    'audio/mp4': ['m4a', 'mp4'],
+    'audio/aac': ['aac'],
+    'audio/wav': ['wav'],
+    'audio/webm': ['webm'],
+    'audio/amr': ['amr'],
+    'video/mp4': ['mp4', 'm4v'],
+    'video/webm': ['webm'],
+    'video/quicktime': ['mov'],
+    'video/3gpp': ['3gp', '3gpp'],
+    'application/pdf': ['pdf'],
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['pptx'],
+  };
+  const conversationAttachmentDisposition = (
+    mediaKind: ConversationAttachmentKind,
+    contentType: ConversationAttachmentType,
+    fileName: string | null,
+    forceDownload: boolean,
+  ): string => {
+    const ext = CONVERSATION_ATTACHMENT_EXT[contentType];
+    if (!forceDownload && mediaKind === 'image' && !fileName) {
+      return `inline; filename="image.${ext}"`;
+    }
+    // Strip control, zero-width, and Unicode bidirectional override characters before sanitizing.
+    // oxlint-disable-next-line no-control-regex
+    const stripped = fileName ? fileName.replaceAll(/[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ').trim() : '';
+    const base = stripped !== '' ? sanitizeAttachmentFilename(stripped, contentType) : `${mediaKind}.${ext}`;
+    const extMatch = /\.([a-z0-9]{1,10})$/i.exec(base);
+    const actualExt = extMatch?.[1]?.toLowerCase() ?? '';
+    const allowed = CONVERSATION_ALLOWED_EXTS[contentType];
+    const safeName = actualExt !== '' && allowed.includes(actualExt) ? base : `${base}.${ext}`;
+    return formatAttachmentContentDisposition(safeName, forceDownload ? 'attachment' : 'inline');
+  };
+  const parseAttachmentRange = (header: string, totalSize: number): { start: number; end: number } | null => {
+    if (!header.startsWith('bytes=') || totalSize <= 0) return null;
+    const spec = header.slice(6).trim();
+    if (!spec || spec.includes(',')) return null;
+    if (spec.startsWith('-')) {
+      const suffixText = spec.slice(1);
+      if (!/^\d+$/.test(suffixText)) return null;
+      const suffix = Number(suffixText);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+      return { start: Math.max(0, totalSize - suffix), end: totalSize - 1 };
+    }
+    const match = /^(\d+)-(\d*)$/.exec(spec);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const rawEnd = match[2] ? Number(match[2]) : totalSize - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(rawEnd) || start < 0 || start > rawEnd || start >= totalSize) {
+      return null;
+    }
+    return { start, end: Math.min(rawEnd, totalSize - 1) };
+  };
+
   app.get('/api/conversations/attachments/:id', async (c) => {
     try {
       const user = c.get('user');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
-      const file = await runtime.query<{ contentType: string; sizeBytes: number; sha256: string; generation: string; storageKey: string }>(
+      const file = await runtime.query<{
+        id: string;
+        mediaKind: ConversationAttachmentKind;
+        contentType: ConversationAttachmentType;
+        fileName: string | null;
+        sizeBytes: number;
+        sha256: string;
+        generation: string;
+        storageKey: string;
+      }>(
         'kernel.conversation.attachment_get',
         { attachmentId: c.req.param('id') },
         { actor: actorOf(user), orgId },
       );
-      const bytes = await readVerified(store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }, file.sizeBytes);
-      const type = sniffConversationImage(bytes);
-      if (!type) throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy ảnh này');
-      return new Response(body(bytes), {
-        headers: {
-          'content-type': type,
-          'content-disposition': `inline; filename="image.${type === 'image/jpeg' ? 'jpg' : type.slice('image/'.length)}"`,
-          'content-security-policy': "default-src 'none'; sandbox",
-          'x-content-type-options': 'nosniff',
-          'cross-origin-resource-policy': 'same-site',
-          'cache-control': 'private, no-store',
-        },
-      });
+      const maxCap = conversationAttachmentMaxBytes(file.mediaKind);
+      if (!Number.isSafeInteger(file.sizeBytes) || file.sizeBytes <= 0 || file.sizeBytes > maxCap) {
+        throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+      }
+      const ref = { key: file.storageKey, generation: file.generation, sha256: file.sha256 };
+      const forceDownload = file.mediaKind === 'file' || c.req.query('download') === '1';
+      // Limit HTTP Range requests to audio/video playback so documents always stream through SHA-256-verified openVerified.
+      const supportsRange = file.mediaKind === 'audio' || file.mediaKind === 'video';
+      const baseHeaders: Record<string, string> = {
+        'content-type': file.contentType,
+        'content-disposition': conversationAttachmentDisposition(file.mediaKind, file.contentType, file.fileName, forceDownload),
+        'accept-ranges': supportsRange ? 'bytes' : 'none',
+        'content-security-policy': "default-src 'none'; sandbox",
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-site',
+        'cache-control': 'private, no-store',
+      };
+
+      const headLen = Math.min(CONVERSATION_ATTACHMENT_HEAD_BYTES, file.sizeBytes);
+      if (c.req.method === 'HEAD') {
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
+          const bytes = await readVerified(store, ref, file.sizeBytes);
+          if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+        } else if (store.getRange) {
+          const head = await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
+          if (head.byteLength < headLen || !matchesConversationAttachmentSignature(head, file.contentType)) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+        } else {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            const bytes = await readVerified(store, ref, file.sizeBytes);
+            if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+          } finally {
+            releaseLarge();
+          }
+        }
+        return new Response(null, { status: 200, headers: { ...baseHeaders, 'content-length': String(file.sizeBytes) } });
+      }
+
+      const rangeHeader = c.req.header('range');
+      if (supportsRange && rangeHeader) {
+        const parsed = parseAttachmentRange(rangeHeader, file.sizeBytes);
+        if (!parsed) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              'content-range': `bytes */${file.sizeBytes}`,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'private, no-store',
+            },
+          });
+        }
+        const start = parsed.start;
+        const end = Math.min(parsed.end, start + CONVERSATION_ATTACHMENT_RANGE_WINDOW - 1);
+        const sliceLen = end - start + 1;
+        let slice: Uint8Array;
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
+          const bytes = await readVerified(store, ref, file.sizeBytes);
+          if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+          slice = bytes.subarray(start, end + 1);
+        } else if (store.getRange) {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            slice = await store.getRange(file.storageKey, start, end, file.generation, sliceLen);
+            if (slice.byteLength !== sliceLen) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+            const head =
+              start === 0 && slice.byteLength >= headLen
+                ? slice.subarray(0, headLen)
+                : await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
+            if (head.byteLength < headLen || !matchesConversationAttachmentSignature(head, file.contentType)) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+          } finally {
+            releaseLarge();
+          }
+        } else {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            const bytes = await readVerified(store, ref, file.sizeBytes);
+            if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+            slice = bytes.subarray(start, end + 1);
+          } finally {
+            releaseLarge();
+          }
+        }
+        return new Response(body(slice), {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'content-range': `bytes ${start}-${start + slice.byteLength - 1}/${file.sizeBytes}`,
+            'content-length': String(slice.byteLength),
+          },
+        });
+      }
+
+      if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
+        const bytes = await readVerified(store, ref, file.sizeBytes);
+        if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+        }
+        return new Response(body(bytes), {
+          headers: { ...baseHeaders, 'content-length': String(bytes.byteLength) },
+        });
+      }
+
+      const releaseLarge = large.tryAcquire(user.userId);
+      if (!releaseLarge) throw busy(c);
+      let verified: Awaited<ReturnType<typeof openVerified>> | null = null;
+      let it: AsyncIterator<Uint8Array> | null = null;
+      try {
+        verified = await openVerified(store, ref, file.sizeBytes);
+        it = verified.chunks[Symbol.asyncIterator]();
+        const leading: Uint8Array[] = [];
+        let collected = 0;
+        while (collected < headLen) {
+          const next = await it.next();
+          if (next.done) break;
+          if (next.value.byteLength === 0) continue;
+          leading.push(next.value);
+          collected += next.value.byteLength;
+        }
+        const head = new Uint8Array(Math.min(collected, headLen));
+        let offset = 0;
+        for (const chunk of leading) {
+          const take = Math.min(chunk.byteLength, head.byteLength - offset);
+          if (take <= 0) break;
+          head.set(chunk.subarray(0, take), offset);
+          offset += take;
+        }
+        if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+        }
+        const activeIt = it;
+        const activeVerified = verified;
+        async function* prefixedChunks(): AsyncGenerator<Uint8Array> {
+          for (const chunk of leading) yield chunk;
+          for (;;) {
+            const next = await activeIt.next();
+            if (next.done) break;
+            if (next.value.byteLength > 0) yield next.value;
+          }
+        }
+        const closeAll = async (): Promise<void> => {
+          await Promise.allSettled([
+            activeVerified.close().catch(() => undefined),
+            Promise.resolve(activeIt.return?.()).catch(() => undefined),
+          ]);
+        };
+        return new Response(heldStream(prefixedChunks(), releaseLarge, closeAll), {
+          headers: { ...baseHeaders, 'content-length': String(activeVerified.size) },
+        });
+      } catch (error) {
+        await it?.return?.().catch(() => undefined);
+        await verified?.close().catch(() => undefined);
+        releaseLarge();
+        throw error;
+      }
     } catch (error) {
       return problem(c, error);
     }
@@ -9172,9 +11741,20 @@ export function createHttpApp(deps: HttpDeps) {
       const isPublicNotePage =
         c.req.path === NOTE_SHARE_PAGE_PREFIX ||
         c.req.path.startsWith(`${NOTE_SHARE_PAGE_PREFIX}/`);
+      const isPublicWikiPage =
+        c.req.path === NOTEBOOK_SHARE_PAGE_PREFIX ||
+        c.req.path.startsWith(`${NOTEBOOK_SHARE_PAGE_PREFIX}/`);
+      const isPublicReviewPage =
+        c.req.path === '/-/review' ||
+        c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage ? signCsp : csp;
-      if (roadmapRoute) {
+      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage ? signCsp : csp;
+      if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {
+        const frameAncestors = await resolveSignEmbedFrameAncestors(runtime, roadmapBilling, c.req.query('org'));
+        if (frameAncestors && frameAncestors.length > 0) {
+          pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
+        }
+      } else if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
             ? await resolveRoadmapEmbedFrameAncestors(runtime, roadmapBilling, roadmapRoute.orgSlug, roadmapRoute.boardSlug)
@@ -9182,12 +11762,12 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isInterviewBookingPage) {
+      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

@@ -5,6 +5,7 @@
 // worked out again from the books at the request and at the approval.
 import type { JournalVoucherProposal, SurplusAccount } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { minorUnits } from './money.ts';
 import { SURPLUS_ACCOUNT } from './stock-count.ts';
 
 const SURPLUS_ACCOUNT_SET: readonly SurplusAccount[] = ['711', '3388', '331'];
@@ -14,14 +15,15 @@ const plain = (value: { toFixed(): string }): string => {
   return text === '-0' ? '0' : text;
 };
 
-// The surplus of a count, whole dong: the sum of the amounts of its adjustments that brought value in. A shortage (a negative amount) is none of it.
-export function surplusAmount(adjustments: ReadonlyArray<{ amount: string }>): string {
+// The surplus of a count, rounded to the book currency's minor units: the sum of the amounts of its adjustments that brought value in. A shortage (a negative amount) is none of it.
+export function surplusAmount(adjustments: ReadonlyArray<{ amount: string }>, bookCurrency = 'VND'): string {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   let sum = money(0);
   for (const a of adjustments) {
     const amount = money(a.amount);
     if (amount.greaterThan(0)) sum = sum.plus(amount);
   }
-  return plain(sum.toDecimalPlaces(0));
+  return plain(sum.toDecimalPlaces(scale));
 }
 
 interface SurplusLine {

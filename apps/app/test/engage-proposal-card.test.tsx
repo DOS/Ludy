@@ -11,8 +11,12 @@ import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children }));
 // engage-proposal-card imports CoworkerAttribution, which reads coworker names from the chart: no network here.
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, errorMessage: (e: unknown) => String(e) }));
+vi.mock('../src/lib/coworker-names.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/lib/coworker-names.ts')>();
+  return { ...original, useCoworkerNames: () => original.DEFAULT_COWORKER_NAMES };
+});
 
-const { EngageProposalCard, EngageProposalHiddenCard } = await import('../src/components/engage-proposal-card.tsx');
+const { EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } = await import('../src/components/engage-proposal-card.tsx');
 
 const engage: EngageProposalView = {
   command: 'kernel.conversation.reply_approved',
@@ -437,6 +441,34 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enZns).toContain('350.00 VND');
   });
 
+  it('renders server-owned order, notice type, PDPL consent state, template preview, and VND cost for crm.whatsapp_template_send (#9795)', () => {
+    const waAsk: EngageProposalView = {
+      command: 'crm.whatsapp.template_send_approved',
+      about: [
+        { label: 'order', value: 'SO-2026-0042' },
+        { label: 'party', value: 'Khach WA' },
+        { label: 'whatsappNoticeType', value: 'payment_receipt' },
+        { label: 'whatsappTemplate', value: 'Biên nhận thanh toán' },
+        { label: 'whatsappTemplatePreview', value: 'Đã nhận {{3}} cho đơn {{4}}' },
+        { label: 'whatsappConsent', value: 'proven:...543' },
+        { label: 'whatsappCost', value: '350.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: '00000000-0000-4000-8000-000000000042', long: false },
+        { key: 'noticeType', value: 'payment_receipt', long: false },
+      ],
+    };
+    const viWa = render('vi', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(viWa).toContain('Gửi một thông báo WhatsApp Business theo mẫu cố định trong hạn mức tháng');
+    expect(viWa).toContain('SO-2026-0042');
+    expect(viWa).toContain('Biên nhận thanh toán');
+    expect(viWa).toContain('Đã có đồng ý PDPL trên hệ thống (...543)');
+    const enWa = render('en', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(enWa).toContain('Send a fixed WhatsApp Business outbound template notice within the monthly VND cap');
+    expect(enWa).toContain('Payment receipt');
+    expect(enWa).toContain('Proven PDPL consent on file (...543)');
+  });
+
   it('renders kernel.party_fill_contact details and AI-filled unverified email/phone warnings on send cards (#8311)', () => {
     const fillAsk: EngageProposalView = {
       command: 'kernel.party.fill_contact_approved',
@@ -554,6 +586,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.booking_cancel', view: { command: 'crm.booking.cancel_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(13))] } },
     { kind: 'crm.booking_rebook_invite', view: { command: 'crm.booking.rebook_invite_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(33)), f('note', 'Mời anh chọn lại giờ thuận tiện hơn')] } },
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
+    { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
     { kind: 'crm.sales_order_deliver', view: { command: 'crm.sales_order.deliver_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(17)), f('lineNo', '1')] } },
     { kind: 'crm.sales_order_cancel', view: { command: 'crm.sales_order.cancel_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(18)), f('reason', 'Khách đổi ý')] } },
@@ -563,6 +596,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'social.occasion_pack_apply', view: { command: 'social.occasion.pack_apply_approved', about: about(['packPosts', '2\n• Khuyến mãi 8/3 [draft]\n• Quà tặng [scheduled]'], ['packNotes', '1\n• 2027-03-01: Bắt đầu khuyến mãi'], ['packIdeas', '1\n• Quà cho mẹ']), fields: [f('occasion', 'women_day'), f('on', '2027-03-08')] } },
     { kind: 'email.campaign_schedule', view: { command: 'email.campaign.schedule_approved', about: about(['campaign', 'Bản tin tháng 12']), fields: [f('id', U(23))] } },
     { kind: 'email.contact_invite', view: { command: 'email.contact.invite_approved', about: about(['party', 'Nguyễn Thị Lan'], ['partyEmail', 'lan@example.com'], ['campaignTopic', 'Bản tin tháng'], ['customerMessage', 'Gửi tôi bản tin hàng tháng nhé']), fields: [f('partyId', U(33)), f('topicId', U(34)), f('messageId', U(35))] } },
+    { kind: 'email.sequence_create', view: { command: 'email.sequence.create_approved', about: about(['campaignTopic', 'Bản tin tháng'], ['sequenceStepCount', '2']), fields: [f('name', 'Chào mừng khách mới'), f('topicId', U(36)), f('triggerKind', 'topic_subscribed'), f('stopOnReply', 'true'), f('stopOnUnsubscribe', 'true'), f('utmEnabled', 'false'), f('steps', '[{"stepOrder":1,"subject":"Xin chào"}]', true)] } },
+    { kind: 'email.sequence_pause', view: { command: 'email.sequence.pause_approved', about: about(['sequenceName', 'Chào mừng khách mới'], ['sequenceState', 'active'], ['campaignTopic', 'Bản tin tháng'], ['sequenceStepCount', '2']), fields: [f('id', U(37))] } },
+    { kind: 'email.campaign_pause', view: { command: 'email.campaign.pause_approved', about: about(['campaign', 'Bản tin tháng 12'], ['campaignState', 'scheduled']), fields: [f('id', U(38))] } },
     { kind: 'ads.launch_stop', view: { command: 'ads.launch.stop_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchBudget', '200000.00 VND']), fields: [f('launchId', U(24))] } },
     { kind: 'ads.pause_all', view: { command: 'ads.pause_all_approved', about: [], fields: [] } },
     { kind: 'ads.object_pause', view: { command: 'ads.object.pause_approved', about: about(['launch', 'Khuyến mãi Tết']), fields: [f('launchId', U(25)), f('slot', 'ad_1')] } },
@@ -773,5 +809,112 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(vi).toContain('• Bài lưu trữ [đã lưu trữ]');
     expect(vi).toContain('• Bài lạ [future_state]');
     expect(vi).toContain('• Bài prototype [toString]');
+  });
+
+  it('renders Uy campaign reply suppression proposals with human-readable detector labels and hides raw UUID fields (#9834)', () => {
+    const convId = '11111111-1111-4111-8111-111111111111';
+    const msgId = '22222222-2222-4222-8222-222222222222';
+    const campId = '33333333-3333-4333-8333-333333333333';
+    const suppressView = (detector: 'keyword' | 'ai'): EngageProposalView => ({
+      command: 'email.reply.suppress_approved',
+      about: [
+        { label: 'contact', value: 'Chị Lan <lan@example.test>' },
+        { label: 'campaign', value: 'Chiến dịch Tết 2027' },
+        { label: 'customerMessage', value: 'Ngừng gửi email cho tôi' },
+        { label: 'suppressionDetector', value: detector },
+      ],
+      fields: [
+        { key: 'conversationId', value: convId, long: false },
+        { key: 'messageId', value: msgId, long: false },
+        { key: 'campaignId', value: campId, long: false },
+        { key: 'detector', value: detector, long: false },
+      ],
+    });
+    const renderSystem = (locale: 'vi' | 'en', detector: 'keyword' | 'ai') => {
+      setActiveLocale(locale);
+      return renderToStaticMarkup(
+        <I18nProvider>
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+            <EngageProposalCard engage={suppressView(detector)} kind="email.reply_suppress" status="pending" client={null} slug="acme" />
+          </IntlProvider>
+        </I18nProvider>,
+      );
+    };
+    const viKw = renderSystem('vi', 'keyword');
+    expect(viKw).toContain('Ngừng gửi email tiếp thị tới địa chỉ này');
+    expect(viKw).toContain('Phát hiện từ khóa yêu cầu ngừng gửi trong phản hồi');
+    expect(viKw).toContain('Chiến dịch Tết 2027');
+    expect(viKw).not.toContain(convId);
+    expect(viKw).not.toContain(msgId);
+    expect(viKw).not.toContain(campId);
+
+    const enAi = renderSystem('en', 'ai');
+    expect(enAi).toContain('Suppress this address from future marketing emails');
+    expect(enAi).toContain('Flagged by AI opt-out check');
+    expect(enAi).not.toContain(convId);
+  });
+
+  it('renders Email sequence draft-proposal and safety-pause cards with escaped plain text, localized states, and zero coworker chat controls (#10763)', () => {
+    const seqId = '44444444-4444-4444-8444-444444444444';
+    const campId = '55555555-5555-4555-8555-555555555555';
+    const topicId = '66666666-6666-4666-8666-666666666666';
+
+    const draftView: EngageProposalView = {
+      command: 'email.sequence.create_approved',
+      about: [
+        { label: 'campaignTopic', value: 'Bản tin tháng' },
+        { label: 'sequenceStepCount', value: '2' },
+      ],
+      fields: [
+        { key: 'name', value: 'Chào <script>alert(1)</script>', long: false },
+        { key: 'topicId', value: topicId, long: false },
+        { key: 'triggerKind', value: 'topic_subscribed', long: false },
+        { key: 'stopOnReply', value: 'true', long: false },
+        { key: 'steps', value: '[{"stepOrder":1,"subject":"<b>Hi</b>"}]', long: true },
+      ],
+    };
+    const draftVi = render('vi', 'pending', draftView, 'email.sequence_create');
+    expect(draftVi).toContain('Tạo bản nháp chuỗi email chăm sóc mới');
+    expect(draftVi).toContain('Bản tin tháng');
+    expect(draftVi).toContain('Số bước trong chuỗi');
+    expect(draftVi).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(draftVi).toContain('&lt;b&gt;Hi&lt;/b&gt;');
+    expect(draftVi).not.toContain('<script>');
+    expect(draftVi).not.toContain(topicId);
+    expect(draftVi).not.toContain('Hỏi Uy');
+
+    const pauseSeqMissingAbout: EngageProposalView = {
+      command: 'email.sequence.pause_approved',
+      about: [],
+      fields: [{ key: 'id', value: seqId, long: false }],
+    };
+    expect(render('vi', 'pending', pauseSeqMissingAbout, 'email.sequence_pause')).toContain('Mã chuỗi email');
+    expect(render('en', 'pending', pauseSeqMissingAbout, 'email.sequence_pause')).toContain('Sequence id');
+
+    const pauseSeqLive: EngageProposalView = {
+      command: 'email.sequence.pause_approved',
+      about: [
+        { label: 'sequenceName', value: 'Chuỗi chào mừng' },
+        { label: 'sequenceState', value: 'active' },
+        { label: 'sequenceStepCount', value: '3' },
+      ],
+      fields: [{ key: 'id', value: seqId, long: false }],
+    };
+    const pauseSeqVi = render('vi', 'pending', pauseSeqLive, 'email.sequence_pause');
+    expect(pauseSeqVi).toContain('Chuỗi chào mừng');
+    expect(pauseSeqVi).toContain('Đang chạy');
+    expect(pauseSeqVi).not.toContain(seqId);
+    expect(render('en', 'pending', pauseSeqLive, 'email.sequence_pause')).toContain('Active');
+
+    const pauseCampMissingAbout: EngageProposalView = {
+      command: 'email.campaign.pause_approved',
+      about: [],
+      fields: [{ key: 'id', value: campId, long: false }],
+    };
+    expect(render('vi', 'pending', pauseCampMissingAbout, 'email.campaign_pause')).toContain('Mã chiến dịch');
+    expect(render('en', 'pending', pauseCampMissingAbout, 'email.campaign_pause')).toContain('Campaign id');
+    expect(engageApproveKey('email.sequence_create')).toBe('engageApprove.email_sequence_create');
+    expect(engageApproveKey('email.sequence_pause')).toBe('engageApprove.email_sequence_pause');
+    expect(engageApproveKey('email.campaign_pause')).toBe('engageApprove.email_campaign_pause');
   });
 });

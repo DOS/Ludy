@@ -6,9 +6,9 @@
 export function parseExchangeRate(text: string): string | null {
   const value = text.replace(/\s/g, '');
   let plain: string;
-  if (/^\d{1,3}([.,]\d{3})+$/.test(value) && new Set(value.replace(/\d/g, '')).size === 1) plain = value.replace(/[.,]/g, '');
-  else if (/^\d{1,3}(\.\d{3})+,\d{1,10}$/.test(value)) plain = value.replace(/\./g, '').replace(',', '.');
-  else if (/^\d{1,3}(,\d{3})+\.\d{1,10}$/.test(value)) plain = value.replace(/,/g, '');
+  if (/^[1-9]\d{0,2}([.,]\d{3})+$/.test(value) && new Set(value.replace(/\d/g, '')).size === 1) plain = value.replace(/[.,]/g, '');
+  else if (/^[1-9]\d{0,2}(\.\d{3})+,\d{1,10}$/.test(value)) plain = value.replace(/\./g, '').replace(',', '.');
+  else if (/^[1-9]\d{0,2}(,\d{3})+\.\d{1,10}$/.test(value)) plain = value.replace(/,/g, '');
   else if (/^\d+([.,]\d{1,10})?$/.test(value)) plain = value.replace(',', '.');
   else return null;
   const [whole = '', fraction = ''] = plain.split('.');

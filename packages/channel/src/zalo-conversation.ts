@@ -100,19 +100,63 @@ function atOf(value: unknown): string | null {
   return ms >= Date.UTC(2020, 0, 1) && ms <= Date.now() + 86_400_000 && !Number.isNaN(date.getTime()) ? date.toISOString() : null;
 }
 
-// The most images one message gives and the longest address kept (the core's own limits).
-const IMAGES_MAX = 5;
-const IMAGE_URL_MAX = 2000;
-function imagesOf(value: unknown): Array<{ kind: 'image'; url: string }> {
+// The most attachments one message gives and the longest address/file name kept (the core's own limits).
+const ATTACHMENTS_MAX = 5;
+const ATTACHMENT_URL_MAX = 2000;
+const FILE_NAME_MAX = 255;
+const DURATION_SECONDS_MAX = 86_400;
+
+const ZALO_EVENT_ATTACHMENT_KIND: Readonly<Record<string, 'image' | 'audio' | 'video' | 'file'>> = {
+  user_send_image: 'image',
+  user_send_audio: 'audio',
+  user_send_video: 'video',
+  user_send_file: 'file',
+};
+
+function sanitizeAttachmentFileName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = clean(value).replaceAll(/[\r\n\t/\\]/g, ' ').replaceAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').trim().slice(0, FILE_NAME_MAX);
+  return cleaned !== '' ? cleaned : undefined;
+}
+
+function durationSecondsOf(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d{1,9}$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  // Zalo sometimes sends audio duration in milliseconds; normalize values above 24 hours when within 24h in ms.
+  const seconds = n > DURATION_SECONDS_MAX && n <= DURATION_SECONDS_MAX * 1000 ? Math.round(n / 1000) : Math.round(n);
+  return seconds > 0 && seconds <= DURATION_SECONDS_MAX ? seconds : undefined;
+}
+
+function isAttachmentUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > ATTACHMENT_URL_MAX || !value.startsWith('https://') || value.includes('\u0000')) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && parsed.username === '' && parsed.password === '';
+  } catch {
+    return false;
+  }
+}
+
+function attachmentsOf(
+  value: unknown,
+  expectedKind: 'image' | 'audio' | 'video' | 'file',
+): Array<{ kind: 'image' | 'audio' | 'video' | 'file'; url: string; fileName?: string; durationSeconds?: number }> {
   if (!Array.isArray(value)) return [];
-  const out: Array<{ kind: 'image'; url: string }> = [];
+  const out: Array<{ kind: 'image' | 'audio' | 'video' | 'file'; url: string; fileName?: string; durationSeconds?: number }> = [];
   for (const item of value) {
-    if (out.length >= IMAGES_MAX) break;
-    const a = item as { type?: unknown; payload?: { url?: unknown } } | null;
+    if (out.length >= ATTACHMENTS_MAX) break;
+    const a = item as { type?: unknown; payload?: { url?: unknown; name?: unknown; duration?: unknown } } | null;
     if (!a || typeof a !== 'object') continue;
     const url = a.payload?.url;
-    if (a.type !== 'image' || typeof url !== 'string' || url.length === 0 || url.length > IMAGE_URL_MAX || !url.startsWith('https://') || url.includes('\u0000')) continue;
-    out.push({ kind: 'image', url });
+    if (a.type !== expectedKind || !isAttachmentUrl(url)) continue;
+    const fileName = expectedKind === 'file' || expectedKind === 'video' || expectedKind === 'audio' ? sanitizeAttachmentFileName(a.payload?.name) : undefined;
+    const durationSeconds = expectedKind === 'audio' || expectedKind === 'video' ? durationSecondsOf(a.payload?.duration) : undefined;
+    out.push({
+      kind: expectedKind,
+      url,
+      ...(fileName ? { fileName } : {}),
+      ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    });
   }
   return out;
 }
@@ -144,9 +188,10 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
   // An attachment's own name, kept beside its caption when it has one.
   const placeholder = fromCustomer ? (CUSTOMER_PLACEHOLDERS[name] ?? '[Khách gửi một tệp đính kèm]') : OA_PLACEHOLDER;
   const attachment = name !== 'user_send_text' && name !== 'oa_send_text';
-  // The images of a customer's image message [S: attachments[].payload.url, type image]: https addresses only, a few at most. An address that
-  // is not one, or an attachment of another shape, is left out and the message keeps its placeholder.
-  const images = name === 'user_send_image' ? imagesOf(e.message?.attachments) : [];
+  // The media attachments of a customer's image/audio/video/file message [S: attachments[].payload.url]: https addresses only, a few at most.
+  // An address that is not one, or an attachment of another shape, is left out and the message keeps its placeholder.
+  const attachmentKind = ZALO_EVENT_ATTACHMENT_KIND[name];
+  const attachments = attachmentKind ? attachmentsOf(e.message?.attachments, attachmentKind) : [];
   const fromBot = fromCustomer && (e.sender?.is_bot === true || e.message?.is_bot === true);
   const event: InboundConversationEvent = {
     kind: 'direct',
@@ -156,7 +201,7 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
     contact: { id: customer },
     text: text === null ? placeholder : attachment ? `${text}\n${placeholder}`.slice(0, TEXT_MAX) : text,
     at,
-    ...(images.length > 0 ? { attachments: images } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
     ...(fromBot ? { fromBot: true } : {}),
   };
   return { accountId: oa, events: [event] };

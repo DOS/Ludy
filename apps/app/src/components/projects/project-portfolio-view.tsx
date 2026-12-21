@@ -3,11 +3,13 @@
 import { useMutation } from '@tanstack/react-query';
 import {
   isCalendarDate,
+  PROJECT_META_FIELD_DEFAULT_CURRENCY,
+  type HrOkrAlignmentObjective,
   type ProjectHealthStatus,
   type ProjectPortfolioItem,
   type ProjectPortfolioOverviewResult,
 } from '@ludy/kernel-contract';
-import { effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
+import { effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
 import { Link } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -24,6 +26,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -38,12 +41,24 @@ import {
   downloadPortfolioCsv,
   resolveEffectiveProjectSpan,
 } from '../../lib/project-portfolio.ts';
-import { projectHealthVariant, projectStatusVariant } from '../../lib/projects.ts';
-import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import {
+  formatMetaFieldDisplayValue,
+  resolvePortfolioFieldRollups,
+} from '../../lib/project-meta-fields.ts';
+import {
+  PROJECT_LABEL_SWATCH,
+  PROJECT_LABEL_TONE,
+  projectHealthVariant,
+  projectStatusVariant,
+} from '../../lib/projects.ts';
+import { formatDecimalHours, formatDecimalMoney, formatSignedDecimalMoney } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
+import { ProjectCashGapBriefDialog } from './project-cash-gap-brief-dialog.tsx';
+import { ProjectRetainerAdvisorDialog } from './project-retainer-advisor-dialog.tsx';
+import { ProjectHrOkrBadge } from './project-hr-okr-field.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
 
@@ -270,10 +285,13 @@ export interface ProjectPortfolioViewProps {
   refetch: () => void;
   healthFilter: PortfolioHealthFilter;
   ownerFilter: string;
+  hrOkrFilter?: string | undefined;
+  hrOkrOptions?: readonly HrOkrAlignmentObjective[] | undefined;
   search: string;
   includeArchived: boolean;
   onHealthFilterChange: (next: PortfolioHealthFilter) => void;
   onOwnerFilterChange: (next: string) => void;
+  onHrOkrFilterChange?: ((next: string) => void) | undefined;
   onSearchChange: (next: string) => void;
   onIncludeArchivedChange: (next: boolean) => void;
   initialSummaryExpanded?: boolean | undefined;
@@ -288,19 +306,27 @@ export function ProjectPortfolioView({
   refetch,
   healthFilter,
   ownerFilter,
+  hrOkrFilter = '',
+  hrOkrOptions = [],
   search,
   includeArchived,
   onHealthFilterChange,
   onOwnerFilterChange,
+  onHrOkrFilterChange,
   onSearchChange,
   onIncludeArchivedChange,
   initialSummaryExpanded = false,
 }: ProjectPortfolioViewProps) {
   const t = useTranslations('projects');
   const tp = useTranslations('projects.portfolio');
+  const tcg = useTranslations('projects.cashGap');
+  const tra = useTranslations('projects.retainerAdvisor');
+  const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
+  const [cashGapOpen, setCashGapOpen] = useState(false);
+  const [retainerAdvisorOpen, setRetainerAdvisorOpen] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(initialSummaryExpanded);
 
   const updateProject = useMutation(orpc.projects.update.mutationOptions());
@@ -362,42 +388,48 @@ export function ProjectPortfolioView({
 
   const handleExportCsv = () => {
     if (!data || data.projects.length === 0) return;
-    const csv = buildPortfolioCsv(data.projects, {
-      headers: {
-        project: tp('columns.project'),
-        status: tp('csv.status'),
-        visibility: tp('csv.visibility'),
-        health: tp('columns.health'),
-        startOn: tp('startOnLabel'),
-        targetOn: tp('targetOnLabel'),
-        scheduleSource: tp('csv.scheduleSource'),
-        progress: tp('columns.progress'),
-        tasks: tp('csv.tasks'),
-        overdue: tp('columns.overdue'),
-        budgetBurn: tp('columns.budget'),
-        owner: tp('columns.owner'),
+    const csv = buildPortfolioCsv(
+      data.projects,
+      {
+        headers: {
+          project: tp('columns.project'),
+          status: tp('csv.status'),
+          visibility: tp('csv.visibility'),
+          health: tp('columns.health'),
+          startOn: tp('startOnLabel'),
+          targetOn: tp('targetOnLabel'),
+          scheduleSource: tp('csv.scheduleSource'),
+          progress: tp('columns.progress'),
+          tasks: tp('csv.tasks'),
+          overdue: tp('columns.overdue'),
+          budgetBurn: tp('columns.budget'),
+          actualCost: tp('csv.actualCost'),
+          grossMargin: tp('csv.grossMargin'),
+          owner: tp('columns.owner'),
+        },
+        statusLabels: {
+          active: t('status.active'),
+          on_hold: t('status.on_hold'),
+          done: t('status.done'),
+          archived: t('status.archived'),
+        },
+        visibilityLabels: {
+          org: t('visibility.org'),
+          private: t('visibility.privateBadge'),
+        },
+        healthLabels: {
+          on_track: tp('health.on_track'),
+          at_risk: tp('health.at_risk'),
+          off_track: tp('health.off_track'),
+          unset: tp('health.unset'),
+        },
+        scheduleSourceExplicit: tp('csv.sourceExplicit'),
+        scheduleSourceDerived: tp('csv.sourceDerived'),
+        scheduleSourceUnset: tp('csv.sourceUnset'),
+        unassignedOwner: tp('unassigned'),
       },
-      statusLabels: {
-        active: t('status.active'),
-        on_hold: t('status.on_hold'),
-        done: t('status.done'),
-        archived: t('status.archived'),
-      },
-      visibilityLabels: {
-        org: t('visibility.org'),
-        private: t('visibility.privateBadge'),
-      },
-      healthLabels: {
-        on_track: tp('health.on_track'),
-        at_risk: tp('health.at_risk'),
-        off_track: tp('health.off_track'),
-        unset: tp('health.unset'),
-      },
-      scheduleSourceExplicit: tp('csv.sourceExplicit'),
-      scheduleSourceDerived: tp('csv.sourceDerived'),
-      scheduleSourceUnset: tp('csv.sourceUnset'),
-      unassignedOwner: tp('unassigned'),
-    });
+      activeMetaFields,
+    );
     downloadPortfolioCsv(csv, data.asOfDate);
   };
 
@@ -405,6 +437,17 @@ export function ProjectPortfolioView({
   const owners = data?.owners ?? [];
   const workload = data?.workload ?? [];
   const totals = data?.totals;
+  const cashLoopByCurrency = data?.cashLoopByCurrency ?? [];
+  const hasManageableProjects =
+    cashLoopByCurrency.length > 0 || projects.some((p) => p.canManage);
+  const activeMetaFields = (data?.metaFields ?? []).filter((mf) => mf.archivedAt === null);
+  const hasNumericMetaFields = activeMetaFields.some(
+    (mf) => mf.fieldType === 'money' || mf.fieldType === 'number',
+  );
+  const metaRollups = hasNumericMetaFields
+    ? resolvePortfolioFieldRollups(activeMetaFields, projects, data?.metaFieldRollups)
+    : [];
+  const metaRollupByFieldId = new Map(metaRollups.map((r) => [r.fieldId, r]));
   const hasSummaryContent = Boolean((totals && totals.projectCount > 0) || workload.length > 0);
 
   return (
@@ -442,6 +485,26 @@ export function ProjectPortfolioView({
               </NativeSelectOption>
             ))}
           </NativeSelect>
+
+          {onHrOkrFilterChange && (hrOkrOptions.length > 0 || hrOkrFilter !== '') && (
+            <NativeSelect
+              value={hrOkrFilter}
+              onChange={(e) => onHrOkrFilterChange(e.target.value)}
+              aria-label={tp('filters.companyOkrLabel')}
+              className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+              data-testid="portfolio-hr-okr-filter"
+            >
+              <NativeSelectOption value="">{tp('filters.companyOkrAll')}</NativeSelectOption>
+              {hrOkrFilter !== '' && !hrOkrOptions.some((obj) => obj.id === hrOkrFilter) && (
+                <NativeSelectOption value={hrOkrFilter}>{t('hrOkr.restrictedBadge')}</NativeSelectOption>
+              )}
+              {hrOkrOptions.map((obj) => (
+                <NativeSelectOption key={obj.id} value={obj.id}>
+                  {`${obj.quarter} · ${obj.title}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
 
           <div className="w-full sm:w-56">
             <Input
@@ -492,6 +555,32 @@ export function ProjectPortfolioView({
             <ProjectIcon name="sparkles" />
             {tp('brief.trigger')}
           </Button>
+          {hasManageableProjects && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onClick={() => setCashGapOpen(true)}
+              data-testid="portfolio-cash-gap-vy-trigger"
+            >
+              <ProjectIcon name="sparkles" />
+              {tcg('triggerBtn')}
+            </Button>
+          )}
+          {hasManageableProjects && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onClick={() => setRetainerAdvisorOpen(true)}
+              data-testid="portfolio-retainer-advisor-vy-trigger"
+            >
+              <ProjectIcon name="sparkles" />
+              {tra('triggerBtn')}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -592,6 +681,110 @@ export function ProjectPortfolioView({
             </Card>
           )}
 
+          {/* Manager-only per-currency Milestone Cash-Loop Summary Strip (never mixes currencies) */}
+          {cashLoopByCurrency.length > 0 && (
+            <Card className="space-y-3 p-3.5" data-testid="portfolio-cash-loop-strip">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">{tcg('stripTitle')}</h2>
+                  <p className="text-xs text-muted-foreground">{tcg('stripHint')}</p>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {cashLoopByCurrency.map((bucket) => {
+                  const hasGap = money(bucket.cashGapAmount).greaterThan(money('0'));
+                  const pctDisplay =
+                    bucket.collectionPct !== null
+                      ? locale === 'vi'
+                        ? bucket.collectionPct.replace('.', ',')
+                        : bucket.collectionPct
+                      : null;
+                  return (
+                    <div
+                      key={bucket.currency}
+                      className="space-y-2 rounded-lg border border-border/70 bg-muted/15 p-3"
+                      data-testid={`portfolio-cash-loop-currency-${bucket.currency}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="text-xs font-medium">
+                            {bucket.currency}
+                          </Badge>
+                          {pctDisplay !== null && (
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {tcg('collectionPctLabel', { pct: pctDisplay })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {bucket.readyForAcceptanceCount > 0 && (
+                            <Badge
+                              variant="brand"
+                              className="text-xs tabular-nums"
+                              data-testid={`portfolio-cash-loop-ready-${bucket.currency}`}
+                            >
+                              {tcg('readyBadge', { count: String(bucket.readyForAcceptanceCount) })}
+                            </Badge>
+                          )}
+                          {bucket.overdueCount > 0 && (
+                            <Badge
+                              variant="destructive"
+                              className="text-xs tabular-nums"
+                              data-testid={`portfolio-cash-loop-overdue-${bucket.currency}`}
+                            >
+                              {tcg('overdueBadge', { count: String(bucket.overdueCount) })}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricPendingAcceptance')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                            data-testid={`portfolio-cash-loop-pending-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.pendingAcceptanceAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricBilled')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                            data-testid={`portfolio-cash-loop-billed-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.billedAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricCollected')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-success tabular-nums"
+                            data-testid={`portfolio-cash-loop-collected-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.collectedAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricCashGap')}</p>
+                          <p
+                            className={cn(
+                              'mt-0.5 text-sm font-semibold tabular-nums',
+                              hasGap ? 'text-destructive' : 'text-foreground',
+                            )}
+                            data-testid={`portfolio-cash-loop-gap-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.cashGapAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
           {projects.length === 0 ? (
             <Empty
               title={tp('emptyTitle')}
@@ -616,12 +809,26 @@ export function ProjectPortfolioView({
                   <TableHeader>
                     <TableRow>
                       <TableHead className="min-w-52">{tp('columns.project')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.companyOkr')}</TableHead>
                       <TableHead className="min-w-40">{tp('columns.health')}</TableHead>
                       <TableHead className="min-w-52">{tp('columns.schedule')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.progress')}</TableHead>
                       <TableHead className="w-24 text-right">{tp('columns.overdue')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.budget')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.actualCost')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.owner')}</TableHead>
+                      {activeMetaFields.map((mf) => (
+                        <TableHead
+                          key={mf.id}
+                          className={cn(
+                            'min-w-36',
+                            (mf.fieldType === 'money' || mf.fieldType === 'number') && 'text-right',
+                          )}
+                          data-testid={`portfolio-meta-head-${mf.id}`}
+                        >
+                          {mf.label}
+                        </TableHead>
+                      ))}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -629,6 +836,9 @@ export function ProjectPortfolioView({
                       const canEdit = project.canManage && project.status !== 'archived';
                       const isRowBusy = savingProjectId === project.id && updateProject.isPending;
                       const budgetCell = formatBudgetCellText(project, locale, tp('hoursUnit'));
+                      const metaValueByFieldId = new Map(
+                        (project.metaFieldValues ?? []).map((v) => [v.fieldId, v]),
+                      );
 
                       return (
                         <TableRow key={project.id} data-testid={`portfolio-row-${project.id}`}>
@@ -654,6 +864,18 @@ export function ProjectPortfolioView({
                                 </Badge>
                               )}
                             </div>
+                          </TableCell>
+
+                          <TableCell data-testid={`portfolio-okr-cell-${project.id}`}>
+                            {project.hrAlignment ? (
+                              <ProjectHrOkrBadge
+                                alignment={project.hrAlignment}
+                                testId={`portfolio-okr-badge-${project.id}`}
+                                compact
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
                           </TableCell>
 
                           <TableCell>
@@ -732,11 +954,170 @@ export function ProjectPortfolioView({
                           </TableCell>
 
                           <TableCell>
-                            {budgetCell ? (
-                              <div className="text-xs tabular-nums">
-                                <p className={cn('font-medium', budgetCell.toneClass)}>{budgetCell.primary}</p>
-                                {budgetCell.secondary && (
-                                  <p className="text-xs text-muted-foreground">{budgetCell.secondary}</p>
+                            <div className="space-y-1">
+                              {budgetCell ? (
+                                <div className="text-xs tabular-nums">
+                                  <p className={cn('font-medium', budgetCell.toneClass)}>{budgetCell.primary}</p>
+                                  {budgetCell.secondary && (
+                                    <p className="text-xs text-muted-foreground">{budgetCell.secondary}</p>
+                                  )}
+                                </div>
+                              ) : !project.canManage ||
+                                (!project.milestoneBillingSummary?.hasBillableMilestones &&
+                                  !project.retainerSummary) ? (
+                                <span className="text-xs text-muted-foreground">-</span>
+                              ) : null}
+                              {project.canManage && project.retainerSummary && (() => {
+                                const retainer = project.retainerSummary;
+                                const burnPct = retainer.burnPct;
+                                const formattedPct =
+                                  burnPct !== null
+                                    ? locale === 'vi'
+                                      ? burnPct.replace('.', ',')
+                                      : burnPct
+                                    : null;
+                                return (
+                                  <div
+                                    className="flex flex-wrap items-center gap-1"
+                                    data-testid={`portfolio-retainer-row-${project.id}`}
+                                  >
+                                    {formattedPct !== null ? (
+                                      <Badge
+                                        variant={
+                                          retainer.burnStatus === 'over_100'
+                                            ? 'destructive'
+                                            : retainer.burnStatus === 'warning_80'
+                                              ? 'warning'
+                                              : retainer.burnStatus === 'healthy'
+                                                ? 'success'
+                                                : 'outline'
+                                        }
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                      >
+                                        {retainer.burnStatus === 'over_100'
+                                          ? tra('rowChipBurnOver', { pct: formattedPct })
+                                          : tra('rowChipBurnPct', { pct: formattedPct })}
+                                      </Badge>
+                                    ) : (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                      >
+                                        {tra('rowChipNoCap', {
+                                          hours: formatDecimalHours(retainer.usedBillableHours, locale),
+                                        })}
+                                      </Badge>
+                                    )}
+                                    {retainer.renewalStatus !== 'none' && (
+                                      <Badge
+                                        variant={retainer.renewalStatus === 'expired' ? 'destructive' : 'warning'}
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-renewal-chip-${project.id}`}
+                                      >
+                                        {retainer.renewalStatus === 'expired'
+                                          ? tra('rowChipRenewalExpired')
+                                          : retainer.daysUntilRenewal === 0
+                                            ? tra('rowChipRenewalToday')
+                                            : retainer.renewalStatus === 'urgent_7'
+                                              ? tra('rowChipRenewalUrgent', {
+                                                  days: String(retainer.daysUntilRenewal ?? 0),
+                                                })
+                                              : tra('rowChipRenewalUpcoming', {
+                                                  days: String(retainer.daysUntilRenewal ?? 0),
+                                                })}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                              {project.canManage && project.milestoneBillingSummary?.hasBillableMilestones && (
+                                <div
+                                  className="flex flex-wrap items-center gap-1"
+                                  data-testid={`portfolio-cash-loop-row-${project.id}`}
+                                >
+                                  {project.milestoneBillingSummary.currencies
+                                    .filter((b) => money(b.cashGapAmount).greaterThan(money('0')))
+                                    .map((b) => (
+                                      <Badge key={b.currency} variant="warning" className="text-xs tabular-nums">
+                                        {tcg('rowGapBadge', {
+                                          amount: formatDecimalMoney(b.cashGapAmount, locale),
+                                          currency: b.currency,
+                                        })}
+                                      </Badge>
+                                    ))}
+                                  {project.milestoneBillingSummary.overdueCount > 0 && (
+                                    <Badge variant="destructive" className="text-xs tabular-nums">
+                                      {tcg('rowOverdueBadge', {
+                                        count: String(project.milestoneBillingSummary.overdueCount),
+                                      })}
+                                    </Badge>
+                                  )}
+                                  {project.milestoneBillingSummary.readyForAcceptanceCount > 0 && (
+                                    <Badge variant="brand" className="text-xs tabular-nums">
+                                      {tcg('rowPendingBadge', {
+                                        count: String(project.milestoneBillingSummary.readyForAcceptanceCount),
+                                      })}
+                                    </Badge>
+                                  )}
+                                  {project.milestoneBillingSummary.overdueCount === 0 &&
+                                    project.milestoneBillingSummary.readyForAcceptanceCount === 0 &&
+                                    !project.milestoneBillingSummary.currencies.some((b) =>
+                                      money(b.cashGapAmount).greaterThan(money('0')),
+                                    ) &&
+                                    project.milestoneBillingSummary.currencies[0]?.collectionPct !== null &&
+                                    project.milestoneBillingSummary.currencies[0]?.collectionPct !== undefined && (
+                                      <Badge variant="outline" className="text-xs tabular-nums">
+                                        {tcg('rowCollectedBadge', {
+                                          pct:
+                                            locale === 'vi'
+                                              ? project.milestoneBillingSummary.currencies[0].collectionPct.replace('.', ',')
+                                              : project.milestoneBillingSummary.currencies[0].collectionPct,
+                                        })}
+                                      </Badge>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+                          </TableCell>
+
+                          <TableCell data-testid={`portfolio-margin-cell-${project.id}`}>
+                            {project.canManage && project.marginSummary?.hasCostData ? (
+                              <div className="space-y-1 text-xs tabular-nums">
+                                <p className="font-medium text-foreground">
+                                  {tp('actualCostAmount', {
+                                    amount: formatDecimalMoney(project.marginSummary.totalActualCostAmount, locale),
+                                    currency: project.marginSummary.currency,
+                                  })}
+                                </p>
+                                {project.marginSummary.grossMarginPct !== null && (
+                                  <Badge
+                                    variant={
+                                      project.marginSummary.marginStatus === 'negative'
+                                        ? 'destructive'
+                                        : project.marginSummary.marginStatus === 'thin'
+                                          ? 'warning'
+                                          : 'success'
+                                    }
+                                    className="text-xs tabular-nums"
+                                  >
+                                    {project.marginSummary.marginStatus === 'negative'
+                                      ? tp('marginNegativeBadge', {
+                                          pct: formatDecimalMoney(
+                                            project.marginSummary.grossMarginPct.replace(/^-/, ''),
+                                            locale,
+                                            false,
+                                          ),
+                                        })
+                                      : tp('marginPctValue', {
+                                          pct: formatSignedDecimalMoney(
+                                            project.marginSummary.grossMarginPct,
+                                            locale,
+                                            false,
+                                          ),
+                                        })}
+                                  </Badge>
                                 )}
                               </div>
                             ) : (
@@ -749,10 +1130,115 @@ export function ProjectPortfolioView({
                               {project.ownerName ?? tp('unassigned')}
                             </span>
                           </TableCell>
+                          {activeMetaFields.map((mf) => {
+                            const formatted = formatMetaFieldDisplayValue(mf, metaValueByFieldId.get(mf.id), {
+                              money: f.money,
+                              number: f.number,
+                              date: f.date,
+                            });
+                            const isNumeric = mf.fieldType === 'money' || mf.fieldType === 'number';
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className={isNumeric ? 'text-right tabular-nums' : undefined}
+                                data-testid={`portfolio-meta-cell-${project.id}-${mf.id}`}
+                              >
+                                {formatted === null ? (
+                                  <span className="text-xs text-muted-foreground">-</span>
+                                ) : mf.fieldType === 'select' && formatted.option ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn('gap-1 text-xs', PROJECT_LABEL_TONE[formatted.option.colorToken])}
+                                  >
+                                    <span
+                                      className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[formatted.option.colorToken]}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="max-w-36 truncate">{formatted.text}</span>
+                                  </Badge>
+                                ) : (
+                                  <span className="inline-block max-w-48 truncate align-middle text-xs text-foreground">
+                                    {formatted.text}
+                                  </span>
+                                )}
+                              </TableCell>
+                            );
+                          })}
                         </TableRow>
                       );
                     })}
                   </TableBody>
+                  {hasNumericMetaFields && projects.length > 0 && (
+                    <TableFooter data-testid="portfolio-totals-footer">
+                      <TableRow data-testid="portfolio-totals-row">
+                        <TableCell className="text-xs font-semibold text-foreground">
+                          {data?.truncated
+                            ? `${tp('totalsRowLabel')} (${tp('totalsTruncatedShort')})`
+                            : tp('totalsRowLabel')}
+                        </TableCell>
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        {activeMetaFields.map((mf) => {
+                          if (mf.fieldType !== 'money' && mf.fieldType !== 'number') {
+                            return <TableCell key={mf.id} />;
+                          }
+                          const rollup = metaRollupByFieldId.get(mf.id);
+                          if (!rollup || rollup.totalsByCurrency.length === 0) {
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className="text-right text-xs text-muted-foreground tabular-nums"
+                                data-testid={`portfolio-totals-cell-${mf.id}`}
+                              >
+                                -
+                              </TableCell>
+                            );
+                          }
+                          if (mf.fieldType === 'number') {
+                            const entry = rollup.totalsByCurrency[0];
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className="text-right text-xs font-semibold text-foreground tabular-nums"
+                                data-testid={`portfolio-totals-cell-${mf.id}`}
+                              >
+                                {entry ? f.number(entry.sum) : '-'}
+                              </TableCell>
+                            );
+                          }
+                          return (
+                            <TableCell
+                              key={mf.id}
+                              className="text-right tabular-nums"
+                              data-testid={`portfolio-totals-cell-${mf.id}`}
+                            >
+                              <div className="flex flex-col items-end gap-0.5">
+                                {rollup.totalsByCurrency.map((entry) => {
+                                  const code =
+                                    entry.currencyCode ?? mf.currencyCode ?? PROJECT_META_FIELD_DEFAULT_CURRENCY;
+                                  return (
+                                    <span
+                                      key={code}
+                                      className="text-xs font-semibold text-foreground"
+                                      data-testid={`portfolio-totals-currency-${mf.id}-${code}`}
+                                    >
+                                      {`${f.money(entry.sum, code)} (${tp('totalsCountHint', { count: String(entry.count) })})`}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                    </TableFooter>
+                  )}
                 </Table>
               </Card>
             </>
@@ -766,6 +1252,17 @@ export function ProjectPortfolioView({
         onOpenChange={setBriefOpen}
         includeArchived={includeArchived}
         projects={projects}
+      />
+      <ProjectCashGapBriefDialog
+        slug={slug}
+        open={cashGapOpen}
+        onOpenChange={setCashGapOpen}
+        includeArchived={includeArchived}
+      />
+      <ProjectRetainerAdvisorDialog
+        slug={slug}
+        open={retainerAdvisorOpen}
+        onOpenChange={setRetainerAdvisorOpen}
       />
     </div>
   );

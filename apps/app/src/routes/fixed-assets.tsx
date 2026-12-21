@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
+import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type FixedAsset, type FixedAssetDisposal, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -14,6 +14,12 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
+import {
+  CAPITALIZATION_GUARD_ANCHOR_ID,
+  CapitalizationGuardPanel,
+  isAuthorizedForReclassification,
+  type CapitalizationAssetPrefill,
+} from '../components/finance/capitalization-guard-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -47,23 +53,45 @@ import { canEnterVoucher } from '../lib/vouchers.ts';
 // from the register as a general journal voucher that an owner or admin approves in the Inbox (R3, four-eyes, fresh
 // MFA).
 
-function AssetFormPanel({ onClose, line, initialKind = 'fixed_asset' }: { onClose: () => void; line: UnregisteredAsset | null; initialKind?: FixedAssetKind }) {
+function AssetFormPanel({
+  onClose,
+  line,
+  prefill = null,
+  initialKind = 'fixed_asset',
+}: {
+  onClose: () => void;
+  line: UnregisteredAsset | null;
+  prefill?: CapitalizationAssetPrefill | null | undefined;
+  initialKind?: FixedAssetKind;
+}) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   // From a purchase line the register does not know (#6641) the line fills the form; the person gives the months of use.
+  // From the TT45 Capitalization Guard (#10817) the prefill fills editable asset fields after creating the voucher proposal.
   const [form, setForm] = useState<FixedAssetForm>(() =>
     line
       ? formFromUnregistered(line)
-      : {
-          kind: initialKind,
-          name: '',
-          cost: '',
-          ...defaultAccounts(initialKind),
-          startMonth: vietnamToday().slice(0, 7),
-          months: initialKind === 'prepaid_cost' ? '12' : '36',
-        },
+      : prefill
+        ? {
+            kind: prefill.kind,
+            name: prefill.name,
+            cost: prefill.cost,
+            assetAccount: prefill.assetAccount,
+            accumulatedAccount: prefill.accumulatedAccount,
+            expenseAccount: prefill.expenseAccount,
+            startMonth: prefill.startMonth,
+            months: prefill.months,
+          }
+        : {
+            kind: initialKind,
+            name: '',
+            cost: '',
+            ...defaultAccounts(initialKind),
+            startMonth: vietnamToday().slice(0, 7),
+            months: initialKind === 'prepaid_cost' ? '12' : '36',
+          },
   );
   // The kernel checks the account and the cost against the line, so those are the line's and not changed here.
   const fromLine = Boolean(form.source);
@@ -75,7 +103,7 @@ function AssetFormPanel({ onClose, line, initialKind = 'fixed_asset' }: { onClos
   // The register as it is, read for the duplicate hint (the screen reads the same list, so this is one request).
   const register = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   // The accounts (the usual ones for the kind are filled in) open on request: most entries never change them.
-  const [details, setDetails] = useState(false);
+  const [details, setDetails] = useState(() => Boolean(prefill));
   // An asset carried in with the opening balances (#6763) opens on request too: most entries are bought after the books began.
   const [carriedOpen, setCarriedOpen] = useState(false);
   const set = (patch: Partial<FixedAssetForm>) => setForm((f) => ({ ...f, ...patch }));
@@ -125,7 +153,13 @@ function AssetFormPanel({ onClose, line, initialKind = 'fixed_asset' }: { onClos
   return (
     <FormPanel
       title={t('newTitle')}
-      description={fromLine ? t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' }) : t('newIntro')}
+      description={
+        fromLine
+          ? t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
+          : prefill
+            ? t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
+            : t('newIntro')
+      }
       busy={create.isPending}
       onClose={onClose}
       onSubmit={(event) => {
@@ -610,22 +644,69 @@ export function OpeningCheck() {
   );
 }
 
+const GUARD_PERIOD_RE = /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/;
+
+function readGuardPeriodFromSearch(searchStr: string): string | undefined {
+  const raw = new URLSearchParams(searchStr).get('period');
+  return raw && GUARD_PERIOD_RE.test(raw) ? raw : undefined;
+}
+
 export function FixedAssetsPage() {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const location = useLocation();
   // The register of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const assets = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
   // Active tab filter: all, prepaid tools (TK 242), or fixed assets (TK 211/213) (#8105).
   const [activeTab, setActiveTab] = useState<FixedAssetTabFilter>('all');
-  // The entry form: open for an entry by hand (line null) or from a purchase line the register does not know (#6641).
-  const [adding, setAdding] = useState<{ line: UnregisteredAsset | null; kind: FixedAssetKind } | null>(null);
+  // The entry form: open for an entry by hand (line null), from a purchase line (#6641), or from the TT45 Capitalization Guard (#10817).
+  const [adding, setAdding] = useState<{
+    line: UnregisteredAsset | null;
+    kind: FixedAssetKind;
+    prefill?: CapitalizationAssetPrefill | null | undefined;
+  } | null>(null);
   const [depreciating, setDepreciating] = useState(false);
   // The asset being stopped, kept whole so the panel and the reason typed in it survive a refetch of the list.
   const [ending, setEnding] = useState<FixedAsset | null>(null);
+  const [guardPeriod, setGuardPeriod] = useState<string | undefined>(() =>
+    readGuardPeriodFromSearch(location.searchStr),
+  );
+  const [guardFullYear, setGuardFullYear] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const next = readGuardPeriodFromSearch(location.searchStr);
+    setGuardPeriod(next);
+    if (next) setGuardFullYear(undefined);
+  }, [location.searchStr]);
+  useEffect(() => {
+    setAdding(null);
+  }, [entity.legalEntityId]);
+  const handleClearGuardPeriod = () => {
+    const priorYear = guardPeriod?.slice(0, 4);
+    const currentYear = vietnamToday().slice(0, 4);
+    setGuardPeriod(undefined);
+    setGuardFullYear(priorYear && priorYear < currentYear ? priorYear : undefined);
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('period');
+        const next = `${url.pathname}${url.search}${url.hash}`;
+        if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+          window.history.replaceState(window.history.state, '', next);
+        }
+      } catch {
+        // Ignore history restrictions in non-standard environments.
+      }
+    }
+  };
+  const guardHighlighted =
+    location.hash === `#${CAPITALIZATION_GUARD_ANCHOR_ID}` ||
+    location.hash === CAPITALIZATION_GUARD_ANCHOR_ID ||
+    new URLSearchParams(location.searchStr).get('guard') === 'open';
   const canEnter = canEnterVoucher(org.data?.role);
+  const canReclassify = isAuthorizedForReclassification(org.data?.role, org.isSuccess);
   const rows = assets.data ?? [];
   const referenceMonth = vietnamToday().slice(0, 7);
   const activeKind = defaultKindForTab(activeTab);
@@ -673,14 +754,30 @@ export function FixedAssetsPage() {
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
       {adding && (
         <AssetFormPanel
-          key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : `new-${adding.kind}`}
+          key={
+            adding.line
+              ? `${adding.line.documentId}-${adding.line.lineNo}`
+              : adding.prefill
+                ? `guard-${adding.prefill.candidateKey}`
+                : `new-${adding.kind}`
+          }
           line={adding.line}
+          prefill={adding.prefill ?? null}
           initialKind={adding.kind}
           onClose={() => setAdding(null)}
         />
       )}
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
       {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
+      <CapitalizationGuardPanel
+        slug={slug}
+        canReclassify={canReclassify}
+        period={guardPeriod}
+        fullYear={guardFullYear}
+        highlighted={guardHighlighted}
+        onClearPeriod={handleClearGuardPeriod}
+        onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
+      />
       <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line, kind: line.kind })} />
       <OpeningCheck />
       {assets.isPending ? (

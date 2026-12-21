@@ -11,6 +11,12 @@
   "permissions": ["storage", "identity"],
   "host_permissions": ["https://api.ludy.vn/*"],
   "optional_permissions": ["tabCapture", "offscreen", "activeTab", "scripting"],
+  "optional_host_permissions": [
+    "https://meet.google.com/*",
+    "https://*.zoom.us/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*"
+  ],
   "web_accessible_resources": [{ "resources": ["connected.html"], "matches": ["https://app.ludy.vn/*"] }],
   "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'" }
 }

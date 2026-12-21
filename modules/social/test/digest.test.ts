@@ -1,6 +1,16 @@
 // The weekly digest's pure parts (#1104): a queue's empty posting days, and one member's view of the week.
 import { describe, expect, it } from 'vitest';
-import { digestFor, emptyQueueDays, zonedToEpoch, type DigestWeekData } from '../src/index.ts';
+import {
+  buildListeningSnippet,
+  computeListeningWeeklyDigest,
+  digestFor,
+  emptyQueueDays,
+  hasListeningDigestActivity,
+  sanitizeDigestText,
+  zonedToEpoch,
+  type DigestListeningSummary,
+  type DigestWeekData,
+} from '../src/index.ts';
 
 const HCM = 'Asia/Ho_Chi_Minh';
 const at = (day: number, hour: number) => zonedToEpoch({ year: 2026, month: 10, day, hour, minute: 0 }, HCM);
@@ -84,5 +94,144 @@ describe("a member's digest (#1104)", () => {
     expect(digestFor(empty, null, [])).toBeNull();
     expect(digestFor(empty, null, [{ postId: 'p9', text: 'Chờ duyệt' }])).not.toBeNull();
     expect(digestFor(data, new Set(['c0000000-0000-7000-8000-000000000003']), null)).toBeNull();
+  });
+
+  it('attaches listening digest only when the org has weekly mentions or unresolved urgent items (#10226)', () => {
+    const empty: DigestWeekData = { ...data, published: [], failures: [], planned: [], emptyDays: [] };
+    const zeroListening: DigestListeningSummary = {
+      total: 0,
+      prevTotal: 0,
+      totalDelta: 0,
+      sentiment: { positive: 0, neutral: 0, negative: 0, urgent_complaint: 0, unclassified: 0 },
+      negativeAndUrgent: 0,
+      prevNegativeAndUrgent: 0,
+      negativeDelta: 0,
+      reviewCount: 0,
+      avgRating: null,
+      prevAvgRating: null,
+      ratingDelta: null,
+      unresolvedUrgentCount: 0,
+      topUrgentItems: [],
+      topKeywords: [],
+      topPlatforms: [],
+    };
+    const activeListening: DigestListeningSummary = {
+      ...zeroListening,
+      total: 5,
+      prevTotal: 2,
+      totalDelta: 3,
+      sentiment: { positive: 2, neutral: 1, negative: 1, urgent_complaint: 1, unclassified: 0 },
+      negativeAndUrgent: 2,
+      prevNegativeAndUrgent: 1,
+      negativeDelta: 1,
+      reviewCount: 3,
+      avgRating: 3.7,
+      prevAvgRating: 4.0,
+      ratingDelta: -0.3,
+      unresolvedUrgentCount: 1,
+      topUrgentItems: [
+        {
+          id: 'item-1',
+          platform: 'google_reviews',
+          itemKind: 'review',
+          authorName: 'Minh Anh',
+          snippet: 'Giao hàng bị trễ hai ngày',
+          rating: 1,
+          sentiment: 'urgent_complaint',
+          publishedAt: '2026-10-24T09:00:00.000Z',
+        },
+      ],
+      topKeywords: [{ keyword: 'giao chậm', count: 2 }],
+      topPlatforms: [{ platform: 'google_reviews', count: 3, negativeCount: 1 }],
+    };
+
+    // Zero listening items -> omitted so orgs not using Listening see zero email clutter.
+    expect(hasListeningDigestActivity(null)).toBe(false);
+    expect(hasListeningDigestActivity(zeroListening)).toBe(false);
+    expect(digestFor({ ...data, listening: zeroListening }, null, null)?.listening).toBeNull();
+    expect(digestFor({ ...empty, listening: zeroListening }, null, null)).toBeNull();
+
+    // Active listening items -> attached and keeps the digest sendable even with no posts/reviews.
+    expect(hasListeningDigestActivity(activeListening)).toBe(true);
+    expect(digestFor({ ...data, listening: activeListening }, null, null)?.listening).toEqual(activeListening);
+    expect(digestFor({ ...empty, listening: activeListening }, null, null)?.listening).toEqual(activeListening);
+
+    // Unresolved urgent items carried over from earlier weeks still keep the section active.
+    const carriedOver: DigestListeningSummary = { ...zeroListening, unresolvedUrgentCount: 2 };
+    expect(hasListeningDigestActivity(carriedOver)).toBe(true);
+    expect(digestFor({ ...empty, listening: carriedOver }, null, null)?.listening).toEqual(carriedOver);
+  });
+});
+
+describe('listening weekly digest pure math & sanitization (#10226)', () => {
+  it('computes week-over-week deltas, rounded star ratings, and enforces top-3 / top-5 caps', () => {
+    const digest = computeListeningWeeklyDigest({
+      windowStart: '2026-10-19T00:00:00.000Z',
+      windowEnd: '2026-10-26T00:00:00.000Z',
+      total: 10,
+      prevTotal: 6,
+      sentiment: { positive: 4, neutral: 2, negative: 2, urgent_complaint: 1, unclassified: 1 },
+      prevNegativeAndUrgent: 5,
+      reviewCount: 3,
+      ratingSum: 11, // 3.666... -> 3.7
+      prevReviewCount: 3,
+      prevRatingSum: 11, // 3.666... -> 3.7 (delta 0, never -0)
+      unresolvedUrgentCount: 4,
+      topUrgentItems: Array.from({ length: 5 }, (_, i) => ({
+        id: `u-${i + 1}`,
+        platform: `google_reviews\r\n`,
+        itemKind: 'review' as const,
+        authorName: i === 0 ? 'Khách\tA\n<b>1</b>' : null,
+        title: 'Đơn trễ',
+        body: `Đơn trễ ${'x'.repeat(200)}`,
+        rating: 1,
+        sentiment: i === 0 ? ('urgent_complaint' as const) : ('negative' as const),
+        publishedAt: '2026-10-25T10:00:00.000Z',
+      })),
+      topKeywords: Array.from({ length: 7 }, (_, i) => ({ keyword: `kw-${i + 1}\n`, count: 7 - i })),
+      topPlatforms: Array.from({ length: 7 }, (_, i) => ({ platform: `plat-${i + 1}`, count: 7 - i, negativeCount: 1 })),
+    });
+
+    expect(digest.totalDelta).toBe(4);
+    expect(digest.negativeAndUrgent).toBe(3);
+    expect(digest.negativeDelta).toBe(-2);
+    expect(digest.avgRating).toBe(3.7);
+    expect(digest.prevAvgRating).toBe(3.7);
+    expect(digest.ratingDelta).toBe(0);
+    expect(Object.is(digest.ratingDelta, -0)).toBe(false);
+    expect(digest.topUrgentItems).toHaveLength(3);
+    expect(digest.topUrgentItems[0]?.platform).toBe('google_reviews');
+    expect(digest.topUrgentItems[0]?.authorName).toBe('Khách A <b>1</b>');
+    expect(digest.topUrgentItems[0]?.snippet.length).toBeLessThanOrEqual(140);
+    expect(digest.topUrgentItems[0]?.snippet.endsWith('…')).toBe(true);
+    expect(digest.topKeywords).toHaveLength(5);
+    expect(digest.topKeywords[0]?.keyword).toBe('kw-1');
+    expect(digest.topPlatforms).toHaveLength(5);
+  });
+
+  it('handles null ratings when either window has zero reviews and strips control chars in snippets', () => {
+    const digest = computeListeningWeeklyDigest({
+      windowStart: '2026-10-19T00:00:00.000Z',
+      windowEnd: '2026-10-26T00:00:00.000Z',
+      total: 2,
+      prevTotal: 0,
+      sentiment: { positive: 1, neutral: 1, negative: 0, urgent_complaint: 0, unclassified: 0 },
+      prevNegativeAndUrgent: 0,
+      reviewCount: 2,
+      ratingSum: 9,
+      prevReviewCount: 0,
+      prevRatingSum: 0,
+      unresolvedUrgentCount: 0,
+      topUrgentItems: [],
+      topKeywords: [],
+      topPlatforms: [],
+    });
+
+    expect(digest.avgRating).toBe(4.5);
+    expect(digest.prevAvgRating).toBeNull();
+    expect(digest.ratingDelta).toBeNull();
+    expect(sanitizeDigestText('line1\r\n\u0000line2\tline3')).toBe('line1 line2 line3');
+    expect(buildListeningSnippet('Tiêu đề', 'Tiêu đề đầy đủ nội dung')).toBe('Tiêu đề đầy đủ nội dung');
+    expect(buildListeningSnippet('Tiêu đề', 'Nội dung khác')).toBe('Tiêu đề: Nội dung khác');
   });
 });

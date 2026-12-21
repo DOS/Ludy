@@ -17,6 +17,7 @@ import {
   type ProjectAutomationNotifyTarget,
   type ProjectAutomationRuleCreateInput,
   type ProjectAutomationTaskStatus,
+  type ProjectAutomationTriggerConfig,
   type ProjectAutomationTriggerEvent,
   type ProjectColumn,
   type ProjectLabel,
@@ -55,12 +56,16 @@ export type StarterTemplateId =
   | 'overdue_2d_escalate'
   | 'subtasks_done_in_review'
   | 'milestone_done_acceptance_handoff'
-  | 'urgent_unassigned_alert';
+  | 'urgent_unassigned_alert'
+  | 'due_soon_2d_high_priority_remind'
+  | 'custom_field_changed_notify'
+  | 'budget_threshold_alert';
 
 export interface ProjectAutomationStarterTemplate {
   readonly id: StarterTemplateId;
   readonly category: AutomationRecipeCategory;
   readonly triggerEvent: ProjectAutomationTriggerEvent;
+  readonly triggerConfig?: ProjectAutomationTriggerConfig | undefined;
   readonly tier: 1 | 2;
   readonly name: { readonly vi: string; readonly en: string };
   readonly description: { readonly vi: string; readonly en: string };
@@ -319,10 +324,53 @@ export const PROJECT_AUTOMATION_STARTER_TEMPLATES: readonly ProjectAutomationSta
       en: 'When a new Urgent or High priority task has no assignee, notify the project owner immediately.',
     },
   },
+  {
+    id: 'due_soon_2d_high_priority_remind',
+    category: 'sla_alerts',
+    triggerEvent: 'task.due_soon',
+    triggerConfig: { daysBefore: 2 },
+    tier: 1,
+    name: {
+      vi: 'Nhắc trước hạn 2 ngày cho việc ưu tiên cao',
+      en: 'Remind 2 days before due for high-priority tasks',
+    },
+    description: {
+      vi: 'Khi công việc mức Cao hoặc Khẩn cấp còn mở sắp đến hạn trong 2 ngày tới, nhắc người phụ trách và chủ dự án.',
+      en: 'When an open High or Urgent task is due within 2 days, notify the assignee and project owner.',
+    },
+  },
+  {
+    id: 'custom_field_changed_notify',
+    category: 'team_milestones',
+    triggerEvent: 'custom_field.changed',
+    tier: 1,
+    name: {
+      vi: 'Báo chủ dự án khi trường tùy chỉnh thay đổi',
+      en: 'Notify owner when a custom field changes',
+    },
+    description: {
+      vi: 'Khi giá trị trường tùy chỉnh trên công việc thay đổi, gửi thông báo ngay cho chủ dự án để nắm tiến độ.',
+      en: 'Whenever a task custom field changes value, notify the project owner automatically.',
+    },
+  },
+  {
+    id: 'budget_threshold_alert',
+    category: 'sla_alerts',
+    triggerEvent: 'budget.threshold_crossed',
+    tier: 1,
+    name: {
+      vi: 'Cảnh báo vượt 80% ngân sách / biên lợi nhuận âm',
+      en: 'Alert on 80% budget burn / negative margin',
+    },
+    description: {
+      vi: 'Khi chi phí dự án vượt 80% hoặc 100% dự toán hoặc biên lợi nhuận chuyển âm, báo riêng cho chủ dự án để kiểm soát tài chính.',
+      en: 'When project cost crosses 80% or 100% of budget or gross margin turns negative, privately notify the project owner for financial review.',
+    },
+  },
 ] as const;
 
 /**
- * Filters starter recipes by category (`all` returns all 14 recipes in catalog order).
+ * Filters starter recipes by category (`all` returns all 17 recipes in catalog order).
  */
 export function filterStarterTemplatesByCategory(
   category: AutomationRecipeCategoryFilter,
@@ -360,6 +408,7 @@ export function buildStarterRuleInput(
     name: template.name[locale],
     description: template.description[locale],
     triggerEvent: template.triggerEvent,
+    ...(template.triggerConfig ? { triggerConfig: template.triggerConfig } : {}),
     enabled,
     aiDrafted: false,
   };
@@ -504,11 +553,37 @@ export function buildStarterRuleInput(
         ],
         actions: [{ type: 'notify_member', target: 'project_owner' }],
       };
+    case 'due_soon_2d_high_priority_remind':
+      return {
+        ...base,
+        triggerConfig: { daysBefore: 2 },
+        conditions: [{ field: 'priority', op: 'in', value: ['urgent', 'high'] }],
+        actions: [
+          { type: 'notify_member', target: 'assignee' },
+          { type: 'notify_member', target: 'project_owner' },
+        ],
+      };
+    case 'custom_field_changed_notify':
+      return {
+        ...base,
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      };
+    case 'budget_threshold_alert':
+      return {
+        ...base,
+        conditions: [],
+        // Manager-private by default (#9584): avoid pre-filling a board-visible task that could
+        // act as a coarse threshold-crossing side-channel for non-manager readers. Managers can
+        // still opt into create_task explicitly via the Automation Studio action builder.
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      };
   }
 }
 
 export interface AutomationRuleSentenceInput {
   triggerEvent: ProjectAutomationTriggerEvent;
+  triggerConfig?: ProjectAutomationTriggerConfig | undefined;
   conditions?: readonly ProjectAutomationCondition[] | null | undefined;
   actions: readonly ProjectAutomationAction[];
 }
@@ -541,11 +616,17 @@ const TRIGGER_SENTENCE_LABELS: Record<ProjectAutomationTriggerEvent, { readonly 
   'triage.received': { vi: 'có yêu cầu mới trong hộp tiếp nhận', en: 'a new triage intake arrives' },
   'cycle.completed': { vi: 'hoàn thành chu kỳ', en: 'a cycle completes' },
   'task.overdue': { vi: 'công việc quá hạn', en: 'a task becomes overdue' },
+  'task.due_soon': { vi: 'công việc sắp đến hạn', en: 'a task is due soon' },
+  'custom_field.changed': { vi: 'trường tùy chỉnh thay đổi', en: 'a custom field changes' },
   'meeting.minutes_published': { vi: 'biên bản cuộc họp được công bố', en: 'meeting minutes are published' },
   'meeting.action_item_overdue': { vi: 'việc từ biên bản họp quá hạn', en: 'a meeting action item is overdue' },
   'goal.health_changed': { vi: 'sức khỏe mục tiêu thay đổi', en: 'goal health changes' },
   'cycle.started': { vi: 'bắt đầu chu kỳ mới', en: 'a new cycle starts' },
   'milestone.completed': { vi: 'hoàn thành cột mốc', en: 'a milestone is completed' },
+  'budget.threshold_crossed': {
+    vi: 'chi phí vượt ngưỡng ngân sách hoặc biên lợi nhuận âm',
+    en: 'project budget threshold is crossed or margin turns negative',
+  },
 };
 
 const TASK_STATUS_LABELS: Record<ProjectAutomationTaskStatus, { readonly vi: string; readonly en: string }> = {
@@ -914,7 +995,18 @@ export function formatAutomationRuleSentence(
   locale: 'vi' | 'en' = 'vi',
 ): AutomationRuleSentenceParts {
   const triggerEntry = TRIGGER_SENTENCE_LABELS[rule.triggerEvent];
-  const whenText = triggerEntry ? triggerEntry[locale] : String(rule.triggerEvent);
+  let whenText = triggerEntry ? triggerEntry[locale] : String(rule.triggerEvent);
+  if (rule.triggerEvent === 'task.due_soon' && rule.triggerConfig?.daysBefore !== undefined) {
+    const days = rule.triggerConfig.daysBefore;
+    whenText =
+      locale === 'en'
+        ? `a task is due soon (within ${String(days)} ${days === 1 ? 'day' : 'days'})`
+        : `công việc sắp đến hạn (trước hạn ${String(days)} ngày)`;
+  } else if (rule.triggerEvent === 'custom_field.changed' && rule.triggerConfig?.fieldId) {
+    const fieldName = lookupCustomFieldName(rule.triggerConfig.fieldId, lookup, locale);
+    whenText =
+      locale === 'en' ? `field "${fieldName}" changes` : `trường "${fieldName}" thay đổi`;
+  }
 
   const conditions = rule.conditions ?? [];
   const ifText =
@@ -1135,11 +1227,14 @@ export function actionRowsForTrigger(
 ): ActionDraftRow[] {
   const meeting = isProjectAutomationMeetingTrigger(trigger);
   const projectLevel = isProjectAutomationProjectLevelTrigger(trigger);
+  const disallowWake = trigger === 'task.due_soon' || trigger === 'custom_field.changed';
   const kept = meeting
     ? rows.filter((row) => MEETING_ACTION_TYPE_OPTIONS.includes(row.type))
     : projectLevel
       ? rows.filter((row) => PROJECT_LEVEL_ACTION_TYPE_OPTIONS.includes(row.type))
-      : [...rows];
+      : disallowWake
+        ? rows.filter((row) => row.type !== 'wake_mcp_agent')
+        : [...rows];
   return kept.length > 0 ? kept : [makeDefault()];
 }
 

@@ -8,7 +8,7 @@
 // purchase invoices (newest first) and CASH_FORECAST_PAYMENTS_MAX approved payments; the sales invoices are all those of the customers read (loadCustomers has no row limit on them, so they are bounded by the customer bound).
 // Beyond a bound the forecast is partial and says so (`truncated`). An invoice dated after day 0 is not laid under the balance of day 0.
 import { sql } from 'kysely';
-import type { MemberRole } from '@ludy/db';
+import type { ExpenseBudgetCategory, MemberRole } from '@ludy/db';
 import {
   CASH_FORECAST_DAYS,
   CASH_FORECAST_DOCUMENTS_MAX,
@@ -16,28 +16,42 @@ import {
   CASH_FORECAST_PARTIES_MAX,
   CASH_FORECAST_PAYMENTS_MAX,
   CIT_RATE_FIRST_YEAR,
+  RECURRING_EXPENSE_TEMPLATES_MAX,
   VIETNAM_TIME_ZONE,
   zFinanceCashForecastInput,
   type CashForecast,
+  type CashForecastProjectInflowConfidence,
+  type CashForecastProjectInflowItem,
+  type CashForecastProjectInflowSourceKind,
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type FinanceCashForecastInput,
+  type ProjectBudgetCurrency,
+  type ProjectCashForecastUpcomingInflowsResult,
 } from '@ludy/kernel-contract';
 import type { VatFilingPeriod } from '@ludy/kernel-contract';
 import { taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal, PAYABLE_ACCOUNT, type DecimalValue } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { booksFromRows, entityBooksRows } from './books.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import {
   allocatePayable,
   buildCashForecast,
   citProvisionalDueDate,
+  horizonMonths,
   lastEndedQuarter,
   lastEndedVatPeriod,
   vatDueDate,
   type ApprovedPayment,
   type EnteredForecastItem,
+  type PayrollLedgerRow,
+  type ProjectInflowsForecastInput,
+  type RecurringExpenseDedupSignals,
+  type RecurringExpenseSchedule,
 } from './domain/cash-forecast.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { canonical } from './domain/money.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
@@ -46,11 +60,17 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
 import { bookCurrency, loadCustomers } from './payment-reminders.ts';
+import { reversedSource } from './source-entry.ts';
 import { balances } from './statements.ts';
+import { deriveFctCashForecastEstimates } from './domain/tax-calendar-hub.ts';
+import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const CASH_PREFIXES = ['111', '112'];
+const PAYROLL_LOOKBACK_DAYS = 185;
+const DEDUP_ROWS_MAX = 500;
+const PAYROLL_ROWS_MAX = 500;
 
 // The booked cash of the entity up to and including `today`, by the rule of B01 line 110 (the overview's cash card): the summed balance of EACH account of 111 and 112 (an account is read as a whole,
 // whatever the party or the reversal), counted only when it is a debit balance. So an account overdrawn on its own (a credit balance of 112) adds nothing here, as it adds nothing to the card, and
@@ -96,14 +116,313 @@ async function enteredItems(ctx: QueryContext, entity: string): Promise<EnteredF
   return rows.map((r) => ({ category: r.category, direction: r.direction, amount: new Decimal(r.amount).toFixed(), firstDate: r.first_date, recurrence: r.recurrence, endDate: r.end_date }));
 }
 
-// The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity; none when the org has not set its VAT filing period.
-async function taxMarkers(ctx: QueryContext, entity: string, today: string, kind: VatFilingPeriod | null): Promise<CashForecastTaxMarker[]> {
-  if (kind === null) return [];
+// Active recurring fixed-expense templates of this entity (#10610), without their label (PII-free, #5333).
+async function loadActiveRecurringTemplates(
+  ctx: QueryContext,
+  entity: string,
+): Promise<{ templates: RecurringExpenseSchedule[]; truncated: boolean }> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.recurring_expense_template')
+    .select(['id', 'category', 'amount', 'party_id', 'expense_account', 'day_of_month'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('active', '=', true)
+    .orderBy('day_of_month', 'asc')
+    .orderBy('id', 'asc')
+    .limit(RECURRING_EXPENSE_TEMPLATES_MAX + 1)
+    .execute();
+  const isTruncated = rows.length > RECURRING_EXPENSE_TEMPLATES_MAX;
+  return {
+    truncated: isTruncated,
+    templates: rows.slice(0, RECURRING_EXPENSE_TEMPLATES_MAX).map((r) => ({
+      id: r.id,
+      category: r.category as ExpenseBudgetCategory,
+      amount: new Decimal(r.amount).toFixed(),
+      partyId: r.party_id,
+      expenseAccount: r.expense_account,
+      dayOfMonth: Number(r.day_of_month),
+    })),
+  };
+}
+
+// Deduplication signals for recurring fixed expenses (#10610): executed non-reversed generated vouchers dated <= today,
+// plus non-reversed, non-void posted purchase documents (total is in book currency) and non-AP-settlement payment vouchers already posted in the current month up to `today`.
+async function loadRecurringDedupSignals(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  templates: readonly RecurringExpenseSchedule[],
+  months: readonly string[],
+): Promise<{ signals: RecurringExpenseDedupSignals; truncated: boolean }> {
+  if (templates.length === 0) {
+    return {
+      signals: { postedTemplatePeriods: new Set<string>(), postedPartyAmounts: [], postedAccountAmounts: [] },
+      truncated: false,
+    };
+  }
+  let hitLimit = false;
+  const templateIds = templates.map((t) => t.id);
+  const firstMonthStart = `${today.slice(0, 7)}-01`;
+
+  const generated = await sql<{ template_id: string; period_ym: string; proposal_id: string }>`
+    SELECT g.template_id, g.period_ym, g.proposal_id
+    FROM ludy_finance.recurring_expense_generation g
+    INNER JOIN ludy_kernel.proposal pr
+      ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+    WHERE g.org_id = ${ctx.orgId}
+      AND g.legal_entity_id = ${entity}
+      AND g.template_id = ANY(${templateIds}::uuid[])
+      AND g.period_ym = ANY(${[...months]}::text[])
+      AND pr.status = 'executed'
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.cash_voucher v
+        WHERE v.org_id = g.org_id
+          AND v.legal_entity_id = g.legal_entity_id
+          AND v.proposal_id = g.proposal_id
+          AND v.voucher_date <= ${today}::date
+          AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
+      )
+    ORDER BY g.period_ym ASC, g.template_id ASC
+    LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx);
+
+  if (generated.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
+  const postedTemplatePeriods = new Set<string>();
+  const generatedProposalIds: string[] = [];
+  for (const row of generated.rows.slice(0, DEDUP_ROWS_MAX)) {
+    postedTemplatePeriods.add(`${row.template_id}:${row.period_ym}`);
+    generatedProposalIds.push(row.proposal_id);
+  }
+
+  const partyIds = [...new Set(templates.map((t) => t.partyId).filter((id): id is string => id !== null))];
+  const postedPartyAmounts: Array<{ partyId: string; period: string; amount: string }> = [];
+  if (partyIds.length > 0) {
+    const [vouchers, docs] = await Promise.all([
+      sql<{ party_id: string; period_ym: string; amount: string }>`
+        SELECT v.party_id, pg_catalog.to_char(v.voucher_date, 'YYYY-MM') AS period_ym, v.amount::text AS amount
+        FROM ludy_finance.cash_voucher v
+        WHERE v.org_id = ${ctx.orgId}::uuid
+          AND v.legal_entity_id = ${entity}::uuid
+          AND v.voucher_type IN ('cash_payment', 'bank_debit')
+          AND v.party_id = ANY(${partyIds}::uuid[])
+          AND v.supplier_payment_id IS NULL
+          AND (v.proposal_id IS NULL OR NOT (v.proposal_id = ANY(${generatedProposalIds}::uuid[])))
+          AND v.voucher_date >= ${firstMonthStart}::date
+          AND v.voucher_date <= ${today}::date
+          AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.journal_entry je
+            INNER JOIN ludy_finance.journal_line jl
+              ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
+            WHERE je.org_id = v.org_id
+              AND je.legal_entity_id = v.legal_entity_id
+              AND je.source_type = ${VOUCHER_SOURCE}
+              AND je.source_id = v.id
+              AND je.reverses_entry_id IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_finance.journal_entry r
+                WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+              )
+              AND ${prefixConditionSql(sql.ref('jl.account_code'), PAYABLE_ACCOUNT)}
+              AND jl.debit > 0
+          )
+        ORDER BY v.voucher_date DESC, v.id DESC
+        LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx),
+      sql<{ party_id: string; period_ym: string; amount: string }>`
+        SELECT d.party_id, pg_catalog.to_char(d.invoice_date, 'YYYY-MM') AS period_ym, d.total::text AS amount
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.legal_entity_id = ${entity}::uuid
+          AND d.direction = 'purchase'
+          AND d.party_id = ANY(${partyIds}::uuid[])
+          AND d.invoice_date >= ${firstMonthStart}::date
+          AND d.invoice_date <= ${today}::date
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.purchase_document_void pdv
+            WHERE pdv.org_id = d.org_id AND pdv.document_id = d.id
+          )
+          AND EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry e
+            WHERE e.org_id = d.org_id
+              AND e.legal_entity_id = d.legal_entity_id
+              AND e.source_type = 'finance.purchase_document'
+              AND e.source_id = d.id
+              AND e.reverses_entry_id IS NULL
+              AND e.entry_date <= ${today}::date
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_finance.journal_entry r
+                WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+              )
+          )
+        ORDER BY d.invoice_date DESC, d.id DESC
+        LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx),
+    ]);
+    if (vouchers.rows.length > DEDUP_ROWS_MAX || docs.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
+    for (const r of vouchers.rows.slice(0, DEDUP_ROWS_MAX)) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
+    for (const r of docs.rows.slice(0, DEDUP_ROWS_MAX)) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
+  }
+
+  // Account-level voucher dedup excludes vouchers already matched by recurring generation or party_id above so one voucher cannot suppress two distinct templates.
+  const expenseAccounts = [...new Set(templates.map((t) => t.expenseAccount))];
+  const accountVouchers = await sql<{ expense_account: string; period_ym: string; amount: string; party_id: string | null }>`
+    SELECT jl.account_code AS expense_account, pg_catalog.to_char(je.entry_date, 'YYYY-MM') AS period_ym, jl.debit::text AS amount, COALESCE(v.party_id, jl.party_id) AS party_id
+    FROM ludy_finance.journal_line jl
+    INNER JOIN ludy_finance.journal_entry je
+      ON je.org_id = jl.org_id AND je.id = jl.entry_id AND je.legal_entity_id = jl.legal_entity_id
+    INNER JOIN ludy_finance.cash_voucher v
+      ON v.org_id = je.org_id AND v.id = je.source_id AND v.legal_entity_id = je.legal_entity_id
+    WHERE jl.org_id = ${ctx.orgId}::uuid
+      AND jl.legal_entity_id = ${entity}::uuid
+      AND jl.account_code COLLATE pg_catalog.ucs_basic = ANY(${expenseAccounts}::text[])
+      AND jl.debit > 0
+      AND je.org_id = ${ctx.orgId}::uuid
+      AND je.legal_entity_id = ${entity}::uuid
+      AND je.source_type = ${VOUCHER_SOURCE}
+      AND je.reverses_entry_id IS NULL
+      AND je.entry_date >= ${firstMonthStart}::date
+      AND je.entry_date <= ${today}::date
+      AND v.voucher_type IN ('cash_payment', 'bank_debit')
+      AND v.supplier_payment_id IS NULL
+      AND (v.proposal_id IS NULL OR NOT (v.proposal_id = ANY(${generatedProposalIds}::uuid[])))
+      AND (v.party_id IS NULL OR NOT (v.party_id = ANY(${partyIds}::uuid[])))
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+      )
+    ORDER BY je.entry_date DESC, je.id DESC
+    LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx);
+
+  if (accountVouchers.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
+  const postedAccountAmounts = accountVouchers.rows.slice(0, DEDUP_ROWS_MAX).map((r) => ({
+    expenseAccount: r.expense_account,
+    period: r.period_ym,
+    amount: r.amount,
+    partyId: r.party_id,
+  }));
+
+  return {
+    signals: { postedTemplatePeriods, postedPartyAmounts, postedAccountAmounts },
+    truncated: hitLimit,
+  };
+}
+
+// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and per-entry-date regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
+// Under TT133, 3385 is unemployment insurance (BHTN) and 3386 is deposits received; under TT99/TT200, 3386 is BHTN and 3385 is equitization payables.
+async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<{ rows: PayrollLedgerRow[]; truncated: boolean }> {
+  const lookback = addDays(today, -PAYROLL_LOOKBACK_DAYS);
+  const booksRows = await entityBooksRows(ctx, entity);
+  const activeRegimes = new Set<string>([
+    booksFromRows(booksRows, lookback).regime,
+    booksFromRows(booksRows, today).regime,
+  ]);
+  for (const br of booksRows) {
+    if (br.effectiveFrom > lookback && br.effectiveFrom <= today) activeRegimes.add(br.regime);
+  }
+  const include3385 = activeRegimes.has('tt133');
+  const include3386 = [...activeRegimes].some((r) => r !== 'tt133');
+
+  const payrollPrefixes = ['334', '3382', '3383', '3384'];
+  if (include3385) payrollPrefixes.push('3385');
+  if (include3386) payrollPrefixes.push('3386');
+
+  // Drive from per-prefix UNION branches on journal_line using leakproof COLLATE pg_catalog.ucs_basic bounds
+  // (Index-Only Scan on journal_line_entity_acct_pat_idx under RLS), joined to journal_entry inside each branch
+  // so entry_date bounds and opening-balance exclusion prune historical rows before UNION deduplication and LIMIT 501.
+  const payrollEntriesUnion = sql.join(
+    payrollPrefixes.map(
+      (prefix) => sql`
+        SELECT p.entry_id, je.entry_date
+        FROM ludy_finance.journal_line p
+        INNER JOIN ludy_finance.journal_entry je
+          ON je.org_id = p.org_id AND je.id = p.entry_id AND je.legal_entity_id = p.legal_entity_id
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.legal_entity_id = ${entity}::uuid
+          AND ${prefixConditionSql(sql.ref('p.account_code'), prefix)}
+          AND je.reverses_entry_id IS NULL
+          AND je.source_type <> 'finance.opening_balance'
+          AND je.entry_date >= ${lookback}::date
+          AND je.entry_date <= ${today}::date`,
+    ),
+    sql` UNION `,
+  );
+
+  const result = await sql<{
+    entry_date: string;
+    is_cash_settlement: boolean;
+    wages_debit: string;
+    wages_net_credit: string;
+    base_ins_debit: string;
+    base_ins_net_credit: string;
+    ins_3385_debit: string;
+    ins_3385_net_credit: string;
+    ins_3386_debit: string;
+    ins_3386_net_credit: string;
+  }>`
+    WITH payroll_entries AS (
+      SELECT matched.entry_id, matched.entry_date
+      FROM (
+        ${payrollEntriesUnion}
+      ) AS matched
+      WHERE NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = ${ctx.orgId}::uuid AND r.reverses_entry_id = matched.entry_id
+      )
+      ORDER BY matched.entry_date DESC, matched.entry_id DESC
+      LIMIT ${PAYROLL_ROWS_MAX + 1}
+    )
+    SELECT
+      pg_catalog.to_char(pe.entry_date, 'YYYY-MM-DD') AS entry_date,
+      BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.debit ELSE 0 END), 0)::text AS base_ins_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS base_ins_net_credit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3385_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3385_net_credit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3386_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3386_net_credit
+    FROM payroll_entries pe
+    INNER JOIN ludy_finance.journal_line jl
+      ON jl.org_id = ${ctx.orgId}::uuid AND jl.entry_id = pe.entry_id AND jl.legal_entity_id = ${entity}::uuid
+    GROUP BY pe.entry_id, pe.entry_date
+    ORDER BY pe.entry_date DESC, pe.entry_id DESC`.execute(ctx.trx);
+
+  const isTruncated = result.rows.length > PAYROLL_ROWS_MAX;
+  return {
+    truncated: isTruncated,
+    rows: result.rows.slice(0, PAYROLL_ROWS_MAX).map((r) => {
+      const isTt133 = booksFromRows(booksRows, r.entry_date).regime === 'tt133';
+      const insuranceDebit = new Decimal(r.base_ins_debit).plus(isTt133 ? r.ins_3385_debit : r.ins_3386_debit).toFixed();
+      const insuranceNetCredit = new Decimal(r.base_ins_net_credit).plus(isTt133 ? r.ins_3385_net_credit : r.ins_3386_net_credit).toFixed();
+      return {
+        entryDate: r.entry_date,
+        isCashSettlement: Boolean(r.is_cash_settlement),
+        wagesDebit: r.wages_debit,
+        wagesNetCredit: r.wages_net_credit,
+        insuranceDebit,
+        insuranceNetCredit,
+      };
+    }),
+  };
+}
+
+// The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity, plus any open FCT 10-day deadlines within 90 days (#9886).
+async function taxMarkers(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  kind: VatFilingPeriod | null,
+  fctMarkers: readonly CashForecastTaxMarker[],
+): Promise<CashForecastTaxMarker[]> {
   const last = addDays(today, CASH_FORECAST_DAYS);
-  return (await taxDuesOf(ctx, kind, today))
-    // Of this entity (an obligation every other entity has marked done is not its marker), within the horizon.
-    .filter((d) => d.dueDate >= today && d.dueDate <= last && d.openEntities.some((e) => e.id === entity))
-    .map((d) => ({ obligation: d.obligation, period: String(d.period), dueDate: d.dueDate }));
+  const statutory =
+    kind === null
+      ? []
+      : (await taxDuesOf(ctx, kind, today))
+          // Of this entity (an obligation every other entity has marked done is not its marker), within the horizon.
+          .filter((d) => d.dueDate >= today && d.dueDate <= last && d.openEntities.some((e) => e.id === entity))
+          .map((d) => ({ obligation: d.obligation, period: String(d.period), dueDate: d.dueDate }));
+  return [...statutory, ...fctMarkers];
 }
 
 async function obligationDone(ctx: QueryContext, entity: string, obligation: 'vat_return' | 'cit_provisional', period: string): Promise<boolean> {
@@ -119,14 +438,16 @@ async function obligationDone(ctx: QueryContext, entity: string, obligation: 'va
   return row !== undefined;
 }
 
-// Up to two derived read-only tax estimate rows from the books (#6773):
+// Up to six derived read-only tax estimate rows from the books (#6773, #9886):
 // 1. Net VAT payable (> 0) of the last ended VAT period on its statutory due date, when not marked filed/done.
 // 2. Provisional CIT estimate (> 0) of the last ended quarter on its statutory due date, for non-household calendar-year entities when not marked done.
+// 3. Unpaid/unfiled active FCT assessments (no fct_01_ntnn receipt, 10-day conservative due date within 90d).
 async function derivedTaxEstimates(
   ctx: QueryContext,
   entity: string,
   today: string,
   vatKind: VatFilingPeriod | null,
+  fctEstimates: readonly CashForecastTaxEstimate[],
 ): Promise<{ estimates: CashForecastTaxEstimate[]; truncated: boolean }> {
   const last = addDays(today, CASH_FORECAST_DAYS);
   const estimates: CashForecastTaxEstimate[] = [];
@@ -196,7 +517,76 @@ async function derivedTaxEstimates(
     }
   }
 
+  for (const fct of fctEstimates) {
+    estimates.push(fct);
+  }
+
   return { estimates, truncated };
+}
+
+const UNAVAILABLE_PROJECT_INFLOWS: ProjectInflowsForecastInput = {
+  available: false,
+  items: [],
+  excludedAlreadyInvoicedCount: 0,
+  otherCurrenciesCount: 0,
+  truncated: false,
+};
+
+function asSupportedProjectCurrency(raw: string): ProjectBudgetCurrency | null {
+  const normalized = raw.trim().toUpperCase();
+  if (normalized === 'VND' || normalized === 'USD' || normalized === 'EUR') return normalized;
+  return null;
+}
+
+// Read-only cross-module consumption via ctx.query('projects.cash_forecast.upcoming_inflows') with summaryOnly: true.
+// Zero imports from modules/projects and zero direct Projects-schema SQL (#10863).
+async function loadProjectCashInflows(
+  ctx: QueryContext,
+  today: string,
+  bookCurrencyCode: string,
+): Promise<ProjectInflowsForecastInput> {
+  const unavailable: ProjectInflowsForecastInput = { ...UNAVAILABLE_PROJECT_INFLOWS, currency: bookCurrencyCode };
+  if (!ctx.installed('projects')) return unavailable;
+  if (ctx.appEnabled && !(await ctx.appEnabled('projects'))) return unavailable;
+  const projectCurrency = asSupportedProjectCurrency(bookCurrencyCode);
+  if (projectCurrency === null) return unavailable;
+
+  try {
+    const res = await ctx.query<ProjectCashForecastUpcomingInflowsResult>(
+      'projects.cash_forecast.upcoming_inflows',
+      {
+        asOf: today,
+        horizonDays: CASH_FORECAST_DAYS,
+        currency: projectCurrency,
+        summaryOnly: true,
+      },
+    );
+    if (res.status !== 'ok') return unavailable;
+    const payload = res.value;
+    // Distinguish lack of project financial access (viewer or non-managing member) from zero upcoming inflows.
+    if (!payload.canManageAny) return { ...UNAVAILABLE_PROJECT_INFLOWS, currency: projectCurrency };
+    // Explicitly project only PII-free scalar fields (zero project/milestone/client names or UUIDs).
+    const items: CashForecastProjectInflowItem[] = payload.items.map((item) => ({
+      expectedDate: item.expectedDate,
+      amount: item.amount,
+      confidence: item.confidence as CashForecastProjectInflowConfidence,
+      sourceKind: item.sourceKind as CashForecastProjectInflowSourceKind,
+      periodKey: item.periodKey ?? null,
+    }));
+    return {
+      available: true,
+      currency: projectCurrency,
+      items,
+      excludedAlreadyInvoicedCount: payload.excludedAlreadyInvoicedCount,
+      otherCurrenciesCount: payload.otherCurrenciesCount,
+      truncated: payload.truncated,
+    };
+  } catch (err) {
+    if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN')) {
+      return unavailable;
+    }
+    throw err;
+  }
 }
 
 export async function financeCashForecast(ctx: QueryContext, input: FinanceCashForecastInput): Promise<CashForecast> {
@@ -233,12 +623,31 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
   const approved = await approvedPayments(ctx, entity, today, currency, CASH_FORECAST_PAYMENTS_MAX + 1);
   if (approved.length > CASH_FORECAST_PAYMENTS_MAX) truncated = true;
+  const approvedWindow = approved.slice(0, CASH_FORECAST_PAYMENTS_MAX);
+  const documentsByParty = new Map<string, Array<(typeof documents)[number]>>();
+  for (const doc of documents) {
+    let list = documentsByParty.get(doc.partyId);
+    if (!list) {
+      list = [];
+      documentsByParty.set(doc.partyId, list);
+    }
+    list.push(doc);
+  }
+  const approvedByParty = new Map<string, Array<(typeof approvedWindow)[number]>>();
+  for (const pay of approvedWindow) {
+    let list = approvedByParty.get(pay.partyId);
+    if (!list) {
+      list = [];
+      approvedByParty.set(pay.partyId, list);
+    }
+    list.push(pay);
+  }
   const payables: Array<{ dueDate: string; amountDue: string; estimated: boolean }> = [];
   const counted: ApprovedPayment[] = [];
   let unlinkedPayables = partyless.greaterThan(0) ? partyless : new Decimal(0);
   for (const supplier of suppliers) {
-    const mine = documents.filter((d) => d.partyId === supplier.partyId);
-    const pool = allocatePayable(mine, supplier.balance, approved.slice(0, CASH_FORECAST_PAYMENTS_MAX).filter((a) => a.partyId === supplier.partyId), today);
+    const mine = documentsByParty.get(supplier.partyId) ?? [];
+    const pool = allocatePayable(mine, supplier.balance, approvedByParty.get(supplier.partyId) ?? [], today);
     payables.push(...pool.open.map((i) => ({ dueDate: i.dueDate, amountDue: i.amountDue, estimated: i.dueDateEstimated })));
     unlinkedPayables = unlinkedPayables.plus(pool.unlinked);
     counted.push(...pool.approved);
@@ -247,8 +656,34 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   const includeTaxEstimates = input.includeTaxEstimates ?? true;
   const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
   const vatKind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-  const derivedTax = includeTaxEstimates ? await derivedTaxEstimates(ctx, entity, today, vatKind) : { estimates: [], truncated: false };
+  const [fctData, fctReceipts] = await Promise.all([
+    loadActiveFctAssessments(ctx, entity),
+    loadLatestTaxReceipts(ctx, entity, 'fct_01_ntnn'),
+  ]);
+  const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.byKey, today, CASH_FORECAST_DAYS);
+  if (includeTaxEstimates && (fctData.truncated || fctReceipts.truncated || fctDerived.truncated)) {
+    truncated = true;
+  }
+  const derivedTax = includeTaxEstimates
+    ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
+    : { estimates: [], truncated: false };
   if (derivedTax.truncated) truncated = true;
+
+  const months = horizonMonths(today, CASH_FORECAST_DAYS);
+  const [entered, recurringResult, payrollResult, markers] = await Promise.all([
+    enteredItems(ctx, entity),
+    loadActiveRecurringTemplates(ctx, entity),
+    loadPayrollLedgerRows(ctx, entity, today),
+    taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
+  ]);
+  if (recurringResult.truncated || payrollResult.truncated) truncated = true;
+  const recurringTemplates = recurringResult.templates;
+  const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months);
+  if (recurringDedupResult.truncated) truncated = true;
+
+  const includeProjectInflows = input.includeProjectInflows === true;
+  const projectInflows = includeProjectInflows ? await loadProjectCashInflows(ctx, today, currency) : undefined;
+  if (projectInflows?.truncated) truncated = true;
 
   return buildCashForecast({
     legalEntityId: entity,
@@ -260,10 +695,15 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     payables,
     unlinkedPayables: unlinkedPayables.toFixed(),
     approvedPayments: counted,
-    taxMarkers: await taxMarkers(ctx, entity, today, vatKind),
+    taxMarkers: markers,
     taxEstimates: derivedTax.estimates,
     includeTaxEstimates,
-    entered: await enteredItems(ctx, entity),
+    entered,
+    recurringTemplates,
+    recurringDedup: recurringDedupResult.signals,
+    payrollRows: payrollResult.rows,
+    includeProjectInflows,
+    projectInflows,
     truncated,
   });
 }

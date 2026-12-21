@@ -28,6 +28,7 @@ import { canonicalJson, completePlan, flightDays, maxSpendOf, planHash, validate
 import { todayIn } from './domain.ts';
 import { manageStatesOf } from './manage-state.ts';
 import { cancelQueuedLaunches, launchesOfDrafts, lockedLaunch, queueLaunch, refuseOverCaps } from './launch-ledger.ts';
+import { recordAdStyleEditDelta } from './style-profile.ts';
 import { currentSetting, lockedSetting, onlyApproved, refuseOpenRequest } from './write.ts';
 
 // The event the approval writes for the launch job (and the sweep writes again for a launch that waited): the relay turns it into a job of the queue ads-launch.
@@ -314,6 +315,7 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
   const { days, ...columns } = columnsOf(input.plan);
   await refuseUnknownReferences(ctx, input.plan);
   let draftId = input.draftId?.toLowerCase();
+  let learnedStyleHints: string[] = [];
   if (origin === 'ai' && draftId) throw new DomainError('ADS_DRAFT_AI_NEW_ONLY', 422, 'Ứng dụng AI chỉ tạo bản nháp mới, không sửa bản nháp có sẵn');
   if (draftId) {
     const [current] = await rows(ctx, { id: draftId }, true).execute();
@@ -325,7 +327,8 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
     if (input.expectedRevision !== undefined && input.expectedRevision !== current.revision) {
       throw new DomainError('ADS_DRAFT_STALE', 409, 'Bản nháp đã được người khác sửa từ lúc bạn mở nó; hãy tải lại rồi sửa tiếp');
     }
-    const merged: AdsCampaignPlanDraft = { ...planOf(current), ...Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined)) } as AdsCampaignPlanDraft;
+    const beforePlan = planOf(current);
+    const merged: AdsCampaignPlanDraft = { ...beforePlan, ...Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined)) } as AdsCampaignPlanDraft;
     // A partial edit that omits mediaFileId must not silently preserve a legacy non-'social' file; passing mediaFileId: null clears it.
     if (input.plan.mediaFileId === undefined && merged.mediaFileId) {
       await refuseUnknownMediaFile(ctx, merged.mediaFileId);
@@ -333,10 +336,14 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
     const maxSpend = merged.dailyBudget && flightDays(merged.startOn, merged.endOn) ? maxSpendOf(merged.dailyBudget, flightDays(merged.startOn, merged.endOn) as number) : null;
     await ctx.trx
       .updateTable('ludy_ads.ad_campaign_draft')
-      .set({ ...columns, max_spend: maxSpend, ai_fields: stillDrafted(current.ai_fields, planOf(current), merged) })
+      .set({ ...columns, max_spend: maxSpend, ai_fields: stillDrafted(current.ai_fields, beforePlan, merged) })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', current.id)
       .execute();
+    // Deterministically learn bounded closed-vocabulary ad-drafting preferences when a human edits an Uy draft (#2474).
+    if (origin === 'human' && current.origin === 'ai' && ctx.actor.mcp === undefined) {
+      learnedStyleHints = await recordAdStyleEditDelta(ctx, userId, beforePlan, merged);
+    }
   } else {
     const merged = input.plan;
     const maxSpend = merged.dailyBudget && days ? maxSpendOf(merged.dailyBudget, days) : null;
@@ -365,6 +372,7 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
     revision: saved.revision,
     maxSpend: saved.max_spend,
     edited: input.draftId !== undefined,
+    ...(learnedStyleHints.length > 0 ? { learnedStyleHints } : {}),
     ...(boost === null ? {} : { boost: true, postId: boost.postId, goal: boost.goal, audience: boost.audience, days: boost.days, budget: boost.budget }),
   });
   return viewOf(ctx, saved, ctx.now);

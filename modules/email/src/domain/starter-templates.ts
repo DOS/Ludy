@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated SME Vietnam marketing starter templates (#8768, Decree 91/2020-compliant).
+// Curated SME marketing starter templates (#8768, #11195: Decree 91/2020-compliant for Vietnam and Global Mode ready).
 // Every starter uses only typed EmailBlock[] entries and valid campaign merge fields,
 // passing lintEmailContent with zero errors or warnings.
 import {
@@ -10,7 +10,12 @@ import {
   type EmailStarterTemplateCategory,
   type EmailStarterTemplateId,
   type EmailTemplateLocale,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
+import { normalizeCampaignSubject, stripQcPrefix } from './campaigns.ts';
+import { defaultQcLabelForPack, resolveEmailDefaultPublicUrl } from './locale.ts';
+
+const STARTER_DEFAULT_URL_TOKEN = '__LUDY_DEFAULT_PUBLIC_URL__';
 
 interface LocalizedStarterCopy {
   name: string;
@@ -46,7 +51,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: '[Tên sản phẩm mới] đã sẵn sàng đặt trước',
           body: 'Đặt trước trong tuần đầu tiên để nhận ưu đãi dành riêng cho khách hàng đăng ký {{topic_name}}.',
           buttonLabel: 'Khám phá sản phẩm',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
@@ -87,7 +92,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: '[Product Name] is now available',
           body: 'Early subscribers on {{topic_name}} receive priority onboarding and launch pricing through [dd/mm/yyyy].',
           buttonLabel: 'Explore the release',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
@@ -132,7 +137,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: 'Giảm [20%] toàn bộ [Danh mục sản phẩm]',
           body: 'Nhập mã [UUDAI20] khi thanh toán hoặc nhắn tin cho nhân viên tư vấn. Áp dụng đến hết ngày [dd/mm/yyyy].',
           buttonLabel: 'Nhận ưu đãi ngay',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
@@ -168,14 +173,14 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: 'Save [20%] on [Featured Collection]',
           body: 'Use code [SAVE20] at checkout before [dd/mm/yyyy] to lock in your discount.',
           buttonLabel: 'Claim your offer',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
           columns: [
             {
               heading: 'Fast delivery',
-              text: 'Complimentary shipping on orders above [500,000 VND].',
+              text: 'Complimentary shipping on orders above [$50].',
             },
             {
               heading: 'Easy returns',
@@ -222,7 +227,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: '[Tiêu đề bài hướng dẫn hữu ích tháng này]',
           body: 'Đọc nhanh trong 3 phút với ví dụ thực tế dành cho chủ doanh nghiệp nhỏ và đội ngũ vận hành.',
           buttonLabel: 'Đọc bài viết',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         { type: 'footer', text: 'Bạn muốn chúng tôi viết về chủ đề nào tháng tới? Hãy trả lời trực tiếp email này.' },
       ],
@@ -258,7 +263,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: '[Title of this month featured article or playbook]',
           body: 'A concise 3-minute read with real examples tailored for small teams.',
           buttonLabel: 'Read the guide',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         { type: 'footer', text: 'Have a topic you want covered next month? Hit reply and let {{org_name}} know.' },
       ],
@@ -291,7 +296,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
             },
           ],
         },
-        { type: 'button', label: 'Đăng ký giữ chỗ', url: 'https://ludy.vn' },
+        { type: 'button', label: 'Đăng ký giữ chỗ', url: STARTER_DEFAULT_URL_TOKEN },
         { type: 'divider' },
         {
           type: 'text',
@@ -325,7 +330,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
             },
           ],
         },
-        { type: 'button', label: 'Reserve your seat', url: 'https://ludy.vn' },
+        { type: 'button', label: 'Reserve your seat', url: STARTER_DEFAULT_URL_TOKEN },
         { type: 'divider' },
         {
           type: 'text',
@@ -367,7 +372,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
             },
           ],
         },
-        { type: 'button', label: 'Bắt đầu khám phá', url: 'https://ludy.vn' },
+        { type: 'button', label: 'Bắt đầu khám phá', url: STARTER_DEFAULT_URL_TOKEN },
         { type: 'footer', text: 'Rất vui được đồng hành cùng {{recipient_name}} tại {{org_name}}.' },
       ],
     },
@@ -399,7 +404,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
             },
           ],
         },
-        { type: 'button', label: 'Get started', url: 'https://ludy.vn' },
+        { type: 'button', label: 'Get started', url: STARTER_DEFAULT_URL_TOKEN },
         { type: 'footer', text: 'Glad to have you with us at {{org_name}}.' },
       ],
     },
@@ -424,7 +429,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: 'Dành 30 giây chia sẻ cảm nhận của bạn',
           body: 'Mỗi góp ý của bạn giúp {{org_name}} cải thiện chất lượng sản phẩm và phục vụ chu đáo hơn mỗi ngày.',
           buttonLabel: 'Gửi đánh giá nhanh',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
@@ -459,7 +464,7 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
           title: 'Share a quick 30-second review',
           body: 'Your honest feedback helps {{org_name}} improve our products and service for every customer.',
           buttonLabel: 'Share feedback',
-          buttonUrl: 'https://ludy.vn',
+          buttonUrl: STARTER_DEFAULT_URL_TOKEN,
         },
         {
           type: 'columns',
@@ -480,18 +485,47 @@ const STARTER_DEFINITIONS: Record<EmailStarterTemplateId, StarterDefinition> = {
   },
 };
 
-export function starterTemplateFor(id: EmailStarterTemplateId, locale: EmailTemplateLocale): EmailStarterTemplate {
+export interface StarterTemplateOptions {
+  localizationPack?: LocalizationPack | undefined;
+  publicUrl?: string | null | undefined;
+  qcLabelEnabled?: boolean | undefined;
+}
+
+function hydrateStarterBlocks(blocks: readonly EmailBlock[], defaultUrl: string): EmailBlock[] {
+  return blocks.map((block) => {
+    const cloned = structuredClone(block);
+    if (cloned.type === 'button' && cloned.url === STARTER_DEFAULT_URL_TOKEN) {
+      cloned.url = defaultUrl;
+    } else if (cloned.type === 'promo' && cloned.buttonUrl === STARTER_DEFAULT_URL_TOKEN) {
+      cloned.buttonUrl = defaultUrl;
+    }
+    return cloned;
+  });
+}
+
+export function starterTemplateFor(
+  id: EmailStarterTemplateId,
+  locale: EmailTemplateLocale,
+  options?: StarterTemplateOptions,
+): EmailStarterTemplate {
   const def = STARTER_DEFINITIONS[id];
   const copy = def[locale];
+  const defaultUrl = resolveEmailDefaultPublicUrl({
+    explicitPublicUrl: options?.publicUrl,
+    localizationPack: options?.localizationPack ?? (locale === 'en' ? 'global' : 'vn'),
+  });
+  const includeQcPrefix =
+    options?.qcLabelEnabled ??
+    (options?.localizationPack !== undefined ? defaultQcLabelForPack(options.localizationPack) : true);
   return {
     id,
     category: def.category,
     locale,
     name: copy.name,
     description: copy.description,
-    subject: copy.subject,
+    subject: includeQcPrefix ? normalizeCampaignSubject(copy.subject, true) : stripQcPrefix(copy.subject),
     preheader: copy.preheader,
-    blocks: structuredClone(copy.blocks),
+    blocks: hydrateStarterBlocks(copy.blocks, defaultUrl),
     allowedFields: [...EMAIL_CAMPAIGN_MERGE_FIELDS],
   };
 }
@@ -499,13 +533,24 @@ export function starterTemplateFor(id: EmailStarterTemplateId, locale: EmailTemp
 export function allStarterTemplates(filter?: {
   locale?: EmailTemplateLocale | undefined;
   category?: EmailStarterTemplateCategory | undefined;
+  localizationPack?: LocalizationPack | undefined;
+  publicUrl?: string | null | undefined;
+  qcLabelEnabled?: boolean | undefined;
 }): EmailStarterTemplate[] {
   const locales: readonly EmailTemplateLocale[] = filter?.locale ? [filter.locale] : ['vi', 'en'];
   const list: EmailStarterTemplate[] = [];
+  const options: StarterTemplateOptions | undefined =
+    filter?.localizationPack !== undefined || filter?.publicUrl !== undefined || filter?.qcLabelEnabled !== undefined
+      ? {
+          localizationPack: filter.localizationPack,
+          publicUrl: filter.publicUrl,
+          qcLabelEnabled: filter.qcLabelEnabled,
+        }
+      : undefined;
   for (const id of EMAIL_STARTER_TEMPLATE_IDS) {
     if (filter?.category && STARTER_DEFINITIONS[id].category !== filter.category) continue;
     for (const locale of locales) {
-      list.push(starterTemplateFor(id, locale));
+      list.push(starterTemplateFor(id, locale, options));
     }
   }
   return list;

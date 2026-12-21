@@ -8,6 +8,7 @@ import type * as https from 'node:https';
 import { describe, expect, it } from 'vitest';
 import {
   CaProviderError,
+  MISA_DEVELOPER_GATEWAY_BASE_URL,
   MISA_WESIGN_HOSTS,
   VIETTEL_MYSIGN_HOSTS,
   VNPT_SMARTCA_HOSTS,
@@ -638,6 +639,228 @@ describe('MISA eSign / WeSign adapter (esignapp.misa.vn Open API recorded respon
       expect(call.url).not.toContain('misa-top-secret-password');
       expect(call.url).not.toContain('misa-top-secret-key');
     }
+  });
+
+  it('supports official MISA Developer Open API Gateway (developer.misa.vn/apis /esign/v1/*) with ClientID/ClientSecret, certiticateChain & certificateChain, status PENDING/SUCCESS/FAILED, and URL normalization', async () => {
+    expect(MISA_DEVELOPER_GATEWAY_BASE_URL).toBe('https://developer.misa.vn/apis');
+
+    const gatewaySecret = JSON.stringify({
+      clientId: 'misa-gw-client-01',
+      clientSecret: 'misa-gw-top-secret-value',
+      username: 'gw-signer@example.com',
+      password: 'misa-gw-top-secret-password',
+      taxCode: '0109999999',
+      baseUrl: MISA_DEVELOPER_GATEWAY_BASE_URL,
+    });
+
+    const { fetchImpl, calls } = mockFetch({
+      '/apis/esign/v1/auth/login-api': [
+        {
+          status: 200,
+          body: {
+            status: { code: 200, error: false },
+            data: {
+              accessToken: 'misaid-token-do-not-use',
+              remoteSigningAccessToken: 'misa-gw-rm-token-1',
+              expiresIn: 3600,
+              user: { id: 'gw-uid-42', username: 'gw-signer@example.com' },
+            },
+          },
+        },
+      ],
+      '/apis/esign/v1/certificates/by-userId': [
+        {
+          status: 200,
+          body: [
+            {
+              userId: 'gw-uid-42',
+              keyAlias: 'GW-CERT-01',
+              keyStatus: 'ACTIVE',
+              certStatus: 'ACTIVE',
+              certificate: TEST_CERT_B64,
+              certiticateChain: [TEST_CERT_B64, TEST_CA_CERT_B64],
+            },
+          ],
+        },
+      ],
+      '/apis/esign/v1/signing/hash': [
+        {
+          status: 200,
+          body: { transactionId: 'gw-tx-100' },
+        },
+      ],
+      '/apis/esign/v1/signing/status/gw-tx-100': [
+        {
+          status: 200,
+          body: {
+            transactionId: 'gw-tx-100',
+            status: 'PENDING',
+            errorCode: null,
+            errorDescription: null,
+            signatures: [],
+          },
+        },
+        {
+          status: 200,
+          body: {
+            transactionId: 'gw-tx-100',
+            status: 'SUCCESS',
+            errorCode: null,
+            errorDescription: null,
+            signatures: [{ documentId: 'gw-req-1', signature: RAW_RSA_SIG_B64 }],
+          },
+        },
+      ],
+      '/apis/esign/v1/signing/status/gw-tx-fail': [
+        {
+          status: 200,
+          body: {
+            transactionId: 'gw-tx-fail',
+            status: 'FAILED',
+            errorCode: 'SIGN_FAILED',
+            errorDescription: 'Signer declined or HSM failed',
+            signatures: [],
+          },
+        },
+      ],
+    });
+
+    const adapter = getCaAdapter('misa_wesign', { fetch: fetchImpl });
+    expect(await adapter.testConnection(gatewaySecret)).toBe('works');
+
+    // Login uses Gateway path + ClientID/ClientSecret headers (not legacy x-clientId/x-clientKey).
+    expect(calls[0]?.url).toBe('https://developer.misa.vn/apis/esign/v1/auth/login-api');
+    expect(calls[0]?.headers.clientid).toBe('misa-gw-client-01');
+    expect(calls[0]?.headers.clientsecret).toBe('misa-gw-top-secret-value');
+    expect(calls[0]?.headers['x-clientid']).toBeUndefined();
+    expect(calls[0]?.headers['x-clientkey']).toBeUndefined();
+    const loginBody = JSON.parse(calls[0]?.body ?? '{}') as Record<string, unknown>;
+    expect(loginBody.userName).toBe('gw-signer@example.com');
+    expect(loginBody.password).toBe('misa-gw-top-secret-password');
+    expect(loginBody.taxCode).toBe('0109999999');
+
+    // Certificate list uses Gateway path + AuthorizationRM + ClientID/ClientSecret.
+    expect(calls[1]?.method).toBe('GET');
+    expect(calls[1]?.url).toBe('https://developer.misa.vn/apis/esign/v1/certificates/by-userId');
+    expect(calls[1]?.headers.clientid).toBe('misa-gw-client-01');
+    expect(calls[1]?.headers.clientsecret).toBe('misa-gw-top-secret-value');
+    expect(calls[1]?.headers.authorizationrm).toBe('Bearer misa-gw-rm-token-1');
+
+    // Signing hash request uses Gateway path and documented body keys.
+    const init = await adapter.initiateSign(gatewaySecret, {
+      idempotencyKey: 'gw-req-1',
+      digestSha256: DIGEST,
+      certRef: 'GW-CERT-01',
+      documentName: 'hop-dong.pdf',
+      signerReason: 'Sign via MISA Developer Gateway',
+    });
+    expect(init).toMatchObject({ provider: 'misa_wesign', externalTxId: 'gw-tx-100', status: 'pending' });
+    const hashCall = calls.find((c) => c.url === 'https://developer.misa.vn/apis/esign/v1/signing/hash');
+    expect(hashCall?.method).toBe('POST');
+    expect(hashCall?.headers.clientid).toBe('misa-gw-client-01');
+    expect(hashCall?.headers.clientsecret).toBe('misa-gw-top-secret-value');
+    expect(hashCall?.headers.authorizationrm).toBe('Bearer misa-gw-rm-token-1');
+    expect(JSON.parse(hashCall?.body ?? '{}')).toEqual({
+      DataToBeDisplayed: 'Sign via MISA Developer Gateway',
+      UserId: 'gw-uid-42',
+      CertAlias: 'GW-CERT-01',
+      Documents: [
+        {
+          DocumentId: 'gw-req-1',
+          FileToSign: Buffer.from(DIGEST, 'hex').toString('base64'),
+          DocumentName: 'hop-dong.pdf',
+        },
+      ],
+    });
+
+    // Poll PENDING, fetch SUCCESS with CMS wrapping + certiticateChain, and poll FAILED.
+    const pending = await adapter.pollStatus(gatewaySecret, 'gw-tx-100');
+    expect(pending).toMatchObject({ externalTxId: 'gw-tx-100', status: 'pending', errorCode: null });
+
+    const signed = await adapter.fetchSignedCms(gatewaySecret, 'gw-tx-100');
+    expect(signed.externalTxId).toBe('gw-tx-100');
+    expect(isCmsSignedDataDer(signed.cmsDer)).toBe(true);
+    expect(signed.subFilter).toBe('adbe.pkcs7.detached');
+    expect(signed.certificateChainPem).toHaveLength(2);
+
+    const failed = await adapter.pollStatus(gatewaySecret, 'gw-tx-fail');
+    expect(failed).toMatchObject({ externalTxId: 'gw-tx-fail', status: 'failed', errorCode: 'SIGN_FAILED' });
+
+    for (const call of calls) {
+      expect(call.url).not.toContain('misa-gw-top-secret-value');
+      expect(call.url).not.toContain('misa-gw-top-secret-password');
+    }
+
+    // Normalizes https://developer.misa.vn (without /apis) to https://developer.misa.vn/apis and accepts standard certificateChain.
+    const bareGatewaySecret = JSON.stringify({
+      clientId: 'misa-gw-client-two',
+      clientSecret: 'misa-gw-key-two',
+      username: 'gw-bare@example.com',
+      password: 'misa-gw-password-two',
+      baseUrl: 'https://developer.misa.vn',
+    });
+    const normMock = mockFetch({
+      '/apis/esign/v1/auth/login-api': [
+        {
+          status: 200,
+          body: {
+            status: { code: 200, error: false },
+            data: { remoteSigningAccessToken: 'misa-gw-norm-tok', expiresIn: 3600, user: { id: 'gw-uid-norm' } },
+          },
+        },
+      ],
+      '/apis/esign/v1/certificates/by-userId': [
+        {
+          status: 200,
+          body: [
+            {
+              keyAlias: 'GW-STD-CHAIN',
+              keyStatus: 'ACTIVE',
+              certificate: TEST_CERT_B64,
+              certificateChain: [TEST_CERT_B64, TEST_CA_CERT_B64],
+            },
+          ],
+        },
+      ],
+      '/apis/esign/v1/signing/status/gw-norm-tx': [
+        {
+          status: 200,
+          body: {
+            transactionId: 'gw-norm-tx',
+            status: 'SUCCESS',
+            signatures: [{ documentId: 'doc-norm', signature: RAW_RSA_SIG_B64 }],
+          },
+        },
+      ],
+    });
+    const normAdapter = getCaAdapter('misa_wesign', { fetch: normMock.fetchImpl });
+    expect(await normAdapter.testConnection(bareGatewaySecret)).toBe('works');
+    expect(normMock.calls[0]?.url).toBe('https://developer.misa.vn/apis/esign/v1/auth/login-api');
+    expect(normMock.calls[1]?.url).toBe('https://developer.misa.vn/apis/esign/v1/certificates/by-userId');
+    const normCms = await normAdapter.fetchSignedCms(bareGatewaySecret, 'gw-norm-tx');
+    expect(isCmsSignedDataDer(normCms.cmsDer)).toBe(true);
+    expect(normCms.certificateChainPem).toHaveLength(2);
+
+    // Gateway error code 122 maps to two_step (signing_needs_person), and thrown errors never leak secrets.
+    const twoStepGw = mockFetch({
+      '/apis/esign/v1/auth/login-api': [
+        { status: 400, body: { status: { code: 400, error: true, errorCode: 122 }, data: null } },
+      ],
+    });
+    expect(await getCaAdapter('misa_wesign', { fetch: twoStepGw.fetchImpl }).testConnection(gatewaySecret)).toBe(
+      'signing_needs_person',
+    );
+    expect(twoStepGw.calls[0]?.url).toBe('https://developer.misa.vn/apis/esign/v1/auth/login-api');
+
+    const failGw = mockFetch({
+      '/apis/esign/v1/auth/login-api': [new Error('upstream failed with misa-gw-top-secret-value and misa-gw-top-secret-password')],
+    });
+    const gwErr = await getCaAdapter('misa_wesign', { fetch: failGw.fetchImpl })
+      .initiateSign(gatewaySecret, { idempotencyKey: 'gw-err-1', digestSha256: DIGEST, certRef: 'GW-CERT-01' })
+      .catch((e: unknown) => e);
+    expect(gwErr).toBeInstanceOf(CaProviderError);
+    expect(String(gwErr)).not.toContain('misa-gw-top-secret-value');
+    expect(String(gwErr)).not.toContain('misa-gw-top-secret-password');
   });
 
   it('requires explicit certRef on restarted adapters with multiple active certs and wraps CAdES-BES signedAttrs', async () => {

@@ -12,9 +12,10 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksOn } from './books.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { buildFxRevaluation, accountSide, type InvoiceItem, type TypedItem } from './domain/fx-revaluation.ts';
 import { checkRate } from './domain/foreign-currency.ts';
-import { MoneyError, canonical, checkAmount } from './domain/money.ts';
+import { MoneyError, canonical, checkAmount, minorUnits } from './domain/money.ts';
 import { loadOpenForeignInvoicesAsAt } from './fx-open-as-at.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -53,9 +54,16 @@ async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly
 }
 
 export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluationInput): Promise<FxRevaluation> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
+  const bookUnits = minorUnits(bookCurrency);
   const rates = new Map<string, string>();
   for (const r of input.rates) {
+    if (r.currency === bookCurrency) {
+      throw new DomainError('FX_REVALUATION_CURRENCY', 422, `${bookCurrency} là đồng tiền ghi sổ nên không đánh giá lại tỷ giá`, { currency: r.currency });
+    }
     if (rates.has(r.currency)) throw new DomainError('FX_REVALUATION_RATE_DUPLICATE', 422, `Tỷ giá ${r.currency} nhập hai lần; mỗi loại tiền một tỷ giá`, { currency: r.currency });
     try {
       rates.set(r.currency, canonical(checkRate(r.rate)));
@@ -75,6 +83,9 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
         { account: item.account },
       );
     }
+    if (item.currency === bookCurrency) {
+      throw new DomainError('FX_REVALUATION_CURRENCY', 422, `${bookCurrency} là đồng tiền ghi sổ nên không đánh giá lại tỷ giá`, { currency: item.currency });
+    }
     if (CURRENCY_MINOR_UNITS[item.currency] === undefined) throw new DomainError('FX_REVALUATION_CURRENCY', 422, `Chưa hỗ trợ loại tiền ${item.currency}`, { currency: item.currency });
     let foreignBalance: string;
     try {
@@ -83,8 +94,9 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
       if (error instanceof MoneyError) throw new DomainError('FX_REVALUATION_AMOUNT', 422, `Số dư ${item.currency} của tài khoản ${item.account} không hợp lệ: ${error.message}`, { account: item.account });
       throw error;
     }
-    if (item.bookVnd !== undefined && money(item.bookVnd).decimalPlaces() > 0) {
-      throw new DomainError('FX_REVALUATION_AMOUNT', 422, `Giá trị sổ sách của tài khoản ${item.account} phải là số đồng nguyên`, { account: item.account });
+    if (item.bookVnd !== undefined && money(item.bookVnd).decimalPlaces() > bookUnits) {
+      const rule = bookUnits === 0 ? 'phải là số đồng nguyên' : `chỉ được tối đa ${bookUnits} chữ số thập phân (${bookCurrency})`;
+      throw new DomainError('FX_REVALUATION_AMOUNT', 422, `Giá trị sổ sách của tài khoản ${item.account} ${rule}`, { account: item.account });
     }
     raw.push({ account: item.account, currency: item.currency, label: item.label && item.label !== '' ? item.label : null, foreignBalance, bookVnd: item.bookVnd !== undefined ? canonical(money(item.bookVnd)) : undefined });
   }
@@ -107,7 +119,7 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
   const invoices: InvoiceItem[] = [];
   let truncated = false;
   for (const direction of ['sale', 'purchase'] as const) {
-    const found = await loadOpenForeignInvoicesAsAt(ctx, { legalEntityId: entity, direction, asOf: input.asOf, limit: FX_REVALUATION_INVOICES_MAX });
+    const found = await loadOpenForeignInvoicesAsAt(ctx, { legalEntityId: entity, direction, asOf: input.asOf, limit: FX_REVALUATION_INVOICES_MAX, bookCurrency });
     if (found.more) truncated = true;
     invoices.push(...found.invoices.map((i): InvoiceItem => ({ direction, ...i })));
   }
@@ -121,6 +133,7 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
     invoices,
     typed,
     truncated,
+    bookCurrency,
   });
 }
 

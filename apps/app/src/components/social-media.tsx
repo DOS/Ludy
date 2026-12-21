@@ -12,12 +12,16 @@ import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, fetchFile, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { mediaRuleProviders } from '../lib/social.ts';
+import { isUploadAborted, resolveSocialVideoMaxMb, type UploadProgress } from '../lib/social-upload.ts';
 import { drawWatermark, watermarkName } from '../lib/social-watermark.ts';
 import { ErrorText, Spinner } from './ui.tsx';
 import { CropPanel } from './social-crop.tsx';
 import { ImageFix } from './social-image-fix.tsx';
 import { replaceMedia } from '../lib/social-image-fix.ts';
+import { FileSource, isDocument, useImageUrl } from './social-media-source.tsx';
 import { StockPhotoSearch, useStockPhotosEnabled } from './social-stock-photos.tsx';
+
+export { FileSource, useImageUrl };
 
 export interface MediaItem {
   fileId: string;
@@ -222,36 +226,15 @@ export function LibraryPicker({ media, onChange, only }: { media: MediaItem[]; o
   );
 }
 
-// Where the previews get a file's bytes: the signed-in API, or the client review page's token-scoped route (#624).
-export const FileSource = createContext<{ key: string; fetch: (fileId: string) => Promise<Blob> }>({ key: 'social-media', fetch: fetchFile });
-
 // Where an image fixed for the post's channels (#1500) goes: without a handler, in place of the original in this
 // field's images; a composer that holds several lists of images (the shared one and the channels' own) gives one that
 // replaces the original in each of them.
 export const MediaReplace = createContext<((fromFileId: string, next: MediaItem) => void) | null>(null);
 
-// A stored image, fetched once per file while it is shown (the bytes of a file id never change). Each thumbnail makes
-// its own object URL and revokes it when it goes away. enabled false: nothing is fetched (a document shows a card).
-export function useImageUrl(fileId: string, enabled = true) {
-  const source = useContext(FileSource);
-  const blob = useQuery({ queryKey: [source.key, fileId], queryFn: () => source.fetch(fileId), staleTime: Infinity, enabled });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob.data) return;
-    const next = URL.createObjectURL(blob.data);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob.data]);
-  return { url, isLoading: blob.isLoading };
-}
-
 const clock = (ms: number) => {
   const s = Math.round(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-
-// A PDF (#1119), which LinkedIn posts as a document: shown as a card, never fetched to be drawn.
-export const isDocument = (mime: string | null | undefined) => mime === 'application/pdf';
 
 // A document's card: its icon, its name (or the label given) and its kind.
 function DocumentCard({ label, className }: { label: string; className?: string | undefined }) {
@@ -313,6 +296,44 @@ export async function askAltText(fileId: string, locale: string, connectionIds?:
 // The media with a suggestion in one image's alt text field; the other images as they are, and nothing if it is gone.
 export const withSuggestedAlt = (media: MediaItem[], fileId: string, altText: string): MediaItem[] => media.map((x) => (x.fileId === fileId ? { ...x, altText } : x));
 
+// Accessible upload progress bar + cancel control for large Social media uploads (#414).
+export function UploadProgressPanel({
+  progress,
+  onCancel,
+}: {
+  progress: UploadProgress;
+  onCancel: () => void;
+}) {
+  const t = useTranslations('social');
+  const label =
+    progress.fileCount > 1
+      ? t('uploadProgressMulti', { current: String(progress.fileIndex + 1), total: String(progress.fileCount), name: progress.filename })
+      : t('uploadProgressLabel', { name: progress.filename });
+  return (
+    <div className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-xs text-foreground">{label}</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-xs font-medium text-foreground tabular-nums">{progress.percent}%</span>
+          <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={onCancel}>
+            {t('uploadCancel')}
+          </Button>
+        </div>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={progress.percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="h-2 w-full overflow-hidden rounded-full bg-muted"
+      >
+        <div className="h-full bg-primary transition-[width] duration-150" style={{ width: `${progress.percent}%` }} />
+      </div>
+    </div>
+  );
+}
+
 // onAiUsed: when given (a post's media), an image's alt text may be suggested by AI (#817, #1121): the suggestion fills
 // the field for the member to edit, nothing is saved until the post is, and the post is then AI-assisted (tainted).
 // connectionIds: the channels the images go to, whose strictest alt-text limit the suggestion keeps within.
@@ -365,6 +386,7 @@ export function MediaField({
     },
   });
   const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
   const [browsing, setBrowsing] = useState(false);
   // Free photos from Pexels (#1106), when the server offers them.
   const stockEnabled = useStockPhotosEnabled();
@@ -372,19 +394,48 @@ export function MediaField({
   // The image being cropped (#636), by its file: moving or removing images while the panel is open never retargets it.
   const [cropping, setCropping] = useState<string | null>(null);
   const croppingItem = cropping === null ? undefined : media.find((m) => m.fileId === cropping);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const restoreFocusOnCancelRef = useRef(false);
+  useEffect(() => () => uploadAbortRef.current?.abort(), []);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
+      restoreFocusOnCancelRef.current = false;
       const room = MAX_POST_MEDIA - media.length;
       const chosen = files.slice(0, Math.max(0, room));
-      const { files: stored } = await uploadFiles(chosen, 'social');
-      const sizes = await Promise.all(chosen.map(measure));
-      return stored.map((s, i) => ({ fileId: s.fileId, altText: '', mime: chosen[i]?.type ?? '', sizeBytes: chosen[i]?.size ?? 0, filename: chosen[i]?.name ?? null, ...sizes[i] }));
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      try {
+        const { files: stored } = await uploadFiles(chosen, 'social', undefined, {
+          onProgress: setUploadProgress,
+          signal: controller.signal,
+        });
+        const sizes = await Promise.all(chosen.map(measure));
+        return stored.map((s, i) => ({ fileId: s.fileId, altText: '', mime: chosen[i]?.type ?? '', sizeBytes: chosen[i]?.size ?? 0, filename: chosen[i]?.name ?? null, ...sizes[i] }));
+      } finally {
+        if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+        setUploadProgress(null);
+      }
     },
     onSuccess: (added) => {
       onChange([...media, ...added.filter((a) => !media.some((m) => m.fileId === a.fileId))]);
       void queryClient.invalidateQueries({ queryKey: ['social-library'] });
     },
   });
+  const cancelUpload = () => {
+    restoreFocusOnCancelRef.current = true;
+    uploadAbortRef.current?.abort();
+    setUploadProgress(null);
+  };
+  // Restore keyboard focus to the upload trigger once the aborted mutation settles and re-enables the button (#9818).
+  useEffect(() => {
+    if (!restoreFocusOnCancelRef.current || upload.isPending) return;
+    restoreFocusOnCancelRef.current = false;
+    if (!disabled && media.length < MAX_POST_MEDIA) {
+      uploadButton.current?.focus();
+    }
+  }, [upload.isPending, uploadProgress, disabled, media.length]);
+  const maxVideoMb = resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes);
   const move = (i: number, by: number) => {
     const next = [...media];
     const [item] = next.splice(i, 1);
@@ -471,17 +522,18 @@ export function MediaField({
           if (files.length > 0) upload.mutate(files);
         }}
       />
-      <Button variant="outline" size="sm" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
+      <Button ref={uploadButton} variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
         {t('addImages')}
       </Button>
-      <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
+      <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
         {t(browsing ? 'libraryClose' : 'libraryOpen')}
       </Button>
       {stockEnabled && (
-        <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={stock} onClick={() => setStock(!stock)}>
+        <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={stock} onClick={() => setStock(!stock)}>
           {t(stock ? 'stock.close' : 'stock.open')}
         </Button>
       )}
+      {uploadProgress && <UploadProgressPanel progress={uploadProgress} onCancel={cancelUpload} />}
       {browsing && !disabled && <LibraryPicker media={media} onChange={onChange} />}
       {stock && stockEnabled && !disabled && (
         <StockPhotoSearch
@@ -495,9 +547,9 @@ export function MediaField({
         />
       )}
       <p className="text-xs text-subtle-foreground">
-        {[t('imagesHint'), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
+        {[t('imagesHint', { max: String(maxVideoMb) }), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
       </p>
-      {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
+      {upload.error && !isUploadAborted(upload.error) && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {describe.error && <ErrorText>{errorMessage(describe.error)}</ErrorText>}
       {stamp.error && <ErrorText>{errorMessage(stamp.error)}</ErrorText>}
     </div>

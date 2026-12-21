@@ -88,6 +88,7 @@ const FORBIDDEN_APP_HEADERS: ReadonlySet<string> = new Set([
   'x-api-key',
 ]);
 
+export const OAUTH_HUB_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_RATE_LIMIT_MS = 15 * 60_000;
 const MAX_RETRY_AFTER_SECONDS = 24 * 3600;
@@ -336,6 +337,71 @@ function parseScopes(raw: unknown): string[] {
   return [];
 }
 
+// Bounds OAuth hub JSON responses so oversized or chunked streams fail closed without exhausting memory.
+async function readHubJson(
+  response: Response,
+  signal: AbortSignal,
+  maxBytes: number = OAUTH_HUB_MAX_BODY_BYTES,
+): Promise<unknown> {
+  if (signal.aborted) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new OAuthHubError('transient', 'TIMEOUT');
+  }
+  const contentLength = response.headers.get('content-length');
+  if (contentLength !== null && contentLength.trim() !== '') {
+    for (const part of contentLength.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '') continue;
+      const declared = Number(trimmed);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new OAuthHubError('transient', 'RESPONSE_TOO_LARGE');
+      }
+    }
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    for (;;) {
+      let piece: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        piece = await reader.read();
+      } catch {
+        await reader.cancel().catch(() => undefined);
+        throw new OAuthHubError('transient', signal.aborted ? 'TIMEOUT' : 'NETWORK');
+      }
+      if (signal.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw new OAuthHubError('transient', 'TIMEOUT');
+      }
+      if (piece.done) break;
+      if (!piece.value) continue;
+      total += piece.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new OAuthHubError('transient', 'RESPONSE_TOO_LARGE');
+      }
+      chunks.push(piece.value);
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  try {
+    // Use TextDecoder so a leading UTF-8 BOM is stripped like Response.json().
+    return JSON.parse(new TextDecoder('utf-8').decode(Buffer.concat(chunks, total))) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 /** HTTP client for the optional vendor-neutral external OAuth hub with pinned origin and no redirects. */
 export class OAuthHubClient {
   readonly baseUrl: string;
@@ -387,28 +453,43 @@ export class OAuthHubClient {
     };
   }
 
-  private async send(url: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<Response> {
+  private async send(url: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<{ response: Response; signal: AbortSignal }> {
     if (new URL(url).origin !== this.pinnedOrigin) {
       throw new OAuthHubError('unknown', 'HOST_NOT_ALLOWED');
     }
     const ownSignal = signal ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), signal]) : AbortSignal.timeout(this.timeoutMs);
     const combinedSignal = requestSignal(ownSignal);
     try {
-      return await this.fetchImpl(url, {
+      const response = await this.fetchImpl(url, {
         method,
         headers: this.headers(),
         redirect: 'error',
         signal: combinedSignal,
       });
+      return { response, signal: combinedSignal };
     } catch {
       throw new OAuthHubError('transient', combinedSignal.aborted ? 'TIMEOUT' : 'NETWORK');
     }
   }
 
+  private rateLimitError(response: Response, code?: string): OAuthHubError {
+    const nowMs = this.now().getTime();
+    const waitMs = parseRetryAfterMs(response.headers.get('retry-after'), nowMs) ?? DEFAULT_RATE_LIMIT_MS;
+    return new OAuthHubError('rate_limited', code ?? '429', new Date(nowMs + waitMs));
+  }
+
   async resolveCredential(hubSlug: OAuthHubSlug, connectionId: string, signal?: AbortSignal): Promise<OAuthHubCredential> {
     const url = this.buildInternalUrl(hubSlug, connectionId, 'credential');
-    const response = await this.send(url, 'GET', signal);
-    const json = (await response.json().catch(() => null)) as unknown;
+    const { response, signal: combinedSignal } = await this.send(url, 'GET', signal);
+    let json: unknown = null;
+    try {
+      json = await readHubJson(response, combinedSignal);
+    } catch (error) {
+      if (response.status === 429) {
+        throw this.rateLimitError(response);
+      }
+      throw error;
+    }
     const body = isRecord(json) ? json : null;
 
     if (!response.ok) {
@@ -423,9 +504,7 @@ export class OAuthHubClient {
         throw new OAuthHubError('permission', code ?? '403');
       }
       if (response.status === 429) {
-        const nowMs = this.now().getTime();
-        const waitMs = parseRetryAfterMs(response.headers.get('retry-after'), nowMs) ?? DEFAULT_RATE_LIMIT_MS;
-        throw new OAuthHubError('rate_limited', code ?? '429', new Date(nowMs + waitMs));
+        throw this.rateLimitError(response, code);
       }
       if (response.status >= 500) {
         throw new OAuthHubError('transient', code ?? String(response.status));
@@ -476,20 +555,17 @@ export class OAuthHubClient {
     const url = this.buildInternalUrl(hubSlug, connectionId, 'revoke');
     let response: Response;
     try {
-      response = await this.send(url, 'POST');
+      ({ response } = await this.send(url, 'POST'));
     } catch (error) {
       const parsed = readOAuthHubError(error);
       throw new OAuthHubError(parsed?.kind === 'rate_limited' ? 'rate_limited' : 'transient', 'NOT_REVOKED', parsed?.retryAt);
     }
 
-    const retryAfterHeader = response.headers.get('retry-after');
     await response.body?.cancel().catch(() => undefined);
     if (response.ok) return { how: 'revoked' };
     if (response.status === 404) return { how: 'gone' };
     if (response.status === 429) {
-      const nowMs = this.now().getTime();
-      const waitMs = parseRetryAfterMs(retryAfterHeader, nowMs) ?? DEFAULT_RATE_LIMIT_MS;
-      throw new OAuthHubError('rate_limited', 'NOT_REVOKED', new Date(nowMs + waitMs));
+      throw this.rateLimitError(response, 'NOT_REVOKED');
     }
     throw new OAuthHubError('transient', 'NOT_REVOKED');
   }

@@ -88,6 +88,8 @@ export const HINT_APPS: Readonly<Record<StreamHintType, string>> = {
   home_layout: 'kernel',
   conversation: 'social',
   conversation_message: 'social',
+  messenger_channel: 'messenger',
+  messenger_message: 'messenger',
 };
 // The apps whose hints a stream filters: the ones with entities on the stream.
 export const STREAM_FILTERED_APPS: readonly string[] = [...new Set(Object.values(HINT_APPS).filter((app) => app !== 'kernel'))];

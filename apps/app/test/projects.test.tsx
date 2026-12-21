@@ -3,6 +3,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { renderLazyToStaticMarkup } from './render-lazy.ts';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProjectBoard, ProjectListResult, ProjectSeat, ProjectTaskCard } from '@ludy/kernel-contract';
@@ -891,7 +892,7 @@ describe('projects SSR screens & board (#2591)', () => {
     expect(changedDetails.visibility).toBe('private');
   });
 
-  it('decouples Timeline filters and Time task pickers from Board filters (#4462)', () => {
+  it('decouples Timeline filters and Time task pickers from Board filters (#4462)', async () => {
     const projectId = '00000000-0000-4000-8000-000000000001';
     const seatA = '20000000-0000-4000-8000-000000000001';
     const seatB = '20000000-0000-4000-8000-000000000002';
@@ -954,12 +955,12 @@ describe('projects SSR screens & board (#2591)', () => {
     };
     qc.setQueryData(['projects', 'board', { projectId }], boardData);
 
-    const timelineHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="timeline" />));
+    const timelineHtml = await renderLazyToStaticMarkup(wrap('vi', <ProjectDetailView initialView="timeline" />));
     expect(timelineHtml).toContain('data-testid="project-filter-button"');
     expect(timelineHtml).toContain('data-testid="project-display-button"');
     expect(timelineHtml).toContain('min-h-11');
 
-    const timeHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="time" />));
+    const timeHtml = await renderLazyToStaticMarkup(wrap('vi', <ProjectDetailView initialView="time" />));
     expect(timeHtml).toContain('data-testid="project-time-tab"');
     expect(timeHtml).toContain('Hoa don thang 11');
     expect(timeHtml).toContain('Bao cao quy IV');

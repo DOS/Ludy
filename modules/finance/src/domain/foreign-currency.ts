@@ -9,7 +9,7 @@
 // Exchange differences on payment (515, 635) are not booked here.
 import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherType } from '@ludy/kernel-contract';
 import { Decimal, allocateResidual, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
-import { AMOUNT_LIMIT, AMOUNT_SCALE, CURRENCY_MINOR_UNITS, FX_RATE_LIMIT, FX_RATE_SCALE, MoneyError, canonical, parseDecimal, roundToCurrency } from './money.ts';
+import { AMOUNT_LIMIT, AMOUNT_SCALE, CURRENCY_MINOR_UNITS, FX_RATE_LIMIT, FX_RATE_SCALE, MoneyError, canonical, minorUnitStep, parseDecimal, roundToCurrency } from './money.ts';
 
 export const BOOK_CURRENCY = 'VND';
 export const FX_GAIN_ACCOUNT = '515';
@@ -42,16 +42,20 @@ export function checkRate(rate: string): DecimalValue {
   return r;
 }
 
+export function toBookAmount(amount: Money, rate: DecimalValue, bookCurrency: string = BOOK_CURRENCY): DecimalValue {
+  return roundToCurrency(money(amount).times(rate), bookCurrency.trim().toUpperCase());
+}
+
 export function toDong(amount: Money, rate: DecimalValue): DecimalValue {
-  return roundToCurrency(money(amount).times(rate), BOOK_CURRENCY);
+  return toBookAmount(amount, rate, BOOK_CURRENCY);
 }
 
 // Each value converted, then the difference against target added to the value of the largest magnitude.
-export function fitted(values: readonly Money[], rate: DecimalValue, target: DecimalValue): Money[] {
+export function fitted(values: readonly Money[], rate: DecimalValue, target: DecimalValue, bookCurrency: string = BOOK_CURRENCY): Money[] {
   if (values.length === 0) return [];
   const { amounts } = allocateResidual(
     values.map((v) => {
-      const estimate = toDong(v, rate);
+      const estimate = toBookAmount(v, rate, bookCurrency);
       return { estimate, weight: estimate };
     }),
     target,
@@ -81,25 +85,26 @@ export interface ConvertibleInvoice<L> {
   taxBreakdown?: Array<{ rate: string; taxableAmount: Money; vatAmount: Money }> | undefined;
 }
 
-// The invoice in VND: lines (their signed amount as `amountOf` reads it, written back with `withAmount`), totals and
-// VAT table, with the original currency, rate and totals.
+// The invoice in the org's book currency: lines (their signed amount as `amountOf` reads it, written back with
+// `withAmount`), totals and VAT table, with the original currency, rate and totals.
 export function convertInvoice<L extends { unitPrice: Money | null }, I extends ConvertibleInvoice<L>>(
   invoice: I,
   rateText: string,
   amountOf: (line: L) => Money,
   withAmount: (line: L, amount: Money) => L,
+  bookCurrency: string = BOOK_CURRENCY,
 ): { invoice: I; foreign: ForeignAmounts } {
   const rate = checkRate(rateText);
-  const subtotal = toDong(invoice.subtotal, rate);
-  const vat = toDong(invoice.vatTotal, rate);
-  const amounts = fitted(invoice.lines.map(amountOf), rate, subtotal);
+  const subtotal = toBookAmount(invoice.subtotal, rate, bookCurrency);
+  const vat = toBookAmount(invoice.vatTotal, rate, bookCurrency);
+  const amounts = fitted(invoice.lines.map(amountOf), rate, subtotal, bookCurrency);
   const lines = invoice.lines.map((line, i) => ({ ...withAmount(line, amounts[i]!), unitPrice: unitPriceToDong(line.unitPrice, rate) }));
   const rows = invoice.taxBreakdown;
   let taxBreakdown = rows;
   if (rows && rows.length > 0) {
-    const taxableTarget = toDong(canonical(rows.reduce((acc, r) => acc.plus(money(r.taxableAmount)), money(0))), rate);
-    const taxable = fitted(rows.map((r) => r.taxableAmount), rate, taxableTarget);
-    const vats = fitted(rows.map((r) => r.vatAmount), rate, vat);
+    const taxableTarget = toBookAmount(canonical(rows.reduce((acc, r) => acc.plus(money(r.taxableAmount)), money(0))), rate, bookCurrency);
+    const taxable = fitted(rows.map((r) => r.taxableAmount), rate, taxableTarget, bookCurrency);
+    const vats = fitted(rows.map((r) => r.vatAmount), rate, vat, bookCurrency);
     taxBreakdown = rows.map((r, i) => ({ ...r, taxableAmount: taxable[i]!, vatAmount: vats[i]! }));
   }
   return {
@@ -126,19 +131,22 @@ export function foreignNote(foreign: Pick<ForeignAmounts, 'currency' | 'rate' | 
   return `${foreign.currency} ${canonical(money(foreign.total))}, tỷ giá ${canonical(money(foreign.rate))}`;
 }
 
-// Validates the settled foreign-currency amount and computes book VND cleared on 131/331, paid VND on 111/112,
-// and realized FX difference posted to 515 (gain) or 635 (loss) under TT133 Article 52 (#963).
+// Validates the settled foreign-currency amount and computes book amount cleared on 131/331, paid amount on 111/112,
+// and realized FX difference posted to 515 (gain) or 635 (loss) under TT133 Article 52 (#963, #11182).
 export function computeFxSettlement(params: {
   voucherType: VoucherType;
   invoice: Pick<OpenForeignInvoice, 'documentId' | 'series' | 'number' | 'currency' | 'bookRate' | 'foreignTotal' | 'bookTotal' | 'settledForeign' | 'settledBookVnd'>;
   foreignAmount: string;
   settlementRate: string;
+  bookCurrency?: string | undefined;
 }): VoucherFxSettlement {
   const { voucherType, invoice, foreignAmount, settlementRate } = params;
+  const bookCurrency = (params.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
   const currency = invoice.currency.trim().toUpperCase();
-  if (currency === BOOK_CURRENCY || !/^[A-Z]{3}$/.test(currency)) {
+  if (currency === bookCurrency || !/^[A-Z]{3}$/.test(currency)) {
     throw new FxSettlementError('NOT_FOREIGN_CURRENCY', `document ${invoice.documentId} is not in a foreign currency`);
   }
+  const step = money(minorUnitStep(bookCurrency));
   let bookRate: DecimalValue;
   let payRate: DecimalValue;
   try {
@@ -169,32 +177,32 @@ export function computeFxSettlement(params: {
     throw new FxSettlementError('OVER_SETTLED', `foreign amount ${canonical(paidForeign)} exceeds remaining ${canonical(remainingForeign)}`);
   }
 
-  const paidVnd = toDong(canonical(paidForeign), payRate);
+  const paidVnd = toBookAmount(canonical(paidForeign), payRate, bookCurrency);
   if (paidVnd.lessThanOrEqualTo(0)) {
-    throw new FxSettlementError('AMOUNT_TOO_SMALL', 'settled VND amount must be at least 1 VND');
+    throw new FxSettlementError('AMOUNT_TOO_SMALL', `settled ${bookCurrency} amount must be at least ${canonical(step)} ${bookCurrency}`);
   }
   if (paidVnd.greaterThan(MAX_VND_TOTAL)) {
-    throw new FxSettlementError('AMOUNT_TOO_LARGE', 'settled VND amount exceeds maximum');
+    throw new FxSettlementError('AMOUNT_TOO_LARGE', `settled ${bookCurrency} amount exceeds maximum`);
   }
 
   let bookVnd: DecimalValue;
   if (paidForeign.equals(remainingForeign)) {
-    // Full or final installment clears the exact remaining book VND on 131/331 so no 1-dong rounding residue stays.
+    // Full or final installment clears the exact remaining book balance on 131/331 so no rounding residue stays.
     bookVnd = remainingBookVnd;
   } else {
-    // Partial installment always reserves at least 1 VND of book balance so subsequent installments can close cleanly.
-    if (remainingBookVnd.lessThanOrEqualTo(1)) {
-      throw new FxSettlementError('OVER_SETTLED', `remaining book VND for document ${invoice.documentId} must remain at least 1 VND until final payment`);
+    // Partial installment always reserves at least 1 minor unit of book balance so subsequent installments can close cleanly.
+    if (remainingBookVnd.lessThanOrEqualTo(step)) {
+      throw new FxSettlementError('OVER_SETTLED', `remaining book ${bookCurrency} for document ${invoice.documentId} must remain at least ${canonical(step)} ${bookCurrency} until final payment`);
     }
-    const rawBook = toDong(canonical(paidForeign), bookRate);
-    const maxPartialBook = remainingBookVnd.minus(1);
+    const rawBook = toBookAmount(canonical(paidForeign), bookRate, bookCurrency);
+    const maxPartialBook = remainingBookVnd.minus(step);
     bookVnd = rawBook.greaterThan(maxPartialBook) ? maxPartialBook : rawBook;
   }
   if (bookVnd.lessThanOrEqualTo(0)) {
-    throw new FxSettlementError('AMOUNT_TOO_SMALL', 'book VND amount must be at least 1 VND');
+    throw new FxSettlementError('AMOUNT_TOO_SMALL', `book ${bookCurrency} amount must be at least ${canonical(step)} ${bookCurrency}`);
   }
   if (bookVnd.greaterThan(MAX_VND_TOTAL)) {
-    throw new FxSettlementError('AMOUNT_TOO_LARGE', 'book VND amount exceeds maximum');
+    throw new FxSettlementError('AMOUNT_TOO_LARGE', `book ${bookCurrency} amount exceeds maximum`);
   }
 
   const diff = paidVnd.minus(bookVnd);

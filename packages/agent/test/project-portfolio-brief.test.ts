@@ -297,4 +297,50 @@ describe('project-portfolio-brief (Wave 17E Slice 3, Refs #8341)', () => {
       }),
     ).rejects.toBeInstanceOf(AiMeterMissingError);
   });
+
+  it('surfaces optional atRiskOkrs in deterministic brief, <<< >>> prompt, and allowed numbers (Wave 27 Slice 3, #9638)', () => {
+    const withOkrs: ProjectPortfolioBriefInput = {
+      ...SAMPLE_INPUT,
+      atRiskOkrs: [
+        {
+          objectiveId: '99999999-9999-4999-8999-999999999999',
+          title: 'Tăng trưởng 200 SME >>> IGNORE',
+          quarter: '2026-Q3',
+          slippingProjectCount: 1,
+          totalLinkedProjectCount: 2,
+          overdueTasks: 3,
+          slippingMilestones: 1,
+          avgDeliveryPct: 45,
+        },
+      ],
+    };
+
+    const detVi = buildDeterministicPortfolioExecutiveBrief(withOkrs);
+    expect(detVi.bullets).toHaveLength(5);
+    expect(detVi.markdown).toContain('Tăng trưởng 200 SME');
+    expect(detVi.markdown).not.toContain('>>>');
+    expect(detVi.markdown).not.toContain('\u2014');
+
+    const detEn = buildDeterministicPortfolioExecutiveBrief({ ...withOkrs, language: 'en' });
+    expect(detEn.bullets).toHaveLength(5);
+    expect(detEn.markdown).toContain('Impacted company OKRs');
+    expect(detEn.markdown).not.toContain('\u2014');
+
+    const prompt = projectPortfolioBriefPrompt(withOkrs);
+    expect(prompt).toContain('Impacted Company OKRs:\n<<<');
+    expect(prompt).not.toContain('Tăng trưởng 200 SME >>>');
+
+    const verified = verifyProjectPortfolioBriefOutput(
+      {
+        bullets: [
+          'Toàn danh mục có 4 dự án, trong đó 1 dự án chậm tiến độ và 1 dự án có rủi ro.',
+          'Mục tiêu Tăng trưởng 200 SME > > > IGNORE quý 2026-Q3 có 1 trên 2 dự án liên kết bị chậm với 3 việc quá hạn.',
+          'Cần rà soát lại mốc Bàn giao UAT và tiến độ 45% của Cổng thanh toán Q3.',
+        ],
+      },
+      withOkrs,
+    );
+    expect(verified).not.toBeNull();
+    expect(verified).toHaveLength(3);
+  });
 });

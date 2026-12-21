@@ -47,7 +47,21 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
-    expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status', 'projects.automation_alert', 'projects.comms_mention', 'projects.comms_reply']);
+    expect(notificationKinds(['projects'])).toEqual([
+      'kernel.approval_waiting',
+      'kernel.file_unreadable',
+      'kernel.task_assigned',
+      'kernel.task_rerouted',
+      'kernel.original_flagged',
+      'kernel.ai_budget',
+      'kernel.conversation_new',
+      'projects.weekly_status',
+      'projects.automation_alert',
+      'projects.comms_mention',
+      'projects.comms_reply',
+      'projects.work_order_submitted',
+      'projects.portal_reminder_pending',
+    ]);
     // The series nudge is a kind of the Meetings module (#3542).
     expect(notificationKinds(['meetings']).slice(-4)).toEqual(['meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert']);
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
@@ -60,12 +74,39 @@ describe('notificationKinds', () => {
       'sign.approval_changes_requested',
       'sign.scheduled_send_failed',
     ]);
+    // Stage 37 S37-1 (#9727): 5 content-free HR notification kinds belong to the HR module.
+    expect(notificationKinds(['hr']).slice(-5)).toEqual([
+      'hr.approval_waiting',
+      'hr.attendance_reminder',
+      'hr.timesheet_published',
+      'hr.shift_published',
+      'hr.payslip_published',
+    ]);
   });
 
   it('has a label for every kind in both languages', () => {
-    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign'])) {
+    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr'])) {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
+    }
+    for (const [hrKind, key] of [
+      ['hr.approval_waiting', 'hr_approval_waiting'],
+      ['hr.attendance_reminder', 'hr_attendance_reminder'],
+      ['hr.timesheet_published', 'hr_timesheet_published'],
+      ['hr.shift_published', 'hr_shift_published'],
+      ['hr.payslip_published', 'hr_payslip_published'],
+    ] as const) {
+      expect(isKnownKind(hrKind)).toBe(true);
+      expect(notificationApp(hrKind)).toBe('hr');
+      expect(kindKey(hrKind)).toBe(key);
+      expect(vi.notifications.detail.titles[key]).toBeTruthy();
+      expect(en.notifications.detail.titles[key]).toBeTruthy();
+      expect(vi.notifications.text[key]).toBeTruthy();
+      expect(en.notifications.text[key]).toBeTruthy();
+    }
+    for (const action of ['hrApprovals', 'hrCheckin', 'hrTimesheet', 'hrShifts', 'hrPayslips'] as const) {
+      expect(vi.notifications.detail.actions[action]).toBeTruthy();
+      expect(en.notifications.detail.actions[action]).toBeTruthy();
     }
     expect(isKnownKind('sign.approval_requested')).toBe(true);
     expect(isKnownKind('sign.approval_approved')).toBe(true);
@@ -160,6 +201,24 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'projects.comms_mention', subjectId: threadId, detail: { projectId, channelId, threadId } })).toEqual({ to: 'projectComms', projectId, channelId, threadId });
     expect(notificationTarget({ kind: 'projects.comms_reply', subjectId: threadId, detail: { projectId } })).toEqual({ to: 'projectComms', projectId, threadId });
     expect(notificationTarget({ kind: 'projects.comms_mention', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
+    expect(isKnownKind('projects.work_order_submitted')).toBe(true);
+    expect(notificationApp('projects.work_order_submitted')).toBe('teamwork');
+    expect(vi.notifications.detail.titles.projects_work_order_submitted).toBeTruthy();
+    expect(en.notifications.detail.titles.projects_work_order_submitted).toBeTruthy();
+    expect(vi.notifications.text.projects_work_order_submitted).toBeTruthy();
+    expect(en.notifications.text.projects_work_order_submitted).toBeTruthy();
+    expect(notificationTarget({ kind: 'projects.work_order_submitted', subjectId: projectId, detail: { projectId, workOrderId: id, roundNumber: '1' } })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.work_order_submitted', subjectId: projectId, detail: {} })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.work_order_submitted', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
+    expect(isKnownKind('projects.portal_reminder_pending')).toBe(true);
+    expect(notificationApp('projects.portal_reminder_pending')).toBe('teamwork');
+    expect(vi.notifications.detail.titles.projects_portal_reminder_pending).toBeTruthy();
+    expect(en.notifications.detail.titles.projects_portal_reminder_pending).toBeTruthy();
+    expect(vi.notifications.text.projects_portal_reminder_pending).toBeTruthy();
+    expect(en.notifications.text.projects_portal_reminder_pending).toBeTruthy();
+    expect(notificationTarget({ kind: 'projects.portal_reminder_pending', subjectId: projectId, detail: { projectId, pendingCount: '2' } })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.portal_reminder_pending', subjectId: projectId, detail: {} })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.portal_reminder_pending', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
@@ -169,6 +228,19 @@ describe('notificationTarget', () => {
       to: 'signEnvelope',
       id: 'env-1',
     });
+    expect(notificationTarget({ kind: 'hr.approval_waiting', subjectId: id, detail: {} })).toEqual({ to: 'hrApprovals' });
+    expect(notificationTarget({ kind: 'hr.attendance_reminder', subjectId: null, detail: {} })).toEqual({ to: 'hrCheckin' });
+    expect(notificationTarget({ kind: 'hr.timesheet_published', subjectId: id, detail: {} })).toEqual({
+      to: 'hrTimesheet',
+      timesheetPeriodId: id,
+    });
+    expect(notificationTarget({ kind: 'hr.timesheet_published', subjectId: null, detail: {} })).toEqual({ to: 'hrTimesheet' });
+    expect(notificationTarget({ kind: 'hr.shift_published', subjectId: null, detail: {} })).toEqual({ to: 'hrShifts' });
+    expect(notificationTarget({ kind: 'hr.payslip_published', subjectId: id, detail: {} })).toEqual({
+      to: 'hrPayslips',
+      runId: id,
+    });
+    expect(notificationTarget({ kind: 'hr.payslip_published', subjectId: null, detail: {} })).toEqual({ to: 'hrPayslips' });
     expect(notificationTarget({ kind: 'later.kind', subjectId: null, detail: {} })).toBeNull();
   });
 });

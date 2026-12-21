@@ -164,6 +164,18 @@ describe('crove-extract HTTP service', () => {
     if (!result.ok || result.kind !== 'mime') throw new Error(`unexpected ${JSON.stringify(result)}`);
     expect(result.email.automated).toBe(true);
     expect(result.email.references).toEqual(['<r1@mau.test>', '<p1@mau.test>', '<p2@mau.test>']);
+    expect(result.email.autoReplyHeaders).toEqual([
+      { key: 'auto-submitted', value: 'no' },
+      { key: 'auto-submitted', value: 'auto-replied' },
+    ]);
+  }, 15_000);
+
+  it('forwards X-Auto-Response-Suppress without marking human mail as automated (#9691)', async () => {
+    const lines = ['From: Khach <khach@mau.test>', 'To: x@in.test', 'Subject: Hoi gia', 'Message-ID: <a3b@mau.test>', 'X-Auto-Response-Suppress: OOF, DR', 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', '', 'Xin chao'];
+    const result = await answer(await post(createExtractApp(), 'mime', encode(lines.join('\r\n'))));
+    if (!result.ok || result.kind !== 'mime') throw new Error(`unexpected ${JSON.stringify(result)}`);
+    expect(result.email.automated).toBe(false);
+    expect(result.email.autoReplyHeaders).toEqual([{ key: 'x-auto-response-suppress', value: 'OOF, DR' }]);
   }, 15_000);
 
   // One case per mail: each read starts a parser process of its own (about half a second), so six reads in one case came to

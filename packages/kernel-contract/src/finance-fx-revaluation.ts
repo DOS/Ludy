@@ -6,8 +6,8 @@
 import { z } from 'zod';
 import { zAccountCode, zExchangeRate, zId, zLocalDate, zMoney } from './schemas.ts';
 
-// A foreign currency code; VND is the book currency and is never revalued.
-const zForeignCurrency = z.string().regex(/^[A-Z]{3}$/).refine((c) => c !== 'VND', 'a foreign currency');
+// A three-letter currency code; handlers enforce currency !== orgBookCurrency(ctx) dynamically.
+const zForeignCurrency = z.string().regex(/^[A-Z]{3}$/);
 
 export const FX_REVALUATION_RATES_MAX = 20;
 export const FX_REVALUATION_ITEMS_MAX = 50;

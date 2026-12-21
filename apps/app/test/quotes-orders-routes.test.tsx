@@ -1,0 +1,889 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, routing, and mounted DOM tests for #10657 (CRM UX Wave 2 Slice 1B):
+// - Org-wide Quotes workspace (/$slug/quotes) and Sales Orders workspace (/$slug/orders)
+// - Routing, TAB_GROUPS, full-bleed layout, palette recents, lazy-loading, unchanged CRM sidebar order
+// - KPI StatStrip click-to-filter toggle, accent-insensitive search, status pills, cursor pagination
+// - Deep links (/$slug/deals/$dealId?tab=quotes&quote=<id> and /$slug/contacts/$contactId), PDF download, presets gating
+// - Honest loaded-page vs org-wide totals on SalesOrdersPage when hasNextPage is true or starting filtered
+// - Finance-on settlement chip + invoice badge vs Finance-off / permission-denied graceful hiding with zero Finance RPC calls
+// - Exact Decimal money arithmetic, PHONE_TARGET mobile links, EN/VI i18n parity, zero em dashes, zero coworker chat buttons
+import { readFileSync } from 'node:fs';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  MODULE_SCREENS,
+  type QuoteReport,
+  type QuoteSummary,
+  type SalesOrderSettlementItem,
+  type SalesOrderSummary,
+} from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { APPS, TAB_GROUPS, currentMenuItem } from '../src/lib/apps.ts';
+import { isRecentItemVisible } from '../src/lib/palette-recents.ts';
+import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const DEAL_1_ID = '00000000-0000-4000-8000-000000000010';
+const DEAL_2_ID = '00000000-0000-4000-8000-000000000020';
+const PARTY_1_ID = '00000000-0000-4000-8000-000000000011';
+const PARTY_2_ID = '00000000-0000-4000-8000-000000000021';
+const QUOTE_1_ID = '00000000-0000-4000-8000-000000000110';
+const QUOTE_2_ID = '00000000-0000-4000-8000-000000000120';
+const QUOTE_3_ID = '00000000-0000-4000-8000-000000000130';
+const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
+const ORDER_2_ID = '00000000-0000-4000-8000-000000000220';
+const ORDER_3_ID = '00000000-0000-4000-8000-000000000230';
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  role: 'owner' as 'owner' | 'admin' | 'member' | 'viewer',
+  modules: ['kernel', 'crm', 'finance'] as string[],
+  searchParams: {} as Record<string, unknown>,
+  quoteReport: {
+    days: null,
+    sent: { count: 2, total: '8800000' },
+    byStatus: [
+      { status: 'sent', count: 2, total: '8800000' },
+      { status: 'accepted', count: 1, total: '5500000' },
+      { status: 'draft', count: 1, total: '3300000' },
+      { status: 'declined', count: 1, total: '1100000' },
+    ],
+  } as QuoteReport,
+  quotePages: [] as Array<{ items: QuoteSummary[]; next: { createdAt: string; id: string } | null }>,
+  quoteReportShouldFail: false,
+  quoteListCalls: [] as Array<Record<string, unknown>>,
+  orderPages: [] as Array<{ items: SalesOrderSummary[]; next: { createdAt: string; id: string } | null }>,
+  orderListCalls: [] as Array<Record<string, unknown>>,
+  settlementItems: [] as SalesOrderSettlementItem[],
+  settlementCalls: [] as Array<Record<string, unknown>>,
+  settlementShouldFail: false,
+  orderLinesById: {} as Record<string, Array<{ lineNo: number; state: 'draft' | 'issued' }>>,
+  orderLinesCalls: [] as Array<Record<string, unknown>>,
+  orderLinesShouldFail: false,
+  pdfFetchUrls: [] as string[],
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ aiEnabled: false, modules: testState.modules }),
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => testState.modules,
+  useModulesVersion: () => 0,
+}));
+
+vi.mock('../src/lib/stream-hook.ts', () => ({
+  SAFETY_POLL_MS: 60_000,
+  pollEvery: () => false,
+  useStreamLive: () => false,
+}));
+
+vi.mock('../src/components/quote-presets-dialog.tsx', () => ({
+  QuotePresetsDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="stub-quote-presets-dialog">presets-open</div> : null,
+}));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    useParams: () => ({ slug: 'acme' }),
+    useSearch: () => testState.searchParams,
+    Link: ({
+      children,
+      to,
+      params,
+      search,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to?: string;
+      params?: Record<string, string>;
+      search?: Record<string, unknown>;
+    } & Record<string, unknown>) => {
+      let href = to ?? '#';
+      if (params) {
+        for (const [key, value] of Object.entries(params)) {
+          href = href.replace(`$${key}`, encodeURIComponent(value));
+        }
+      }
+      if (search && Object.keys(search).length > 0) {
+        const qs = new URLSearchParams(
+          Object.entries(search)
+            .filter(([, value]) => value !== undefined && value !== null)
+            .map(([key, value]) => [key, String(value)]),
+        ).toString();
+        if (qs) href = `${href}?${qs}`;
+      }
+      return h('a', { href, ...rest }, children);
+    },
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.queryClient = new QC({
+    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+  });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: Record<string, unknown> }) => {
+            const route = path.join('.');
+            const input = args?.input;
+            return {
+              queryKey: input === undefined ? path : [...path, input],
+              queryFn: async () => {
+                if (route === 'org.get') return { role: testState.role, members: [] };
+                if (route === 'crm.quotes.report') {
+                  if (testState.quoteReportShouldFail) throw new Error('REPORT_UNAVAILABLE');
+                  return testState.quoteReport;
+                }
+                if (route === 'financeSalesOrders.settlement') {
+                  testState.settlementCalls.push(input ?? {});
+                  if (testState.settlementShouldFail) throw new Error('FORBIDDEN');
+                  return { items: testState.settlementItems };
+                }
+                if (route === 'einvoice.drafts.orderLines') {
+                  testState.orderLinesCalls.push(input ?? {});
+                  if (testState.orderLinesShouldFail) throw new Error('FORBIDDEN');
+                  return {
+                    orders: Object.entries(testState.orderLinesById).map(([orderId, lines]) => ({ orderId, lines })),
+                  };
+                }
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'infiniteOptions') {
+          return (opts: {
+            input: (pageParam: unknown) => Record<string, unknown>;
+            initialPageParam: unknown;
+            getNextPageParam: (page: unknown) => unknown;
+          }) => {
+            const route = path.join('.');
+            const initialInput = opts.input(opts.initialPageParam);
+            return {
+              queryKey: [...path, initialInput],
+              initialPageParam: opts.initialPageParam,
+              getNextPageParam: opts.getNextPageParam,
+              queryFn: async ({ pageParam }: { pageParam: unknown }) => {
+                const input = opts.input(pageParam);
+                if (route === 'crm.quotes.list') {
+                  testState.quoteListCalls.push(input);
+                  const cursor = input.cursor as { createdAt: string; id: string } | undefined;
+                  const pageIndex = cursor ? 1 : 0;
+                  const page = testState.quotePages[pageIndex] ?? { items: [], next: null };
+                  const status = typeof input.status === 'string' ? input.status : '';
+                  const filtered = status ? page.items.filter((item) => item.status === status) : page.items;
+                  return { items: filtered, next: page.next };
+                }
+                if (route === 'crm.salesOrders.list') {
+                  testState.orderListCalls.push(input);
+                  const cursor = input.cursor as { createdAt: string; id: string } | undefined;
+                  const pageIndex = cursor ? 1 : 0;
+                  const page = testState.orderPages[pageIndex] ?? { items: [], next: null };
+                  const status = typeof input.status === 'string' ? input.status : '';
+                  const filtered = status ? page.items.filter((item) => item.status === status) : page.items;
+                  return { items: filtered, next: page.next };
+                }
+                return { items: [], next: null };
+              },
+            };
+          };
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: async () => ({}) });
+        if (prop === 'key' || prop === 'queryKey') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: testState.queryClient,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    apiFetch: async (url: string) => {
+      testState.pdfFetchUrls.push(url);
+      return { blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }) };
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { QuotesPage, filterQuotes, summarizeQuoteReport } = await import('../src/routes/quotes.tsx');
+const {
+  SalesOrdersPage,
+  filterSalesOrders,
+  summarizeOrderInvoiceState,
+  summarizeSalesOrders,
+} = await import('../src/routes/sales-orders.tsx');
+
+function makeQuote(id: string, over: Partial<QuoteSummary> = {}): QuoteSummary {
+  return {
+    id,
+    dealId: DEAL_1_ID,
+    dealTitle: 'Gói kế toán năm',
+    partyId: PARTY_1_ID,
+    partyName: 'Công ty Ánh Dương',
+    number: 'BG-2026-0001',
+    revision: 1,
+    revisesId: null,
+    status: 'sent',
+    expired: false,
+    validUntil: '2026-12-31',
+    subtotal: '3000000',
+    vatAmount: '300000',
+    total: '3300000',
+    lineCount: 2,
+    sentAt: '2026-11-15T02:00:00.000Z',
+    sentVia: 'link',
+    firstViewedAt: null,
+    version: 1,
+    createdBy: '00000000-0000-4000-8000-000000000001',
+    createdAt: '2026-11-15T02:00:00.000Z',
+    updatedAt: '2026-11-15T02:00:00.000Z',
+    actorOrigin: 'ui',
+    tainted: false,
+    ...over,
+  };
+}
+
+function makeOrder(id: string, over: Partial<SalesOrderSummary> = {}): SalesOrderSummary {
+  return {
+    id,
+    number: 'DH-2026-0001',
+    quoteId: QUOTE_1_ID,
+    quoteNumber: 'BG-2026-0001',
+    dealId: DEAL_1_ID,
+    dealTitle: 'Gói kế toán năm',
+    partyId: PARTY_1_ID,
+    buyerName: 'Công ty Ánh Dương',
+    orderDate: '2026-11-16',
+    status: 'confirmed',
+    subtotal: '3000000',
+    vatAmount: '300000',
+    total: '3300000',
+    lineCount: 2,
+    version: 1,
+    confirmedAt: '2026-11-16T03:00:00.000Z',
+    cancelledAt: null,
+    acceptedVia: null,
+    acceptedEnvelopeId: null,
+    ...over,
+  };
+}
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setControlValue(node: FakeDomNode, next: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, next);
+  node.dispatchEvent({ type: node.tagName === 'SELECT' ? 'change' : 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function mountIntoScopedDom(harness: ReturnType<typeof createScopedDomHarness>): {
+  container: FakeDomNode;
+  root: ReturnType<typeof createRoot>;
+} {
+  const body = harness.installScopedDom();
+  (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+  (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  harness.setMountedRoot(root);
+  return { container, root };
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+function collectStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (value && typeof value === 'object') {
+    for (const entry of Object.values(value)) collectStrings(entry, out);
+  }
+  return out;
+}
+
+function flattenKeys(value: unknown, prefix = ''): string[] {
+  if (!value || typeof value !== 'object') return [prefix];
+  const keys: string[] = [];
+  for (const [k, v] of Object.entries(value)) {
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object') keys.push(...flattenKeys(v, next));
+    else keys.push(next);
+  }
+  return keys.sort();
+}
+
+describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#10657)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    setActiveLocale('vi');
+    testState.queryClient.clear();
+    testState.role = 'owner';
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.searchParams = {};
+    testState.quotePages = [];
+    testState.quoteReportShouldFail = false;
+    testState.quoteListCalls = [];
+    testState.orderPages = [];
+    testState.orderListCalls = [];
+    testState.settlementItems = [];
+    testState.settlementCalls = [];
+    testState.settlementShouldFail = false;
+    testState.orderLinesById = {};
+    testState.orderLinesCalls = [];
+    testState.orderLinesShouldFail = false;
+    testState.pdfFetchUrls = [];
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  it('wires CRM_SCREENS, TAB_GROUPS, full-bleed paths, palette recents, lazy routes, and keeps CRM sidebar order unchanged', () => {
+    const crmRoutes = MODULE_SCREENS.crm.routes;
+    expect(crmRoutes).toContainEqual({ path: 'quotes', app: 'crm', find: 'quotes' });
+    expect(crmRoutes).toContainEqual({ path: 'orders', app: 'crm', find: 'salesOrders' });
+
+    const crmApp = APPS.find((app) => app.id === 'crm');
+    const crmPaths = crmApp?.groups.flatMap((group) => group.items.map((item) => item.to.replace('/$slug/', '')));
+    expect(crmPaths).toEqual(['social/inbox', 'contacts', 'deals', 'bookings']);
+
+    const dealsGroup = TAB_GROUPS.find((group) => group.menu === 'deals');
+    expect(dealsGroup).toEqual({
+      menu: 'deals',
+      tabs: [
+        { path: 'deals', label: 'deals' },
+        { path: 'quotes', label: 'quotes' },
+        { path: 'orders', label: 'salesOrders' },
+      ],
+    });
+
+    expect(currentMenuItem('/acme/quotes')).toBe('/$slug/deals');
+    expect(currentMenuItem('/acme/orders')).toBe('/$slug/deals');
+    expect(isFullBleedWorkspacePath('/acme/quotes')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/acme/quotes')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/orders')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/acme/orders')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/quotes-archive')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/orders-archive')).toBe(false);
+
+    const visibility = { manager: true, hrMember: true, showAiConnections: false };
+    expect(isRecentItemVisible({ path: '/quotes' }, { modules: ['kernel', 'crm'], visibility })).toBe(true);
+    expect(isRecentItemVisible({ path: '/orders' }, { modules: ['kernel', 'crm'], visibility })).toBe(true);
+    expect(isRecentItemVisible({ path: '/quotes' }, { modules: ['kernel'], visibility })).toBe(false);
+    expect(isRecentItemVisible({ path: '/orders' }, { modules: ['kernel'], visibility })).toBe(false);
+
+    const routerSource = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    expect(routerSource).toContain("const QuotesPage = lazyRouteComponent(() => import('./routes/quotes.tsx'), 'QuotesPage');");
+    expect(routerSource).toContain("const SalesOrdersPage = lazyRouteComponent(() => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');");
+  });
+
+  it('summarizes quote reports, filters accent-insensitively, and computes exact Decimal totals for sales orders', () => {
+    expect(summarizeQuoteReport(undefined)).toEqual({
+      sent: { count: 0, total: '0' },
+      accepted: { count: 0, total: '0' },
+      draft: { count: 0, total: '0' },
+      declined: { count: 0, total: '0' },
+    });
+
+    const summary = summarizeQuoteReport({
+      days: null,
+      sent: { count: 2, total: '8800000' },
+      byStatus: [
+        { status: 'sent', count: 2, total: '8800000' },
+        { status: 'accepted', count: 1, total: '5500000' },
+      ],
+    });
+    expect(summary.sent).toEqual({ count: 2, total: '8800000' });
+    expect(summary.accepted).toEqual({ count: 1, total: '5500000' });
+    expect(summary.draft).toEqual({ count: 0, total: '0' });
+    expect(summary.declined).toEqual({ count: 0, total: '0' });
+
+    const quotes = [
+      makeQuote(QUOTE_1_ID, { partyName: 'Công ty Ánh Dương', dealTitle: 'Gói kế toán năm', status: 'sent' }),
+      makeQuote(QUOTE_2_ID, { partyName: 'Công ty Minh Khang', dealTitle: 'Tư vấn thuế', number: 'BG-2026-0002', status: 'accepted' }),
+    ];
+    expect(filterQuotes(quotes, 'anh duong', '').map((q) => q.id)).toEqual([QUOTE_1_ID]);
+    expect(filterQuotes(quotes, 'tu van', 'accepted').map((q) => q.id)).toEqual([QUOTE_2_ID]);
+    expect(filterQuotes(quotes, 'anh duong', 'accepted')).toEqual([]);
+
+    const ordersKpi = summarizeSalesOrders([
+      makeOrder(ORDER_1_ID, { status: 'confirmed', total: '1000000.10' }),
+      makeOrder(ORDER_2_ID, { status: 'confirmed', total: '2000000.20' }),
+      makeOrder(ORDER_3_ID, { status: 'confirmed', total: 'not-a-number' }),
+      makeOrder('00000000-0000-4000-8000-000000000240', { status: 'cancelled', total: '500000.50' }),
+    ]);
+    expect(ordersKpi).toEqual({
+      confirmedCount: 3,
+      confirmedTotal: '3000000.3',
+      cancelledCount: 1,
+      cancelledTotal: '500000.5',
+    });
+
+    const orders = [
+      makeOrder(ORDER_1_ID, { buyerName: 'Công ty Ánh Dương', number: 'DH-2026-0001', status: 'confirmed' }),
+      makeOrder(ORDER_2_ID, { buyerName: 'Công ty Minh Khang', number: 'DH-2026-0002', status: 'cancelled' }),
+    ];
+    expect(filterSalesOrders(orders, 'minh khang', '').map((o) => o.id)).toEqual([ORDER_2_ID]);
+    expect(filterSalesOrders(orders, '', 'confirmed').map((o) => o.id)).toEqual([ORDER_1_ID]);
+
+    expect(summarizeOrderInvoiceState(undefined, 2)).toBe('none');
+    expect(summarizeOrderInvoiceState([], 2)).toBe('none');
+    expect(summarizeOrderInvoiceState([{ lineNo: 1, state: 'draft' }], 2)).toBe('draft');
+    expect(summarizeOrderInvoiceState([{ lineNo: 1, state: 'issued' }], 2)).toBe('partial');
+    expect(
+      summarizeOrderInvoiceState(
+        [
+          { lineNo: 1, state: 'issued' },
+          { lineNo: 2, state: 'draft' },
+        ],
+        2,
+      ),
+    ).toBe('partial');
+    expect(
+      summarizeOrderInvoiceState(
+        [
+          { lineNo: 1, state: 'issued' },
+          { lineNo: 2, state: 'issued' },
+        ],
+        2,
+      ),
+    ).toBe('issued');
+  });
+
+  it('keeps EN/VI i18n parity with zero em dashes and zero coworker chat copy', () => {
+    expect(flattenKeys(viMessages.quotes.workspace)).toEqual(flattenKeys(en.quotes.workspace));
+    expect(flattenKeys(viMessages.quotes.ordersWorkspace)).toEqual(flattenKeys(en.quotes.ordersWorkspace));
+
+    const allStrings = [
+      viMessages.nav.quotes,
+      en.nav.quotes,
+      viMessages.nav.salesOrders,
+      en.nav.salesOrders,
+      ...collectStrings(viMessages.quotes.workspace),
+      ...collectStrings(en.quotes.workspace),
+      ...collectStrings(viMessages.quotes.ordersWorkspace),
+      ...collectStrings(en.quotes.ordersWorkspace),
+    ];
+    for (const copy of allStrings) {
+      expect(copy.trim().length).toBeGreaterThan(0);
+      expect(copy).not.toMatch(/[—–]|Hỏi Dy|Ask Dy/i);
+    }
+  });
+
+  it('renders QuotesPage with 4 KPI cards, workspace tabs, touch-sized deep links, role-gated presets button, and zero coworker chat triggers', () => {
+    const q1 = makeQuote(QUOTE_1_ID, { status: 'sent', number: 'BG-2026-0001' });
+    const q2 = makeQuote(QUOTE_2_ID, {
+      dealId: DEAL_2_ID,
+      dealTitle: 'Tư vấn thuế',
+      partyId: PARTY_2_ID,
+      partyName: 'Công ty Minh Khang',
+      number: 'BG-2026-0002',
+      status: 'accepted',
+      total: '5500000',
+    });
+
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+    testState.queryClient.setQueryData(['crm', 'quotes', 'report', { days: null }, 'acme'], testState.quoteReport);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'list', {}, 'acme'], {
+      pages: [{ items: [q1, q2], next: null }],
+      pageParams: [undefined],
+    });
+
+    const ownerHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuotesPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(ownerHtml).toContain('data-testid="deals-workspace-tabs"');
+    expect(ownerHtml).toContain('data-testid="quotes-stat-strip"');
+    expect(ownerHtml).toContain('data-testid="quotes-stat-sent"');
+    expect(ownerHtml).toContain('data-testid="quotes-stat-accepted"');
+    expect(ownerHtml).toContain('data-testid="quotes-stat-draft"');
+    expect(ownerHtml).toContain('data-testid="quotes-stat-declined"');
+    expect(ownerHtml).toContain('data-testid="quotes-workspace-presets-btn"');
+    expect(ownerHtml).toContain('max-md:min-h-11');
+    expect(ownerHtml).toContain(`href="/acme/deals/${DEAL_1_ID}?tab=quotes&amp;quote=${QUOTE_1_ID}"`);
+    expect(ownerHtml).toContain(`href="/acme/contacts/${PARTY_1_ID}"`);
+    expect(ownerHtml).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    expect(ownerHtml).not.toMatch(/Hỏi Dy|Ask Dy|[—–]/i);
+
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'viewer', members: [] });
+    const viewerHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuotesPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(viewerHtml).not.toContain('data-testid="quotes-workspace-presets-btn"');
+  });
+
+  it('supports interactive KPI filter toggle, accent-insensitive search, PDF download, and cursor pagination on QuotesPage', async () => {
+    const q1 = makeQuote(QUOTE_1_ID, { status: 'sent', number: 'BG-2026-0001', partyName: 'Công ty Ánh Dương' });
+    const q2 = makeQuote(QUOTE_2_ID, { status: 'accepted', number: 'BG-2026-0002', partyName: 'Công ty Minh Khang' });
+    const q3 = makeQuote(QUOTE_3_ID, { status: 'sent', number: 'BG-2026-0003', partyName: 'Công ty Sao Mai' });
+
+    const nextCursor = { createdAt: '2026-11-14T00:00:00.000Z', id: QUOTE_2_ID };
+    testState.quotePages = [
+      { items: [q1, q2], next: nextCursor },
+      { items: [q3], next: null },
+    ];
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = () => 'blob:quote-test';
+    URL.revokeObjectURL = () => undefined;
+
+    const { container, root } = mountIntoScopedDom(domHarness);
+    const clickedDownloads: string[] = [];
+    const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeDomNode };
+    const origCreateElement = doc.createElement;
+    doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag.toLowerCase() === 'a') {
+        (el as unknown as { click: () => void }).click = () => {
+          clickedDownloads.push(String((el as unknown as Record<string, unknown>).download ?? ''));
+        };
+      }
+      return el;
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <QuotesPage />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 2,
+        'initial 2 quote rows',
+      );
+
+      // Cursor pagination loads page 2 with the exact cursor from page 1.
+      const loadMoreBtn = container.querySelector('[data-testid="quotes-load-more"]');
+      expect(loadMoreBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(loadMoreBtn!);
+      });
+      await waitUntil(
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 3,
+        '3 quote rows after pagination',
+      );
+      expect(testState.quoteListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
+
+      // Clicking the "accepted" KPI card filters to accepted quotes; clicking it again clears the filter.
+      const acceptedCard = container.querySelector('[data-testid="quotes-stat-accepted"]');
+      expect(acceptedCard).not.toBeNull();
+      await act(async () => {
+        clickNode(acceptedCard!);
+      });
+      await waitUntil(
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
+        'filtered to 1 accepted quote',
+      );
+      expect(testState.quoteListCalls.some((call) => call.status === 'accepted')).toBe(true);
+
+      await act(async () => {
+        clickNode(acceptedCard!);
+      });
+      await waitUntil(
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length >= 2,
+        'cleared KPI status filter',
+      );
+
+      // Accent-insensitive search narrows rows locally.
+      const searchInput = container.querySelector('[data-testid="quotes-search-input"]');
+      expect(searchInput).not.toBeNull();
+      await act(async () => {
+        setControlValue(searchInput!, 'anh duong');
+      });
+      await waitUntil(
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
+        'accent-insensitive search match',
+      );
+
+      // Quick PDF download calls the quote PDF endpoint and triggers link click cleanly with no error banner.
+      const pdfBtn = container.querySelector('[data-testid="quote-workspace-pdf-btn"]');
+      expect(pdfBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(pdfBtn!);
+      });
+      await waitUntil(() => clickedDownloads.length === 1, 'quote PDF download click');
+      expect(testState.pdfFetchUrls).toEqual([`/api/crm/quotes/${encodeURIComponent(QUOTE_1_ID)}/pdf`]);
+      expect(clickedDownloads[0]).toBe('bao-gia-BG-2026-0001.pdf');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      doc.createElement = origCreateElement;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('shows unavailable KPI placeholders and a retry button when crm.quotes.report fails instead of fake 0 totals', async () => {
+    const q1 = makeQuote(QUOTE_1_ID, { status: 'sent', number: 'BG-2026-0001', total: '3300000' });
+    testState.quotePages = [{ items: [q1], next: null }];
+    testState.quoteReportShouldFail = true;
+
+    const { container, root } = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuotesPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="quotes-report-error"]') !== null &&
+        container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
+      'quote report error banner with loaded row',
+    );
+    const sentCard = container.querySelector('[data-testid="quotes-stat-sent"]');
+    expect(sentCard?.textContent).toContain('Không tải được');
+    expect(sentCard?.textContent).not.toContain('0 ₫');
+
+    testState.quoteReportShouldFail = false;
+    const retryBtn = container.querySelector('[data-testid="quotes-report-retry"]');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(retryBtn!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="quotes-report-error"]') === null,
+      'quote report recovered after retry',
+    );
+    expect(container.querySelector('[data-testid="quotes-stat-sent"]')?.textContent).toContain('8.800.000');
+  });
+
+  it('withholds org-wide money totals while more pages exist, reveals exact Decimal total once fully loaded, and shows Finance chips only when enabled', async () => {
+    const o1 = makeOrder(ORDER_1_ID, { status: 'confirmed', total: '3300000', lineCount: 2 });
+    const o2 = makeOrder(ORDER_2_ID, {
+      dealId: DEAL_2_ID,
+      dealTitle: 'Tư vấn thuế',
+      partyId: PARTY_2_ID,
+      buyerName: 'Công ty Minh Khang',
+      number: 'DH-2026-0002',
+      status: 'cancelled',
+      total: '1100000',
+    });
+    const o3 = makeOrder(ORDER_3_ID, { number: 'DH-2026-0003', buyerName: 'Công ty Sao Mai', status: 'confirmed', total: '2200000' });
+    const nextCursor = { createdAt: '2026-11-15T00:00:00.000Z', id: ORDER_2_ID };
+
+    testState.orderPages = [
+      { items: [o1, o2], next: nextCursor },
+      { items: [o3], next: null },
+    ];
+    testState.settlementItems = [
+      {
+        orderId: ORDER_1_ID,
+        invoiced: 'issued',
+        issuedTotal: '3300000',
+        openAmount: '0',
+        state: 'paid',
+        dueDate: null,
+      },
+    ];
+    testState.orderLinesById = {
+      [ORDER_1_ID]: [
+        { lineNo: 1, state: 'issued' },
+        { lineNo: 2, state: 'issued' },
+      ],
+    };
+
+    // 1) Finance ON with paginated response (next != null): does NOT present partial money sum as org-wide.
+    const { container, root } = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="order-workspace-invoice-badge"]') !== null &&
+        container.querySelector('[data-testid="order-settlement-chip"]') !== null,
+      'Finance invoice badge and OrderSettlementChip',
+    );
+    expect(testState.settlementCalls.length).toBeGreaterThan(0);
+    expect(testState.orderLinesCalls.length).toBeGreaterThan(0);
+    expect(
+      container.querySelector('[data-testid="order-workspace-invoice-badge"]')?.getAttribute('data-invoice-state'),
+    ).toBe('issued');
+    expect(
+      container.querySelector('[data-testid="order-workspace-open-link"]')?.getAttribute('href'),
+    ).toBe(`/acme/deals/${DEAL_1_ID}?tab=quotes&quote=${QUOTE_1_ID}`);
+    expect(
+      container.querySelector('[data-testid="order-workspace-party-link"]')?.getAttribute('href'),
+    ).toBe(`/acme/contacts/${PARTY_1_ID}`);
+
+    // While page 2 is still unloaded (next != null), confirmed stat card shows loaded count ("1+ đơn đã tải"), NOT "3.300.000".
+    const confirmedCardBefore = container.querySelector('[data-testid="orders-stat-confirmed"]');
+    expect(confirmedCardBefore?.textContent).toContain('1+ đơn đã tải');
+    expect(confirmedCardBefore?.textContent).not.toContain('3.300.000');
+
+    // Pagination loads page 2 (next === null): exact full Decimal total (3,300,000 + 2,200,000 = 5,500,000) now appears.
+    const loadMoreBtn = container.querySelector('[data-testid="orders-load-more"]');
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(loadMoreBtn!);
+    });
+    await waitUntil(
+      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 3,
+      '3 order rows after pagination',
+    );
+    expect(testState.orderListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
+    expect(container.querySelector('[data-testid="orders-stat-confirmed"]')?.textContent).toContain('5.500.000');
+
+    // Clicking cancelled KPI card filters to cancelled orders and replaces stale unfiltered snapshot with fresher filtered data.
+    const o4Cancelled = makeOrder('00000000-0000-4000-8000-000000000240', {
+      number: 'DH-2026-0004',
+      buyerName: 'Công ty Mới Hủy',
+      status: 'cancelled',
+      total: '900000',
+    });
+    testState.orderPages = [{ items: [o1, o2, o4Cancelled], next: null }];
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    });
+    const cancelledCard = container.querySelector('[data-testid="orders-stat-cancelled"]');
+    expect(cancelledCard).not.toBeNull();
+    await act(async () => {
+      clickNode(cancelledCard!);
+    });
+    await waitUntil(
+      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 2,
+      'filtered to 2 fresher cancelled orders',
+    );
+    expect(testState.orderListCalls.some((call) => call.status === 'cancelled')).toBe(true);
+    expect(container.querySelector('[data-testid="orders-stat-cancelled"]')?.textContent).toContain('2.000.000');
+    expect(container.querySelector('[data-testid="orders-stat-confirmed"]')?.textContent).toContain('Chưa tải');
+
+    await domHarness.teardownScopedDom();
+
+    // 2) Starting directly on ?status=confirmed does not misreport cancelled count as 0.
+    testState.queryClient.clear();
+    testState.searchParams = { status: 'confirmed' };
+    testState.orderPages = [{ items: [o1], next: null }];
+    const filteredMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      filteredMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => filteredMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1,
+      '1 confirmed order from initial ?status=confirmed',
+    );
+    expect(filteredMount.container.querySelector('[data-testid="orders-stat-cancelled"]')?.textContent).toContain('Chưa tải');
+    await domHarness.teardownScopedDom();
+
+    // 3) Finance OFF: hides Finance column & badges and makes ZERO Finance RPC calls.
+    testState.queryClient.clear();
+    testState.searchParams = {};
+    testState.modules = ['kernel', 'crm'];
+    testState.settlementCalls = [];
+    testState.orderLinesCalls = [];
+    testState.orderPages = [{ items: [o1, o2], next: null }];
+
+    const offMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      offMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => offMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 2,
+      '2 order rows with Finance off',
+    );
+    expect(testState.settlementCalls).toEqual([]);
+    expect(testState.orderLinesCalls).toEqual([]);
+    expect(offMount.container.querySelector('[data-testid="order-workspace-finance-cell"]')).toBeNull();
+    expect(offMount.container.querySelector('[data-testid="order-workspace-invoice-badge"]')).toBeNull();
+    expect(offMount.container.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 4) Finance permission denied: hides Finance column & badges cleanly without rendering an error state.
+    testState.queryClient.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.settlementShouldFail = true;
+    testState.orderLinesShouldFail = true;
+    testState.orderPages = [{ items: [o1], next: null }];
+
+    const deniedMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      deniedMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () =>
+        deniedMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1 &&
+        testState.orderLinesCalls.length > 0 &&
+        testState.settlementCalls.length > 0,
+      'order row rendered after Finance 403',
+    );
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+    expect(deniedMount.container.querySelector('[data-testid="order-workspace-invoice-badge"]')).toBeNull();
+    expect(deniedMount.container.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
+    expect(deniedMount.container.textContent).not.toContain('FORBIDDEN');
+  });
+});

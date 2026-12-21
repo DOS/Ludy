@@ -28,6 +28,8 @@ import { formatMinutesLabel, formatVietnamTime } from './hr-attendance-checkin-c
 import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { readFirstSheet } from '../lib/xlsx.ts';
 
@@ -148,17 +150,22 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
       }
       throw new Error(t('unsupportedFile'));
     },
-    onSuccess: (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setFileError(null);
       setCommitResult(null);
       setLyBrief(null);
       setPreview(res);
     },
-    onError: (err) => {
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setPreview(null);
       setCommitResult(null);
       setLyBrief(null);
-      setFileError(errorMessage(err));
+      const msg = errorMessage(err);
+      setFileError(msg);
+      toast(msg, 'error');
     },
   });
 
@@ -180,12 +187,25 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
         rows: preview.commitRows,
       });
     },
-    onSuccess: async (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setCommitResult(res);
       setPreview(null);
       setLyBrief(null);
+      toast(
+        t('commitSuccess', {
+          imported: res.importedLogs,
+          skipped: res.skippedDuplicates,
+        }),
+        'success',
+      );
       await batchesQ.refetch();
       await onCommitted();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -199,8 +219,14 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
         importAnomalies: preview.importAnomalies,
       });
     },
-    onSuccess: (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setLyBrief(res);
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -276,7 +302,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
 
       {commitResult && (
         <div
-          className="rounded-md border border-border bg-muted/20 p-3 text-sm"
+          className="rounded-md bg-muted/30 p-3 text-sm"
           data-testid="hr-attendance-import-committed"
         >
           <p className="font-medium">
@@ -289,7 +315,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
       )}
 
       {preview && (
-        <div className="space-y-3 rounded-lg border border-border bg-muted/10 p-3" data-testid="hr-attendance-import-preview">
+        <div className="space-y-3 rounded-lg bg-muted/30 p-3" data-testid="hr-attendance-import-preview">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline">{t(`vendors.${preview.detectedVendorFormat}`)}</Badge>
@@ -348,7 +374,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
 
           {lyBrief && (
             <div
-              className="rounded-md border border-border bg-muted/20 p-3 text-sm space-y-1"
+              className="space-y-1 rounded-md bg-background/80 p-3 text-sm"
               data-testid="hr-attendance-import-ly-brief"
             >
               {lyBrief.summary && <p className="font-medium">{lyBrief.summary}</p>}

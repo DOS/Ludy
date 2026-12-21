@@ -6,7 +6,8 @@
 import { MEETING_PLACE_MAX, cleanTemplateText, zMeetingPlaceSet, zMeetingSetPlace } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
 export const meetingSetPlace = defineCommand({
   name: 'meetings.meeting.set_place',
@@ -17,21 +18,41 @@ export const meetingSetPlace = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can set its place');
-    const cleaned = input.place === null ? '' : cleanTemplateText(input.place);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can set its place');
+    }
+    const cleaned = input.place === null ? '' : cleanTemplateText(input.place).normalize('NFC');
     if ([...cleaned].length > MEETING_PLACE_MAX) throw new DomainError('MEETING_PLACE_TOO_LONG', 422, 'A meeting place holds at most 200 characters');
     const place = cleaned === '' ? null : cleaned;
-    // Hold the meeting row after the recorder check (UPDATE policy admits the recorder alone) so concurrent redactions (#6039) or erasures serialize cleanly with basedOn (#6054).
+    // Hold the meeting row after the recorder check (UPDATE policy admits the recorder alone) so concurrent redactions (#6039), erasures, expiries, or recorder transfers serialize cleanly with basedOn (#6054, #11210).
     // Compare UTC timestamps with full PostgreSQL microsecond precision (matching meetings.meeting.get's updatedAt) so two writes inside the same millisecond cannot collide.
     const held = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'))
+      .select([
+        'id',
+        'recorder_user_id',
+        sql<string | null>`text_retention_date::text`.as('text_day'),
+        sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forNoKeyUpdate()
       .executeTakeFirst();
-    if (!held) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    if (!held) {
+      const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+      if (readable.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+        throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can set its place');
+      }
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
+    if (held.text_day !== null && dayText(held.text_day) <= vnDay(now)) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
+    if (held.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can set its place');
+    }
     if (input.basedOn !== undefined && held.updated_at_iso !== input.basedOn) {
       throw new DomainError('PLACE_STALE', 409, 'The meeting changed since you opened it; reload the page before saving the place');
     }

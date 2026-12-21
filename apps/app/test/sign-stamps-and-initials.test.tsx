@@ -118,6 +118,7 @@ describe('eSign Slice 4a helpers & UI (#3817)', () => {
       'radio',
       'attachment',
       'pricing_table',
+      'image',
     ]);
 
     expect(

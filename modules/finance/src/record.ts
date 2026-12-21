@@ -40,7 +40,9 @@ import { invoiceLabel, journalMemo } from './memo.ts';
 import { loadOwnTaxCodes, readSeller } from './own-tax-code.ts';
 import { findPartyByName } from './parties.ts';
 import { databaseToday, dateLabel, liveOpeningDate } from './period-lock.ts';
-import { BOOK_CURRENCY, checkRate, convertInvoice, foreignNote, toDong } from './domain/foreign-currency.ts';
+import { orgBookCurrency } from './book-currency.ts';
+import { BOOK_CURRENCY, checkRate, convertInvoice, foreignNote, toBookAmount } from './domain/foreign-currency.ts';
+import { minorUnits } from './domain/money.ts';
 
 function directionOf(payload: PurchaseProposal): DocumentDirection {
   return payload.direction ?? 'purchase';
@@ -270,21 +272,27 @@ async function assertDirection(ctx: CommandContext, payload: PurchaseProposal, l
 // months). Whether the invoice's own date is closed (its month locked, or on or before the opening entry) is checked
 // once the entry is posted (lateReason), under the lock the posting guard holds. The guard itself refuses a posting date
 // inside the locked months or on or before the opening entry.
-// The first amount a proposal books in VND that has a fraction of a dong (a line or a total), or null. A foreign-currency
-// invoice's booked amounts are its VND conversion, so they are read the same way.
-export function belowOneDongBooked(payload: Pick<PurchaseProposal, 'invoice' | 'lines'>): string | null {
+// The first amount a proposal books that exceeds the book currency's minor-unit scale (a line or a total), or null.
+// A foreign-currency invoice's booked amounts are its book-currency conversion, so they are read the same way.
+export function belowOneDongBooked(payload: Pick<PurchaseProposal, 'invoice' | 'lines'>, bookCurrency: string = BOOK_CURRENCY): string | null {
+  const units = minorUnits(bookCurrency.trim().toUpperCase());
   const amounts = [...payload.lines.map((l) => l.amount), payload.invoice.subtotal, payload.invoice.vatTotal, payload.invoice.total];
-  return amounts.find((a) => !money(a).isInteger()) ?? null;
+  return amounts.find((a) => money(a).decimalPlaces() > units) ?? null;
 }
 
-// The refusal of an invoice with an amount below one dong (#1282). Extraction rounds one it can (#2235), so this holds an
-// invoice that cannot be rounded to the dong and a proposal stored before the rounding; nothing is rounded here.
-export function amountBelowDongError(amount: string | null): DomainError {
+// The refusal of an invoice with an amount below the book currency's minor unit (#1282, #11182). Extraction rounds one it can
+// (#2235), so this holds an invoice that cannot be rounded and a proposal stored before the rounding; nothing is rounded here.
+export function amountBelowDongError(amount: string | null, bookCurrency: string = BOOK_CURRENCY): DomainError {
+  const currency = bookCurrency.trim().toUpperCase();
   const shown = amount === null ? '' : ` (${amount})`;
+  const message =
+    currency === BOOK_CURRENCY
+      ? `Hóa đơn có số tiền lẻ dưới một đồng${shown}, mà sổ VND không ghi số lẻ, nên chưa ghi sổ được. Hệ thống không tự làm tròn về đồng được; có thể từ chối đề xuất và xin người bán hóa đơn điều chỉnh.`
+      : `Hóa đơn có số tiền lẻ vượt quá số chữ số thập phân của ${currency}${shown}, nên chưa ghi sổ được. Hệ thống không tự làm tròn được; có thể từ chối đề xuất và xin người bán hóa đơn điều chỉnh.`;
   return new DomainError(
     'AMOUNT_BELOW_DONG',
     422,
-    `Hóa đơn có số tiền lẻ dưới một đồng${shown}, mà sổ VND không ghi số lẻ, nên chưa ghi sổ được. Hệ thống không tự làm tròn về đồng được; có thể từ chối đề xuất và xin người bán hóa đơn điều chỉnh.`,
+    message,
     amount === null ? undefined : { amount },
   );
 }
@@ -392,7 +400,8 @@ export const revisePurchase = defineCommand({
         throw new DomainError('INVALID_DUE_DATE', 422, 'Hạn thanh toán không được trước ngày lập hóa đơn');
       }
     }
-    const rated = exchangeRate ? withEnteredRate(before, exchangeRate) : before;
+    const bookCurrency = exchangeRate ? await orgBookCurrency(ctx) : BOOK_CURRENCY;
+    const rated = exchangeRate ? withEnteredRate(before, exchangeRate, bookCurrency) : before;
     const movesEntity = legalEntityId !== undefined && legalEntityId !== before.legalEntityId;
     const withEntity = movesEntity ? { ...rated, legalEntityId: await resolveLegalEntity(ctx, legalEntityId) } : rated;
     const payload = changesDueDate
@@ -445,22 +454,24 @@ export const revisePurchase = defineCommand({
   },
 });
 
-// The currency check of a proposal converted at a rate a user entered (#918): a warning naming the rate.
-export function enteredRateCheck(currency: string, rate: string) {
+// The currency check of a proposal converted at a rate a user entered (#918, #11182): a warning naming the rate.
+export function enteredRateCheck(currency: string, rate: string, bookCurrency: string = BOOK_CURRENCY) {
+  const book = bookCurrency.trim().toUpperCase();
   return {
     id: 'currency',
     status: 'warn' as const,
     code: 'currency.rate_entered',
     params: { currency, rate },
-    message: `Hóa đơn bằng ${currency}; ghi sổ bằng VND theo tỷ giá ${rate} do người dùng nhập`,
+    message: `Hóa đơn bằng ${currency}; ghi sổ bằng ${book} theo tỷ giá ${rate} do người dùng nhập`,
   };
 }
 
-// A foreign-currency proposal without a rate, converted to VND at the one the accountant entered (#918). Its failed
-// currency check becomes a warning naming the rate, so the approver (never the person who entered it, P10) sees it.
-function withEnteredRate(payload: PurchaseProposal, rate: string): PurchaseProposal {
-  const currency = payload.invoice.currency.toUpperCase();
-  if (currency === BOOK_CURRENCY || payload.invoice.foreign || !/^[A-Z]{3}$/.test(currency)) {
+// A foreign-currency proposal without a rate, converted to book currency at the one the accountant entered (#918, #11182).
+// Its failed currency check becomes a warning naming the rate, so the approver (never the person who entered it, P10) sees it.
+function withEnteredRate(payload: PurchaseProposal, rate: string, bookCurrency: string = BOOK_CURRENCY): PurchaseProposal {
+  const book = bookCurrency.trim().toUpperCase();
+  const currency = payload.invoice.currency.trim().toUpperCase();
+  if (currency === book || payload.invoice.foreign || !/^[A-Z]{3}$/.test(currency)) {
     throw new DomainError('RATE_NOT_EDITABLE', 422, 'Chỉ nhập tỷ giá cho hóa đơn ngoại tệ chưa có tỷ giá');
   }
   type Line = PurchaseProposal['lines'][number];
@@ -469,9 +480,10 @@ function withEnteredRate(payload: PurchaseProposal, rate: string): PurchasePropo
     rate,
     (l) => l.amount,
     (l, amount) => ({ ...l, amount }),
+    book,
   );
   const { lines, ...converted } = invoice;
-  const check = enteredRateCheck(currency, foreign.rate);
+  const check = enteredRateCheck(currency, foreign.rate, book);
   const checks = payload.checks.some((c) => c.id === 'currency') ? payload.checks.map((c) => (c.id === 'currency' ? check : c)) : [check, ...payload.checks];
   return { ...payload, invoice: { ...converted, foreign: { ...foreign, source: 'entered' } }, lines, checks };
 }
@@ -504,29 +516,30 @@ export const recordPurchase = defineCommand({
       if (refusal) throw refusal;
     }
     // The checks shown in the Inbox are enforced here, not only in the UI.
-    // A foreign-currency invoice is recorded only once converted to VND at a rate (#918): the invoice's own, or the one
-    // the accountant entered on a revision. Its VND totals are worked out again from the invoice's own.
+    // A foreign-currency invoice is recorded only once converted to the org's book currency at a rate (#918, #11182): the
+    // invoice's own, or the one the accountant entered on a revision. Its book totals are worked out again from the invoice's own.
+    const bookCurrency = await orgBookCurrency(ctx);
     const foreign = invoice.foreign ?? null;
-    if (invoice.currency.toUpperCase() !== BOOK_CURRENCY) {
-      if (foreign?.currency !== invoice.currency.toUpperCase()) {
+    if (invoice.currency.trim().toUpperCase() !== bookCurrency) {
+      if (foreign?.currency !== invoice.currency.trim().toUpperCase()) {
         throw new DomainError('UNSUPPORTED_CURRENCY', 422, 'Hóa đơn ngoại tệ chưa có tỷ giá; hãy nhập tỷ giá khi sửa đề xuất rồi duyệt lại');
       }
       const rate = checkRate(foreign.rate);
-      const subtotal = toDong(foreign.subtotal, rate);
-      const vat = toDong(foreign.vatTotal, rate);
+      const subtotal = toBookAmount(foreign.subtotal, rate, bookCurrency);
+      const vat = toBookAmount(foreign.vatTotal, rate, bookCurrency);
       if (!subtotal.equals(money(invoice.subtotal)) || !vat.equals(money(invoice.vatTotal)) || !subtotal.plus(vat).equals(money(invoice.total))) {
-        throw new DomainError('FOREIGN_MISMATCH', 422, 'Số tiền quy đổi sang VND không khớp tỷ giá của hóa đơn');
+        throw new DomainError('FOREIGN_MISMATCH', 422, `Số tiền quy đổi sang ${bookCurrency} không khớp tỷ giá của hóa đơn`);
       }
     } else if (foreign) {
-      throw new DomainError('FOREIGN_MISMATCH', 422, 'Hóa đơn VND không có tỷ giá quy đổi');
+      throw new DomainError('FOREIGN_MISMATCH', 422, `Hóa đơn ${bookCurrency} không có tỷ giá quy đổi`);
     }
     const failed = payload.checks.filter((c) => c.status === 'fail');
-    // An amount below one dong (#1282): the VND ledger refuses it rather than round it. Extraction rounds what it can
+    // An amount below the book currency's minor unit (#1282, #11182): the ledger refuses it rather than round it. Extraction rounds what it can
     // (#2235), so what is left here was not rounded. Read from the amounts being booked, so a proposal stored before the
     // amount_scale check is held here too, before anything is written, and never only at the posting definer.
-    const fraction = belowOneDongBooked(payload);
+    const fraction = belowOneDongBooked(payload, bookCurrency);
     if (fraction !== null || failed.some((c) => c.id === 'amount_scale')) {
-      throw amountBelowDongError(fraction);
+      throw amountBelowDongError(fraction, bookCurrency);
     }
     if (failed.some((c) => BLOCKING_CHECK_IDS.includes(c.id))) {
       throw new DomainError('CHECKS_BLOCKING', 422, 'Số tiền trên hóa đơn không khớp nhau nên không ghi sổ được; hãy từ chối và xin hóa đơn điều chỉnh');

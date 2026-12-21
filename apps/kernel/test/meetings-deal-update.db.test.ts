@@ -12,7 +12,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { DealUpdateConfirmed, DealUpdateStatus, Deal, PipelineStage } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type QueryContext } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -32,6 +32,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
+  let db: ReturnType<typeof createDb>;
   let runtime: Runtime;
   let noCrm: Runtime;
   const users: Record<string, string> = {};
@@ -118,7 +119,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     url.password = 'test-app-pw';
     const pool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(pool);
-    const db = createDb(pool);
+    db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries] });
     noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm'] }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     setSummaryEnabled(true);
@@ -402,5 +403,297 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     // The proposal made for the deal as it is now is confirmed.
     const now = (await status(meetingId)).minutesKey as string;
     expect(await confirm(meetingId, deal.id, now, { nextStep: null, note: NOTE })).toMatchObject({ noteSaved: true });
+  });
+
+  type CrmQueryOverride = (ctx: QueryContext, input: unknown, orig: (ctx: QueryContext, input: unknown) => Promise<unknown>) => Promise<unknown>;
+
+  const runtimeWithCrmOverride = (overrides: Partial<Record<'crm.deal.get' | 'crm.stage.list', CrmQueryOverride>>): Runtime =>
+    new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries.map((q) => {
+          const fn = overrides[q.name as keyof typeof overrides];
+          if (!fn) return q;
+          const orig = q.handler as (ctx: QueryContext, input: unknown) => Promise<unknown>;
+          return {
+            ...q,
+            handler: (ctx: QueryContext, input: unknown) => fn(ctx, input, orig),
+          } as (typeof crmQueries)[number];
+        }),
+        ...meetingsQueries,
+      ],
+    });
+
+  async function waitForBlockedOnPid(holdPid: number): Promise<void> {
+    await admin(async (c) => {
+      for (let i = 0; i < 400; i += 1) {
+        const blocked = await c.query<{ pid: number }>(
+          `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+          [holdPid],
+        );
+        if (blocked.rows.length > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error(`Timed out waiting for a transaction to block on pid ${holdPid}`);
+    });
+  }
+
+  it('degrades CRM FORBIDDEN on deal and stage lookups without 403 crashes or deal-existence leaks, and selects deal links deterministically (#10216)', async () => {
+    const partyId = await party('Khách CRM 10216');
+    const olderDeal = await makeDeal(partyId, 'Hợp đồng cũ 10216');
+    const newerDeal = await makeDeal(partyId, 'Hợp đồng mới 10216');
+    const meetingId = await seedMeeting();
+    await link(meetingId, newerDeal.id);
+    const baselineKey = (await status(meetingId)).minutesKey as string;
+
+    // 1. CRM deal FORBIDDEN degrades identically to DEAL_NOT_FOUND (no_deal / MEETING_NO_DEAL, zero deal title/existence leak).
+    const dealForbiddenRt = runtimeWithCrmOverride({
+      'crm.deal.get': async () => {
+        throw new DomainError('FORBIDDEN', 403, 'CRM deal read forbidden');
+      },
+    });
+    expect(
+      await dealForbiddenRt.query<DealUpdateStatus>('meetings.deal_update.status', { meetingId }, { actor: asUser('recorder'), orgId }),
+    ).toMatchObject({ available: false, enabled: false, reason: 'no_deal', deal: null, minutesKey: null, orgVisible: false });
+    expect(
+      await refuses(dealForbiddenRt.query('meetings.deal_update.facts', { meetingId }, { actor: asUser('recorder'), orgId })),
+    ).toBe('MEETING_NO_DEAL');
+    expect(
+      await refuses(dealForbiddenRt.execute('meetings.deal_update.start', { meetingId }, { actor: asUser('recorder'), orgId })),
+    ).toBe('MEETING_NO_DEAL');
+    expect(
+      await refuses(
+        dealForbiddenRt.execute(
+          'meetings.deal_update.confirm',
+          { meetingId, dealId: newerDeal.id, minutesKey: baselineKey, nextStep: null, note: NOTE, orgVisibleAck: true },
+          { actor: asUser('recorder'), orgId },
+        ),
+      ),
+    ).toBe('MEETING_NO_DEAL');
+
+    // 2. CRM stage FORBIDDEN falls back cleanly to stage = '' across status, facts, start, and confirm.
+    const stageForbiddenRt = runtimeWithCrmOverride({
+      'crm.stage.list': async () => {
+        throw new DomainError('FORBIDDEN', 403, 'CRM stage read forbidden');
+      },
+    });
+    const degradedStatus = await stageForbiddenRt.query<DealUpdateStatus>(
+      'meetings.deal_update.status',
+      { meetingId },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(degradedStatus).toMatchObject({
+      available: true,
+      enabled: true,
+      reason: null,
+      deal: { id: newerDeal.id, title: 'Hợp đồng mới 10216', stage: '' },
+    });
+    const degradedFacts = await stageForbiddenRt.query<{ deal: { id: string; title: string; stage: string } }>(
+      'meetings.deal_update.facts',
+      { meetingId },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(degradedFacts.deal).toEqual({ id: newerDeal.id, title: 'Hợp đồng mới 10216', stage: '' });
+    const started = await stageForbiddenRt.execute<{ meetingId: string; runId: string }>(
+      'meetings.deal_update.start',
+      { meetingId },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(started.meetingId).toBe(meetingId);
+    expect(typeof started.runId).toBe('string');
+    const confirmed = await stageForbiddenRt.execute<DealUpdateConfirmed>(
+      'meetings.deal_update.confirm',
+      { meetingId, dealId: newerDeal.id, minutesKey: degradedStatus.minutesKey as string, nextStep: null, note: NOTE, orgVisibleAck: true },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(confirmed).toMatchObject({ dealId: newerDeal.id, noteSaved: true });
+
+    // 3. Unexpected errors on crm.deal.get and crm.stage.list still surface (not silently swallowed).
+    const dealCrashRt = runtimeWithCrmOverride({
+      'crm.deal.get': async () => {
+        throw new Error('unexpected deal db failure');
+      },
+    });
+    expect(await refuses(dealCrashRt.query('meetings.deal_update.status', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('INTERNAL');
+    const stageCrashRt = runtimeWithCrmOverride({
+      'crm.stage.list': async () => {
+        throw new Error('unexpected stage db failure');
+      },
+    });
+    expect(await refuses(stageCrashRt.query('meetings.deal_update.status', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('INTERNAL');
+
+    // 4. Deterministic deal-link ordering (created_at DESC, id DESC) when multiple deal links exist.
+    const mOrder = await seedMeeting();
+    const mTie = await seedMeeting();
+    await sqlAdmin('DROP INDEX ludy_meetings.meeting_link_deal_uq');
+    try {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, '2026-11-10T04:00:00Z'), ($1, $6, $3, $7, $5, '2026-11-10T05:00:00Z')`,
+        [orgId, randomUUID(), mOrder, olderDeal.id, users.recorder, randomUUID(), newerDeal.id],
+      );
+      expect(await status(mOrder)).toMatchObject({ available: true, deal: { id: newerDeal.id, title: 'Hợp đồng mới 10216' } });
+
+      const [lowLinkId, highLinkId] = [randomUUID(), randomUUID()].sort() as [string, string];
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, '2026-11-10T06:00:00Z'), ($1, $6, $3, $7, $5, '2026-11-10T06:00:00Z')`,
+        [orgId, lowLinkId, mTie, olderDeal.id, users.recorder, highLinkId, newerDeal.id],
+      );
+      expect(await status(mTie)).toMatchObject({ available: true, deal: { id: newerDeal.id, title: 'Hợp đồng mới 10216' } });
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = ANY($2::uuid[])', [orgId, [mOrder, mTie]]);
+      await sqlAdmin('CREATE UNIQUE INDEX IF NOT EXISTS meeting_link_deal_uq ON ludy_meetings.meeting_link (org_id, meeting_id) WHERE deal_id IS NOT NULL');
+    }
+  });
+
+  it('locks the meeting row in meetings.deal_update.start before re-validating published minutes and linked deal, and keeps recorder/retention gates first (#10216)', async () => {
+    const partyId = await party('Khách Lock 10216');
+    const deal = await makeDeal(partyId, 'Hợp đồng Lock 10216');
+
+    // Non-recorder gets FORBIDDEN on start even when Vy is off.
+    const mAuth = await seedMeeting();
+    await link(mAuth, deal.id);
+    setSummaryEnabled(false);
+    expect(await refuses(exec('other', 'meetings.deal_update.start', { meetingId: mAuth }))).toBe('FORBIDDEN');
+    expect(await refuses(exec('recorder', 'meetings.deal_update.start', { meetingId: mAuth }))).toBe('SUMMARY_OFF');
+    setSummaryEnabled(true);
+
+    // Concurrent unpublish while dealUpdateStart waits on lockMeeting -> refused with NO_PUBLISHED_SUMMARY and zero Vy runs created.
+    const mUnpublish = await seedMeeting();
+    await link(mUnpublish, deal.id);
+    const holderA = new pg.Client({ connectionString: adminUrl });
+    await holderA.connect();
+    try {
+      const holdPid = (await holderA.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      await holderA.query('BEGIN');
+      await holderA.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, mUnpublish]);
+      const startResult = refuses(exec('recorder', 'meetings.deal_update.start', { meetingId: mUnpublish }));
+      await waitForBlockedOnPid(holdPid);
+      await holderA.query("DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'", [orgId, mUnpublish]);
+      await holderA.query("DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'", [orgId, mUnpublish]);
+      await holderA.query('COMMIT');
+      expect(await startResult).toBe('NO_PUBLISHED_SUMMARY');
+    } finally {
+      await holderA.query('ROLLBACK').catch(() => undefined);
+      await holderA.end();
+    }
+    const runsUnpublish = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2', [orgId, mUnpublish]);
+    expect(runsUnpublish.rows[0]?.n).toBe('0');
+
+    // Concurrent deal unlink while dealUpdateStart waits on lockMeeting -> refused with MEETING_NO_DEAL and zero Vy runs created.
+    const mUnlink = await seedMeeting();
+    await link(mUnlink, deal.id);
+    const holderB = new pg.Client({ connectionString: adminUrl });
+    await holderB.connect();
+    try {
+      const holdPid = (await holderB.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      await holderB.query('BEGIN');
+      await holderB.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, mUnlink]);
+      const startResult = refuses(exec('recorder', 'meetings.deal_update.start', { meetingId: mUnlink }));
+      await waitForBlockedOnPid(holdPid);
+      await holderB.query('DELETE FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgId, mUnlink]);
+      await holderB.query('COMMIT');
+      expect(await startResult).toBe('MEETING_NO_DEAL');
+    } finally {
+      await holderB.query('ROLLBACK').catch(() => undefined);
+      await holderB.end();
+    }
+    const runsUnlink = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2', [orgId, mUnlink]);
+    expect(runsUnlink.rows[0]?.n).toBe('0');
+
+    // Consolidated readMeetingForRecorder preserves the text-retention 404 gate across all endpoints.
+    const mExpired = await seedMeeting();
+    await link(mExpired, deal.id);
+    const expiredKey = (await status(mExpired)).minutesKey as string;
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, mExpired]);
+    expect(await refuses(status(mExpired))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(runtime.query('meetings.deal_update.facts', { meetingId: mExpired }, { actor: asUser('recorder'), orgId }))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.deal_update.start', { meetingId: mExpired }))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(confirm(mExpired, deal.id, expiredKey))).toBe('MEETING_NOT_FOUND');
+  });
+
+  it('caps action_item reads at 300, filters blank decisions, and rejects impossible calendar dates (#10216)', async () => {
+    const partyId = await party('Khách Bound 10216');
+    const deal = await makeDeal(partyId, 'Hợp đồng Bound 10216');
+
+    // 1. Blank/whitespace-only decisions are excluded from facts and do not affect minutesKey.
+    const mDecisions = await seedMeeting();
+    await link(mDecisions, deal.id);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, mDecisions, JSON.stringify(['', '   ', 'Chốt tiến độ quý 4', '\t\n'])],
+    );
+    const factsClean = await runtime.query<{ minutesKey: string; facts: { decisions: string[]; items: Array<{ title: string; whenDate: string | null }> } }>(
+      'meetings.deal_update.facts',
+      { meetingId: mDecisions },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(factsClean.facts.decisions).toEqual(['Chốt tiến độ quý 4']);
+
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, mDecisions, JSON.stringify(['Chốt tiến độ quý 4'])],
+    );
+    const factsNoBlanks = await runtime.query<{ minutesKey: string; facts: { decisions: string[] } }>(
+      'meetings.deal_update.facts',
+      { meetingId: mDecisions },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(factsNoBlanks.minutesKey).toBe(factsClean.minutesKey);
+
+    // Summary empty, no items, only blank decisions -> treated as no_minutes.
+    const mBlankOnly = await seedMeeting();
+    await link(mBlankOnly, deal.id);
+    await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`, [orgId, mBlankOnly]);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting_result SET summary = '   ', decisions = $3::jsonb
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, mBlankOnly, JSON.stringify(['', '  '])],
+    );
+    expect(await status(mBlankOnly)).toMatchObject({ available: false, reason: 'no_minutes' });
+
+    // 2. Action items are bounded at DEAL_UPDATE_ITEMS_MAX = 300 in deterministic transcript_seconds order.
+    const mMany = await seedMeeting();
+    await link(mMany, deal.id);
+    await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`, [orgId, mMany]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, stage, status, transcript_seconds)
+       SELECT $1, $2, 'Việc ' || g::text, 'published', 'suggested', g
+       FROM generate_series(1, 305) AS g`,
+      [orgId, mMany],
+    );
+    const manyFacts = await runtime.query<{ facts: { items: Array<{ title: string }> } }>(
+      'meetings.deal_update.facts',
+      { meetingId: mMany },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect(manyFacts.facts.items).toHaveLength(300);
+    expect(manyFacts.facts.items[0]?.title).toBe('Việc 1');
+    expect(manyFacts.facts.items[299]?.title).toBe('Việc 300');
+
+    // 3. Impossible calendar dates matching YYYY-MM-DD are rejected instead of rolling over, while valid leap day is accepted.
+    const mDate = await seedMeeting();
+    await link(mDate, deal.id);
+    const dateKey = (await status(mDate)).minutesKey as string;
+    for (const badDay of ['2026-02-30', '2026-02-29', '2026-04-31']) {
+      expect(await refuses(confirm(mDate, deal.id, dateKey, { nextStep: { text: STEP, dueOn: badDay } }))).toBe('DEAL_UPDATE_DATE_INVALID');
+    }
+    expect(await tasksOf(mDate)).toHaveLength(0);
+
+    await sqlAdmin(
+      `UPDATE ludy_meetings.action_item SET when_parsed = '2028-02-29'::date
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, mDate],
+    );
+    const leapKey = (await status(mDate)).minutesKey as string;
+    const leapDone = await confirm(mDate, deal.id, leapKey, { nextStep: { text: STEP, dueOn: '2028-02-29' } });
+    expect(leapDone).toMatchObject({ dealId: deal.id, noteSaved: true });
+    const leapTasks = await tasksOf(mDate);
+    expect(leapTasks).toHaveLength(1);
+    expect(new Date(leapTasks[0]?.due as Date).toISOString()).toBe('2028-02-29T16:59:00.000Z');
   });
 });

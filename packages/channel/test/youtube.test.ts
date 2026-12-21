@@ -1,6 +1,7 @@
 // YouTube against recorded answers (shapes from the YouTube Data API v3 and Google OAuth docs); no live call.
 import { describe, expect, it } from 'vitest';
 import { YouTubeConnector, YouTubePublisher, YouTubeRefresher, clipBytes, clipCodepoints, newOAuthAttempt, youtubeQuotaResetAt, type EditInput, type Fetch, type PublishInput } from '../src/index.ts';
+import { GoogleClient } from '../src/youtube.ts';
 
 const APP = { clientId: '123456789012-abcdefgh12345678.apps.googleusercontent.com', clientSecret: 'test-google-secret-not-real' };
 const CHANNEL = 'UCabcdefghijklmnopqrstuv';
@@ -634,5 +635,50 @@ describe('YouTube edit (#1474)', () => {
     expect(await edit(none.fetchImpl, { externalId: 'not-a-video-id' })).toEqual({ kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' });
     expect(await edit(none.fetchImpl, { secret: '{}' })).toEqual({ kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' });
     expect(none.calls).toHaveLength(0);
+  });
+});
+
+describe('GoogleClient.putChunk HTTP 308 cleanup (#9818)', () => {
+  it('cancels the response body on HTTP 308 for immediate keep-alive reuse and tolerates cancel errors or null bodies', async () => {
+    let cancelled = 0;
+    let rejectCancelCalled = 0;
+    let callCount = 0;
+    const fetchImpl: Fetch = async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('proxy-attached-body'));
+          },
+          cancel() {
+            cancelled += 1;
+          },
+        });
+        return new Response(body, { status: 308, headers: { range: 'bytes=0-3' } });
+      }
+      if (callCount === 2) {
+        return {
+          status: 308,
+          ok: false,
+          body: {
+            cancel: async () => {
+              rejectCancelCalled += 1;
+              throw new Error('stream already closed');
+            },
+          },
+        } as unknown as Response;
+      }
+      return new Response(null, { status: 308 });
+    };
+
+    const client = new GoogleClient(APP, fetchImpl);
+    const chunk = new Uint8Array([1, 2, 3, 4]);
+    expect(await client.putChunk(SESSION, 'ya29.token-1', chunk, 0, 12, 'video/mp4', 30_000)).toEqual({ complete: false, body: null });
+    expect(cancelled).toBe(1);
+
+    expect(await client.putChunk(SESSION, 'ya29.token-1', chunk, 4, 12, 'video/mp4', 30_000)).toEqual({ complete: false, body: null });
+    expect(rejectCancelCalled).toBe(1);
+
+    expect(await client.putChunk(SESSION, 'ya29.token-1', chunk, 8, 12, 'video/mp4', 30_000)).toEqual({ complete: false, body: null });
   });
 });

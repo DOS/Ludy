@@ -31,12 +31,12 @@ const EXPORT_WORDS: NotesExportWords = {
   truncated: 'Đã cắt bớt',
 };
 
-describe('starterNoteTemplates (#3562)', () => {
-  it('provides the four built-in starter templates in Vietnamese and English within contract limits', () => {
+describe('starterNoteTemplates (#3562, #9587)', () => {
+  it('provides the three non-SOP client starter templates in Vietnamese and English within contract limits', () => {
     const vi = starterNoteTemplates('vi');
     const en = starterNoteTemplates('en');
-    expect(vi.map((t) => t.id)).toEqual(['meeting-notes', 'client-note', 'process-sop', 'weekly-work-log']);
-    expect(en.map((t) => t.id)).toEqual(['meeting-notes', 'client-note', 'process-sop', 'weekly-work-log']);
+    expect(vi.map((t) => t.id)).toEqual(['meeting-notes', 'client-note', 'weekly-work-log']);
+    expect(en.map((t) => t.id)).toEqual(['meeting-notes', 'client-note', 'weekly-work-log']);
     expect(vi[0]?.name).toBe('Biên bản họp');
     expect(en[0]?.name).toBe('Meeting notes');
 

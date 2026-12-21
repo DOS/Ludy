@@ -207,8 +207,8 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     await exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB });
     await eraseValue(value);
     // The erasure rewrote the lines run B made and dropped every private result of the meeting, so run A is not there to copy: the lines carry no mark that could be lost, the result is gone.
-    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runA }))).toBe('RESULT_NOT_FOUND');
-    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB }))).toBe('RESULT_NOT_FOUND');
+    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runA }))).toBe('TRANSCRIPT_RESULT_NOT_FOUND');
+    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB }))).toBe('TRANSCRIPT_RESULT_NOT_FOUND');
     const lines = await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
     expect(lines.rows.every((l) => !l.text.includes(value))).toBe(true);
   });

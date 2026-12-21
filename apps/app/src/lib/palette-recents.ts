@@ -4,7 +4,7 @@
 // resilient to SSR, private mode, QuotaExceededError, and corrupted JSON, and filtered
 // against enabled modules and member permissions.
 import { useCallback, useSyncExternalStore } from 'react';
-import type { NavMessage, ShellVisibility } from './apps.ts';
+import { VN_ONLY_SHELL_ROUTES, type NavMessage, type ShellVisibility } from './apps.ts';
 import { moduleOfPath, screenInstalled } from './modules.ts';
 import { MAX_PALETTE_RECENTS } from './palette.ts';
 
@@ -173,6 +173,9 @@ export function detailSectionKeyForPath(relativePathname: string): NavMessage | 
     if (first === 'inbox') return 'inbox';
     if (first === 'tasks') return 'tasks';
     if (first === 'projects') return 'projects';
+    if (first === 'deals') return 'deals';
+    if (first === 'contacts' && second !== 'import') return 'contacts';
+    if (first === 'companies' && second !== 'import') return 'companies';
     if (first === 'meetings' && second !== 'record') return 'meetings';
     if (first === 'social' && !STATIC_SOCIAL_SEGMENTS.has(second)) return 'social';
   }
@@ -196,6 +199,10 @@ export function isRecentItemVisible(item: Pick<RecentItem, 'path'>, ctx: RecentV
   if (pathname === '/ai-usage' || pathname.startsWith('/ai-usage/')) return ctx.visibility.manager;
   if (pathname === '/ai-connections' || pathname.startsWith('/ai-connections/')) return ctx.visibility.showAiConnections;
   if (pathname === '/audit' || pathname.startsWith('/audit/')) return ctx.visibility.manager;
+  if (ctx.visibility.isGlobalPack) {
+    const templatePath = `/$slug${pathname}`;
+    if (VN_ONLY_SHELL_ROUTES.has(templatePath)) return false;
+  }
   return true;
 }
 

@@ -18,10 +18,11 @@ import { z } from 'zod';
 import { zJournalReversal, type DocumentDirection, type JournalReversal } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
+import { activeFeeSettlementVoucherId } from './bank-fee-settlement.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { REVERSAL_SOURCE_TYPE } from './domain/ledger.ts';
-import { activeFxSettlementVoucherId } from './fx-settlement.ts';
+import { activeFxSettlementVoucherId, lockFxDocument, lockFxPartyBalance } from './fx-settlement.ts';
 import { postJournalEntry } from './ledger.ts';
 import { marketplaceReversalNotes } from './marketplace-reversal-guard.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
@@ -164,16 +165,105 @@ async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { sourc
   }
 }
 
-// The direction of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
-async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
+// A VND invoice settled by a net-of-fee bank voucher cannot be voided while that fee-settlement voucher stands (#10569).
+async function refuseFeeSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }, reversalDate: string): Promise<void> {
+  if (entry.source_type !== PURCHASE_SOURCE) return;
+  const voucherId = await activeFeeSettlementVoucherId(ctx, entry.source_id, reversalDate);
+  if (voucherId) {
+    throw new DomainError(
+      'FEE_SETTLEMENT_EXISTS',
+      409,
+      'Hóa đơn này đã được tất toán kèm phí ngân hàng; hãy đảo chứng từ tất toán trước khi đảo hóa đơn',
+      { voucherId },
+    );
+  }
+}
+
+// Refuse reversing journal entries owned by active TK 141 employee advances or expense claims (#10238):
+// (a) a purchase_document entry linked to a non-cancelled/non-rejected expense_claim_line;
+// (b) an employee_advance payout entry while status is disbursed / partially_settled / settled;
+// (c) an approved expense_claim settlement entry or delta voucher entry.
+async function refuseEmployeeAdvanceOrClaimReversal(
+  ctx: QueryContext,
+  entry: { id: string; source_type: string; source_id: string },
+): Promise<void> {
+  if (entry.source_type === PURCHASE_SOURCE) {
+    const { rows } = await sql<{ claim_id: string }>`
+      SELECT ec.id AS claim_id
+        FROM ludy_finance.expense_claim_line ecl
+        JOIN ludy_finance.expense_claim ec
+          ON ec.org_id = ecl.org_id
+         AND ec.id = ecl.claim_id
+       WHERE ecl.org_id = ${ctx.orgId}::uuid
+         AND ecl.purchase_document_id = ${entry.source_id}::uuid
+         AND ec.status NOT IN ('cancelled', 'rejected')
+       LIMIT 1`.execute(ctx.trx);
+    if (rows[0]) {
+      throw new DomainError(
+        'EXPENSE_CLAIM_DOCUMENT_LINKED',
+        409,
+        'Hóa đơn mua vào này đang gắn với đề nghị quyết toán / hoàn chi nhân viên nên không đảo được',
+        { claimId: rows[0].claim_id },
+      );
+    }
+  }
+
+  const isCashVoucher = entry.source_type === 'finance.cash_voucher';
+  const payoutVoucherCond = isCashVoucher ? sql`OR a.payout_voucher_id = ${entry.source_id}::uuid` : sql``;
+  const { rows: advRows } = await sql<{ advance_id: string }>`
+    SELECT a.id AS advance_id
+      FROM ludy_finance.employee_advance a
+     WHERE a.org_id = ${ctx.orgId}::uuid
+       AND a.status IN ('disbursed', 'partially_settled', 'settled')
+       AND (a.payout_journal_entry_id = ${entry.id}::uuid ${payoutVoucherCond})
+     LIMIT 1`.execute(ctx.trx);
+  if (advRows[0]) {
+    throw new DomainError(
+      'EMPLOYEE_ADVANCE_DISBURSED',
+      409,
+      'Bút toán này ghi sổ khoản tạm ứng nhân viên đã giải ngân nên không đảo được',
+      { advanceId: advRows[0].advance_id },
+    );
+  }
+
+  const deltaVoucherCond = isCashVoucher ? sql`OR ec.delta_voucher_id = ${entry.source_id}::uuid` : sql``;
+  const { rows: claimRows } = await sql<{ claim_id: string }>`
+    SELECT ec.id AS claim_id
+      FROM ludy_finance.expense_claim ec
+     WHERE ec.org_id = ${ctx.orgId}::uuid
+       AND ec.status = 'approved'
+       AND (ec.settlement_journal_entry_id = ${entry.id}::uuid ${deltaVoucherCond})
+     LIMIT 1`.execute(ctx.trx);
+  if (claimRows[0]) {
+    throw new DomainError(
+      'EXPENSE_CLAIM_APPROVED',
+      409,
+      'Bút toán này thuộc đề nghị quyết toán / hoàn chi nhân viên đã duyệt nên không đảo được',
+      { claimId: claimRows[0].claim_id },
+    );
+  }
+}
+
+// The direction and party group of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
+async function documentLockInfo(
+  ctx: CommandContext,
+  entry: { source_type: string; source_id: string },
+): Promise<{ direction: DocumentDirection; partyGroupId: string | null } | null> {
   if (entry.source_type !== PURCHASE_SOURCE) return null;
-  const document = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document')
-    .select('direction')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', entry.source_id)
-    .executeTakeFirst();
-  return document?.direction ?? 'purchase';
+  const { rows } = await sql<{ direction: DocumentDirection | null; party_group_id: string | null }>`
+    SELECT d.direction,
+           coalesce(p.duplicate_of, p.id, d.party_id)::text AS party_group_id
+      FROM ludy_finance.purchase_document d
+      LEFT JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+     WHERE d.org_id = ${ctx.orgId}::uuid
+       AND d.id = ${entry.source_id}::uuid`.execute(ctx.trx);
+  const row = rows[0];
+  return { direction: row?.direction ?? 'purchase', partyGroupId: row?.party_group_id ?? null };
+}
+
+async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
+  const info = await documentLockInfo(ctx, entry);
+  return info ? info.direction : null;
 }
 
 const VOID_LABELS: Record<DocumentDirection, string> = { purchase: 'hủy chứng từ mua', sale: 'hủy chứng từ bán' };
@@ -198,7 +288,9 @@ export const prepareReversal = defineCommand({
     const notes = await marketplaceReversalNotes(ctx, entry, request.entryDate);
     // The voucher of a settled supplier payment is not reversed while the payment is paid (#3700 S3c).
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
     await refuseFxSettledDocumentReversal(ctx, entry, request.entryDate);
+    await refuseFeeSettledDocumentReversal(ctx, entry, request.entryDate);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
       kind: REVERSAL_KIND,
@@ -224,6 +316,7 @@ export const reverseEntry = defineCommand({
     // Checked again at the approval: a payout posted after the request must not be left without its settlement (#3329).
     await marketplaceReversalNotes(ctx, entry, payload.entryDate);
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
     return postReversal(ctx, entry, payload.entryDate, payload.reason);
   },
 });
@@ -240,7 +333,18 @@ export async function postReversal(
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   // Under the entity's lock and the books of the day of the mirror, for every poster of a reversal (the approval of one and a replacement invoice).
   await refuseRegimeChange(ctx, entry, entryDate);
+  // Serialize document voiding against concurrent voucher FX settlements, invoice allocations, and supplier payments
+  // using the exact same lock order as cash-voucher.ts and supplier-payment.ts: lockBooks -> lockFxPartyBalance -> lockFxDocument (#9825).
+  const docInfo = await documentLockInfo(ctx, entry);
+  if (docInfo) {
+    if (docInfo.partyGroupId) {
+      await lockFxPartyBalance(ctx, entry.legal_entity_id, docInfo.direction, docInfo.partyGroupId);
+    }
+    await lockFxDocument(ctx, entry.source_id);
+  }
   await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
+  await refuseFeeSettledDocumentReversal(ctx, entry, entryDate);
+  await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
     .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])
@@ -276,6 +380,10 @@ export async function postReversal(
     throw error;
   });
   const journalEntryId = posted.id;
+  if (entry.source_type === 'finance.journal_voucher') {
+    await ctx.trx.deleteFrom('ludy_finance.ad_invoice_posting').where('org_id', '=', ctx.orgId).where('journal_voucher_id', '=', entry.source_id).execute();
+  }
+
   // A purchase entry: void Ludy's record of its document, naming this reversal (the database checks the link).
   const voidedDocumentId = entry.source_type === PURCHASE_SOURCE ? entry.source_id : null;
   if (posted.replayed) {
@@ -295,7 +403,7 @@ export async function postReversal(
       })
       .execute();
     // The event keeps its name for sales too (finance.purchase_document holds both directions) and says which it was.
-    const direction = (await documentDirection(ctx, entry)) ?? 'purchase';
+    const direction = docInfo?.direction ?? 'purchase';
     const voided = direction === 'sale' ? 'Hủy chứng từ bán do đảo bút toán' : 'Hủy chứng từ mua do đảo bút toán';
     await ctx.activity('finance.purchase_document', voidedDocumentId, direction === 'sale' ? 'sale.voided' : 'purchase.voided', voided);
     await ctx.emit('finance.purchase.voided', { documentId: voidedDocumentId, reversalEntryId: journalEntryId, direction });

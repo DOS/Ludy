@@ -75,3 +75,34 @@ export function FollowTranscriptIcon(props: MeetingIconProps) {
     </IconFrame>
   );
 }
+
+export function PrevChapterIcon(props: MeetingIconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M6 5v14" />
+      <polygon points="18 5.5 9 12 18 18.5 18 5.5" />
+    </IconFrame>
+  );
+}
+
+export function NextChapterIcon(props: MeetingIconProps) {
+  return (
+    <IconFrame {...props}>
+      <polygon points="6 5.5 15 12 6 18.5 6 5.5" />
+      <path d="M18 5v14" />
+    </IconFrame>
+  );
+}
+
+export function KeyboardIcon(props: MeetingIconProps) {
+  return (
+    <IconFrame {...props}>
+      <rect x="2.5" y="5.5" width="19" height="13" rx="2" />
+      <path d="M6.5 10h.01" />
+      <path d="M10 10h.01" />
+      <path d="M13.5 10h.01" />
+      <path d="M17.5 10h.01" />
+      <path d="M7.5 14.5h9" />
+    </IconFrame>
+  );
+}

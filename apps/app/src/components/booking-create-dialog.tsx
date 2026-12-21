@@ -15,6 +15,7 @@ import { ErrorText, Field, isEmailAddress } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import type { Slot } from '../lib/booking.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { SlotPicker, whenOf } from '../routes/booking-page.tsx';
 
@@ -87,6 +88,7 @@ export function BookingCreateDialog({
       testId="booking-create-dialog"
       submitTestId="booking-create-submit"
       submitLabel={t('submit')}
+      wide
       busy={create.isPending}
       dirty={Boolean(selectedContact || selectedSlot || note.trim())}
       submitDisabled={!chosenType || !selectedContact || !selectedSlot}
@@ -101,163 +103,171 @@ export function BookingCreateDialog({
         <div className="space-y-2 text-sm text-muted-foreground" data-testid="booking-create-no-types">
           <p>{manager ? t('noTypes') : t('noTypesMember')}</p>
           {manager && (
-            <BookingSettingsLink slug={slug} anchor="eventTypes" className="text-link underline-offset-4 hover:underline">
+            <BookingSettingsLink slug={slug} anchor="eventTypes" className={`inline-flex items-center text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
               {t('noTypesLink')}
             </BookingSettingsLink>
           )}
         </div>
       ) : (
-        <>
-          <Field label={t('typeLabel')}>
-            {(control) => (
-              <NativeSelect
-                {...control}
-                className="w-full"
-                value={chosenType.id}
-                data-testid="booking-create-type"
-                onChange={(e) => {
-                  setTypeId(e.target.value);
-                  setSelectedSlot(null);
-                  create.reset();
-                }}
-              >
-                {eventTypes.map((e) => (
-                  <NativeSelectOption key={e.id} value={e.id}>
-                    {e.title}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2" data-testid="booking-create-grid">
+            <div className="min-w-0 space-y-3">
+              <Field label={t('typeLabel')}>
+                {(control) => (
+                  <NativeSelect
+                    {...control}
+                    className="w-full"
+                    value={chosenType.id}
+                    data-testid="booking-create-type"
+                    onChange={(e) => {
+                      setTypeId(e.target.value);
+                      setSelectedSlot(null);
+                      create.reset();
+                    }}
+                  >
+                    {eventTypes.map((e) => (
+                      <NativeSelectOption key={e.id} value={e.id}>
+                        {e.title}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
 
-          {selectedContact ? (
-            <div className="space-y-1.5" data-testid="booking-create-contact-selected">
-              <p className="text-sm font-normal text-muted-foreground">{t('contactLabel')}</p>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-sm">
-                <div className="min-w-0">
-                  <p className="truncate font-medium text-foreground">{selectedContact.name}</p>
-                  <p className="truncate text-xs text-muted-foreground">{selectedContact.email ?? t('contactNoEmailShort')}</p>
+              {selectedContact ? (
+                <div className="space-y-1.5" data-testid="booking-create-contact-selected">
+                  <p className="text-sm font-normal text-muted-foreground">{t('contactLabel')}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-sm">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">{selectedContact.name}</p>
+                      <p className="truncate text-xs text-muted-foreground">{selectedContact.email ?? t('contactNoEmailShort')}</p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => {
+                        setSelectedContact(null);
+                        create.reset();
+                        setTimeout(() => contactSearchRef.current?.focus(), 0);
+                      }}
+                      data-testid="booking-create-contact-change"
+                    >
+                      {t('contactChange')}
+                    </Button>
+                  </div>
+                  {!contactHasEmail && (
+                    <p role="status" className="text-xs text-warning" data-testid="booking-create-no-email-hint">
+                      {t('contactNoEmailHint')}
+                    </p>
+                  )}
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setSelectedContact(null);
-                    create.reset();
-                    setTimeout(() => contactSearchRef.current?.focus(), 0);
-                  }}
-                  data-testid="booking-create-contact-change"
-                >
-                  {t('contactChange')}
-                </Button>
-              </div>
-              {!contactHasEmail && (
-                <p role="status" className="text-xs text-warning" data-testid="booking-create-no-email-hint">
-                  {t('contactNoEmailHint')}
-                </p>
+              ) : (
+                <div className="space-y-2" data-testid="booking-create-contact-picker">
+                  <Field label={t('contactLabel')}>
+                    {(control) => (
+                      <Input
+                        {...control}
+                        ref={contactSearchRef}
+                        type="search"
+                        placeholder={t('contactSearchPlaceholder')}
+                        maxLength={100}
+                        value={contactSearch}
+                        onChange={(e) => setContactSearch(e.target.value)}
+                        data-testid="booking-create-contact-search"
+                      />
+                    )}
+                  </Field>
+                  <div aria-live="polite">
+                    {contacts.error ? (
+                      <ErrorText>{errorMessage(contacts.error)}</ErrorText>
+                    ) : contacts.isPending ? (
+                      <p className="text-xs text-muted-foreground" role="status">
+                        {t('contactLoading')}
+                      </p>
+                    ) : contactItems.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('contactEmpty')}</p>
+                    ) : (
+                      <ul className="max-h-44 space-y-1 overflow-y-auto">
+                        {contactItems.map((c) => (
+                          <li key={c.id}>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className={`h-auto min-h-7 w-full justify-between gap-2 py-1.5 text-left ${PHONE_TARGET}`}
+                              onClick={() => {
+                                setSelectedContact(c);
+                                create.reset();
+                              }}
+                              data-testid="booking-create-contact-item"
+                            >
+                              <span className="truncate font-medium text-foreground">{c.name}</span>
+                              <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{c.email ?? t('contactNoEmailShort')}</span>
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
-          ) : (
-            <div className="space-y-2" data-testid="booking-create-contact-picker">
-              <Field label={t('contactLabel')}>
+
+            <div className="min-w-0 space-y-3">
+              <div className="space-y-1.5" data-testid="booking-create-slot-section">
+                <p className="text-sm font-normal text-muted-foreground">{t('slotLabel')}</p>
+                {selectedSlot ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-sm" data-testid="booking-create-slot-selected">
+                    <span className="font-medium text-foreground">{whenOf(selectedSlot, zone, locale)}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => {
+                        setSelectedSlot(null);
+                        create.reset();
+                      }}
+                      data-testid="booking-create-slot-change"
+                    >
+                      {t('slotChange')}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto rounded-lg border border-border p-2.5">
+                    <SlotPicker
+                      key={chosenType.id}
+                      path={slotPath}
+                      zone={zone}
+                      onPick={(s) => {
+                        setSelectedSlot(s);
+                        create.reset();
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <Field label={t('noteLabel')}>
                 {(control) => (
-                  <Input
+                  <Textarea
                     {...control}
-                    ref={contactSearchRef}
-                    type="search"
-                    placeholder={t('contactSearchPlaceholder')}
-                    maxLength={100}
-                    value={contactSearch}
-                    onChange={(e) => setContactSearch(e.target.value)}
-                    data-testid="booking-create-contact-search"
+                    rows={2}
+                    maxLength={1000}
+                    placeholder={t('notePlaceholder')}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    data-testid="booking-create-note"
                   />
                 )}
               </Field>
-              <div aria-live="polite">
-                {contacts.error ? (
-                  <ErrorText>{errorMessage(contacts.error)}</ErrorText>
-                ) : contacts.isPending ? (
-                  <p className="text-xs text-muted-foreground" role="status">
-                    {t('contactLoading')}
-                  </p>
-                ) : contactItems.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{t('contactEmpty')}</p>
-                ) : (
-                  <ul className="max-h-44 space-y-1 overflow-y-auto">
-                    {contactItems.map((c) => (
-                      <li key={c.id}>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-auto min-h-7 w-full justify-between gap-2 py-1.5 text-left max-md:min-h-11"
-                          onClick={() => {
-                            setSelectedContact(c);
-                            create.reset();
-                          }}
-                          data-testid="booking-create-contact-item"
-                        >
-                          <span className="truncate font-medium text-foreground">{c.name}</span>
-                          <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{c.email ?? t('contactNoEmailShort')}</span>
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
             </div>
-          )}
-
-          <div className="space-y-1.5" data-testid="booking-create-slot-section">
-            <p className="text-sm font-normal text-muted-foreground">{t('slotLabel')}</p>
-            {selectedSlot ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-sm" data-testid="booking-create-slot-selected">
-                <span className="font-medium text-foreground">{whenOf(selectedSlot, zone, locale)}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setSelectedSlot(null);
-                    create.reset();
-                  }}
-                  data-testid="booking-create-slot-change"
-                >
-                  {t('slotChange')}
-                </Button>
-              </div>
-            ) : (
-              <div className="max-h-64 overflow-y-auto rounded-lg border border-border p-2.5">
-                <SlotPicker
-                  key={chosenType.id}
-                  path={slotPath}
-                  zone={zone}
-                  onPick={(s) => {
-                    setSelectedSlot(s);
-                    create.reset();
-                  }}
-                />
-              </div>
-            )}
           </div>
 
-          <Field label={t('noteLabel')}>
-            {(control) => (
-              <Textarea
-                {...control}
-                rows={2}
-                maxLength={1000}
-                placeholder={t('notePlaceholder')}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                data-testid="booking-create-note"
-              />
-            )}
-          </Field>
-
           {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
-        </>
+        </div>
       )}
     </FormDialog>
   );

@@ -153,4 +153,14 @@ describe('allocateAskablePayables (#7608)', () => {
     const iB = bill({ id: '00000000-0000-4000-8000-000000000002', invoiceDate: '2026-10-01', invoiceSeries: '1C26TAA', invoiceNumber: '5', total: '100' });
     expect([...allocateAskablePayables([iA, iB], '100')]).toEqual(['00000000-0000-4000-8000-000000000002']);
   });
+
+  it('subtracts namedSettledVnd so a newer bill paid by invoiceAllocations does not hide an older unpaid bill (#9825)', () => {
+    const older = bill({ id: 'doc-old', invoiceDate: '2026-09-01', total: '2000000' });
+    const newerPaid = bill({ id: 'doc-new', invoiceDate: '2026-09-10', total: '2000000', namedSettledVnd: '2000000' });
+    expect([...allocateAskablePayables([older, newerPaid], '2000000')]).toEqual(['doc-old']);
+
+    // Partial named payment hides the partially paid bill while leaving the older full bill askable.
+    const newerPartial = bill({ id: 'doc-partial', invoiceDate: '2026-09-10', total: '2000000', namedSettledVnd: '500000' });
+    expect([...allocateAskablePayables([older, newerPartial], '3500000')]).toEqual(['doc-old']);
+  });
 });

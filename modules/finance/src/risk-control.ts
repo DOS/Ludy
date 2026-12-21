@@ -12,7 +12,7 @@ import {
   type FinanceRiskControlSummaryInput,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { BOOK_CURRENCY } from './domain/foreign-currency.ts';
+import { orgLocale } from './book-currency.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   evaluateRiskControlSummary,
@@ -29,6 +29,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
   input: zFinanceRiskControlSummaryInput,
   handler: async (ctx, input: FinanceRiskControlSummaryInput): Promise<FinanceRiskControlSummary> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
     const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
     const bounds = monthBounds(input.month);
 
@@ -146,7 +147,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
 
     const purchaseDocs: RiskControlPurchaseDocInput[] = purchaseRows.map((row) => {
       const currency = row.currency.trim().toUpperCase();
-      const isVnd = currency === BOOK_CURRENCY;
+      const isBookCurrency = currency === bookCurrency;
       return {
         documentId: row.document_id,
         partyId: row.party_id,
@@ -154,14 +155,14 @@ export const financeRiskControlSummaryQuery = defineQuery({
         invoiceNumber: row.invoice_number,
         invoiceDate: row.invoice_date,
         // Foreign-currency purchase_document rows store the original currency face value in
-        // foreign_total, the conversion rate in exchange_rate, and the booked VND equivalent in total
+        // foreign_total, the conversion rate in exchange_rate, and the booked book-currency equivalent in total
         // (enforced jointly by CHECK constraint purchase_document_foreign_amounts). If an unconstrained
-        // non-VND row ever lacks exchange_rate/foreign_total, leave totalVnd null so we flag missing FX
-        // rather than silently comparing raw foreign face value against a VND threshold.
-        total: isVnd ? row.total : (row.foreign_total ?? row.total),
+        // non-book row ever lacks exchange_rate/foreign_total, leave totalVnd null so we flag missing FX
+        // rather than silently comparing raw foreign face value against a book-currency threshold.
+        total: isBookCurrency ? row.total : (row.foreign_total ?? row.total),
         currency,
-        totalVnd: isVnd ? row.total : row.exchange_rate !== null && row.foreign_total !== null ? row.total : null,
-        exchangeRate: isVnd ? null : row.exchange_rate,
+        totalVnd: isBookCurrency ? row.total : row.exchange_rate !== null && row.foreign_total !== null ? row.total : null,
+        exchangeRate: isBookCurrency ? null : row.exchange_rate,
         taxCode: row.tax_code,
       };
     });
@@ -184,6 +185,8 @@ export const financeRiskControlSummaryQuery = defineQuery({
       staleDays,
       totalPurchaseInvoices,
       totalStaleProposals,
+      bookCurrency,
+      localizationPack,
     });
   },
 });

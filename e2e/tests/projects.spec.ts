@@ -180,7 +180,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await viewTabs.getByRole('tab', { name: 'Việc đang làm' }).click();
     await expect(cards).toHaveCount(1);
     await expect(viewTabs.getByRole('tab', { name: 'Việc đang làm' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('button', { name: 'Đổi tên' })).toBeVisible();
+    await expect(page.getByTestId('view-tabs-actions')).toBeVisible();
     await viewTabs.getByRole('tab', { name: 'Tất cả' }).click();
     await expect(cards).toHaveCount(5);
     const searchBox = page.getByTestId('task-filter-search');

@@ -904,6 +904,9 @@ export function SignDirectPage() {
     setRecipientEmail('');
     setMergeValues(() => Object.create(null) as Record<string, string>);
     setFieldValues({});
+    otpRequestInFlightRef.current = null;
+    otpVerifyInFlightRef.current = null;
+    startInFlightRef.current = null;
     setStarting(false);
     setStartError(null);
   }, []);
@@ -995,15 +998,20 @@ export function SignDirectPage() {
     void loadView(token, null);
   }, [token, tokenEpoch, loadView]);
 
+  const otpRequestInFlightRef = useRef<number | null>(null);
+  const otpVerifyInFlightRef = useRef<number | null>(null);
+  const startInFlightRef = useRef<number | null>(null);
+
   const handleRequestOtp = async () => {
-    if (!token) return;
-    const activeToken = token;
     const session = linkSessionRef.current;
+    if (!token || otpRequestInFlightRef.current === session) return;
+    const activeToken = token;
     const cleanEmail = otpEmail.trim().toLowerCase();
     if (!SIMPLE_EMAIL_PATTERN.test(cleanEmail)) {
       setOtpError(t('emailInvalidError'));
       return;
     }
+    otpRequestInFlightRef.current = session;
     setOtpSending(true);
     setOtpError(null);
     setOtpLocked(false);
@@ -1024,6 +1032,9 @@ export function SignDirectPage() {
       }
       setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
+      if (otpRequestInFlightRef.current === session) {
+        otpRequestInFlightRef.current = null;
+      }
       if (linkSessionRef.current === session) {
         setOtpSending(false);
       }
@@ -1032,10 +1043,11 @@ export function SignDirectPage() {
 
   const handleVerifyOtp = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
-    const activeToken = token;
     const session = linkSessionRef.current;
+    if (!token || otpVerifyInFlightRef.current === session) return;
+    const activeToken = token;
     const cleanEmail = otpEmail.trim().toLowerCase();
+    otpVerifyInFlightRef.current = session;
     setOtpVerifying(true);
     setOtpError(null);
     try {
@@ -1072,6 +1084,9 @@ export function SignDirectPage() {
       }
       setOtpError(publicErrorMessage(error, t('otpVerifyFailed')));
     } finally {
+      if (otpVerifyInFlightRef.current === session) {
+        otpVerifyInFlightRef.current = null;
+      }
       if (linkSessionRef.current === session) {
         setOtpVerifying(false);
       }
@@ -1080,9 +1095,9 @@ export function SignDirectPage() {
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token || viewState?.state !== 'ready') return;
-    const activeToken = token;
     const session = linkSessionRef.current;
+    if (!token || viewState?.state !== 'ready' || startInFlightRef.current === session) return;
+    const activeToken = token;
     const snapshotView = viewState;
     const effectiveEmail =
       snapshotView.otpVerified && snapshotView.verifiedEmail ? snapshotView.verifiedEmail : recipientEmail;
@@ -1100,6 +1115,7 @@ export function SignDirectPage() {
       return;
     }
 
+    startInFlightRef.current = session;
     setStarting(true);
     setStartError(null);
     try {
@@ -1143,6 +1159,9 @@ export function SignDirectPage() {
       }
       setStartError(publicErrorMessage(error, t('invalidTitle')));
     } finally {
+      if (startInFlightRef.current === session) {
+        startInFlightRef.current = null;
+      }
       if (linkSessionRef.current === session) {
         setStarting(false);
       }

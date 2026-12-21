@@ -182,8 +182,8 @@ describe('open deals decimal-string money and formatting', () => {
 
   it('filters open deals and resolves pipeline stage names with localized fallback', () => {
     const stages: PipelineStage[] = [
-      { id: 's-open', name: 'Báo giá', kind: 'open', position: 2 },
-      { id: 's-won', name: 'Thắng', kind: 'won', position: 5 },
+      { id: 's-open', name: 'Báo giá', kind: 'open', position: 2, winProbability: 0 },
+      { id: 's-won', name: 'Thắng', kind: 'won', position: 5, winProbability: 100 },
     ];
     const open = fakeDeal({ id: 'd1', stageId: 's-open', stageKind: 'open' });
     const won = fakeDeal({ id: 'd2', stageId: 's-won', stageKind: 'won' });
