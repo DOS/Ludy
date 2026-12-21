@@ -451,11 +451,13 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
   });
 
   it('writes the whole line as NFC, not only the word that was chosen (#7569)', async () => {
-    // Words typed with combining marks (a pasted or imported line): matching is done on the NFC text, so the line is stored as NFC and the untouched words are normalised with the chosen one.
+    // Words typed with combining marks (a legacy NFD row in storage): matching is done on the NFC text, so the line is stored as NFC and the untouched words are normalised with the chosen one.
     const decomposed = 'Vie\u0323\u0302t Cro\u0302p và Cro\u0302p';
     const made = await meetingWith([decomposed]);
     const [x] = made.lines as [Line];
-    expect(x.text).toBe(decomposed);
+    // draft_store normalizes new writes to NFC (#11006); seed a legacy NFD row directly to verify replace_word normalizes pre-existing NFD lines.
+    await sql('UPDATE ludy_meetings.transcript_segment SET text = $1 WHERE org_id = $2 AND id = $3', [decomposed, orgId, x.id]);
+    expect((await lines(made.meetingId))[0]?.text).toBe(decomposed);
     const offer = (await matches('recorder', made.meetingId, 'Crôp')).matches;
     expect(offer.map((m) => m.occurrences)).toEqual([2]);
     await replace('recorder', made.meetingId, 'Crôp', 'Crove', offer.map((m) => ({ segmentId: m.segmentId, version: m.version })));
