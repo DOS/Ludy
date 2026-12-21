@@ -183,6 +183,14 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
         (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))
           .rows[0]?.id as string,
     );
+    // Pin this #11185 multi-currency test to TT133 until Slice 3 migrates posting commands to 4-digit international charts.
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt133', '2026.1', '1900-01-01') ON CONFLICT DO NOTHING`,
+        [orgId, entityId],
+      ),
+    );
 
     // 1. USD Opening Balance with cents
     const opening = await rt.execute<{ journalEntryId: string; lines: number }>(
@@ -434,6 +442,12 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     await withAdmin(async (c) => {
       usEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [usOrg.orgId])).rows[0]!.id;
       vnEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [vnOrg.orgId])).rows[0]!.id;
+      // Pin this #11185 trigger-guard test to TT133 until Slice 3 migrates posting commands to 4-digit international charts.
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt133', '2026.1', '1900-01-01') ON CONFLICT DO NOTHING`,
+        [usOrg.orgId, usEntity],
+      );
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'US Vendor'), ($3, $4, 'organization', 'VN Vendor')`, [
         usOrg.orgId, usParty, vnOrg.orgId, vnParty,
       ]);

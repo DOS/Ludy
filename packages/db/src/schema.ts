@@ -1255,8 +1255,8 @@ export type IntakeItemTable = Refine<
   'legal_entity_id'
 >;
 
-// The charts of accounts Ludy knows (#1403): a regime and its version. Read only for tenant roles.
-export const BOOKS_REGIMES = ['tt133', 'tt99'] as const;
+// The charts of accounts Ludy knows (#1403, #11393): a regime and its version. Read only for tenant roles.
+export const BOOKS_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
 export type BooksRegime = (typeof BOOKS_REGIMES)[number];
 export type ChartTable = Refine<G.FinanceChartTable, { regime: ColumnType<BooksRegime, never, never> }>;
 // The chart an entity's books follow from a fiscal year on (no row: TT133 2026.1). Read only for tenant roles.
