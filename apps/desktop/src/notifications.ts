@@ -196,10 +196,12 @@ function formatErrorForLog(error: unknown): string {
       raw = error;
     } else if (error instanceof Error) {
       const msg: unknown = error.message;
-      if (typeof msg === 'string') {
+      if (typeof msg === 'string' && msg.length > 0) {
         raw = msg;
-      } else if (msg !== undefined && msg !== null) {
+      } else if (msg !== undefined && msg !== null && msg !== '') {
         raw = String(msg);
+      } else if (typeof error.name === 'string' && error.name.length > 0) {
+        raw = error.name;
       }
     } else if (error !== null && typeof error === 'object') {
       const maybeMessage = (error as { message?: unknown }).message;
@@ -441,7 +443,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
       safeLog(`notification setInterval failed: ${formatErrorForLog(error)}`);
       return;
     }
-    if (stopped || suspended || activeKey === null) {
+    if (stopped || suspended || activeKey === null || timer !== undefined) {
       if (handle !== undefined) {
         try {
           clearTimer(handle);
@@ -535,7 +537,9 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
 
   const activeSessionKey = (): string | null => {
     if (stopped || suspended) return null;
-    return configuredSessionKey();
+    const key = configuredSessionKey();
+    if (stopped || suspended) return null;
+    return key;
   };
 
   // Built outside pollNow so the OS notification click closure never retains pollNow's token/target context.
@@ -639,6 +643,12 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
           const presentation = describeDesktopNotification(item, orgSlug);
           const targetUrl = presentation ? resolveNotificationUrl(ludyUrl, presentation.path) : null;
           if (stopped || suspended || seq !== pollSeq) break;
+          if (!presentation || !targetUrl) {
+            if (!stopped && !suspended && seq === pollSeq && activeKey === key) {
+              touchSeen(id, seenLimit);
+            }
+            continue;
+          }
           const loopKey = activeSessionKey();
           if (stopped || suspended || seq !== pollSeq || loopKey !== key) {
             if (!stopped && !suspended && seq === pollSeq && loopKey === null) {
@@ -646,17 +656,13 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
             }
             break;
           }
-          if (!presentation || !targetUrl) {
-            touchSeen(id, seenLimit);
-            continue;
-          }
           try {
             deps.showNotification({
               title: presentation.title,
               body: presentation.body,
               onClick: createNotificationClickHandler(key, targetUrl),
             });
-            if (!stopped && !suspended && seq === pollSeq && activeKey === key) {
+            if (!stopped && baselineDone && activeKey === key) {
               touchSeen(id, seenLimit);
             }
             shown += 1;
@@ -666,12 +672,10 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
         }
       } catch (error: unknown) {
         let isUnauthorized = false;
-        if (error instanceof DesktopApiError) {
-          try {
-            isUnauthorized = error.status === 401;
-          } catch {
-            isUnauthorized = false;
-          }
+        try {
+          isUnauthorized = error instanceof DesktopApiError && error.status === 401;
+        } catch {
+          isUnauthorized = false;
         }
         if (isUnauthorized) {
           if (stopped || suspended || seq !== pollSeq) return;
@@ -687,7 +691,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
           safeLog('notification poll returned 401; triggering session recheck');
           try {
             await Promise.resolve().then(() => {
-              if (stopped) return;
+              if (stopped || suspended || seq !== pollSeq || activeSessionKey() !== key) return;
               return deps.onUnauthorized();
             });
           } catch (unauthError: unknown) {

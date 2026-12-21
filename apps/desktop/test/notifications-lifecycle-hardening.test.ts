@@ -262,10 +262,14 @@ describe('notifications lifecycle hardening (#11313)', () => {
     await pollerC.pollNow();
     feedC = [...batch, baseItem];
     await pollerC.pollNow();
-    expect(shownC).toHaveLength(1);
+    expect(shownC).toEqual(['Bản nháp biên bản đã sẵn sàng để bạn xem']);
     pollerC.resume();
-    await flushMicrotasks();
-    expect(shownC.length).toBeGreaterThanOrEqual(3);
+    await pollerC.pollNow();
+    expect(shownC).toEqual([
+      'Bản nháp biên bản đã sẵn sàng để bạn xem',
+      'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới',
+      'Hôm nay bạn có sự kiện trong lịch',
+    ]);
     pollerC.stop();
 
     // Case 4: Sign-out (session = null) inside showNotification() halts remaining items and tears down timer.
@@ -309,6 +313,10 @@ describe('notifications lifecycle hardening (#11313)', () => {
   it('guards onUnauthorized against stopped state and overlapping 401 re-entrancy', async () => {
     let unauthorizedCalls = 0;
     let releaseUnauthorized: (() => void) | null = null;
+    let notifyEntered: (() => void) | null = null;
+    let enteredFirst = new Promise<void>((resolve) => {
+      notifyEntered = resolve;
+    });
     let poller!: ReturnType<typeof createNotificationPoller>;
 
     poller = createNotificationPoller({
@@ -319,6 +327,7 @@ describe('notifications lifecycle hardening (#11313)', () => {
       openExternal: async () => undefined,
       onUnauthorized: async () => {
         unauthorizedCalls += 1;
+        notifyEntered?.();
         await new Promise<void>((resolve) => {
           releaseUnauthorized = resolve;
         });
@@ -328,22 +337,25 @@ describe('notifications lifecycle hardening (#11313)', () => {
     });
 
     const firstPoll = poller.pollNow();
-    await flushMicrotasks();
+    await enteredFirst;
     expect(unauthorizedCalls).toBe(1);
 
     // While first onUnauthorized() is still in flight, suspend -> resume triggers a second 401 poll.
     poller.suspend();
     poller.resume();
-    await flushMicrotasks();
+    await poller.pollNow();
     expect(unauthorizedCalls).toBe(1);
 
     // Once first onUnauthorized() resolves, a subsequent 401 invokes it cleanly again.
     releaseUnauthorized?.();
     await firstPoll;
     releaseUnauthorized = null;
+    enteredFirst = new Promise<void>((resolve) => {
+      notifyEntered = resolve;
+    });
 
     const thirdPoll = poller.pollNow();
-    await flushMicrotasks();
+    await enteredFirst;
     expect(unauthorizedCalls).toBe(2);
     releaseUnauthorized?.();
     await thirdPoll;
@@ -456,7 +468,9 @@ describe('notifications lifecycle hardening (#11313)', () => {
       Object.create(null),
       makeNullProtoWithThrowingMessage(),
       makeThrowingMessageError(),
-      new Error(`evil\r\nFAKE_LINE\t\x00\x07\x1b[31m\x7f\x85\x9f\u202e\u2066\u200e\u200f\u061c\u2028\u2029\u{e0041}\ud800\udc00${'x'.repeat(1_000)}\ud83d\ude00`),
+      new Error(
+        `evil\r\nFAKE_LINE\t\x00\x07\x1b[31m\x7f\x85\x9f\u202e\u2066\u200e\u200f\u061c\u2028\u2029\u{e0041}A\ud800B\udc00C\udc00\ud800\ud83d\ude00${'x'.repeat(1_000)}\ud800`,
+      ),
     ];
 
     const logs: string[] = [];
@@ -534,7 +548,7 @@ describe('notifications lifecycle hardening (#11313)', () => {
       expect(hasForbiddenLogChar(entry)).toBe(false);
     }
     expect(logs.some((entry) => entry.includes('unknown error'))).toBe(true);
-    expect(logs.some((entry) => entry.includes('evil FAKE_LINE'))).toBe(true);
+    expect(logs.some((entry) => entry.includes('evil FAKE_LINE') && entry.includes('ABC\ud83d\ude00'))).toBe(true);
     poller.stop();
   });
 
