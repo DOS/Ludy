@@ -1200,6 +1200,15 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
       }
     }
 
+    // Open a draft payroll run and verify via adminPool that peer payroll_line rows genuinely exist
+    // before asserting PG RLS returns 0 peer rows to repA and deptMgrA.
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
+    const seededPeerPayLines = await adminPool.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM ludy_hr.payroll_line WHERE org_id = $1 AND employee_id <> $2`,
+      [o.orgId, o.empAId],
+    );
+    expect(Number(seededPeerPayLines.rows[0]?.cnt ?? '0')).toBeGreaterThanOrEqual(2);
+
     // Sales rep (member) strict isolation: PG RLS & oRPC return strictly own commission rows
     // and 0 rows from manager-only payroll_employment or peer payroll_line tables.
     await withTenantCtx(
@@ -1921,7 +1930,10 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
     // Base salary / gross is completely untouched by negative commission excess (Art. 102)
     expect(money(novLineAfterA.figures!.gross).eq(novBaseGrossA)).toBe(true);
 
-    // Graceful apps_off fallbacks (Finance off, CRM off, both off) without SQL errors or cross-module leaks
+    // Graceful apps_off isolation invariants (Finance off, CRM off, both off):
+    // no cross-module SQL error or CRM row leak when sibling modules are disabled,
+    // and manual batch entry continues to work independently.
+    // (Product-flow fallbackMode/fallbackSuggestions copy stays in hr-stage39c-attribution-sync.db.test.ts.)
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`,
       [o.orgId],
@@ -1933,8 +1945,6 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
     );
     expect(finOffPreview.crmUnavailable).toBe(false);
     expect(finOffPreview.financeUnavailable).toBe(true);
-    expect(finOffPreview.fallbackMode).toBe('confirmed_order_only');
-    expect(finOffPreview.fallbackSuggestions).toContain('confirmed_order');
 
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[] WHERE org_id = $1`,
@@ -1946,8 +1956,6 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
       { periodMonth: '2026-10' },
     );
     expect(crmOffPreview.crmUnavailable).toBe(true);
-    expect(crmOffPreview.fallbackMode).toBe('manual_batch_only');
-    expect(crmOffPreview.fallbackSuggestions).toContain('manual_batch');
     expect(crmOffPreview.lines).toEqual([]);
     const crmOffScan = await o.query<HrCommissionClawbackScanResult>(
       o.owner,
@@ -1967,8 +1975,7 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
       { periodMonth: '2026-12' },
     );
     expect(bothOffPreview.crmUnavailable).toBe(true);
-    expect(bothOffPreview.financeUnavailable).toBe(true);
-    expect(bothOffPreview.fallbackMode).toBe('manual_batch_only');
+    expect(bothOffPreview.lines).toEqual([]);
     const manualFallback = await o.exec<HrCommissionStatementActionResult>(
       o.owner,
       'hr.commission.statement.create_manual',

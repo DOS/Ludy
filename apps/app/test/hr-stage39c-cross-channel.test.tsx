@@ -350,7 +350,7 @@ function collectLeafStrings(
 }
 
 function extractPlaceholders(text: string): string[] {
-  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)(?:,[^}]+)?\}/g)].map((m) => m[1]!))].sort();
+  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)/g)].map((m) => m[1]!))].sort();
 }
 
 function renderHtml(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
@@ -1178,21 +1178,21 @@ describe('HR Stage 39C S39C-5 Web cross-channel verification (#10859)', () => {
     expect(state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }])?.status).toBe('error');
     expect(containerFeed403.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
 
-    // Viewer with Vy disabled also renders 0 commission watch buttons
+    // AI/Vy disabled (canUseVy = false) still renders deterministic HR commission watches and routes on click
     await domHarness.teardownScopedDom();
     state.qc.clear();
     state.navigated = [];
     state.canUseVy = false;
-    state.hrActionFeed = null;
+    state.hrActionFeed = { items: [ownerPendingWatch] };
 
-    const bodyViewer = domHarness.installScopedDom();
-    const containerViewer = new FakeDomNode(1, 'div');
-    bodyViewer.appendChild(containerViewer);
-    const rootViewer = createRoot(containerViewer as unknown as Element);
-    domHarness.setMountedRoot(rootViewer);
+    const bodyVyOff = domHarness.installScopedDom();
+    const containerVyOff = new FakeDomNode(1, 'div');
+    bodyVyOff.appendChild(containerVyOff);
+    const rootVyOff = createRoot(containerVyOff as unknown as Element);
+    domHarness.setMountedRoot(rootVyOff);
 
     await act(async () => {
-      rootViewer.render(
+      rootVyOff.render(
         <QueryClientProvider client={state.qc}>
           <I18nProvider>
             <VyWorkspacePage />
@@ -1201,19 +1201,17 @@ describe('HR Stage 39C S39C-5 Web cross-channel verification (#10859)', () => {
       );
     });
     for (let i = 0; i < 30; i += 1) {
-      const feedState = state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }]);
-      if (
-        containerViewer.querySelector('[data-testid="coworker-chat-status"]') !== null &&
-        feedState?.status === 'error'
-      ) {
-        break;
-      }
+      if (containerVyOff.querySelectorAll('[data-testid="vy-rail-hr-watch"]').length === 1) break;
       await act(async () => {
         await Promise.resolve();
       });
     }
-    expect(state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }])?.status).toBe('error');
-    expect(containerViewer.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
+    const vyOffBtns = containerVyOff.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
+    expect(vyOffBtns).toHaveLength(1);
+    await act(async () => {
+      vyOffBtns[0]!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.navigated).toEqual([{ href: '/hoa-mai/hr/employees?tab=approvals&section=commissions' }]);
   });
 
   it('enforces strict vi/en i18n parity, placeholder parity, Vietnamese diacritics, and zero em/en dashes', () => {
