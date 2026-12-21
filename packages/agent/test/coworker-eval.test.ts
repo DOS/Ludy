@@ -671,6 +671,42 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectRetainerMonthEndBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-12 có 2 dự án retainer: 1 vượt định mức, 1 nguy cơ giảm gia hạn và 15.000.000 VND chưa lập hóa đơn.',
+        riskCategories: [
+          {
+            category: 'over_serviced',
+            headline: '1 dự án vượt định mức giờ',
+            detail:
+              'Vận hành SME đã dùng 42 giờ trên định mức 40 giờ (105%, vượt 2 giờ, biên -10%).',
+          },
+          {
+            category: 'under_utilized_churn',
+            headline: '1 dự án dùng thấp cần rà soát gia hạn',
+            detail:
+              'Bảo trì Web mới dùng 25% định mức, còn dư 30 giờ và còn 11 ngày đến gia hạn.',
+          },
+          {
+            category: 'collection_bottleneck',
+            headline: '1 mốc retainer sẵn sàng đề xuất hóa đơn',
+            detail:
+              'Vận hành SME có khoản 15.000.000 VND chưa lập hóa đơn với hạn 2026-12-25.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_billing',
+            projectId: '11111111-1111-4111-8111-111111111111',
+            milestoneId: '22222222-2222-4222-8222-222222222222',
+            label: 'Đề xuất hóa đơn nháp',
+            reason: 'Vận hành SME sẵn sàng gửi duyệt hóa đơn 15.000.000 VND.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     notesWikiSopAudit: async () => ({
       output: {
         summary:

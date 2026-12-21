@@ -158,7 +158,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -423,6 +423,10 @@ import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
 import { prepareProjectMarginAudit, projectMarginAuditAi } from './project-margin-audit-ai.ts';
+import {
+  prepareProjectRetainerMonthEndBrief,
+  projectRetainerMonthEndBriefAi,
+} from './project-retainer-month-end-brief-ai.ts';
 import type { NotesWikiSopAuditInputs } from '@ludy/mod-notes';
 import { notesWikiSopAuditAi, prepareNotesWikiSopAudit } from './notes-wiki-sop-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
@@ -2114,6 +2118,15 @@ export function createRpcHandler(
       ? {
           projectMarginAudit:
             conversationReader.projectMarginAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectRetainerMonthEndBriefCoworker = projectRetainerMonthEndBriefAi(
+    conversationReader?.projectRetainerMonthEndBrief
+      ? {
+          projectRetainerMonthEndBrief:
+            conversationReader.projectRetainerMonthEndBrief.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -13354,6 +13367,24 @@ export function createRpcHandler(
         ),
         batchRequestBillingProposals: os.projects.retainer.batchRequestBillingProposals.handler(
           projectsCommand('projects.retainer.batch_request_billing_proposals'),
+        ),
+        // Wave 35D S3: Metered @Vy Month-End Retainer Health & Collection Risk Brief
+        monthEndBrief: os.projects.retainer.monthEndBrief.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectRetainerMonthEndBriefInputs>(
+              'projects.retainer.month_end_brief_inputs',
+              input.billingMonth !== undefined ? { billingMonth: input.billingMonth } : {},
+              { actor, orgId },
+            );
+            return prepareProjectRetainerMonthEndBrief(
+              projectRetainerMonthEndBriefCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+              { refresh: input.refresh },
+            );
+          }),
         ),
       },
       // Wave 35D S2: Read-only Milestone & Retainer Cash Inflow Bridge

@@ -142,7 +142,13 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
-import { projectRetainerOpsCommands, projectRetainerOpsQueries } from './retainer-ops.ts';
+import {
+  projectRetainerMonthEndBriefInputs,
+  projectRetainerOpsCommands,
+  projectRetainerOpsQueries,
+  type ProjectRetainerMonthEndBriefInputs,
+} from './retainer-ops.ts';
+export { projectRetainerMonthEndBriefInputs, type ProjectRetainerMonthEndBriefInputs };
 import {
   projectChangeOrderApply,
   projectChangeOrderCancel,

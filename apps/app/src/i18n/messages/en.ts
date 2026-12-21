@@ -29678,6 +29678,7 @@ export const en = {
       projects_cash_gap_brief: 'Analyzing milestone cash gaps and revenue-at-risk alerts with {gm}',
       projects_retainer_advisor: 'Evaluating retainer hours burn and renewal readiness with {gm}',
       projects_portfolio_margin_audit: 'Auditing portfolio margin leaks and rate cards with {gm}',
+      projects_retainer_month_end_brief: 'Summarizing month-end retainer health and collection risks with {gm}',
       projects_mobile_daily_brief: 'Summarizing daily Teamwork priorities and risk alerts on mobile with {gm}',
       projects_handover_client_summary: 'Drafting a client-safe project handover summary with {gm}',
       projects_handover_retro_draft: 'Drafting an internal project retrospective with {gm}',
@@ -48119,6 +48120,7 @@ export const en = {
         batch_month_end_rollover: 'Roll over month-end retainer cycles in batch across projects',
         batch_request_billing_proposals: 'Queue batch milestone invoice draft proposals for retainer cycles',
         batch_spawn_next_month_tasks: 'Spawn next-month SOP playbooks and template tasks in batch',
+        month_end_brief_inputs: 'Read month-end retainer summary facts for health and collection risk analysis',
         month_end_console: 'View the organization-wide retainer month-end operations console',
         status: 'Read project recurring retainer configuration and cycle burn status',
         update_config: 'Update project recurring retainer configuration',
@@ -57889,6 +57891,87 @@ export const en = {
         vietQrLabel: 'Include VietQR payment intent request (applied to VND milestones only)',
         confirm: 'Send to Approval Queue',
       },
+    },
+    brief: {
+      triggerLabel: 'Month-end brief with {gm}',
+      title: '{gm} month-end retainer brief ({month})',
+      subtitle:
+        'Summarizes over-serviced burn, renewal churn risks, and collection bottlenecks. Every action requires your explicit confirmation.',
+      vyBadge: 'Summarized by {gm}',
+      deterministicBadge: 'Deterministic metrics',
+      cachedBadge: 'Cached',
+      scrollRegionLabel: 'Month-end retainer brief content',
+      summaryHeading: 'Executive summary',
+      asOfLabel: 'As of {date}',
+      truncatedNote:
+        'List is capped to the highest-risk retainers; open the main table for the full list.',
+      currencyHeading: 'Per-currency summary',
+      currencySeparatedNote: 'Separated by currency',
+      projectCount: '{count} projects',
+      unbilledFeeLabel: 'Unbilled fees',
+      inflow30dLabel: '30-day inflows',
+      totalFeeLabel: 'Total cycle fee',
+      netMarginLabel: 'Net margin',
+      riskCategoriesHeading: 'Top risk categories',
+      category: {
+        over_serviced: 'Over-serviced',
+        under_utilized_churn: 'Churn risk',
+        collection_bottleneck: 'Collection bottleneck',
+      },
+      actionsHeading: 'Recommended actions (confirmation required)',
+      humanApprovalNote: '{gm} never auto-posts invoices or executes writes',
+      actionKind: {
+        propose_billing: 'Billing proposal',
+        rollover_cycle: 'Rollover cycle',
+        spawn_sop: 'Spawn SOP',
+        review_approval_queue: 'Approval queue',
+        review_project: 'Review project',
+      },
+      confirmTitle: 'Confirm: {action} for {project}?',
+      confirmHintBilling:
+        'This only queues an invoice draft proposal in the Approval Queue and never auto-posts an invoice.',
+      confirmHintRollover:
+        'This will materialize the retainer milestone cycle for {month} or the next cycle.',
+      confirmHintSpawn:
+        'This will spawn pending SOP playbooks and template tasks for next month.',
+      confirmActionBtn: 'Confirm and run',
+      executingAction: 'Running...',
+      actionSuccessBilling:
+        'Queued {created} invoice draft proposal(s) to the Approval Queue ({already} already existed).',
+      actionSuccessRollover:
+        'Materialized {created} new retainer cycle(s) ({already} already existed).',
+      actionSuccessSpawn:
+        'Created {tasks} new SOP task(s) across {projects} project(s).',
+      overServicedHeading: 'Over-serviced / negative-margin retainers ({count})',
+      overServicedMeta: 'Logged {logged} / {cap} hrs ({overage} hrs overage)',
+      marginBadge: 'Margin {pct}',
+      churnRiskHeading: 'Under-utilized churn-risk retainers ({count})',
+      churnMeta: '{unused} / {cap} contracted hrs unused',
+      renewalDaysBadge: '{days}d to renewal',
+      bottlenecksHeading: 'Billing and 30-day collection bottlenecks ({count})',
+      unmaterializedMilestoneLabel: 'Cycle milestone not materialized',
+      bottleneckKind: {
+        billing_overdue: 'Billing overdue',
+        accepted_unbilled: 'Unbilled',
+        unmaterialized_cycle: 'Unmaterialized',
+        high_30d_unbilled: '30d inflow',
+      },
+      stateOff:
+        'AI is turned off for this organization; showing deterministic risk lists and summary.',
+      statePaused:
+        'AI is paused by the safety kill switch; showing deterministic risk lists.',
+      stateForbidden:
+        'Only organization managers or retainer project owners can view this brief.',
+      stateBudgetExhausted:
+        'Monthly AI budget is exhausted; showing deterministic risk lists and summary.',
+      stateBusy:
+        'Too many rapid AI requests; please try again shortly. Deterministic risk lists remain available below.',
+      stateFailed:
+        'Could not generate AI narrative right now; showing deterministic risk lists and summary.',
+      stateEmpty:
+        'No managed retainer projects were found for this billing month.',
+      refreshBtn: 'Refresh with {gm}',
+      refreshing: 'Summarizing...',
     },
   },
   projectCashInflows: {

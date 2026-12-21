@@ -12,6 +12,7 @@ import {
   type ProjectCashForecastExcludedCurrencyTotal,
   type ProjectCashForecastHorizonDays,
   type ProjectCashForecastInflowItem,
+  type ProjectCashForecastUpcomingInflowsInput,
   type ProjectCashForecastUpcomingInflowsResult,
   type ProjectRetainerCadence,
 } from '@ludy/kernel-contract';
@@ -28,7 +29,7 @@ import {
   type ProjectCashInflowConfidence,
   type ProjectCashInflowSourceKind,
 } from '@ludy/l10n-vn';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { queryVnToday } from './retainer.ts';
 import { READERS, canManageProject, userOf } from './shared.ts';
 
@@ -102,13 +103,11 @@ function asRetainerCadence(raw: string | null | undefined): ProjectRetainerCaden
   return null;
 }
 
-// Not sensitive: true so modules/finance can invoke this read-only contract via ctx.query(...).
-export const projectsCashForecastUpcomingInflows = defineQuery({
-  name: 'projects.cash_forecast.upcoming_inflows',
-  access: READERS,
-  input: zProjectCashForecastUpcomingInflowsInput,
-  handler: async (ctx, input): Promise<ProjectCashForecastUpcomingInflowsResult> => {
-    const asOf = input.asOf ?? (await queryVnToday(ctx.trx));
+export async function loadProjectsUpcomingCashInflows(
+  ctx: QueryContext,
+  input: ProjectCashForecastUpcomingInflowsInput,
+): Promise<ProjectCashForecastUpcomingInflowsResult> {
+  const asOf = input.asOf ?? (await queryVnToday(ctx.trx));
     const horizonDays: ProjectCashForecastHorizonDays = input.horizonDays ?? 90;
     const horizonEnd = addProjectCalendarDaysIso(asOf, horizonDays);
     const currencyFilter: ProjectBudgetCurrency | null = input.currency ?? null;
@@ -510,7 +509,15 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
       otherCurrenciesCount,
       truncated,
     };
-  },
+}
+
+// Not sensitive: true so modules/finance can invoke this read-only contract via ctx.query(...).
+export const projectsCashForecastUpcomingInflows = defineQuery({
+  name: 'projects.cash_forecast.upcoming_inflows',
+  access: READERS,
+  input: zProjectCashForecastUpcomingInflowsInput,
+  handler: (ctx, input): Promise<ProjectCashForecastUpcomingInflowsResult> =>
+    loadProjectsUpcomingCashInflows(ctx, input),
 });
 
 export const projectRetainerCashInflowQueries = [projectsCashForecastUpcomingInflows] as const;

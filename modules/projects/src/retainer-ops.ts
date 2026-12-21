@@ -8,6 +8,10 @@ import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
   PROJECT_LIST_LIMIT,
+  PROJECT_RETAINER_MONTH_END_BRIEF_BOTTLENECKS_MAX,
+  PROJECT_RETAINER_MONTH_END_BRIEF_CHURN_RISK_MAX,
+  PROJECT_RETAINER_MONTH_END_BRIEF_CURRENCIES_MAX,
+  PROJECT_RETAINER_MONTH_END_BRIEF_OVER_SERVICED_MAX,
   PROJECT_RETAINER_TEMPLATE_IDS_MAX,
   tableWrite,
   todoDueInstant,
@@ -15,6 +19,7 @@ import {
   zProjectRetainerBatchMonthEndRolloverInput,
   zProjectRetainerBatchRequestBillingProposalsInput,
   zProjectRetainerBatchSpawnNextMonthTasksInput,
+  zProjectRetainerMonthEndBriefInputsQueryInput,
   zProjectRetainerMonthEndConsoleInput,
   type ProjectBudgetCurrency,
   type ProjectMilestoneBillingStatus,
@@ -28,7 +33,14 @@ import {
   type ProjectRetainerBatchSpawnItemStatus,
   type ProjectRetainerBatchSpawnNextMonthTasksItem,
   type ProjectRetainerBatchSpawnNextMonthTasksResult,
+  type ProjectRetainerBriefChurnRiskItem,
+  type ProjectRetainerBriefCollectionBottleneckItem,
+  type ProjectRetainerBriefCounts,
+  type ProjectRetainerBriefCurrencyTotal,
+  type ProjectRetainerBriefOverServicedItem,
   type ProjectRetainerCadence,
+  type ProjectRetainerMonthEndBriefBottleneckKind,
+  type ProjectRetainerMonthEndConsoleInput,
   type ProjectRetainerMonthEndConsoleResult,
   type ProjectRetainerMonthEndCounts,
   type ProjectRetainerMonthEndCurrencyKpi,
@@ -41,6 +53,7 @@ import {
 } from '@ludy/kernel-contract';
 import {
   Decimal,
+  addProjectCalendarDaysIso,
   classifyRetainerMonthEndHealth,
   computeNextSopPlaybookRunOn,
   computeRetainerCarryInHours,
@@ -51,12 +64,13 @@ import {
   resolveRetainerPeriodWindow,
   type DecimalValue,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
 import { executeMilestoneRequestBillingProposalCore } from './milestone-billing-bridge.ts';
+import { loadProjectsUpcomingCashInflows } from './retainer-cash-inflows.ts';
 import {
   addOneIsoDay,
   buildClonedTemplateTaskTitle,
@@ -231,11 +245,10 @@ interface ConsoleSopReadinessRow {
   extra_key: string | null;
 }
 
-export const projectRetainerMonthEndConsole = defineQuery({
-  name: 'projects.retainer.month_end_console',
-  input: zProjectRetainerMonthEndConsoleInput,
-  access: READERS,
-  handler: async (ctx, input): Promise<ProjectRetainerMonthEndConsoleResult> => {
+export async function loadRetainerMonthEndConsole(
+  ctx: QueryContext,
+  input: ProjectRetainerMonthEndConsoleInput,
+): Promise<ProjectRetainerMonthEndConsoleResult> {
     const userId = userOf(ctx.actor);
     const trimmedSearch = input.search?.trim() ?? '';
     const searchFilter =
@@ -1035,6 +1048,465 @@ export const projectRetainerMonthEndConsole = defineQuery({
       counts,
       totalsByCurrency,
       rows: consoleRows,
+      truncated,
+    };
+}
+
+export const projectRetainerMonthEndConsole = defineQuery({
+  name: 'projects.retainer.month_end_console',
+  input: zProjectRetainerMonthEndConsoleInput,
+  access: READERS,
+  handler: (ctx, input): Promise<ProjectRetainerMonthEndConsoleResult> =>
+    loadRetainerMonthEndConsole(ctx, input),
+});
+
+export interface ProjectRetainerMonthEndBriefInputs {
+  asOfDate: string;
+  billingMonth: string;
+  counts: ProjectRetainerBriefCounts;
+  currencyTotals: ProjectRetainerBriefCurrencyTotal[];
+  overServicedRetainers: ProjectRetainerBriefOverServicedItem[];
+  underUtilizedChurnRisks: ProjectRetainerBriefChurnRiskItem[];
+  collectionBottlenecks: ProjectRetainerBriefCollectionBottleneckItem[];
+  includesPrivateProjects: boolean;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  truncated: boolean;
+}
+
+const BRIEF_BOTTLENECK_PRIORITY: Record<ProjectRetainerMonthEndBriefBottleneckKind, number> = {
+  billing_overdue: 0,
+  accepted_unbilled: 1,
+  unmaterialized_cycle: 2,
+  high_30d_unbilled: 3,
+};
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    out += code < 0x20 || code === 0x7f ? ' ' : raw[i];
+  }
+  return out;
+}
+
+function sanitizeBriefLabel(raw: string, fallback: string, maxLen = 80): string {
+  const cleaned = stripControlChars(raw)
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[`<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length === 0) return fallback;
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 3).trimEnd()}...` : cleaned;
+}
+
+function compareNullableDecimalAsc(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return money(a).comparedTo(money(b));
+}
+
+function compareNullableDecimalDesc(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return money(b).comparedTo(money(a));
+}
+
+function compareNullableIntAsc(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
+}
+
+function compareNullableDateAsc(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a.localeCompare(b);
+}
+
+/**
+ * Wave 35D Slice 3 (#10898): Deterministic, manager-only, PII-minimized inputs for the metered
+ * `@Vy` Month-End Retainer Health & Collection Risk Brief (`projects.retainer_month_end_brief`).
+ * Composes S1 (`loadRetainerMonthEndConsole`) + S2 (`loadProjectsUpcomingCashInflows`) directly
+ * with zero duplicate calculation formulas, under strict caller RLS.
+ */
+export const projectRetainerMonthEndBriefInputs = defineQuery({
+  name: 'projects.retainer.month_end_brief_inputs',
+  input: zProjectRetainerMonthEndBriefInputsQueryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectRetainerMonthEndBriefInputs> => {
+    const { rows: metaRows } = await sql<{
+      today_vn: string;
+      ai_stopped: boolean;
+      budget_spent: boolean;
+    }>`
+      SELECT
+        pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(
+      ctx.trx,
+    );
+
+    const meta = metaRows[0];
+    const asOfDate = meta?.today_vn ?? vietnamToday(new Date());
+    const billingMonth = input.billingMonth ?? asOfDate.slice(0, 7);
+    const monthWindow = resolveBillingMonthWindow(billingMonth, asOfDate);
+    const aiStopped = meta?.ai_stopped === true;
+    const aiBudgetSpent = meta?.budget_spent === true;
+
+    const makeEmpty = (aiAllowed: boolean, truncated = false): ProjectRetainerMonthEndBriefInputs => ({
+      asOfDate,
+      billingMonth: monthWindow.billingMonth,
+      counts: {
+        totalProjects: 0,
+        manageableProjects: 0,
+        overServicedCount: 0,
+        nearCapCount: 0,
+        underUtilizedCount: 0,
+        healthyCount: 0,
+        unmaterializedCount: 0,
+        billingPendingCount: 0,
+        billingReadyToProposeCount: 0,
+        sopPendingCount: 0,
+        nextMonthUnrolledCount: 0,
+        upcomingInflow30dItemCount: 0,
+        excludedAlreadyInvoicedCount: 0,
+        totalContractedHours: '0',
+        totalLoggedHours: '0',
+        totalOverageHours: '0',
+      },
+      currencyTotals: [],
+      overServicedRetainers: [],
+      underUtilizedChurnRisks: [],
+      collectionBottlenecks: [],
+      includesPrivateProjects: false,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      truncated,
+    });
+
+    // Strictly manager-only (owner/admin or project manager of >= 1 retainer project).
+    if (ctx.role === null || ctx.role === 'viewer') {
+      return makeEmpty(false);
+    }
+
+    const consoleData = await loadRetainerMonthEndConsole(
+      ctx,
+      input.billingMonth !== undefined ? { billingMonth: input.billingMonth } : {},
+    );
+
+    const isOrgManager = ctx.role === 'owner' || ctx.role === 'admin';
+    const managedRows = consoleData.rows.filter((r) => r.canManage);
+    if (!isOrgManager && managedRows.length === 0) {
+      return makeEmpty(false);
+    }
+
+    if (managedRows.length === 0) {
+      return makeEmpty(true, consoleData.truncated);
+    }
+
+    const inflowsData = await loadProjectsUpcomingCashInflows(ctx, {
+      asOf: asOfDate,
+      horizonDays: 90,
+      summaryOnly: false,
+    });
+
+    const managedRowById = new Map<string, ProjectRetainerMonthEndRow>();
+    let totalContractedHoursDec: DecimalValue = ZERO;
+    let totalLoggedMinutes = 0;
+    let totalOverageHoursDec: DecimalValue = ZERO;
+
+    let overServicedCount = 0;
+    let nearCapCount = 0;
+    let underUtilizedCount = 0;
+    let healthyCount = 0;
+    let unmaterializedCount = 0;
+    let billingPendingCount = 0;
+    let billingReadyToProposeCount = 0;
+    let sopPendingCount = 0;
+    let nextMonthUnrolledCount = 0;
+    let includesPrivateProjects = false;
+
+    for (const row of managedRows) {
+      managedRowById.set(row.projectId, row);
+      if (row.visibility === 'private') includesPrivateProjects = true;
+
+      if (row.healthStatus === 'over_serviced') overServicedCount += 1;
+      else if (row.healthStatus === 'near_cap') nearCapCount += 1;
+      else if (row.healthStatus === 'under_utilized_churn_risk') underUtilizedCount += 1;
+      else if (row.healthStatus === 'healthy') healthyCount += 1;
+      else if (row.healthStatus === 'unmaterialized') unmaterializedCount += 1;
+
+      if (row.billingPending) billingPendingCount += 1;
+      if (row.billingReadyToPropose) billingReadyToProposeCount += 1;
+      if (row.pendingPlaybookCount + row.pendingTemplateCount > 0) sopPendingCount += 1;
+      if (!row.nextMilestoneMaterialized) nextMonthUnrolledCount += 1;
+
+      const capHours = row.effectiveCapHours ?? row.hoursCap;
+      if (capHours !== null) {
+        totalContractedHoursDec = totalContractedHoursDec.plus(money(capHours));
+      }
+      totalLoggedMinutes += row.billableMinutes + row.nonBillableMinutes;
+      totalOverageHoursDec = totalOverageHoursDec.plus(money(row.overageHours));
+    }
+
+    let upcomingInflow30dItemCount = 0;
+    const inflowBucketByCurrency = new Map<
+      ProjectBudgetCurrency,
+      (typeof inflowsData.buckets)[number]
+    >();
+    for (const bucket of inflowsData.buckets) {
+      inflowBucketByCurrency.set(bucket.currency, bucket);
+      upcomingInflow30dItemCount += bucket.d30.itemCount;
+    }
+
+    const consoleKpiByCurrency = new Map<ProjectBudgetCurrency, ProjectRetainerMonthEndCurrencyKpi>();
+    for (const kpi of consoleData.totalsByCurrency) {
+      consoleKpiByCurrency.set(kpi.currency, kpi);
+    }
+
+    const currencyTotals: ProjectRetainerBriefCurrencyTotal[] = [];
+    for (const currency of CURRENCY_ORDER) {
+      const kpi = consoleKpiByCurrency.get(currency);
+      const inflow = inflowBucketByCurrency.get(currency);
+      if (!kpi && !inflow) continue;
+      const zeroAmt = formatCurrencyAmount(ZERO, currency);
+      currencyTotals.push({
+        currency,
+        projectCount: kpi?.projectCount ?? 0,
+        totalFeeAmount: kpi?.totalFeeAmount ?? zeroAmt,
+        totalCostAmount: kpi?.totalCostAmount ?? zeroAmt,
+        totalNetMarginAmount: kpi?.totalNetMarginAmount ?? zeroAmt,
+        netMarginPct: kpi?.netMarginPct ?? null,
+        billedAmount: kpi?.billedAmount ?? zeroAmt,
+        unbilledFeeAmount: kpi?.unbilledFeeAmount ?? zeroAmt,
+        inflow30dTotal: inflow?.d30.total ?? zeroAmt,
+        inflow30dHigh: inflow?.d30.high ?? zeroAmt,
+        inflow30dMedium: inflow?.d30.medium ?? zeroAmt,
+        inflow30dProjected: inflow?.d30.projected ?? zeroAmt,
+        inflow60dTotal: inflow?.d60.total ?? zeroAmt,
+        inflow90dTotal: inflow?.d90.total ?? zeroAmt,
+      });
+      if (currencyTotals.length >= PROJECT_RETAINER_MONTH_END_BRIEF_CURRENCIES_MAX) break;
+    }
+
+    const overServicedCandidates: ProjectRetainerBriefOverServicedItem[] = managedRows
+      .filter(
+        (row) =>
+          row.healthStatus === 'over_serviced' ||
+          (row.netMarginAmount !== null && money(row.netMarginAmount).lt(ZERO)),
+      )
+      .sort((a, b) => {
+        const burnCmp = compareNullableDecimalDesc(a.burnPct, b.burnPct);
+        if (burnCmp !== 0) return burnCmp;
+        const marginCmp = compareNullableDecimalAsc(a.netMarginPct, b.netMarginPct);
+        if (marginCmp !== 0) return marginCmp;
+        const overCmp = compareNullableDecimalDesc(a.overageHours, b.overageHours);
+        if (overCmp !== 0) return overCmp;
+        return a.projectId.localeCompare(b.projectId);
+      })
+      .map((row) => ({
+        projectId: row.projectId,
+        label: sanitizeBriefLabel(row.projectName, 'Retainer Project'),
+        currency: row.feeCurrency,
+        burnPct: row.burnPct ?? '0.0',
+        contractedHours: row.effectiveCapHours ?? row.hoursCap ?? '0',
+        loggedHours: row.totalLoggedHours,
+        overageHours: row.overageHours,
+        effectiveRate: row.effectiveHourlyRate,
+        marginPct: row.netMarginPct,
+        netMarginAmount: row.netMarginAmount,
+        canManage: row.canManage,
+      }));
+
+    const churnCandidates: ProjectRetainerBriefChurnRiskItem[] = managedRows
+      .filter((row) => row.healthStatus === 'under_utilized_churn_risk')
+      .sort((a, b) => {
+        const burnCmp = compareNullableDecimalAsc(a.burnPct, b.burnPct);
+        if (burnCmp !== 0) return burnCmp;
+        const renewalCmp = compareNullableIntAsc(a.daysUntilRenewal, b.daysUntilRenewal);
+        if (renewalCmp !== 0) return renewalCmp;
+        const unusedCmp = compareNullableDecimalDesc(a.unusedHours, b.unusedHours);
+        if (unusedCmp !== 0) return unusedCmp;
+        return a.projectId.localeCompare(b.projectId);
+      })
+      .map((row) => ({
+        projectId: row.projectId,
+        label: sanitizeBriefLabel(row.projectName, 'Retainer Project'),
+        currency: row.feeCurrency,
+        burnPct: row.burnPct ?? '0.0',
+        contractedHours: row.effectiveCapHours ?? row.hoursCap ?? '0',
+        loggedHours: row.totalLoggedHours,
+        unusedHours: row.unusedHours,
+        renewalOn: row.renewalOn,
+        renewalDaysLeft: row.daysUntilRenewal,
+        canManage: row.canManage,
+      }));
+
+    const bottleneckByKey = new Map<string, ProjectRetainerBriefCollectionBottleneckItem>();
+    for (const row of managedRows) {
+      const feeDec = row.feeAmount !== null ? money(row.feeAmount) : ZERO;
+      const currency: ProjectBudgetCurrency = row.feeCurrency ?? 'VND';
+      const sopPending = row.pendingPlaybookCount + row.pendingTemplateCount;
+      const hasOpsWork =
+        !row.milestoneMaterialized || !row.nextMilestoneMaterialized || sopPending > 0;
+      if (!feeDec.gt(ZERO) && !hasOpsWork) continue;
+
+      let kind: ProjectRetainerMonthEndBriefBottleneckKind | null = null;
+      if (row.billingPending && row.billingDueOn !== null && row.billingDueOn < asOfDate) {
+        kind = 'billing_overdue';
+      } else if (
+        (row.billingStatus === 'accepted' || row.billingStatus === 'ready_for_acceptance') &&
+        row.billingPending
+      ) {
+        kind = 'accepted_unbilled';
+      } else if (!row.milestoneMaterialized) {
+        kind = 'unmaterialized_cycle';
+      } else if (row.billingPending) {
+        kind = 'accepted_unbilled';
+      } else if (!row.nextMilestoneMaterialized || sopPending > 0) {
+        kind = 'unmaterialized_cycle';
+      }
+
+      if (kind === null) continue;
+      const key = `${row.projectId}:${row.milestoneId ?? 'none'}`;
+      bottleneckByKey.set(key, {
+        projectId: row.projectId,
+        milestoneId: row.milestoneId,
+        label: sanitizeBriefLabel(row.projectName, 'Retainer Project'),
+        milestoneLabel: row.milestoneName
+          ? sanitizeBriefLabel(row.milestoneName, 'Retainer Cycle')
+          : null,
+        kind,
+        currency,
+        amount: row.feeAmount ?? '0',
+        dueOn: row.billingDueOn ?? row.endOn,
+        billingStatus: row.billingStatus,
+        billingProposalId: row.billingStatus === 'invoice_proposed' ? row.billingProposalId : null,
+        billingReadyToPropose: row.billingReadyToPropose,
+        milestoneMaterialized: row.milestoneMaterialized,
+        nextMilestoneMaterialized: row.nextMilestoneMaterialized,
+        sopPendingCount: sopPending,
+        canManage: row.canManage,
+      });
+    }
+
+    const horizon30End = addProjectCalendarDaysIso(asOfDate, 30);
+    for (const item of inflowsData.items) {
+      if (item.expectedDate > horizon30End) continue;
+      if (!item.projectId) continue;
+      const milestoneId = item.milestoneId ?? null;
+      const key = `${item.projectId}:${milestoneId ?? 'none'}`;
+      if (bottleneckByKey.has(key)) continue;
+      // Avoid duplicating an unmaterialized current cycle for the same retainer project.
+      if (milestoneId === null && bottleneckByKey.has(`${item.projectId}:none`)) continue;
+
+      const matchedRow = managedRowById.get(item.projectId);
+      const sopPending = matchedRow
+        ? matchedRow.pendingPlaybookCount + matchedRow.pendingTemplateCount
+        : 0;
+      const matchesCurrentMilestone =
+        matchedRow !== undefined &&
+        matchedRow.milestoneId !== null &&
+        matchedRow.milestoneId === milestoneId;
+
+      bottleneckByKey.set(key, {
+        projectId: item.projectId,
+        milestoneId,
+        label: sanitizeBriefLabel(item.projectName ?? 'Project', 'Project'),
+        milestoneLabel: item.milestoneName
+          ? sanitizeBriefLabel(item.milestoneName, 'Milestone')
+          : null,
+        kind: 'high_30d_unbilled',
+        currency: item.currency,
+        amount: item.amount,
+        dueOn: item.expectedDate,
+        billingStatus: matchesCurrentMilestone ? matchedRow.billingStatus : null,
+        billingProposalId: matchesCurrentMilestone ? matchedRow.billingProposalId : null,
+        billingReadyToPropose: matchesCurrentMilestone ? matchedRow.billingReadyToPropose : false,
+        milestoneMaterialized:
+          milestoneId !== null || (matchedRow?.milestoneMaterialized ?? false),
+        nextMilestoneMaterialized: matchedRow?.nextMilestoneMaterialized ?? true,
+        sopPendingCount: sopPending,
+        canManage: true,
+      });
+    }
+
+    const bottleneckCandidates = [...bottleneckByKey.values()].sort((a, b) => {
+      const rankDiff = BRIEF_BOTTLENECK_PRIORITY[a.kind] - BRIEF_BOTTLENECK_PRIORITY[b.kind];
+      if (rankDiff !== 0) return rankDiff;
+      const dueCmp = compareNullableDateAsc(a.dueOn, b.dueOn);
+      if (dueCmp !== 0) return dueCmp;
+      const amtCmp = money(b.amount).comparedTo(money(a.amount));
+      if (amtCmp !== 0) return amtCmp;
+      const projCmp = a.projectId.localeCompare(b.projectId);
+      if (projCmp !== 0) return projCmp;
+      return (a.milestoneId ?? '').localeCompare(b.milestoneId ?? '');
+    });
+
+    const overServicedRetainers = overServicedCandidates.slice(
+      0,
+      PROJECT_RETAINER_MONTH_END_BRIEF_OVER_SERVICED_MAX,
+    );
+    const underUtilizedChurnRisks = churnCandidates.slice(
+      0,
+      PROJECT_RETAINER_MONTH_END_BRIEF_CHURN_RISK_MAX,
+    );
+    const collectionBottlenecks = bottleneckCandidates.slice(
+      0,
+      PROJECT_RETAINER_MONTH_END_BRIEF_BOTTLENECKS_MAX,
+    );
+
+    const truncated =
+      consoleData.truncated ||
+      inflowsData.truncated ||
+      overServicedCandidates.length > PROJECT_RETAINER_MONTH_END_BRIEF_OVER_SERVICED_MAX ||
+      churnCandidates.length > PROJECT_RETAINER_MONTH_END_BRIEF_CHURN_RISK_MAX ||
+      bottleneckCandidates.length > PROJECT_RETAINER_MONTH_END_BRIEF_BOTTLENECKS_MAX;
+
+    return {
+      asOfDate,
+      billingMonth: consoleData.billingMonth,
+      counts: {
+        totalProjects: managedRows.length,
+        manageableProjects: managedRows.length,
+        overServicedCount,
+        nearCapCount,
+        underUtilizedCount,
+        healthyCount,
+        unmaterializedCount,
+        billingPendingCount,
+        billingReadyToProposeCount,
+        sopPendingCount,
+        nextMonthUnrolledCount,
+        upcomingInflow30dItemCount,
+        excludedAlreadyInvoicedCount: inflowsData.excludedAlreadyInvoicedCount,
+        totalContractedHours: formatHours(totalContractedHoursDec),
+        totalLoggedHours: minutesToHoursString(totalLoggedMinutes),
+        totalOverageHours: formatHours(totalOverageHoursDec),
+      },
+      currencyTotals,
+      overServicedRetainers,
+      underUtilizedChurnRisks,
+      collectionBottlenecks,
+      includesPrivateProjects,
+      aiAllowed: true,
+      aiStopped,
+      aiBudgetSpent,
       truncated,
     };
   },
@@ -2002,4 +2474,7 @@ export const projectRetainerOpsCommands = [
   projectRetainerBatchRequestBillingProposals,
 ];
 
-export const projectRetainerOpsQueries = [projectRetainerMonthEndConsole];
+export const projectRetainerOpsQueries = [
+  projectRetainerMonthEndBriefInputs,
+  projectRetainerMonthEndConsole,
+];

@@ -335,6 +335,8 @@ import {
   zProjectRetainerBatchSpawnNextMonthTasksResult,
   zProjectRetainerBatchRequestBillingProposalsInput,
   zProjectRetainerBatchRequestBillingProposalsResult,
+  zProjectRetainerMonthEndBriefInput,
+  zProjectRetainerMonthEndBriefResult,
   zTeamworkMobileDailyBriefInput,
   zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
@@ -1646,6 +1648,9 @@ export const projectsContract = {
     batchRequestBillingProposals: oc
       .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerBatchRequestBillingProposalsResult),
+    monthEndBrief: oc
+      .input(zProjectRetainerMonthEndBriefInput)
+      .output(zProjectRetainerMonthEndBriefResult),
   },
   cashForecast: {
     upcomingInflows: oc

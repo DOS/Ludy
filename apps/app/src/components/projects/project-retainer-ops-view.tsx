@@ -54,6 +54,7 @@ import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectCashInflowsPanel } from './project-cash-inflows-panel.tsx';
+import { ProjectRetainerMonthEndBriefTrigger } from './project-retainer-month-end-brief-dialog.tsx';
 
 interface ProjectRetainerOpsViewProps {
   slug: string;
@@ -591,6 +592,14 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
             className="h-11 w-full text-xs sm:w-56 md:h-9"
             data-testid="retainer-ops-search"
           />
+
+          {data?.canManageAny && (
+            <ProjectRetainerMonthEndBriefTrigger
+              slug={slug}
+              billingMonth={billingMonth}
+              disabled={isStaleMonthData}
+            />
+          )}
         </div>
       </div>
 
