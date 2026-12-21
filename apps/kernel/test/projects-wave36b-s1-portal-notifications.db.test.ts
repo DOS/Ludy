@@ -1554,6 +1554,33 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     );
     expect(stagedAfter.rows[0]).toEqual({ status: 'pending_approval', mail_message_id: null });
 
+    // Re-enabling approval_required allows approve_send, and locale: 'en' rebuilds swept reminder copy in English.
+    await admin((c) =>
+      c.query(`UPDATE ludy_projects.portal_task SET approval_required = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        toggledPortalTaskId,
+      ]),
+    );
+    const enApproved = await rt.execute<PortalNotificationSendResult>(
+      'projects.portal.notification.approve_send',
+      {
+        projectId: publicProjectId,
+        notificationId: stagedNotif!.id,
+        channel: 'email',
+        recipientEmail: 'en-approve-send@client.test',
+        locale: 'en',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(enApproved.notification.status).toBe('queued');
+    expect(enApproved.notification.subject).toContain('Approval requested: Duyet giao dien mobile');
+    expect(enApproved.notification.subject).not.toContain('Mời duyệt hạng mục');
+    expect(enApproved.notification.bodyText).toContain(
+      'Deliverable "Duyet giao dien mobile" is waiting for your review and sign-off on the client portal.',
+    );
+    expect(enApproved.notification.bodyText).toContain('Project: Du an Portal Notify');
+    expect(enApproved.notification.bodyText).not.toContain('Dự án:');
+
     // 2. Email notifications whose mail_message transitioned to 'ambiguous' project as 'unknown' in list (both filter and item status).
     const ambigSend = await rt.execute<PortalNotificationSendResult>(
       'projects.portal.notification.create_and_send',

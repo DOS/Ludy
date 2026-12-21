@@ -2086,6 +2086,8 @@ const portalNotificationApproveSend = defineCommand({
     const effectiveTainted = existing.tainted
       ? !(input.bodyText !== undefined && input.tainted === false)
       : Boolean(input.tainted);
+    const rebuildSweepCopyInEn =
+      input.locale === 'en' && existing.source === 'overdue_sweep' && !existing.tainted;
 
     const prepared = await prepareChannelDispatch(ctx, {
       project,
@@ -2097,8 +2099,8 @@ const portalNotificationApproveSend = defineCommand({
       partyId: input.partyId ?? existing.party_id,
       recipientEmail: input.recipientEmail,
       recipientHash: input.recipientHash ?? existing.recipient_hash,
-      subject: input.subject ?? existing.subject ?? undefined,
-      bodyText: input.bodyText ?? existing.body_text ?? undefined,
+      subject: input.subject ?? (rebuildSweepCopyInEn ? undefined : (existing.subject ?? undefined)),
+      bodyText: input.bodyText ?? (rebuildSweepCopyInEn ? undefined : (existing.body_text ?? undefined)),
       locale: input.locale ?? 'vi',
       tainted: effectiveTainted,
       monthKey,
