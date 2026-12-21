@@ -507,28 +507,44 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
           {t('workbench.shortcutHint')}
         </p>
       </div>
-      <div className="space-y-2">
-        {tooShort && <ErrorText id={tooShortId}>{ta('tooShort', { min: String(ASK_QUESTION_MIN) })}</ErrorText>}
-        {isAskPending && (
-          <p className="text-xs" role="status" aria-live="polite" data-testid="ask-customer-status">
-            {ta('running')}
-          </p>
-        )}
-        {visibleError !== null && <ErrorText id={errorId}>{errorMessage(visibleError)}</ErrorText>}
-        {visibleAnswer !== null && asked !== null && <AskResult slug={slug} answer={visibleAnswer} typed={askKeywords(asked, 6).join(' ')} question={asked} />}
-        {asked !== null && (visibleAnswer?.meetingsCut === true || (plain !== null && lines.data?.cut === true)) && <AskCutNote />}
+      <div>
+        <div className="space-y-2">
+          {tooShort && <ErrorText id={tooShortId}>{ta('tooShort', { min: String(ASK_QUESTION_MIN) })}</ErrorText>}
+          {isAskPending && (
+            <p className="text-xs" role="status" aria-live="polite" data-testid="ask-customer-status">
+              {ta('running')}
+            </p>
+          )}
+          {visibleError !== null && <ErrorText id={errorId}>{errorMessage(visibleError)}</ErrorText>}
+          {visibleAnswer !== null && asked !== null && visibleAnswer.state === 'failed' && (
+            <AskResult slug={slug} answer={visibleAnswer} typed={askKeywords(asked, 6).join(' ')} question={asked} />
+          )}
+        </div>
+        <div aria-live="polite" data-testid="ask-customer-live-results">
+          {((visibleAnswer !== null && asked !== null && visibleAnswer.state !== 'failed') ||
+            (asked !== null && (visibleAnswer?.meetingsCut === true || (plain !== null && lines.data?.cut === true)))) && (
+            <div className="mt-2 space-y-2">
+              {visibleAnswer !== null && asked !== null && visibleAnswer.state !== 'failed' && (
+                <AskResult slug={slug} answer={visibleAnswer} typed={askKeywords(asked, 6).join(' ')} question={asked} />
+              )}
+              {asked !== null && (visibleAnswer?.meetingsCut === true || (plain !== null && lines.data?.cut === true)) && <AskCutNote />}
+            </div>
+          )}
+        </div>
         {plain !== null && asked !== null && (
-          <div className="space-y-2" data-testid="ask-customer-plain">
+          <div className="mt-2 space-y-2" data-testid="ask-customer-plain">
             <p className="text-xs text-muted-foreground">{t('plainNote')}</p>
             {lines.error && <ErrorText id={linesErrorId}>{errorMessage(lines.error)}</ErrorText>}
-            {lines.data &&
-              (lines.data.lines.length === 0 ? (
-                <p className="text-sm font-medium" role="status" aria-live="polite">
-                  {t('none')}
-                </p>
-              ) : (
-                <SearchResults slug={slug} result={{ hits: lines.data.lines, hasMore: false, capped: false }} typed={askKeywords(asked, 6).join(' ')} page={1} onPage={() => undefined} />
-              ))}
+            <div aria-live="polite" data-testid="ask-customer-plain-live">
+              {lines.data &&
+                (lines.data.lines.length === 0 ? (
+                  <p className="text-sm font-medium" role="status">
+                    {t('none')}
+                  </p>
+                ) : (
+                  <SearchResults slug={slug} result={{ hits: lines.data.lines, hasMore: false, capped: false }} typed={askKeywords(asked, 6).join(' ')} page={1} onPage={() => undefined} />
+                ))}
+            </div>
           </div>
         )}
       </div>

@@ -818,6 +818,48 @@ describe('MeetingAskCustomer StrictMode DOM hardening (#10916)', () => {
     expect(serverAlert?.parentElement?.closest('[aria-live="polite"]')).toBeNull();
     expect((firstInput?.getAttribute('aria-describedby') ?? '').split(/\s+/)).toContain(serverAlert?.id);
 
+    // Completed AI answers ("answered" and "none") render inside the polite live region, while state="failed" keeps role="alert" outside aria-live="polite".
+    rpcState.askHandler = async () => sampleAnswer('Agreed 8% discount for Q4.');
+    await act(async () => {
+      submitForm(firstCard.querySelector('form'));
+      await flushMicrotasks();
+    });
+    const liveRegion = firstCard.querySelector('[data-testid="ask-customer-live-results"]');
+    expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion?.textContent).toContain('Agreed 8% discount for Q4.');
+
+    rpcState.askHandler = async () => ({
+      state: 'none',
+      errorCode: null,
+      sentences: [],
+      sources: [],
+      hits: [],
+      dropped: 0,
+      meetingsCut: false,
+    });
+    await act(async () => {
+      submitForm(firstCard.querySelector('form'));
+      await flushMicrotasks();
+    });
+    expect(liveRegion?.querySelector('[data-testid="meeting-ask-none"]')).not.toBeNull();
+
+    rpcState.askHandler = async () => ({
+      state: 'failed',
+      errorCode: 'TIMEOUT',
+      sentences: [],
+      sources: [],
+      hits: [],
+      dropped: 0,
+      meetingsCut: false,
+    });
+    await act(async () => {
+      submitForm(firstCard.querySelector('form'));
+      await flushMicrotasks();
+    });
+    const failedAlert = firstCard.querySelector('[data-testid="meeting-ask-failed"]')?.querySelector('[role="alert"]');
+    expect(failedAlert).not.toBeNull();
+    expect(failedAlert?.parentElement?.closest('[aria-live="polite"]')).toBeNull();
+
     // Verify blocked status carries role="status" + aria-live="polite" and zero coworker chat buttons exist.
     rpcState.askStatus = { enabled: false, reason: 'paused', estimate: null };
     rpcState.scopedClient.setQueryData(['meetings', 'ask', 'status', {}], rpcState.askStatus);
