@@ -46,6 +46,7 @@ describe('two negations in two lines that cover the cited second do not cancel',
       [[seg(10, 19.4, 'Lan', claim), seg(20, 25, 'Nam', cancel)], 20],
       [[seg(10, 19.6, 'Lan', claim), seg(19.6, 25, 'Nam', cancel)], 20],
       [[seg(0, 50, 'Lan', claim), seg(12, 20, 'Nam', cancel)], 12],
+      [[seg(0, 50, 'Lan', claim), seg(12, 20, 'Nam', cancel)], 20],
     ];
     for (const [segments, second] of cases) expect(kept(segments, [{ text: 'Khách đồng ý phương án giao hàng.', seconds: second }])).toEqual([]);
   });
