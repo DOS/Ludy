@@ -64,6 +64,13 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // a head noun with its own figure in a sentence that also counts people is that figure's, never the people's (review of #11401)
   ['Hợp đồng 2 hóa đơn có 1 người đã ký.', [SIGN, RECEIVABLE_3_2]],
   ['Hợp đồng 1 hóa đơn có 2 người đã ký.', [SIGN, RECEIVABLE_3_2]],
+  // "all of them signed" counts the people who signed: a head noun makes it a count of something else, in digits and in words (review of #11401)
+  ['Cả 2 nghĩa vụ đã ký.', [SIGN_DONE]],
+  ['Cả 2 hóa đơn đã ký.', [SIGN_DONE]],
+  ['Tất cả 2 nghĩa vụ đều đã ký.', [SIGN_DONE]],
+  ['Cả hai nghĩa vụ đã ký.', [SIGN_DONE]],
+  // a head noun in a title is no excuse for a count of people under a class of documents
+  ['Hợp đồng xuất hóa đơn có tổng 2 người quá hạn.', [RECEIVABLE_2_2]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],

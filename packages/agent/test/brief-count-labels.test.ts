@@ -217,6 +217,10 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 người đã ký.', [TITLED])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 bên đã ký.', [TITLED])).toBe(true);
+    // "tổng" of people with a head noun in the title is still a total of the signers; a total of invoices is not
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [TITLED])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 1 người.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Cả 2 người đã ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(true);
     // the wrong count and a count of the noun itself are still dropped
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 2 người đã ký.', [TITLED])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 hóa đơn đã ký.', [TITLED])).toBe(false);
@@ -226,7 +230,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(sentenceCountsOf('Có 1 người đã ký')[0]?.subjects).toEqual([]);
     // only a title noun BEFORE the figure of a count that is only a count of signing is ignored; a count with a class of documents, and a noun after the counting word, keep their subjects
     expect(sentenceCountsOf('Hợp đồng xuất hóa đơn có 1 người đã ký')[0]?.subjects).toEqual([]);
-    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]).toEqual({ value: '1', classes: ['unknown'], subjects: [] });
     expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]?.subjects).toEqual(['invoices']);
     expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]?.subjects).toEqual(['obligations']);
     expect(sentenceCountsOf('Có 1 người đã ký hợp đồng xuất hóa đơn')[0]?.subjects).toEqual(['invoices']);

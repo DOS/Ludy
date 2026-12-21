@@ -254,7 +254,10 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const own = found.filter((hit) => hit.orphan !== true);
   const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
   const signingBeside = own.some((hit) => !hit.noun && hit.weak !== true && signingFamily(hit.cls));
-  const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls));
+  // A head noun in front of the figure of a count of people ("Hợp đồng xuất hóa đơn có tổng 2 người") is part of a title, not a wording of documents beside "tổng".
+  const people = peopleCounted(tokens, afterFrom);
+  const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
+  const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
   const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
@@ -266,14 +269,17 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (classes.size === 0) return { classes: [], subjects: [] };
   // A counting word of people right after the figure ("1 người", "2 bên", "3 chữ ký") on a count that is ONLY a count of signing ("1 người đã ký") says what the count is of: a head noun in front of the figure ("Hợp đồng xuất hóa đơn
   // có 1 người đã ký": the noun is part of a title) narrows nothing then. Every other subject stays: a noun after the counting word, an orphan one, and every noun of a count that has a class of documents ("2 người quá hạn hóa đơn").
-  const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed');
-  const titleNoun = (hit: Found): boolean => hit.before === true && signingOnly && peopleCounted(tokens, afterFrom);
-  const subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !titleNoun(hit)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
+  const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
+  // A count of people under a class of documents ("Hợp đồng xuất hóa đơn có tổng 2 người quá hạn") with a head noun in front is not read as a count of those documents: it is of no kind of fact (fail closed).
+  if (people && !signingOnly && own.some(titleNoun)) return { classes: ['unknown'], subjects: [] };
+  let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');
     classes.delete('signing');
     classes.add('all_signed');
+    // "all of them signed": a head noun in front of the figure is part of a title ("Hợp đồng xuất hóa đơn có cả 1 đã ký"); only a noun that comes after it ("Cả 2 nghĩa vụ đã ký") counts something else than the signers.
+    subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && hit.before !== true).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   }
   if (quantifier && [...classes].some(signing) && tokens[i - 1]?.text === 'can' && !tokens[i - 1]!.figure) classes.add('signers');
   return { classes: [...classes], subjects };
@@ -437,7 +443,8 @@ export function countsAgreeWith(counts: readonly SentenceCount[], fact: Labelled
     return count.classes.every((cls) => {
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
-      if (cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers');
+      // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.
+      if (cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers') && count.subjects.length === 0;
       // The head noun narrows: of the counts the class could be, only those of the kind of fact the noun counts.
       return held !== undefined && COMPATIBLE[cls].some((fc) => held.has(fc) && count.subjects.every((subject) => SUBJECT_KINDS[subject].has(fc)));
     });
