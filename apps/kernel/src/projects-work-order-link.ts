@@ -6,10 +6,12 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  PROJECT_WORK_ORDER_ATTACHMENT_DELETES_PER_MINUTE,
   PROJECT_WORK_ORDER_ATTACHMENT_MIME_TYPES,
   PROJECT_WORK_ORDER_FILENAME_MAX,
   PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES,
   PROJECT_WORK_ORDER_SUBMITS_PER_MINUTE,
+  PROJECT_WORK_ORDER_TOKEN_ATTACHMENT_DELETES_PER_MINUTE,
   PROJECT_WORK_ORDER_TOKEN_PATTERN,
   PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE,
   PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE,
@@ -17,12 +19,14 @@ import {
   PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE,
   PROJECT_WORK_ORDER_VIEWS_PER_MINUTE,
   zProjectWorkOrderPublicAttachmentResult,
+  zProjectWorkOrderPublicDeleteAttachmentResult,
   zProjectWorkOrderPublicSubmitRequest,
   zProjectWorkOrderPublicSubmitResult,
   zProjectWorkOrderPublicViewRequest,
   zProjectWorkOrderPublicViewResult,
   type ProjectWorkOrderAttachmentDownloadMetaResult,
   type ProjectWorkOrderPublicAttachmentResult,
+  type ProjectWorkOrderPublicDeleteAttachmentResult,
   type ProjectWorkOrderPublicSubmitResult,
   type ProjectWorkOrderPublicViewResult,
 } from '@ludy/kernel-contract';
@@ -48,6 +52,10 @@ export const WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE = PROJECT_WORK_ORDER_SUBMITS_P
 export const WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE = PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE;
 export const WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE = PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE;
 export const WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE = PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_ATTACHMENT_DELETES_PER_MINUTE =
+  PROJECT_WORK_ORDER_ATTACHMENT_DELETES_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_TOKEN_ATTACHMENT_DELETES_PER_MINUTE =
+  PROJECT_WORK_ORDER_TOKEN_ATTACHMENT_DELETES_PER_MINUTE;
 export const WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT = 4;
 export const WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT = 2;
 
@@ -116,6 +124,23 @@ type SqlRecordAttachmentRow =
         sizeBytes: number;
         createdAt: string;
       };
+    }
+  | {
+      status: 'error';
+      code?: string;
+      httpStatus?: number;
+      message?: string;
+    }
+  | null;
+
+type SqlDeleteAttachmentRow =
+  | {
+      status: 'ok';
+      orgId: string;
+      projectId: string;
+      workOrderId: string;
+      attachmentId: string;
+      storageKey: string;
     }
   | {
       status: 'error';
@@ -317,6 +342,92 @@ export async function workOrderPublicAttachmentUpload(
   if (!parsed.success) {
     console.error('work_order_public_attachment: unexpected SQL payload shape', parsed.error.issues[0]?.path);
     throw new DomainError('INTERNAL', 500, 'Lỗi xử lý dữ liệu tệp đính kèm');
+  }
+  return { status: 'ok', result: parsed.data };
+}
+
+export interface WorkOrderPublicAttachmentDeleteInput {
+  token: string;
+  attachmentId: string;
+}
+
+export async function workOrderPublicAttachmentDelete(
+  runtime: Runtime,
+  store: BlobStore,
+  input: WorkOrderPublicAttachmentDeleteInput,
+  limitToken?: WorkOrderRateLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'attachment_not_found'; code: string; message: string }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'ok'; result: ProjectWorkOrderPublicDeleteAttachmentResult }
+> {
+  const token = input.token.trim();
+  if (!PROJECT_WORK_ORDER_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const tokenDecision = limitToken?.(tokenHash);
+  if (tokenDecision && !tokenDecision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: tokenDecision.retryAfterSeconds };
+  }
+
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'project_work_order' }, token))) {
+    return { status: 'not_found' };
+  }
+
+  const attachmentId = input.attachmentId.trim();
+  if (!UUID_RE.test(attachmentId)) {
+    return {
+      status: 'attachment_not_found',
+      code: 'PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND',
+      message: 'Không tìm thấy tệp đính kèm này',
+    };
+  }
+
+  const deleted = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlDeleteAttachmentRow }>`
+      SELECT ludy_projects.work_order_public_delete_attachment(
+        ${tokenHash},
+        ${attachmentId.toLowerCase()}::uuid
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!deleted) return { status: 'not_found' };
+  if (deleted.status === 'error') {
+    if (deleted.httpStatus === 404) {
+      return {
+        status: 'attachment_not_found',
+        code: deleted.code ?? 'PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND',
+        message: deleted.message ?? 'Không tìm thấy tệp đính kèm này',
+      };
+    }
+    return {
+      status: 'conflict',
+      code: deleted.code ?? 'WORK_ORDER_ATTACHMENT_INVALID',
+      message: deleted.message ?? 'Không thể xóa tệp đính kèm này',
+    };
+  }
+
+  await store.delete(deleted.storageKey).catch((cleanupErr: unknown) => {
+    if (cleanupErr instanceof BlobNotFoundError) return;
+    console.error(
+      '[projects-work-order-link] failed to delete removed work-order attachment blob; async cleanup queued',
+      cleanupErr instanceof Error ? cleanupErr.name : 'error',
+    );
+  });
+
+  const parsed = zProjectWorkOrderPublicDeleteAttachmentResult.safeParse({
+    ok: true,
+    id: deleted.attachmentId,
+  });
+  if (!parsed.success) {
+    console.error('work_order_public_delete_attachment: unexpected SQL payload shape', parsed.error.issues[0]?.path);
+    throw new DomainError('INTERNAL', 500, 'Lỗi xử lý dữ liệu xóa tệp đính kèm');
   }
   return { status: 'ok', result: parsed.data };
 }
