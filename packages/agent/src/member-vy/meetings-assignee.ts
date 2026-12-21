@@ -82,8 +82,10 @@ function saidWords(said: string): string[] {
   return rest.slice(0, end);
 }
 
+// A department written before the name ("[Sales] Nguyễn Văn Nam", "(Kế toán) Lê Lan"), as in the code step.
+const PREFIX_TAGS_RE = /^(?:\s*(?:\[[^[\]]*\]|\([^()]*\)))+[\s\-\u2013\u2014|:,]*/u;
 // The name a display name holds: what comes before a bracket, a dash or a comma ("Nguyễn Văn Nam - Kế toán" is Nam, not Toán).
-const personWords = (name: string): string[] => words(name.split(/[([|,]| [-\u2013\u2014] /)[0] as string);
+const personWords = (name: string): string[] => words(name.replace(PREFIX_TAGS_RE, '').split(/[([|,]| [-\u2013\u2014] /)[0] as string);
 
 /**
  * Whether the person's name looks like what was said: some word of the name the said text holds (titles and a "bên ..." description left out) is the same as the person's given name (the last word of the display
@@ -152,7 +154,7 @@ export interface MeetingsAssigneeResult {
 /** One run of the member's Vy over the said name and the people the member may assign: the model is asked once, the checks above decide what shows. */
 export async function pickAssignee(input: { said: string; people: readonly string[] }, ports: BoundPorts): Promise<MeetingsAssigneeResult> {
   const said = input.said.trim();
-  if (said === '' || input.people.length === 0 || said.length > ASSIGNEE_LIMITS.saidChars || said.split(/\s+/u).length > ASSIGNEE_LIMITS.saidWords) throw new AssigneeError('ASSIGNEE_NOTHING');
+  if (said === '' || input.people.length === 0 || [...said].length > ASSIGNEE_LIMITS.saidChars || said.split(/\s+/u).length > ASSIGNEE_LIMITS.saidWords) throw new AssigneeError('ASSIGNEE_NOTHING');
   // Refused before any call, never cut: half the people would read as all of them.
   if (input.people.length > ASSIGNEE_LIMITS.people) throw new AssigneeError('ASSIGNEE_TOO_LONG');
   const data = JSON.stringify({ said, people: input.people.map((name, index) => ({ n: index + 1, name: cut(name, ASSIGNEE_LIMITS.nameChars) })) });

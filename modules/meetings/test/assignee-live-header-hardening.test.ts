@@ -240,6 +240,18 @@ describe('assignee match on copied and display names', () => {
     expect(saidNameWords('chu Thuoc ben bao ve')).toEqual(['thuoc']);
   });
 
+  it('never cuts a name at a word that only folds to a connector', () => {
+    const ben = p('ben', 'Trần Thanh Bền');
+    const thanh = p('thanh', 'Lê Thanh');
+    expect(matchAssignee('Thanh Bền', [thanh, ben], [])).toMatchObject({ kind: 'one', person: { userId: 'ben' } });
+    expect(matchAssignee('Thanh Bền', [thanh], [])).toEqual({ kind: 'none' });
+    expect(saidNameWords('anh Nguyễn Văn Bền')).toEqual(['nguyễn', 'văn', 'bền']);
+    expect(saidNameWords('Văn Thước bên kho')).toEqual(['văn', 'thước']);
+    expect(saidNameWords('Nguyen Van Ben')).toEqual(['nguyen', 'van', 'ben']);
+    expect(saidNameWords('chi Lan ben ke toan')).toEqual(['lan']);
+    expect(saidNameWords('Lan thuộc bộ phận kho')).toEqual(['lan']);
+  });
+
   it('reads a display name past its department tags', () => {
     expect(matchAssignee('anh Nam', [nam, lan], [])).toMatchObject({ kind: 'one', person: { userId: 'nam' } });
     expect(matchAssignee('Lê Lan', [nam, lan], [])).toMatchObject({ kind: 'one', person: { userId: 'lan' } });
