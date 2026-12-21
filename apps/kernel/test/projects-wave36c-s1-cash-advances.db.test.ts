@@ -1233,5 +1233,174 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       ),
     );
     expect(linkedUsd.advance.financeAdvanceId).toBe(vndFinForUsd.id);
+
+    // 6. Netted cash return + overspend across all 3 regimes (return > overspend, return == overspend, return < overspend):
+    const runNettedCase = async (label: string, retAmt: string, receiptAmt: string, expectDeltaVoucher: boolean) => {
+      const a = await execFull<ProjectCashAdvanceMutateResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.create',
+        {
+          projectId,
+          purpose: `Netted ${label}`,
+          recipientPartyId: env.staffPartyId,
+          recipientName: 'Nguyen Van Hung',
+          amount: '10000000',
+          advanceDate: today,
+        },
+      );
+      const p = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_advance',
+        {
+          projectId,
+          advanceId: a.advance.id,
+          partyId: env.staffPartyId,
+          payoutAccount: '1111',
+        },
+      );
+      await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', { id: p.proposalId, revision: 1 });
+      await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.record_cash_return', {
+        projectId,
+        advanceId: a.advance.id,
+        amount: retAmt,
+        returnedOn: today,
+      });
+      await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+        projectId,
+        advanceId: a.advance.id,
+        title: `Receipt ${label}`,
+        category: 'equipment',
+        amount: receiptAmt,
+        incurredOn: today,
+      });
+      const propSettle = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+        await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+          env.orgId,
+          env.projLead.userId,
+          'projects.cash_advance.propose_finance_settlement',
+          { projectId, advanceId: a.advance.id },
+        ),
+      );
+      expect(propSettle.settlements.every((s) => s.financeClaimId === propSettle.claimId)).toBe(true);
+      await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', { id: propSettle.proposalId, revision: 1 });
+      const live = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.live_finance_status',
+        { projectId, advanceIds: [a.advance.id] },
+      );
+      expect(live.items[0]?.financeAdvanceStatus).toBe('settled');
+      expect(live.items[0]?.financeAdvanceRemainingAmount).toBe('0');
+      if (expectDeltaVoucher) {
+        expect(live.items[0]?.settlementClaims[0]?.deltaVoucherId).toBeTruthy();
+      } else {
+        expect(live.items[0]?.settlementClaims[0]?.deltaVoucherId).toBeNull();
+      }
+    };
+
+    // return (3M) > overspend (1M) => net 2M refund_now
+    await runNettedCase('return-gt-overspend', '3000000', '8000000', true);
+    // return (2M) == overspend (2M) => net 0 delta (none)
+    await runNettedCase('return-eq-overspend', '2000000', '10000000', false);
+    // return (1M) < overspend (3M) => net 2M payout_now
+    await runNettedCase('return-lt-overspend', '1000000', '12000000', true);
+
+    // 7. Settlement claim rejection -> reset_finance_link(target='settlement') -> clean re-proposal -> approve.
+    const settleResetAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Advance for settlement reset',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '3000000',
+        advanceDate: today,
+      },
+    );
+    const settleResetAdvProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: settleResetAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: settleResetAdvProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: settleResetAdv.advance.id,
+      title: 'Receipt rejected first time',
+      category: 'other',
+      amount: '3000000',
+      incurredOn: today,
+    });
+    const firstClaim = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId, advanceId: settleResetAdv.advance.id },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.reject', {
+      id: firstClaim.proposalId,
+      revision: 1,
+      note: 'Thieu hoa don goc',
+    });
+    const resetClaimRes = zProjectCashAdvanceResetFinanceLinkResult.parse(
+      await execFull<ProjectCashAdvanceResetFinanceLinkResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.reset_finance_link',
+        { projectId, advanceId: settleResetAdv.advance.id, target: 'settlement' },
+      ),
+    );
+    expect(resetClaimRes.clearedCount).toBe(1);
+    expect(resetClaimRes.advance.unbridgedReceiptCount).toBe(1);
+    const secondClaim = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId, advanceId: settleResetAdv.advance.id },
+    );
+    expect(secondClaim.claimId).not.toBe(firstClaim.claimId);
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: secondClaim.proposalId,
+      revision: 1,
+    });
+
+    // 8. Regression: advance-settled project_expense older than 7 days must NEVER trigger a false missing-voucher alert in projects.today!
+    const oldDate = '2025-01-10';
+    const oldAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Old advance for today regression',
+        recipientName: 'Nguyen Van Hung',
+        amount: '2000000',
+        advanceDate: oldDate,
+      },
+    );
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: oldAdv.advance.id,
+      title: 'Old advance receipt should not warn missing voucher',
+      category: 'other',
+      amount: '2000000',
+      incurredOn: oldDate,
+      billable: false,
+    });
+    const todayItems = await queryFull<Array<{ key: string }>>(env.orgId, env.projLead.userId, 'projects.today', {});
+    expect(todayItems.some((item) => item.key.includes('expense_missing_voucher'))).toBe(false);
   }, 60_000);
 });

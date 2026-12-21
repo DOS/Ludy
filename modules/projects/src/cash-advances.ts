@@ -2190,9 +2190,18 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     }
 
     const allSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
-    const allUnbridgedReceipts = allSettlements.filter(
-      (s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id === null,
-    );
+    // Sort oldest-first when auto-batching so earlier receipts are always bridged ahead of any later overspend receipt.
+    const allUnbridgedReceipts = allSettlements
+      .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id === null)
+      .sort((a, b) => {
+        const da = toDateString(a.settled_on);
+        const db = toDateString(b.settled_on);
+        if (da !== db) return da < db ? -1 : 1;
+        const ca = toIso(a.created_at);
+        const cb = toIso(b.created_at);
+        if (ca !== cb) return ca < cb ? -1 : 1;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
     const unbridgedCashReturns = allSettlements.filter(
       (s) => s.settlement_kind === 'cash_return' && s.finance_claim_id === null,
     );
@@ -2250,13 +2259,17 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     );
     const projectOpenRemainingDec = computeAdvanceOpenRemaining(existing);
     const allReceiptsInThisBatch = eligible.length === allUnbridgedReceipts.length;
-    const projectClosedWithoutReturns =
-      allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO) && unbridgedCashReturns.length === 0;
+    if (batchOverspendDec.greaterThan(ZERO) && !allReceiptsInThisBatch) {
+      throw new DomainError(
+        'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
+        409,
+        'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
+      );
+    }
+    const projectAdvanceClosed = allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO);
+    const projectClosedWithoutReturns = projectAdvanceClosed && unbridgedCashReturns.length === 0;
     const projectClosedWithCashReturn =
-      allReceiptsInThisBatch &&
-      projectOpenRemainingDec.equals(ZERO) &&
-      unbridgedCashReturns.length > 0 &&
-      unbridgedReturnDec.greaterThan(ZERO);
+      projectAdvanceClosed && unbridgedCashReturns.length > 0 && unbridgedReturnDec.greaterThan(ZERO);
 
     let claimDate = finAdvance.advanceDate;
     let appliedRate: string | null = null;
@@ -2384,8 +2397,12 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       };
     });
 
-    const totalClaimBookDec = totalAppliedBookDec.plus(totalOverspendBookDec);
-    if (totalOverspendBookDec.equals(ZERO) && totalClaimBookDec.greaterThan(finRemainingDec)) {
+    const maxDust = new Decimal(Math.max(1, eligible.length + unbridgedCashReturns.length)).div(
+      new Decimal(10).pow(bookDecimals),
+    );
+    // Always enforce that the applied-to-advance portion never exceeds Finance's actual remaining TK 141 balance,
+    // even when overspend is present (prevents overpayment against partially settled linked Finance advances).
+    if (totalAppliedBookDec.minus(finRemainingDec).greaterThan(maxDust)) {
       throw new DomainError(
         'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
         409,
@@ -2393,6 +2410,7 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       );
     }
 
+    const totalClaimBookDec = totalAppliedBookDec.plus(totalOverspendBookDec);
     const expectedReturnBookDec =
       unbridgedReturnDec.equals(ZERO)
         ? ZERO
@@ -2402,14 +2420,22 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
               .mul(finAdvanceAmountDec)
               .div(projectAdvanceAmountDec)
               .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+
+    // Net closing reconciliation:
+    //   finDelta = totalClaimBookDec - finRemainingDec
+    //   recordedNetDelta = totalOverspendBookDec - expectedReturnBookDec (when projectAdvanceClosed)
+    // Covers all 3 netted return+overspend cases:
+    //   - return > overspend => finDelta < 0, refund_now equals (expectedReturnBook - totalOverspendBook)
+    //   - return == overspend => finDelta == 0, deltaMode = 'none', stamps unbridged returns as bridged
+    //   - return < overspend => finDelta > 0, payout_now equals (totalOverspendBook - expectedReturnBook)
     const remainingAfterClaimBookDec = finRemainingDec.minus(totalClaimBookDec);
-    const maxReturnDust = new Decimal(Math.max(1, unbridgedCashReturns.length)).div(
-      new Decimal(10).pow(bookDecimals),
-    );
+    const expectedNetRefundDec = expectedReturnBookDec.minus(totalOverspendBookDec);
+    const expectedNetPayoutDec = totalOverspendBookDec.minus(expectedReturnBookDec);
     const refundMatchesRecordedReturn =
       projectClosedWithCashReturn &&
       remainingAfterClaimBookDec.greaterThan(ZERO) &&
-      remainingAfterClaimBookDec.minus(expectedReturnBookDec).abs().lessThanOrEqualTo(maxReturnDust);
+      expectedNetRefundDec.greaterThan(ZERO) &&
+      remainingAfterClaimBookDec.minus(expectedNetRefundDec).abs().lessThanOrEqualTo(maxDust);
 
     let deltaMode: ExpenseClaimDeltaModeContract;
     let payoutAccount: string | null = input.payoutAccount ?? null;
@@ -2425,13 +2451,20 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       }
       deltaMode = 'none';
       payoutAccount = null;
+      if (projectClosedWithCashReturn && expectedNetRefundDec.abs().lessThanOrEqualTo(maxDust)) {
+        bridgedCashReturnIds = unbridgedCashReturns.map((r) => r.id);
+        for (const ret of unbridgedCashReturns) {
+          const retDate = toDateString(ret.settled_on);
+          if (retDate > claimDate) claimDate = retDate;
+        }
+      }
     } else if (totalClaimBookDec.lessThan(finRemainingDec)) {
       if (input.deltaMode === 'refund_now') {
         if (!refundMatchesRecordedReturn) {
           throw new DomainError(
             'PROJECT_CASH_ADVANCE_REFUND_MISMATCH',
             409,
-            'Chỉ được chọn thu hoàn quỹ (refund_now) khi toàn bộ chứng từ đã chọn khớp đủ và số tiền dư TK 141 khớp khoản hoàn quỹ tiền mặt đã ghi nhận trên dự án',
+            'Chỉ được chọn thu hoàn quỹ (refund_now) khi toàn bộ chứng từ đã chọn khớp đủ và số tiền dư TK 141 khớp khoản hoàn quỹ ròng đã ghi nhận trên dự án',
           );
         }
         deltaMode = 'refund_now';
@@ -2452,15 +2485,27 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         payoutAccount = null;
       }
     } else {
-      if (totalOverspendBookDec.equals(ZERO)) {
+      const actualPayoutDec = totalClaimBookDec.minus(finRemainingDec);
+      if (
+        totalOverspendBookDec.equals(ZERO) ||
+        !expectedNetPayoutDec.greaterThan(ZERO) ||
+        actualPayoutDec.minus(expectedNetPayoutDec).abs().greaterThan(maxDust)
+      ) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
           409,
-          'Chỉ cho phép chi bổ sung (payout_now) khi khoản tạm ứng có chi vượt đã ghi nhận',
+          'Khoản chi bổ sung (payout_now) không khớp với số tiền chi vượt ròng đã ghi nhận trên dự án',
         );
       }
       deltaMode = 'payout_now';
       payoutAccount = payoutAccount ?? finAdvance.payoutAccount ?? '1111';
+      if (projectClosedWithCashReturn) {
+        bridgedCashReturnIds = unbridgedCashReturns.map((r) => r.id);
+        for (const ret of unbridgedCashReturns) {
+          const retDate = toDateString(ret.settled_on);
+          if (retDate > claimDate) claimDate = retDate;
+        }
+      }
     }
 
     const claimTitle = sliceUtf16Safe(

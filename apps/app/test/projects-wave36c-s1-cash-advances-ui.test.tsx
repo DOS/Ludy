@@ -297,6 +297,66 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     expect(html).toContain('data-testid="cash-advance-propose-settlement-btn-' + ADVANCE_ID + '"');
   });
 
+  it('displays rejected settlement claim decision note and Reset settlement link button for recovery', () => {
+    const linkedAdv = sampleAdvance({
+      financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+      financeAdvanceProposalId: PROPOSAL_ID,
+      unbridgedReceiptCount: 0,
+    });
+    const liveData: ProjectCashAdvanceLiveFinanceStatusResult = {
+      projectId: PROJECT_ID,
+      financeEnabled: true,
+      items: [
+        {
+          advanceId: ADVANCE_ID,
+          financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+          financeAdvanceStatus: 'disbursed',
+          financeAdvanceAmount: '10000000',
+          financeAdvanceSettledAmount: '0',
+          financeAdvanceRemainingAmount: '10000000',
+          financeAdvanceCurrency: 'VND',
+          financeAdvanceProposalId: PROPOSAL_ID,
+          financeAdvanceProposalStatus: 'executed',
+          financeAdvanceDecisionNote: null,
+          financePayoutVoucherId: '01900000-0000-7000-8000-000000008888',
+          financePayoutJournalEntryId: JOURNAL_ID,
+          settlementClaims: [
+            {
+              settlementId: '01900000-0000-7000-8000-000000007777',
+              financeClaimId: '01900000-0000-7000-8000-000000006666',
+              financeClaimStatus: 'rejected',
+              financeClaimProposalId: '01900000-0000-7000-8000-000000005555',
+              financeClaimProposalStatus: 'rejected',
+              financeClaimDecisionNote: 'Thieu chung tu goc',
+              settlementJournalEntryId: null,
+              deltaVoucherId: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCashAdvancesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          canManage={true}
+          canView={true}
+          projectCurrency="VND"
+          financeEnabled={true}
+          initialListData={sampleListResult({ items: [linkedAdv] })}
+          initialLiveFinanceStatus={liveData}
+        />,
+      ),
+    );
+
+    expect(html).toContain('data-testid="cash-advance-settlement-claim-alert-' + ADVANCE_ID + '"');
+    expect(html).toContain('Thieu chung tu goc');
+    expect(html).toContain('data-testid="cash-advance-reset-settlement-btn-' + ADVANCE_ID + '"');
+  });
+
   it('hides Finance advance disbursement button for already settled standalone advances', () => {
     const settledAdv = sampleAdvance({
       status: 'settled',

@@ -1064,6 +1064,19 @@ export function ProjectCashAdvancesCard({
               money(advance.returnedCashAmount).greaterThan(ZERO) &&
               !hasRemaining &&
               advance.unbridgedReceiptCount <= EMPLOYEE_ADVANCE_LINE_MAX;
+            const settlementClaims = liveItem?.settlementClaims ?? [];
+            const rejectedOrFailedClaims = settlementClaims.filter(
+              (c) =>
+                c.financeClaimStatus === 'cancelled' ||
+                c.financeClaimStatus === 'rejected' ||
+                c.financeClaimProposalStatus === 'rejected' ||
+                c.financeClaimProposalStatus === 'cancelled' ||
+                c.financeClaimProposalStatus === 'failed',
+            );
+            const canResetSettlementClaims =
+              effectiveCanManage && effectiveFinanceEnabled && rejectedOrFailedClaims.length > 0;
+            const firstClaimDecisionNote =
+              rejectedOrFailedClaims.find((c) => c.financeClaimDecisionNote !== null)?.financeClaimDecisionNote ?? null;
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
             const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
 
@@ -1180,6 +1193,17 @@ export function ProjectCashAdvancesCard({
                         )}
                       </div>
                     )}
+
+                    {effectiveFinanceEnabled && rejectedOrFailedClaims.length > 0 && (
+                      <p
+                        className="text-xs text-destructive"
+                        data-testid={`cash-advance-settlement-claim-alert-${advance.id}`}
+                      >
+                        {firstClaimDecisionNote
+                          ? t('settlementClaimRejectedWithNote', { note: firstClaimDecisionNote })
+                          : t('settlementClaimRejectedNotice')}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1274,6 +1298,38 @@ export function ProjectCashAdvancesCard({
                         data-testid={`cash-advance-propose-settlement-btn-${advance.id}`}
                       >
                         {t('proposeFinanceSettlementBtn', { count: String(advance.unbridgedReceiptCount) })}
+                      </Button>
+                    )}
+
+                    {canResetSettlementClaims && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 px-2.5 text-xs md:min-h-8"
+                        loading={resetFinanceLink.isPending}
+                        onClick={() => {
+                          const originEpoch = getCacheEpoch(queryClient);
+                          const originLiveOrg = captureCurrentOrg();
+                          resetFinanceLink.mutate(
+                            {
+                              projectId,
+                              advanceId: advance.id,
+                              target: 'settlement',
+                              idempotencyKey: crypto.randomUUID(),
+                            },
+                            {
+                              onSuccess: () => {
+                                if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+                                if (mountedRef.current) resetPagination();
+                                invalidateCashAdvanceQueries(true);
+                              },
+                            },
+                          );
+                        }}
+                        data-testid={`cash-advance-reset-settlement-btn-${advance.id}`}
+                      >
+                        {t('resetSettlementLinkBtn')}
                       </Button>
                     )}
 
@@ -1724,6 +1780,10 @@ export function ProjectCashAdvancesCard({
                         </div>
                       )}
                     </div>
+
+                    {proposeSettlementDraft.deltaMode === 'keep_open' && (
+                      <p className="text-xs text-muted-foreground">{t('keepOpenReturnHint')}</p>
+                    )}
 
                     <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
                       <Checkbox
