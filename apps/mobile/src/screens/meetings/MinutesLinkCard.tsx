@@ -30,6 +30,55 @@ import {
   type MinutesLinkItems,
 } from './model.ts';
 
+const LONE_SURROGATE_RE =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const STRIP_SHARE_TITLE_CHARS_RE =
+  /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180e\u2800\u3164\uffa0\u{e0000}-\u{e007f}]/gu;
+export const MINUTES_SHARE_TITLE_MAX = 200;
+
+/** Fail-closed binding: the session must be bound to exactly this non-empty user (#10968). */
+export function isStrictlyBoundUser(bound: string | null, userId: string | null): boolean {
+  return (
+    typeof userId === 'string' &&
+    userId.trim() !== '' &&
+    typeof bound === 'string' &&
+    bound === userId
+  );
+}
+
+/**
+ * Native share sheet title: drops lone surrogates, control, format (bidi, zero-width) and tag
+ * characters, folds newlines and runs of whitespace into one space, NFC-normalizes Vietnamese
+ * diacritics and caps the result at MINUTES_SHARE_TITLE_MAX code points (#10968).
+ */
+export function cleanMinutesShareTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(/[\s\u0085]+/gu, ' ')
+    .replace(STRIP_SHARE_TITLE_CHARS_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned === '') return undefined;
+  const points = Array.from(cleaned);
+  return points.length > MINUTES_SHARE_TITLE_MAX
+    ? points.slice(0, MINUTES_SHARE_TITLE_MAX).join('').trim()
+    : cleaned;
+}
+
+/** A positive finite wait rounded up to whole seconds, else null (#10968). */
+export function safeRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return Math.ceil(value);
+}
+
+/** A finite non-negative whole view count, else 0 (#10968). */
+export function safeMinutesLinkViews(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
 export interface MinutesLinkCardProps {
   meetingId: string;
   meetingTitle: string;
@@ -92,6 +141,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   const actingRef = useRef(false);
   const shareBusyRef = useRef(false);
   const alertOpenRef = useRef(false);
+  const retryingRef = useRef(false);
   const fetchSeqRef = useRef(0);
   const minValidFetchSeqRef = useRef(0);
   const latestFetchSeqRef = useRef(0);
@@ -177,12 +227,23 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        isStrictlyBoundUser(bound, userId);
       if (!stillValid) {
         resetTransientState();
       }
     });
   }, [serverUrl, orgSlug, userId, meetingId]);
+
+  // Late 401/403 replies from an earlier org, user, meeting or session epoch must never sign out
+  // or step up whoever is active now (#10968).
+  function fencedKernelError(activeScope: string, startEpoch: number, signal?: AbortSignal) {
+    return (err: unknown) => {
+      if (signal?.aborted) return;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
+      if (!isSameTenantSessionEpoch(startEpoch)) return;
+      void session.reportKernelError(err);
+    };
+  }
 
   const linksQueryKey = useMemo(
     () => ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -207,7 +268,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch, signal),
         },
         { meetingId, isRecorder, role },
       );
@@ -220,7 +281,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId) &&
+        isStrictlyBoundUser(bound, userId) &&
         meetingsCache.epoch() === startEpoch;
 
       if (!stillActive) {
@@ -242,7 +303,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
       return outcome.value;
     },
-    enabled: hasPublishedMinutes && canManage && !isReadOnly,
+    enabled:
+      hasPublishedMinutes &&
+      canManage &&
+      !isReadOnly &&
+      isStrictlyBoundUser(session.boundUserId(), userId),
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -250,6 +315,8 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   const data = linksQuery.data ?? null;
   const errorReason = linksQuery.isError ? (linksQuery.error.reason ?? null) : null;
+  const loadRetryAfter =
+    errorReason === 'rate-limited' ? safeRetryAfterSeconds(linksQuery.error?.retryAfterSeconds) : null;
 
   useEffect(() => {
     const err = linksQuery.isError ? linksQuery.error : null;
@@ -267,7 +334,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId) &&
+      isStrictlyBoundUser(bound, userId) &&
       (err.scope === undefined || err.scope === currentScope) &&
       (err.epoch === undefined || meetingsCache.epoch() === err.epoch);
     if (!stillSameTenant) {
@@ -278,12 +345,22 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       const errKey = `${currentScope}:${errorReason}`;
       if (revokedErrKeyRef.current !== errKey) {
         revokedErrKeyRef.current = errKey;
+        purgeLinksCache();
         onScopeRevokedRef.current?.();
       }
     } else {
       revokedErrKeyRef.current = null;
     }
   }, [linksQuery.isError, linksQuery.error, errorReason, currentScope, serverUrl, orgSlug, userId]);
+
+  // Share-link audit metadata (views, first viewed) must not outlive a revoked scope (#10968).
+  function purgeLinksCache() {
+    try {
+      qc.removeQueries({ queryKey: linksQueryKey, exact: true });
+    } catch {
+      // A cache purge failure must never block the revocation handling around it.
+    }
+  }
 
   useEffect(() => {
     if (!createdLink || !data) return;
@@ -305,7 +382,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictlyBoundUser(bound, userId)
     );
   }
 
@@ -318,8 +395,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   }
 
   function formatOutcomeError(outcome: { reason: MeetingActionFailureReason; retryAfterSeconds?: number | null }): string {
-    return outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
-      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+    const wait = outcome.reason === 'rate-limited' ? safeRetryAfterSeconds(outcome.retryAfterSeconds) : null;
+    return wait !== null
+      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(wait) })
       : t(safeMeetingErrorKey(outcome.reason));
   }
 
@@ -349,7 +427,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch),
         },
         { meetingId, isRecorder, role },
       );
@@ -361,6 +439,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           clearCreatedLink();
+          purgeLinksCache();
           setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
           onScopeRevokedRef.current?.();
           return;
@@ -435,7 +514,10 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     try {
       let result: 'shared' | 'dismissed' | 'unavailable';
       try {
-        result = await sharePort.shareText({ title: meetingTitle, message: targetUrl });
+        const title = cleanMinutesShareTitle(meetingTitle);
+        result = await sharePort.shareText(
+          title === undefined ? { message: targetUrl } : { title, message: targetUrl },
+        );
       } catch {
         result = 'unavailable';
       }
@@ -543,7 +625,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch),
         },
         { meetingId, linkId, isRecorder, role, confirmed: true },
       );
@@ -555,6 +637,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           clearCreatedLink();
+          purgeLinksCache();
           setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
           onScopeRevokedRef.current?.();
           return;
@@ -610,6 +693,10 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
+    // Never open a destructive confirm for a scope, user or session that is no longer active (#10968).
+    if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
     const alertSeq = ++alertSeqRef.current;
     alertOpenRef.current = true;
     let handled = false;
@@ -669,6 +756,25 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     }
   }
 
+  function handleRetryLoad() {
+    // Synchronous lock: isFetching only flips on the next render, so rapid double taps would
+    // otherwise queue duplicate refetches (#10968).
+    if (retryingRef.current || linksQuery.isFetching) return;
+    retryingRef.current = true;
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(linksQuery.refetch());
+    } catch {
+      retryingRef.current = false;
+      return;
+    }
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        retryingRef.current = false;
+      });
+  }
+
   if (!hasPublishedMinutes || !canManage) {
     return null;
   }
@@ -700,31 +806,35 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       {isReadOnly ? (
         <Body tone="muted">{t('meetings.minutesLink.offline')}</Body>
       ) : linksQuery.isPending ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View
+          accessible
+          accessibilityLiveRegion="polite"
+          accessibilityState={{ busy: true }}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+        >
           <ActivityIndicator accessibilityLabel={t('meetings.minutesLink.loading')} />
           <Body tone="muted">{t('meetings.minutesLink.loading')}</Body>
         </View>
       ) : linksQuery.isError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {errorReason === 'rate-limited' && linksQuery.error.retryAfterSeconds
-                ? t('meetings.detail.error.rateLimitedWait', {
-                    seconds: String(linksQuery.error.retryAfterSeconds),
-                  })
-                : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
-                  ? t(safeMeetingErrorKey(errorReason))
-                  : t('meetings.minutesLink.loadError')}
-            </Body>
-          </Banner>
+          <View accessibilityRole="alert">
+            <Banner tone="danger">
+              <Body tone="danger">
+                {loadRetryAfter !== null
+                  ? t('meetings.detail.error.rateLimitedWait', {
+                      seconds: String(loadRetryAfter),
+                    })
+                  : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
+                    ? t(safeMeetingErrorKey(errorReason))
+                    : t('meetings.minutesLink.loadError')}
+              </Body>
+            </Banner>
+          </View>
           <SecondaryButton
             label={t('meetings.prep.retry')}
             busy={linksQuery.isFetching}
             disabled={linksQuery.isFetching}
-            onPress={() => {
-              if (linksQuery.isFetching) return;
-              void linksQuery.refetch();
-            }}
+            onPress={handleRetryLoad}
           />
         </View>
       ) : data && permissions ? (
@@ -755,11 +865,13 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
                   onPress={() => void handleCreateLink()}
                 />
                 {permissions.limitReached ? (
-                  <Banner tone="warn">
-                    <Body tone="warning">
-                      {t('meetings.minutesLink.limitReached', { max: String(MINUTES_LINKS_MAX) })}
-                    </Body>
-                  </Banner>
+                  <View accessibilityRole="alert">
+                    <Banner tone="warn">
+                      <Body tone="warning">
+                        {t('meetings.minutesLink.limitReached', { max: String(MINUTES_LINKS_MAX) })}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
               </View>
             )
@@ -779,9 +891,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
               <Text style={[styles.cardTitle, { color: palette.text }]}>
                 {t('meetings.minutesLink.madeTitle')}
               </Text>
-              <Banner tone="warn">
-                <Body tone="warning">{t('meetings.minutesLink.madeWarn')}</Body>
-              </Banner>
+              <View accessibilityRole="alert">
+                <Banner tone="warn">
+                  <Body tone="warning">{t('meetings.minutesLink.madeWarn')}</Body>
+                </Banner>
+              </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('meetings.minutesLink.madeUntil', {
                   at: formatDateTimeShort(createdLink.expiresAt, locale),
@@ -813,9 +927,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
           ) : null}
 
           {feedback ? (
-            <Banner tone={feedback.tone}>
-              <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-            </Banner>
+            <View accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}>
+              <Banner tone={feedback.tone}>
+                <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+              </Banner>
+            </View>
           ) : null}
 
           {data.items.length === 0 ? (
@@ -836,7 +952,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
                     : t('meetings.minutesLink.expiresAt', {
                         at: formatDateTimeShort(item.expiresAt, locale),
                       });
-                const viewsText = t('meetings.minutesLink.views', { count: String(item.views) });
+                const viewsText = t('meetings.minutesLink.views', {
+                  count: String(safeMinutesLinkViews(item.views)),
+                });
                 const firstViewedText = item.firstViewedAt
                   ? t('meetings.minutesLink.firstViewed', {
                       at: formatDateTimeShort(item.firstViewedAt, locale),
