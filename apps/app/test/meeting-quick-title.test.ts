@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression tests for hardened meeting-quick-title helpers (#10470):
-// https-only join URL validation, control/bidi/invisible/surrogate sanitization,
-// safe Date/limit bounds, NFC deduplication, timestamp validation, and strict BCP-47 parsing.
+// Regression tests for hardened meeting-quick-title helpers (#10470, #11172):
+// https-only join URL validation, full Unicode invisible/format/filler/tag sanitization,
+// NFC/grapheme-safe title clamping, strict ISO-8601 Gregorian timestamp validation,
+// bounded meetingId visibility checks, and defensive array/getter/range guards.
 import { describe, expect, it } from 'vitest';
 import type { AgendaEvent } from '@ludy/kernel-contract';
 import {
@@ -65,6 +66,33 @@ describe('resolveQuickTitleLocale (#10470)', () => {
     expect(resolveQuickTitleLocale(`en-${'a'.repeat(80)}`)).toBe('vi');
     expect(resolveQuickTitleLocale(123 as unknown as string)).toBe('vi');
   });
+
+  it('rejects extended invisible, format, filler, musical, and Unicode tag characters (#11172)', () => {
+    const invisibleSamples = [
+      '\u00AD',
+      '\u034F',
+      '\u115F',
+      '\u1160',
+      '\u180E',
+      '\u2060',
+      '\u2064',
+      '\u2800',
+      '\u3164',
+      '\uFFA0',
+      '\uFFF9',
+      '\uFFFB',
+      '\u{1D173}',
+      '\u{1D17A}',
+      '\u{E0000}',
+      '\u{E0020}',
+      '\u{E007F}',
+    ];
+
+    for (const ch of invisibleSamples) {
+      expect(resolveQuickTitleLocale(`en${ch}`)).toBe('vi');
+      expect(resolveQuickTitleLocale(`en-${ch}US`)).toBe('vi');
+    }
+  });
 });
 
 describe('formatMeetingQuickStamp & formatQuickMeetingTitle (#10470)', () => {
@@ -111,6 +139,34 @@ describe('clampMeetingTitle (#10470)', () => {
     expect(clampMeetingTitle('\u200B\u202E\x00\uFEFF\uD800   ')).toBe('');
     // Bounds pathological invisible-character floods cleanly.
     expect(clampMeetingTitle(`${'\u200B'.repeat(5000)}Hidden`)).toBe('');
+    expect(clampMeetingTitle(`${'\u{E0020}'.repeat(5000)}Hidden`)).toBe('');
+  });
+
+  it('strips extended invisible, format, filler, musical, and Unicode tag characters (#11172)', () => {
+    const contaminated =
+      'A\u00ADB\u034FC\u115FD\u1160E\u180EF\u2060G\u2064H\u2800I\u3164J\uFFA0K\uFFF9L\uFFFBM\u{1D173}N\u{1D17A}O\u{E0000}P\u{E007F}Q';
+    expect(clampMeetingTitle(contaminated)).toBe('ABCDEFGHIJKLMNOPQ');
+    expect(clampMeetingTitle('\u00AD\u034F\u115F\u1160\u180E\u2060\u2800\u3164\uFFA0\uFFF9\u{1D173}\u{E0001}')).toBe('');
+  });
+
+  it('normalizes NFD Vietnamese titles to NFC and clamps without splitting combining marks or graphemes (#11172)', () => {
+    const nfdVietnamese = 'Cuo\u0323\u0302c   ho\u0323p   Vie\u0302\u0323t Nam';
+    expect(clampMeetingTitle(nfdVietnamese)).toBe('Cuộc họp Việt Nam');
+    expect(clampMeetingTitle(nfdVietnamese, 4)).toBe('Cuộc');
+    expect(clampMeetingTitle(nfdVietnamese, 5)).toBe('Cuộc');
+    expect(clampMeetingTitle(nfdVietnamese, 8)).toBe('Cuộc họp');
+
+    // Non-precomposable combining mark stays intact and never splits or leaves trailing space.
+    expect(clampMeetingTitle('abx\u0301', 3)).toBe('ab');
+    expect(clampMeetingTitle('abx\u0301', 4)).toBe('abx\u0301');
+    expect(clampMeetingTitle('a x\u0301', 3)).toBe('a');
+    expect(clampMeetingTitle('a x\u0301', 4)).toBe('a x\u0301');
+    expect(clampMeetingTitle('x\u0301', 1)).toBe('');
+
+    // Multi-code-point grapheme clusters and combining-mark floods stay atomic and bounded.
+    expect(clampMeetingTitle('🇻🇳🇻🇳', 3)).toBe('🇻🇳');
+    expect(clampMeetingTitle('👍🏽👍🏽', 3)).toBe('👍🏽');
+    expect(clampMeetingTitle(`ab${'\u0301'.repeat(300)}`, 10)).toBe('a');
   });
 
   it('collapses whitespace runs into single spaces and avoids trailing spaces when clamping', () => {
@@ -282,5 +338,226 @@ describe('selectUpcomingQuickPickEvents (#10470)', () => {
       ['inv-neg', 0],
       ['inv-frac', 3],
     ]);
+  });
+
+  it('rejects extended invisible/format/tag chars in joinUrl and timestamps and strips them from IDs (#11172)', () => {
+    const invisibleSamples = [
+      '\u00AD',
+      '\u034F',
+      '\u115F',
+      '\u1160',
+      '\u180E',
+      '\u2060',
+      '\u2064',
+      '\u2800',
+      '\u3164',
+      '\uFFA0',
+      '\uFFF9',
+      '\uFFFB',
+      '\u{1D173}',
+      '\u{1D17A}',
+      '\u{E0000}',
+      '\u{E0020}',
+      '\u{E007F}',
+    ];
+
+    const events: AgendaEvent[] = [
+      makeEvent({ id: '\u2800\u3164\uFFA0\u{E0001}\u115F\u1160', title: 'Filler ghost' }),
+      makeEvent({ id: 'evt\u00AD\u034F\u{1D173}\u{E0020}-dup', title: 'First stripped ID' }),
+      makeEvent({ id: 'evt-dup', title: 'Duplicate stripped ID' }),
+      ...invisibleSamples.map((ch, idx) =>
+        makeEvent({
+          id: `inv-${idx}`,
+          joinUrl: `https://meet.google.com/abc${ch}def`,
+          startsAt: `2026-12-17T09:00:00+07:00${ch}`,
+          endsAt: `2026-12-17T09:30:00+07:00${ch}`,
+        }),
+      ),
+    ];
+
+    const selected = selectUpcomingQuickPickEvents(events, 50);
+    const byId = new Map(selected.map((e) => [e.id, e]));
+
+    expect(byId.size).toBe(1 + invisibleSamples.length);
+    expect(byId.get('evt-dup')?.title).toBe('First stripped ID');
+    for (let idx = 0; idx < invisibleSamples.length; idx += 1) {
+      const ev = byId.get(`inv-${idx}`);
+      expect(ev?.joinUrl).toBeNull();
+      expect(ev?.startsAt).toBe('');
+      expect(ev?.endsAt).toBe('');
+    }
+  });
+
+  it('enforces strict ISO-8601 Gregorian timestamp validation and rejects loose V8 strings (#11172)', () => {
+    const events: AgendaEvent[] = [
+      makeEvent({
+        id: 'valid-leap',
+        startsAt: '2024-02-29T09:00:00Z',
+        endsAt: '2024-02-29T09:30:00.250Z',
+      }),
+      makeEvent({
+        id: 'valid-minute',
+        startsAt: '2026-12-17t09:00+07:00',
+        endsAt: '2026-12-17T09:45:00.123456+07:00',
+      }),
+      makeEvent({
+        id: 'bad-feb-30',
+        startsAt: '2026-02-30T09:00:00Z',
+        endsAt: '2026-02-29T09:30:00Z',
+      }),
+      makeEvent({
+        id: 'bad-apr-31',
+        startsAt: '2026-04-31T09:00:00+07:00',
+        endsAt: '2026-13-01T09:30:00Z',
+      }),
+      makeEvent({
+        id: 'bad-time-bounds',
+        startsAt: '2026-12-17T24:00:00Z',
+        endsAt: '2026-12-17T09:60:00Z',
+      }),
+      makeEvent({
+        id: 'bad-tz-bounds',
+        startsAt: '2026-12-17T09:00:00+25:00',
+        endsAt: '2026-12-17T09:30:00+07:60',
+      }),
+      makeEvent({
+        id: 'bad-loose-v8',
+        startsAt: '1',
+        endsAt: 'meeting 5',
+      }),
+      makeEvent({
+        id: 'bad-no-tz',
+        startsAt: '2026-12-17T09:00:00',
+        endsAt: '2026-12-17',
+      }),
+      makeEvent({
+        id: 'bad-format',
+        startsAt: '2026-12-17 09:00:00Z',
+        endsAt: '2026-12-17T09:30:00+0700',
+      }),
+    ];
+
+    const selected = selectUpcomingQuickPickEvents(events, 20);
+    const byId = new Map(selected.map((e) => [e.id, e]));
+
+    expect(selected[0]?.id).toBe('valid-leap');
+    expect(selected[1]?.id).toBe('valid-minute');
+    expect(byId.get('valid-leap')?.startsAt).toBe('2024-02-29T09:00:00Z');
+    expect(byId.get('valid-leap')?.endsAt).toBe('2024-02-29T09:30:00.250Z');
+    expect(byId.get('valid-minute')?.startsAt).toBe('2026-12-17t09:00+07:00');
+    expect(byId.get('valid-minute')?.endsAt).toBe('2026-12-17T09:45:00.123456+07:00');
+
+    for (const id of ['bad-feb-30', 'bad-apr-31', 'bad-time-bounds', 'bad-tz-bounds', 'bad-loose-v8', 'bad-no-tz', 'bad-format']) {
+      expect(byId.get(id)?.startsAt).toBe('');
+      expect(byId.get(id)?.endsAt).toBe('');
+    }
+  });
+
+  it('does not hide unrecorded events with oversized whitespace or invisible-only meetingId (#11172)', () => {
+    const events: AgendaEvent[] = [
+      makeEvent({ id: 'unrecorded-spaces', meetingId: ' '.repeat(2000) }),
+      makeEvent({ id: 'unrecorded-zwsp', meetingId: '\u200B'.repeat(2000) }),
+      makeEvent({ id: 'unrecorded-braille', meetingId: '\u2800'.repeat(2000) }),
+      makeEvent({ id: 'unrecorded-tags', meetingId: '\u{E0020}'.repeat(2000) }),
+      makeEvent({ id: 'recorded-long-visible', meetingId: 'm'.repeat(2000) }),
+      makeEvent({ id: 'recorded-padded', meetingId: `${' '.repeat(200)}meeting-123` }),
+    ];
+
+    const selected = selectUpcomingQuickPickEvents(events, 10);
+    expect(selected.map((e) => e.id)).toEqual([
+      'unrecorded-spaces',
+      'unrecorded-zwsp',
+      'unrecorded-braille',
+      'unrecorded-tags',
+    ]);
+  });
+
+  it('skips array entries and throwing property getters and clears inverted endsAt ranges (#11172)', () => {
+    const arrayEntryWithId = Object.assign([], makeEvent({ id: 'array-entry' }));
+
+    const throwingTitleSameId = {
+      id: 'recovered-after-throw',
+      meetingId: null,
+      startsAt: '2026-12-17T09:00:00+07:00',
+      endsAt: '2026-12-17T09:30:00+07:00',
+      joinUrl: null,
+      invitees: 1,
+      get title(): string {
+        throw new Error('untrusted title getter');
+      },
+    };
+
+    const throwingId = {
+      get id(): string {
+        throw new Error('untrusted id getter');
+      },
+    };
+
+    const throwingMeetingId = {
+      id: 'throw-meeting-id',
+      get meetingId(): string | null {
+        throw new Error('untrusted meetingId getter');
+      },
+    };
+
+    const list = [
+      [],
+      arrayEntryWithId,
+      throwingId,
+      throwingMeetingId,
+      throwingTitleSameId,
+      makeEvent({
+        id: 'recovered-after-throw',
+        title: 'Valid duplicate after throwing entry',
+        startsAt: '2026-12-17T09:00:00+07:00',
+        endsAt: '2026-12-17T09:30:00+07:00',
+      }),
+      makeEvent({
+        id: 'inverted-same-tz',
+        startsAt: '2026-12-17T10:00:00+07:00',
+        endsAt: '2026-12-17T09:30:00+07:00',
+      }),
+      makeEvent({
+        id: 'inverted-cross-tz',
+        startsAt: '2026-12-17T10:00:00+07:00',
+        endsAt: '2026-12-17T02:59:59Z',
+      }),
+      makeEvent({
+        id: 'zero-duration',
+        startsAt: '2026-12-17T11:00:00+07:00',
+        endsAt: '2026-12-17T04:00:00Z',
+      }),
+      makeEvent({
+        id: 'invalid-start-valid-end',
+        startsAt: 'not-a-date',
+        endsAt: '2026-12-17T12:00:00+07:00',
+      }),
+    ] as unknown as AgendaEvent[];
+
+    // Also verify a throwing array index getter is isolated.
+    Object.defineProperty(list, list.length, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('untrusted array index getter');
+      },
+    });
+
+    const selected = selectUpcomingQuickPickEvents(list, 20);
+    const byId = new Map(selected.map((e) => [e.id, e]));
+
+    expect(selected.map((e) => e.id)).toEqual([
+      'recovered-after-throw',
+      'inverted-same-tz',
+      'inverted-cross-tz',
+      'zero-duration',
+      'invalid-start-valid-end',
+    ]);
+    expect(byId.get('recovered-after-throw')?.title).toBe('Valid duplicate after throwing entry');
+    expect(byId.get('inverted-same-tz')?.endsAt).toBe('');
+    expect(byId.get('inverted-cross-tz')?.endsAt).toBe('');
+    expect(byId.get('zero-duration')?.endsAt).toBe('2026-12-17T04:00:00Z');
+    expect(byId.get('invalid-start-valid-end')?.startsAt).toBe('');
+    expect(byId.get('invalid-start-valid-end')?.endsAt).toBe('2026-12-17T12:00:00+07:00');
   });
 });
