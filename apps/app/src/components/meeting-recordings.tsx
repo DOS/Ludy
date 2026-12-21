@@ -2,17 +2,21 @@
 // "Bản ghi có sẵn trên nền tảng" on the Meetings tab (meetings integrations C1, #3173): the recordings the member's meeting platforms finished, each with what it offers and what can be done
 // with it by its state, and the "Nhập" dialog. Importing is a person's click with one consent tick (the platform showed its own recording notice); Ludy copies only the audio, never deletes the
 // platform's copy and transcribes the audio itself. The core works with AI off, and Ludy never joins or records a call. The list is the member's alone (the server's row security).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  IMPORT_CONSENT_METHODS,
+  INVISIBLE_PATTERN,
   MEETING_SUMMARY_TEMPLATES,
+  consentMethodAllowed,
   importConsentMethodsFor,
   importConsentNoticeVersionFor,
   meetingPlatformNeedsPick,
   type BuiltInSummaryTemplate,
   type ImportConsentMethod,
+  type MeetingConsentPolicy,
   type MeetingLanguage,
   type MeetingPlatformProvider,
   type MeetingPlatformRecordingView,
@@ -27,9 +31,9 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { pickDriveFile } from '../lib/google-picker.ts';
+import { pickDriveFile, type GooglePickerConfig } from '../lib/google-picker.ts';
 import {
   RECORDINGS_SEARCH_THRESHOLD,
   RECORDING_BUCKETS,
@@ -56,16 +60,121 @@ import { useConsentPolicy } from './consent-policy.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+const IMPORT_TITLE_MAX = 200;
+const IMPORT_CONSENT_METHOD_SET: ReadonlySet<string> = new Set(IMPORT_CONSENT_METHODS);
+const INVISIBLE_TITLE_RE = new RegExp(`(?:[\\p{Cc}\\p{Cf}\\u2028\\u2029]|${INVISIBLE_PATTERN})+`, 'gu');
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function isImportConsentMethod(value: unknown): value is ImportConsentMethod {
+  return typeof value === 'string' && IMPORT_CONSENT_METHOD_SET.has(value);
+}
+
+/** Strips control (\p{Cc}), bidi/format (\p{Cf}), line/paragraph separators, invisible fillers, and lone UTF-16 surrogates, then NFC-normalizes and trims. */
+export function sanitizeRecordingTitle(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  let withoutLoneSurrogates = '';
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    withoutLoneSurrogates += ch;
+  }
+  return withoutLoneSurrogates.replace(INVISIBLE_TITLE_RE, '').normalize('NFC').trim();
+}
+
+/** Sanitizes an import title and bounds it to IMPORT_TITLE_MAX UTF-16 code units without splitting surrogate pairs. */
+export function sanitizeImportTitle(raw: unknown): string {
+  const clean = sanitizeRecordingTitle(raw);
+  if (clean.length <= IMPORT_TITLE_MAX) return clean;
+  let capped = '';
+  for (const cp of clean) {
+    if (capped.length + cp.length > IMPORT_TITLE_MAX) break;
+    capped += cp;
+  }
+  return capped.trim();
+}
+
+/** Fail-closed runtime check for import consent method: rejects empty values, unrecognized policies, and platform_notice under strict org policy. */
+export function resolveImportConsentMethod(policy: unknown, selected: unknown): ImportConsentMethod | null {
+  if (policy === 'standard') return 'platform_notice';
+  if (policy !== 'strict') return null;
+  if (!isImportConsentMethod(selected)) return null;
+  if (selected === 'platform_notice') return null;
+  return consentMethodAllowed('strict', selected) ? selected : null;
+}
+
+/** Safely formats a recording timestamp without throwing RangeError or rendering "Invalid Date". */
+export function safeFormatRecordingDateTime(startedAt: unknown, formatDateTimeFn: (value: string) => string): string | null {
+  if (typeof startedAt !== 'string') return null;
+  const trimmed = startedAt.trim();
+  if (trimmed === '') return null;
+  const parsed = new Date(trimmed);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  try {
+    const formatted = formatDateTimeFn(trimmed);
+    if (typeof formatted !== 'string' || formatted.trim() === '' || formatted === 'Invalid Date') {
+      return null;
+    }
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+/** Safely formats a recording byte size, ignoring negative, NaN, Infinity, or non-numeric payloads. */
+export function safeFormatRecordingSize(sizeBytes: unknown, formatNumberFn: (value: number) => string): string | null {
+  if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+    return null;
+  }
+  return formatBytes(sizeBytes, formatNumberFn);
+}
+
 // The member's recordings, read again every 5 seconds while one is being downloaded, received or sealed and every minute otherwise. react-query does not poll in a hidden tab, so a tab nobody
 // looks at asks nothing. The card and the claim of the copied audio share this one query.
 export function useMeetingPlatformRecordings(enabled: boolean) {
   return useQuery({ ...orpc.meetingPlatform.recordings.queryOptions(), enabled, refetchInterval: (query) => pollMs(query.state.data) });
 }
 
-const refreshRecordings = () => Promise.all([queryClient.invalidateQueries({ queryKey: orpc.meetingPlatform.recordings.key() }), queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() })]);
+const refreshRecordings = (qc: QueryClient) =>
+  Promise.all([
+    qc.invalidateQueries({ queryKey: orpc.meetingPlatform.recordings.key() }),
+    qc.invalidateQueries({ queryKey: orpc.meetings.list.key() }),
+  ]);
+
+interface ImportStartVars {
+  recordingId: string;
+  title: string;
+  language: MeetingLanguage;
+  visibility: MeetingVisibility;
+  summaryTemplate: BuiltInSummaryTemplate;
+  consentMethod: ImportConsentMethod;
+  policy: MeetingConsentPolicy;
+  reqEpoch: number;
+}
+
+export interface ImportFormProps {
+  recording: MeetingPlatformRecordingView;
+  onDone: () => void;
+  onCancel: () => void;
+  orgEpochRef?: RefObject<number>;
+  mountedRef?: RefObject<boolean>;
+  inFlightRef?: RefObject<boolean>;
+  onPendingChange?: (pending: boolean) => void;
+}
 
 // The body of the import dialog: the title, the language, who reads it, the minutes template, the notice of the active language and the one consent tick the submit waits for.
-export function ImportForm({ recording, onDone, onCancel }: { recording: MeetingPlatformRecordingView; onDone: () => void; onCancel: () => void }) {
+export function ImportForm({ recording, onDone, onCancel, orgEpochRef, mountedRef, inFlightRef, onPendingChange }: ImportFormProps) {
+  const qc = useQueryClient();
+  const baseId = useId();
+  const titleId = `${baseId}-import-title`;
+  const titleErrorId = `${baseId}-import-title-error`;
+  const langId = `${baseId}-import-lang`;
+  const visId = `${baseId}-import-vis`;
+  const templateId = `${baseId}-import-template`;
+  const consentMethodId = `${baseId}-import-consent-method`;
+  const strictHintId = `${baseId}-import-strict`;
+  const consentId = `${baseId}-import-consent`;
+  const formErrorId = `${baseId}-import-error`;
+
   const t = useTranslations('meetings.platform.dialog');
   const tm = useTranslations('meetings');
   const tp = useTranslations('meetings.platform');
@@ -76,12 +185,34 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
   const policy = useConsentPolicy();
   const strict = policy === 'strict';
   const methods = importConsentMethodsFor(policy);
-  const [title, setTitle] = useState(recording.title);
+  const [title, setTitle] = useState(() => sanitizeImportTitle(recording.title));
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [template, setTemplate] = useState<BuiltInSummaryTemplate>('general');
   const [consentMethod, setConsentMethod] = useState<ImportConsentMethod | ''>('');
   const [ticked, setTicked] = useState(false);
+
+  const fallbackEpochRef = useRef(0);
+  const fallbackMountedRef = useRef(true);
+  const fallbackInFlightRef = useRef(false);
+  const formMountedRef = useRef(true);
+  const activeEpochRef = orgEpochRef ?? fallbackEpochRef;
+  const activeParentMountedRef = mountedRef ?? fallbackMountedRef;
+  const submitLockRef = inFlightRef ?? fallbackInFlightRef;
+  const onPendingChangeRef = useRef(onPendingChange);
+  useIsomorphicLayoutEffect(() => {
+    onPendingChangeRef.current = onPendingChange;
+  }, [onPendingChange]);
+
+  useIsomorphicLayoutEffect(() => {
+    formMountedRef.current = true;
+    return () => {
+      formMountedRef.current = false;
+      submitLockRef.current = false;
+      onPendingChangeRef.current?.(false);
+    };
+  }, [submitLockRef]);
+
   const prevStrictRef = useRef(strict);
   useEffect(() => {
     const enteringStrict = !prevStrictRef.current && strict;
@@ -91,66 +222,157 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
       setTicked(false);
     }
   }, [strict, consentMethod]);
-  const effectiveConsentMethod: ImportConsentMethod | '' = strict
-    ? (consentMethod === 'platform_notice' ? '' : consentMethod)
-    : 'platform_notice';
+
+  const normalizedTitle = sanitizeImportTitle(title);
+  const resolvedConsentMethod = resolveImportConsentMethod(policy, consentMethod);
+  const isFormLive = (reqEpoch: number) =>
+    formMountedRef.current && activeParentMountedRef.current && activeEpochRef.current === reqEpoch;
+
   const start = useMutation({
-    mutationFn: () =>
-      orpc.meetings.importStart.call({
-        recordingId: recording.id,
-        title: title.trim(),
-        language,
-        visibility,
-        summaryTemplate: template,
-        consentMethod: effectiveConsentMethod as ImportConsentMethod,
-        consentNoticeVersion: importConsentNoticeVersionFor(effectiveConsentMethod as ImportConsentMethod),
+    mutationFn: async (vars: ImportStartVars) => {
+      const cleanTitle = sanitizeImportTitle(vars.title);
+      const validatedMethod = resolveImportConsentMethod(vars.policy, vars.consentMethod);
+      if (cleanTitle === '' || validatedMethod === null) {
+        throw new Error('Invalid import parameters');
+      }
+      return orpc.meetings.importStart.call({
+        recordingId: vars.recordingId,
+        title: cleanTitle,
+        language: vars.language,
+        visibility: vars.visibility,
+        summaryTemplate: vars.summaryTemplate,
+        consentMethod: validatedMethod,
+        consentNoticeVersion: importConsentNoticeVersionFor(validatedMethod),
         consentConfirmed: true,
-      }),
-    onSuccess: async () => {
+      });
+    },
+    onSuccess: async (_data, { reqEpoch }) => {
+      if (!isFormLive(reqEpoch)) return;
       toast(t('started'), 'success');
-      await refreshRecordings();
+      try {
+        await refreshRecordings(qc);
+      } catch {
+        // Best-effort cache invalidation after import starts.
+      }
+      if (!isFormLive(reqEpoch)) return;
+      submitLockRef.current = false;
+      onPendingChangeRef.current?.(false);
       onDone();
     },
-    onError: (err) => {
+    onError: (err, { reqEpoch }) => {
+      if (!isFormLive(reqEpoch)) return;
       if (isConsentMethodNotAllowed(err)) {
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+        void qc.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+      }
+    },
+    onSettled: (_data, _err, { reqEpoch }) => {
+      if (activeEpochRef.current === reqEpoch) {
+        submitLockRef.current = false;
+        if (formMountedRef.current && activeParentMountedRef.current) {
+          onPendingChangeRef.current?.(false);
+        }
       }
     },
   });
-  const can = canSubmitImport({ consentMethod: effectiveConsentMethod, consentTicked: strict ? ticked : true, title, policy, pending: start.isPending });
+
+  const can =
+    !start.isPending &&
+    resolvedConsentMethod !== null &&
+    canSubmitImport({
+      consentMethod: resolvedConsentMethod,
+      consentTicked: strict ? ticked : true,
+      title: normalizedTitle,
+      policy,
+      pending: start.isPending,
+    });
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (can) start.mutate();
+    if (submitLockRef.current || start.isPending) return;
+    const cleanTitle = sanitizeImportTitle(title);
+    const validatedMethod = resolveImportConsentMethod(policy, consentMethod);
+    if (cleanTitle === '' || validatedMethod === null) return;
+    if (
+      !canSubmitImport({
+        consentMethod: validatedMethod,
+        consentTicked: strict ? ticked : true,
+        title: cleanTitle,
+        policy,
+        pending: false,
+      })
+    ) {
+      return;
+    }
+    const reqEpoch = activeEpochRef.current;
+    submitLockRef.current = true;
+    onPendingChangeRef.current?.(true);
+    try {
+      start.mutate({
+        recordingId: recording.id,
+        title: cleanTitle,
+        language,
+        visibility,
+        summaryTemplate: template,
+        consentMethod: validatedMethod,
+        policy,
+        reqEpoch,
+      });
+    } catch {
+      if (activeEpochRef.current === reqEpoch) {
+        submitLockRef.current = false;
+        onPendingChangeRef.current?.(false);
+      }
+    }
   };
+
   // A strict org refuses `platform_notice` (CONSENT_METHOD_NOT_ALLOWED); show the dialog's own strict-policy guidance.
   const refused = isConsentMethodNotAllowed(start.error);
+  const titleInvalid = normalizedTitle === '';
+  const consentMethodInvalid = strict && resolvedConsentMethod === null;
+  const titleDescribedBy = [titleInvalid ? titleErrorId : null, start.error ? formErrorId : null].filter(Boolean).join(' ') || undefined;
+  const consentMethodDescribedBy = [strictHintId, start.error && refused ? formErrorId : null].filter(Boolean).join(' ');
   // The text shown is the one of the chosen method, and its version is what the server records (#5824); before a strict org's member chooses, the written text is shown (the platform's is not accepted there).
-  const notice = importNoticeFor(effectiveConsentMethod === '' ? 'in_invite' : effectiveConsentMethod).text[noticeLanguageFor(locale)];
+  const notice = importNoticeFor(resolvedConsentMethod ?? 'in_invite').text[noticeLanguageFor(locale)];
   return (
     <form onSubmit={submit} className="space-y-4" data-testid="meeting-import-form">
       <div className="space-y-1">
-        <Label htmlFor="import-title">{t('titleLabel')}</Label>
-        <Input id="import-title" className="max-md:min-h-11" value={title} maxLength={200} required onChange={(e) => setTitle(e.target.value)} />
+        <Label htmlFor={titleId}>{t('titleLabel')}</Label>
+        <Input
+          id={titleId}
+          className="max-md:min-h-11"
+          value={title}
+          maxLength={IMPORT_TITLE_MAX}
+          required
+          aria-invalid={titleInvalid || undefined}
+          aria-describedby={titleDescribedBy}
+          data-testid="meeting-import-title"
+          onChange={(e) => setTitle(e.target.value)}
+        />
+        {titleInvalid && (
+          <p id={titleErrorId} role="alert" className="text-xs text-destructive" data-testid="meeting-import-title-error">
+            {tm('record.readiness.title')}
+          </p>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1">
-          <Label htmlFor="import-lang">{tm('form.language')}</Label>
-          <NativeSelect id="import-lang" className="max-md:min-h-11" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}>
+          <Label htmlFor={langId}>{tm('form.language')}</Label>
+          <NativeSelect id={langId} className="max-md:min-h-11" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}>
             <NativeSelectOption value="vi">{tm('form.langVi')}</NativeSelectOption>
             <NativeSelectOption value="en">{tm('form.langEn')}</NativeSelectOption>
           </NativeSelect>
         </div>
         <div className="space-y-1">
-          <Label htmlFor="import-vis">{tm('form.visibility')}</Label>
-          <NativeSelect id="import-vis" className="max-md:min-h-11" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}>
+          <Label htmlFor={visId}>{tm('form.visibility')}</Label>
+          <NativeSelect id={visId} className="max-md:min-h-11" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}>
             <NativeSelectOption value="attendees">{tm('form.visibilityAttendees')}</NativeSelectOption>
             <NativeSelectOption value="org">{tm('form.visibilityOrg')}</NativeSelectOption>
           </NativeSelect>
         </div>
       </div>
       <div className="space-y-1">
-        <Label htmlFor="import-template">{tm('templates.label')}</Label>
-        <NativeSelect id="import-template" className="max-md:min-h-11" value={template} onChange={(e) => setTemplate(e.target.value as BuiltInSummaryTemplate)}>
+        <Label htmlFor={templateId}>{tm('templates.label')}</Label>
+        <NativeSelect id={templateId} className="max-md:min-h-11" value={template} onChange={(e) => setTemplate(e.target.value as BuiltInSummaryTemplate)}>
           {MEETING_SUMMARY_TEMPLATES.map((code) => (
             <NativeSelectOption key={code} value={code}>
               {tm(`templates.names.${code}`)}
@@ -173,16 +395,20 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
           </p>
           <p className="text-xs text-muted-foreground">{t('noticeDraft')}</p>
           <div className="space-y-1">
-            <Label htmlFor="import-consent-method" className="text-xs">
+            <Label htmlFor={consentMethodId} className="text-xs">
               {tm('form.consentMethod')}
             </Label>
             <NativeSelect
-              id="import-consent-method"
+              id={consentMethodId}
               className="w-full max-md:min-h-11"
-              value={effectiveConsentMethod}
+              value={resolvedConsentMethod ?? ''}
+              aria-invalid={consentMethodInvalid || refused ? true : undefined}
+              aria-describedby={consentMethodDescribedBy}
+              data-testid="meeting-import-consent-method"
               onChange={(e) => {
-                setConsentMethod(e.target.value as ImportConsentMethod);
+                setConsentMethod(resolveImportConsentMethod(policy, e.target.value) ?? '');
                 setTicked(false);
+                if (start.error) start.reset();
               }}
               required
             >
@@ -195,21 +421,30 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <p className="text-xs text-muted-foreground" data-testid="meeting-import-strict">
+            <p id={strictHintId} className="text-xs text-muted-foreground" data-testid="meeting-import-strict">
               {t('strict')}
             </p>
           </div>
           <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
-            <Checkbox id="import-consent" checked={ticked} onCheckedChange={(c) => setTicked(Boolean(c))} />
-            <Label htmlFor="import-consent" className="cursor-pointer max-md:min-h-11 text-xs font-medium leading-snug text-foreground">
+            <Checkbox id={consentId} data-testid="meeting-import-consent" checked={ticked} onCheckedChange={(c) => setTicked(Boolean(c))} />
+            <Label htmlFor={consentId} className="cursor-pointer max-md:min-h-11 text-xs font-medium leading-snug text-foreground">
               {t('consentWritten')}
             </Label>
           </div>
         </div>
       )}
-      {start.error && <ErrorText>{refused ? t('strict') : errorMessage(start.error)}</ErrorText>}
+      {start.error && <ErrorText id={formErrorId}>{refused ? t('strict') : errorMessage(start.error)}</ErrorText>}
       <DialogFooter>
-        <Button type="button" variant="outline" className="max-md:min-h-11 max-md:min-w-11" disabled={start.isPending} onClick={onCancel}>
+        <Button
+          type="button"
+          variant="outline"
+          className="max-md:min-h-11 max-md:min-w-11"
+          disabled={start.isPending}
+          data-testid="meeting-import-cancel"
+          onClick={() => {
+            if (!submitLockRef.current && !start.isPending) onCancel();
+          }}
+        >
           {t('cancel')}
         </Button>
         <Button type="submit" className="max-md:min-h-11 max-md:min-w-11" disabled={!can} loading={start.isPending} data-testid="meeting-import-submit">
@@ -220,16 +455,61 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
   );
 }
 
-function ImportDialog({ recording, onClose }: { recording: MeetingPlatformRecordingView | null; onClose: () => void }) {
+function ImportDialog({
+  slug,
+  recording,
+  pending,
+  inFlightRef,
+  orgEpochRef,
+  mountedRef,
+  onPendingChange,
+  onClose,
+}: {
+  slug: string;
+  recording: MeetingPlatformRecordingView | null;
+  pending: boolean;
+  inFlightRef: RefObject<boolean>;
+  orgEpochRef: RefObject<number>;
+  mountedRef: RefObject<boolean>;
+  onPendingChange: (pending: boolean) => void;
+  onClose: () => void;
+}) {
   const t = useTranslations('meetings.platform.dialog');
+  const requestClose = () => {
+    if (pending || inFlightRef.current) return;
+    onClose();
+  };
   return (
-    <Dialog open={recording !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={recording !== null}
+      disablePointerDismissal={pending}
+      onOpenChange={(open, details) => {
+        if (!open) {
+          if (pending || inFlightRef.current) {
+            details.cancel();
+            return;
+          }
+          onClose();
+        }
+      }}
+    >
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{recording && isTranscriptImport(recording) ? t('descTranscript') : t('desc')}</DialogDescription>
         </DialogHeader>
-        {recording && <ImportForm key={recording.id} recording={recording} onDone={onClose} onCancel={onClose} />}
+        {recording && (
+          <ImportForm
+            key={`${slug}:${recording.id}`}
+            recording={recording}
+            orgEpochRef={orgEpochRef}
+            mountedRef={mountedRef}
+            inFlightRef={inFlightRef}
+            onPendingChange={onPendingChange}
+            onDone={onClose}
+            onCancel={requestClose}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -240,21 +520,75 @@ function offers(row: MeetingPlatformRecordingView, words: { audio: string; video
   return items.length > 0 ? items.join(', ') : words.nothing;
 }
 
-function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingPlatformRecordingView; slug: string; canImport: boolean; taken: boolean; onImport: (row: MeetingPlatformRecordingView) => void }) {
+function RecordingRow({
+  row,
+  slug,
+  canImport,
+  taken,
+  orgEpochRef,
+  mountedRef,
+  onImport,
+}: {
+  row: MeetingPlatformRecordingView;
+  slug: string;
+  canImport: boolean;
+  taken: boolean;
+  orgEpochRef: RefObject<number>;
+  mountedRef: RefObject<boolean>;
+  onImport: (row: MeetingPlatformRecordingView) => void;
+}) {
+  const qc = useQueryClient();
   const t = useTranslations('meetings.platform.recordings');
   const tp = useTranslations('meetings.platform');
   const f = useFormat();
+
+  const rowMountedRef = useRef(true);
+  const rowActionLockRef = useRef<'dismiss' | 'pick' | null>(null);
+  const [rowBusy, setRowBusy] = useState<'dismiss' | 'pick' | null>(null);
+  const [dismissError, setDismissError] = useState<unknown>(null);
+  const [pickError, setPickError] = useState<unknown>(null);
+  const [pickNote, setPickNote] = useState<'cancelled' | 'denied' | 'failed' | null>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    rowMountedRef.current = true;
+    return () => {
+      rowMountedRef.current = false;
+      rowActionLockRef.current = null;
+    };
+  }, []);
+
+  const isOrgLive = (reqEpoch: number) => mountedRef.current && orgEpochRef.current === reqEpoch;
+  const isRowLive = (reqEpoch: number) => rowMountedRef.current && isOrgLive(reqEpoch);
+
   // A failed try may have left an empty meeting in the member's list: it is removed after the dismissal, by the same rule as a retry (own, never edited, holding nothing). The clean-up is best effort,
   // so a failure of it never undoes the dismissal; the meeting list is read again either way.
   const dismiss = useMutation({
-    mutationFn: async () => {
-      const done = await orpc.meetingPlatform.dismiss.call({ recordingId: row.id });
+    mutationFn: async ({ reqEpoch, recordingId, wasFailed }: { reqEpoch: number; recordingId: string; wasFailed: boolean }) => {
+      const done = await orpc.meetingPlatform.dismiss.call({ recordingId });
+      if (!isOrgLive(reqEpoch)) return { done, stale: true as const };
       // Only a failed try can have made a meeting: dismissing a plain suggestion has nothing to clean.
-      if (row.status === 'failed') await orpc.meetings.importDiscardEmpty.call({ recordingId: row.id }).catch(() => undefined);
-      return done;
+      if (wasFailed) {
+        await orpc.meetings.importDiscardEmpty.call({ recordingId }).catch(() => undefined);
+      }
+      return { done, stale: !isOrgLive(reqEpoch) };
     },
-    onSuccess: () => refreshRecordings(),
+    onSuccess: ({ stale }, { reqEpoch }) => {
+      if (stale || !isOrgLive(reqEpoch)) return;
+      if (isRowLive(reqEpoch)) setDismissError(null);
+      void refreshRecordings(qc);
+    },
+    onError: (err, { reqEpoch }) => {
+      if (!isRowLive(reqEpoch)) return;
+      setDismissError(err);
+    },
+    onSettled: (_data, _err, { reqEpoch }) => {
+      if (isRowLive(reqEpoch)) {
+        if (rowActionLockRef.current === 'dismiss') rowActionLockRef.current = null;
+        setRowBusy((cur) => (cur === 'dismiss' ? null : cur));
+      }
+    },
   });
+
   // Google Meet's Picker route (#3174): a recording that is a video file in the organizer's Drive is picked in Google Picker first, and only its file id goes to the API (the token Google gives the browser for the
   // pick never does, apps/app/src/lib/google-picker.ts). Shown only where the deployment set the Picker's keys.
   const picker = getConfig().googlePicker ?? null;
@@ -267,35 +601,126 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
     refocus.current = false;
     rowRef.current?.querySelector<HTMLElement>('[data-testid="meeting-recording-import"]')?.focus();
   }, [row.picked]);
-  const [pickNote, setPickNote] = useState<'cancelled' | 'denied' | 'failed' | null>(null);
+
   const pick = useMutation({
-    mutationFn: async () => {
-      const result = await pickDriveFile(picker as NonNullable<typeof picker>);
-      if (result.status === 'picked') await orpc.meetingPlatform.pick.call({ recordingId: row.id, fileId: result.fileId });
-      return result;
-    },
-    onSuccess: (result) => {
-      setPickNote(result.status === 'picked' ? null : result.status);
+    mutationFn: async ({ reqEpoch, recordingId, pickerConfig }: { reqEpoch: number; recordingId: string; pickerConfig: GooglePickerConfig }) => {
+      const result = await pickDriveFile(pickerConfig);
+      if (!isOrgLive(reqEpoch)) {
+        return { result, stale: true as const };
+      }
       if (result.status === 'picked') {
-        refocus.current = true;
-        refreshRecordings();
+        await orpc.meetingPlatform.pick.call({ recordingId, fileId: result.fileId });
+        if (!isOrgLive(reqEpoch)) {
+          return { result, stale: true as const };
+        }
+      }
+      return { result, stale: false as const };
+    },
+    onSuccess: ({ result, stale }, { reqEpoch }) => {
+      if (stale || !isOrgLive(reqEpoch)) return;
+      if (isRowLive(reqEpoch)) {
+        setPickError(null);
+        setPickNote(result.status === 'picked' ? null : result.status);
+        if (result.status === 'picked') refocus.current = true;
+      }
+      if (result.status === 'picked') {
+        void refreshRecordings(qc);
+      }
+    },
+    onError: (err, { reqEpoch }) => {
+      if (!isRowLive(reqEpoch)) return;
+      setPickError(err);
+    },
+    onSettled: (_data, _err, { reqEpoch }) => {
+      if (isRowLive(reqEpoch)) {
+        if (rowActionLockRef.current === 'pick') rowActionLockRef.current = null;
+        setRowBusy((cur) => (cur === 'pick' ? null : cur));
       }
     },
   });
+
+  const handleDismiss = () => {
+    if (rowActionLockRef.current !== null || dismiss.isPending || pick.isPending) return;
+    const reqEpoch = orgEpochRef.current;
+    rowActionLockRef.current = 'dismiss';
+    setRowBusy('dismiss');
+    setDismissError(null);
+    try {
+      dismiss.mutate({ reqEpoch, recordingId: row.id, wasFailed: row.status === 'failed' });
+    } catch (err) {
+      if (isRowLive(reqEpoch)) {
+        rowActionLockRef.current = null;
+        setRowBusy(null);
+        setDismissError(err);
+      }
+    }
+  };
+
+  const handlePick = () => {
+    if (picker === null) return;
+    if (rowActionLockRef.current !== null || pick.isPending || dismiss.isPending) return;
+    const reqEpoch = orgEpochRef.current;
+    const pickerConfig = picker;
+    rowActionLockRef.current = 'pick';
+    setRowBusy('pick');
+    setPickError(null);
+    setPickNote(null);
+    try {
+      pick.mutate({ reqEpoch, recordingId: row.id, pickerConfig });
+    } catch (err) {
+      if (isRowLive(reqEpoch)) {
+        rowActionLockRef.current = null;
+        setRowBusy(null);
+        setPickError(err);
+      }
+    }
+  };
+
+  const handleImportClick = () => {
+    if (rowActionLockRef.current !== null || dismiss.isPending || pick.isPending) return;
+    onImport(row);
+  };
+
+  const cleanTitle = sanitizeRecordingTitle(row.title);
+  const title = cleanTitle === '' ? t('untitled') : cleanTitle;
+  // A meeting can be offered twice (its video and its transcript, which import differently): the buttons' names say which row they are, so a screen reader does not hear two identical ones.
+  const labelTitle = isTranscriptImport(row) ? `${title} (${t('offerTranscript')})` : title;
   const pickButton = (label: string) => (
-    <Button type="button" size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" loading={pick.isPending} aria-label={t('pickOf', { title })} data-testid="meeting-recording-pick" onClick={() => pick.mutate()}>
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="max-md:min-h-11 max-md:min-w-11"
+      loading={rowBusy === 'pick'}
+      disabled={rowBusy !== null}
+      aria-label={t('pickOf', { title: labelTitle })}
+      data-testid="meeting-recording-pick"
+      onClick={handlePick}
+    >
       {label}
     </Button>
   );
-  const title = row.title === '' ? t('untitled') : row.title;
-  // A meeting can be offered twice (its video and its transcript, which import differently): the buttons' names say which row they are, so a screen reader does not hear two identical ones.
-  const labelTitle = isTranscriptImport(row) ? `${title} (${t('offerTranscript')})` : title;
   const matched = matchedSuggestion(row);
   const block = importBlock(row);
-  const length = row.lengthSeconds === null ? null : lengthParts(row.lengthSeconds);
+  const length =
+    typeof row.lengthSeconds === 'number' && Number.isFinite(row.lengthSeconds) && row.lengthSeconds >= 0
+      ? lengthParts(row.lengthSeconds)
+      : null;
   const lengthText = length === null ? null : length.hours > 0 ? t('lengthHours', length) : length.minutes > 0 ? t('lengthMinutes', { minutes: length.minutes }) : t('lengthShort');
+  const dateText = safeFormatRecordingDateTime(row.startedAt, f.dateTime);
+  const sizeText = safeFormatRecordingSize(row.sizeBytes, f.number);
+  const metaParts = [dateText, lengthText, sizeText].filter((x): x is string => x !== null);
   const quiet = (label: string, of: string) => (
-    <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" disabled={dismiss.isPending} aria-label={of} onClick={() => dismiss.mutate()}>
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className="max-md:min-h-11 max-md:min-w-11"
+      disabled={rowBusy !== null}
+      aria-label={of}
+      data-testid="meeting-recording-dismiss"
+      onClick={handleDismiss}
+    >
       {label}
     </Button>
   );
@@ -307,9 +732,7 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
             <span className="min-w-0 break-words font-medium text-foreground">{title}</span>
             <Badge variant="outline">{tp(`provider.${row.provider}`)}</Badge>
           </div>
-          <p className="text-xs text-muted-foreground">
-            {[f.dateTime(row.startedAt), lengthText, row.sizeBytes === null ? null : formatBytes(row.sizeBytes, f.number)].filter((x) => x !== null).join(' · ')}
-          </p>
+          {metaParts.length > 0 && <p className="text-xs text-muted-foreground">{metaParts.join(' · ')}</p>}
           {!row.hasAudio && row.hasVideo && row.videoImportMaxBytes !== null && (
             <p className="text-xs text-subtle-foreground" data-testid="meeting-recording-video-note">
               {t('videoKeepsAudio')}
@@ -353,7 +776,15 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
               ) : canImport ? (
                 <>
                   {needsPick && pickButton(t('pickAgain'))}
-                  <Button type="button" size="sm" className="max-md:min-h-11 max-md:min-w-11" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-import" onClick={() => onImport(row)}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="max-md:min-h-11 max-md:min-w-11"
+                    disabled={rowBusy !== null}
+                    aria-label={t('importOf', { title: labelTitle })}
+                    data-testid="meeting-recording-import"
+                    onClick={handleImportClick}
+                  >
                     {t('import')}
                   </Button>
                 </>
@@ -384,14 +815,27 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
             </span>
           )}
           {row.status === 'imported' && row.meetingId && (
-            <Link to="/$slug/meetings/$id" params={{ slug, id: row.meetingId }} className={`text-xs font-medium underline ${PHONE_TARGET}`} data-testid="meeting-recording-open">
+            <Link
+              to="/$slug/meetings/$id"
+              params={{ slug, id: row.meetingId }}
+              aria-label={`${t('imported')} (${labelTitle})`}
+              className={`rounded text-xs font-medium underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:min-w-11 ${PHONE_TARGET}`}
+              data-testid="meeting-recording-open"
+            >
               {t('imported')}
             </Link>
           )}
           {row.status === 'failed' && (
             <>
               {row.errorCode === 'connection_expired' && (
-                <Link to="/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-xs font-medium underline ${PHONE_TARGET}`}>
+                <Link
+                  to="/$slug/settings/security"
+                  params={{ slug }}
+                  hash="meeting-platforms"
+                  aria-label={`${tp('settings.title')} (${labelTitle})`}
+                  className={`rounded text-xs font-medium underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:min-w-11 ${PHONE_TARGET}`}
+                  data-testid="meeting-recording-reconnect"
+                >
                   {tp('settings.title')}
                 </Link>
               )}
@@ -402,7 +846,16 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
               )}
               {canImport && needsPick && (row.errorCode === 'pick_missing' || row.errorCode === 'pick_mismatch') && pickButton(t('pickAgain'))}
               {canImport && !taken && canRetry(row) && !(needsPick && (row.errorCode === 'pick_missing' || row.errorCode === 'pick_mismatch')) && (
-                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-retry" onClick={() => onImport(row)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11 max-md:min-w-11"
+                  disabled={rowBusy !== null}
+                  aria-label={t('importOf', { title: labelTitle })}
+                  data-testid="meeting-recording-retry"
+                  onClick={handleImportClick}
+                >
                   {t('retry')}
                 </Button>
               )}
@@ -414,7 +867,7 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
       {row.status === 'importing' && <p className="text-xs text-muted-foreground">{t('importingHint')}</p>}
       {row.status === 'staged' && <p className="text-xs text-muted-foreground">{t('stagedHint')}</p>}
       {row.status === 'failed' && (
-        <p className="text-xs text-destructive" data-testid="meeting-recording-error">
+        <p role="alert" className="text-xs text-destructive" data-testid="meeting-recording-error">
           {t('failed', { reason: tp(`errors.${errorKey(row.errorCode)}`) })}
         </p>
       )}
@@ -427,14 +880,28 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="meeting-recording-pick-state">
         {pickNote !== null ? t(pickNote === 'cancelled' ? 'pickCancelled' : pickNote === 'failed' ? 'pickFailed' : 'pickDenied') : ''}
       </p>
-      {pick.error && <ErrorText>{errorMessage(pick.error)}</ErrorText>}
-      {dismiss.error && <ErrorText>{errorMessage(dismiss.error)}</ErrorText>}
+      {pickError !== null && <ErrorText>{errorMessage(pickError)}</ErrorText>}
+      {dismissError !== null && <ErrorText>{errorMessage(dismissError)}</ErrorText>}
     </li>
   );
 }
 
-function focusLater(...ids: string[]): void {
-  requestAnimationFrame(() => {
+function scheduleFocus(
+  rafRef: RefObject<number | null>,
+  mountedRef: RefObject<boolean>,
+  orgEpochRef: RefObject<number>,
+  ...ids: string[]
+): void {
+  if (typeof requestAnimationFrame !== 'function') return;
+  if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+  }
+  const reqEpoch = orgEpochRef.current;
+  rafRef.current = requestAnimationFrame(() => {
+    rafRef.current = null;
+    if (!mountedRef.current || orgEpochRef.current !== reqEpoch) return;
+    if (typeof document === 'undefined') return;
     for (const id of ids) {
       const el = document.getElementById(id);
       if (el) {
@@ -455,6 +922,12 @@ function bucketChipLabel(t: ReturnType<typeof useTranslations<'meetings.platform
 }
 
 export function PlatformRecordings({ slug }: { slug: string }) {
+  const qc = useQueryClient();
+  const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const filterAllId = `${baseId}-filter-all`;
+  const searchId = `${baseId}-search`;
+
   const t = useTranslations('meetings.platform.recordings');
   const tp = useTranslations('meetings.platform');
   const on = meetingsInstalled();
@@ -463,17 +936,99 @@ export function PlatformRecordings({ slug }: { slug: string }) {
   // A member demoted to viewer after connecting still sees their own list (the server lets a viewer read and dismiss), but the import itself is a meeting the viewer may not create: no "Nhập" until the role is known to allow it.
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: on });
   const canImport = org.data !== undefined && org.data.role !== 'viewer';
+
+  const [prevSlug, setPrevSlug] = useState(slug);
   const [target, setTarget] = useState<MeetingPlatformRecordingView | null>(null);
+  const [importPending, setImportPending] = useState(false);
   const [bucketFilter, setBucketFilter] = useState<RecordingBucketFilter>('all');
   const [providerFilter, setProviderFilter] = useState<MeetingPlatformProvider | 'all'>('all');
   const [query, setQuery] = useState('');
+  const [manualRefreshState, setManualRefreshState] = useState<{ epoch: number; pending: boolean; error: unknown }>({
+    epoch: 0,
+    pending: false,
+    error: null,
+  });
+
+  const mountedRef = useRef(true);
+  const orgEpochRef = useRef(0);
+  const activeSlugRef = useRef(slug);
+  const manualRefreshLockRef = useRef(false);
+  const importInFlightRef = useRef(false);
+  const pendingFocusRafRef = useRef<number | null>(null);
+
+  const cancelPendingFocus = useCallback(() => {
+    if (pendingFocusRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingFocusRafRef.current);
+    }
+    pendingFocusRafRef.current = null;
+  }, []);
+
+  const isEpochLive = (reqEpoch: number) => mountedRef.current && orgEpochRef.current === reqEpoch;
+
   const manualRefresh = useMutation({
-    mutationFn: () => orpc.meetingPlatform.refresh.call({}),
-    onSuccess: async () => {
+    mutationFn: (_vars: { reqEpoch: number }) => orpc.meetingPlatform.refresh.call({}),
+    onSuccess: async (_data, { reqEpoch }) => {
+      if (!isEpochLive(reqEpoch)) return;
       toast(t('refreshed'), 'success');
-      await refreshRecordings();
+      try {
+        await refreshRecordings(qc);
+      } catch {
+        // Best-effort cache invalidation after manual refresh.
+      }
+    },
+    onError: (err, { reqEpoch }) => {
+      if (!isEpochLive(reqEpoch)) return;
+      setManualRefreshState({ epoch: reqEpoch, pending: false, error: err });
+    },
+    onSettled: (_data, _err, { reqEpoch }) => {
+      if (orgEpochRef.current === reqEpoch) {
+        manualRefreshLockRef.current = false;
+        if (mountedRef.current) {
+          setManualRefreshState((prev) => (prev.epoch === reqEpoch ? { ...prev, pending: false } : prev));
+        }
+      }
     },
   });
+  const { reset: resetManualRefresh } = manualRefresh;
+
+  // Immediately clear org-scoped modal, filter, query, and refresh state on slug switch so no frame leaks across orgs.
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setTarget(null);
+    setImportPending(false);
+    setBucketFilter('all');
+    setProviderFilter('all');
+    setQuery('');
+    setManualRefreshState({ epoch: -1, pending: false, error: null });
+  }
+
+  useIsomorphicLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      orgEpochRef.current += 1;
+      manualRefreshLockRef.current = false;
+      importInFlightRef.current = false;
+      cancelPendingFocus();
+    };
+  }, [cancelPendingFocus]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (activeSlugRef.current === slug) return;
+    activeSlugRef.current = slug;
+    orgEpochRef.current += 1;
+    manualRefreshLockRef.current = false;
+    importInFlightRef.current = false;
+    cancelPendingFocus();
+  }, [slug, cancelPendingFocus]);
+
+  const lastResetSlugRef = useRef(slug);
+  useEffect(() => {
+    if (lastResetSlugRef.current === slug) return;
+    lastResetSlugRef.current = slug;
+    resetManualRefresh();
+  }, [slug, resetManualRefresh]);
+
   if (!on) return null;
   const rows = recordings.data ?? [];
   const connectionList = Array.isArray(connections.data) ? connections.data : [];
@@ -493,12 +1048,30 @@ export function PlatformRecordings({ slug }: { slug: string }) {
     setBucketFilter('all');
     setProviderFilter('all');
     setQuery('');
-    focusLater('meeting-recordings-search', 'meeting-recordings-filter-all');
+    scheduleFocus(pendingFocusRafRef, mountedRef, orgEpochRef, searchId, filterAllId);
   };
+  const handleManualRefresh = () => {
+    if (manualRefreshLockRef.current || manualRefreshState.pending) return;
+    const reqEpoch = orgEpochRef.current;
+    manualRefreshLockRef.current = true;
+    setManualRefreshState({ epoch: reqEpoch, pending: true, error: null });
+    try {
+      manualRefresh.mutate({ reqEpoch });
+    } catch (err) {
+      if (orgEpochRef.current === reqEpoch) {
+        manualRefreshLockRef.current = false;
+        if (mountedRef.current) {
+          setManualRefreshState({ epoch: reqEpoch, pending: false, error: err });
+        }
+      }
+    }
+  };
+  const manualRefreshPending = manualRefreshState.pending;
+  const manualRefreshError = manualRefreshState.error;
   return (
-    <section className="space-y-2" aria-labelledby="meeting-recordings-title" data-testid="meeting-recordings">
+    <section className="space-y-2" aria-labelledby={titleId} data-testid="meeting-recordings">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="meeting-recordings-title" className="text-sm font-semibold">
+        <h2 id={titleId} className="text-sm font-semibold">
           {t('title')}
         </h2>
         {hasActiveConnection && canImport && (
@@ -507,19 +1080,19 @@ export function PlatformRecordings({ slug }: { slug: string }) {
             size="sm"
             variant="outline"
             className="max-md:min-h-11 max-md:min-w-11"
-            loading={manualRefresh.isPending}
-            disabled={manualRefresh.isPending}
+            loading={manualRefreshPending}
+            disabled={manualRefreshPending}
             data-testid="meeting-recordings-refresh"
-            onClick={() => manualRefresh.mutate()}
+            onClick={handleManualRefresh}
           >
             {t('refresh')}
           </Button>
         )}
       </div>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
-      {manualRefresh.error && <ErrorText>{errorMessage(manualRefresh.error)}</ErrorText>}
+      {manualRefreshError !== null && <ErrorText>{errorMessage(manualRefreshError)}</ErrorText>}
       {recordings.isPending && !recordings.error && (
-        <div data-testid="meeting-recordings-loading" aria-label={t('loading')}>
+        <div role="status" aria-busy="true" data-testid="meeting-recordings-loading" aria-label={t('loading')}>
           <RowsSkeleton rows={2} />
         </div>
       )}
@@ -533,7 +1106,7 @@ export function PlatformRecordings({ slug }: { slug: string }) {
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterStatusLabel')} data-testid="meeting-recordings-filters">
             <Button
-              id="meeting-recordings-filter-all"
+              id={filterAllId}
               type="button"
               size="sm"
               variant={bucketFilter === 'all' ? 'secondary' : 'outline'}
@@ -592,11 +1165,11 @@ export function PlatformRecordings({ slug }: { slug: string }) {
               )}
               {showSearch && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <label htmlFor="meeting-recordings-search" className="sr-only">
+                  <label htmlFor={searchId} className="sr-only">
                     {t('searchLabel')}
                   </label>
                   <Input
-                    id="meeting-recordings-search"
+                    id={searchId}
                     type="search"
                     className="w-56 max-w-full max-md:min-h-11"
                     placeholder={t('searchPlaceholder')}
@@ -613,7 +1186,7 @@ export function PlatformRecordings({ slug }: { slug: string }) {
                       data-testid="meeting-recordings-search-clear"
                       onClick={() => {
                         setQuery('');
-                        focusLater('meeting-recordings-search', 'meeting-recordings-filter-all');
+                        scheduleFocus(pendingFocusRafRef, mountedRef, orgEpochRef, searchId, filterAllId);
                       }}
                     >
                       {t('clearSearch')}
@@ -643,13 +1216,36 @@ export function PlatformRecordings({ slug }: { slug: string }) {
           ) : (
             <ul className="divide-y rounded-lg border border-border bg-card">
               {filteredRows.map((row) => (
-                <RecordingRow key={row.id} row={row} slug={slug} canImport={canImport} taken={pairTaken(rows, row)} onImport={setTarget} />
+                <RecordingRow
+                  key={`${slug}:${row.id}`}
+                  row={row}
+                  slug={slug}
+                  canImport={canImport}
+                  taken={pairTaken(rows, row)}
+                  orgEpochRef={orgEpochRef}
+                  mountedRef={mountedRef}
+                  onImport={(nextRow) => {
+                    if (!importInFlightRef.current) setTarget(nextRow);
+                  }}
+                />
               ))}
             </ul>
           )}
         </div>
       )}
-      <ImportDialog recording={target} onClose={() => setTarget(null)} />
+      <ImportDialog
+        slug={slug}
+        recording={target}
+        pending={importPending}
+        inFlightRef={importInFlightRef}
+        orgEpochRef={orgEpochRef}
+        mountedRef={mountedRef}
+        onPendingChange={setImportPending}
+        onClose={() => {
+          setTarget(null);
+          setImportPending(false);
+        }}
+      />
     </section>
   );
 }
