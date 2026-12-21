@@ -56,8 +56,35 @@ describe('enhanced notes: an added line is grounded in the lines it cites', () =
     expect(added(TALK, [{ text: 'Em sẽ gửi báo giá.', seconds: 500 }])).toEqual([]);
   });
 
-  // Not checked yet (#9406): a phrase in quotation marks, a link-like word and a scale or money word of an added line are still compared with the whole transcript; the quotation check cannot be imported into this module without a cycle.
-  it.todo('drops an added line that puts in quotation marks a phrase that only another line of the transcript holds (#9406)');
+  // The same per-line reading for what an added line quotes, a link-like word it repeats and a scale or money word it says (#9406): the lines it cites and the recorder's notes (and the glossary for a link) must hold them, not any
+  // line of the transcript. The security cases (an injected line that holds the quotation, the link or the money phrase) are in invariant/member-vy-enhanced-quotes-core.test.ts; honest lines stay here.
+  const QUOTED: SummarySegment[] = [
+    seg(0, 20, 'Lan', 'Khách nói "giá này là cuối cùng" và em ghi lại, chiết khấu cỡ triệu để sau, xem tại forms.gle/bao-gia.'),
+    seg(20, 50, 'Nam', 'Anh Khôi bảo "chốt luôn trong tuần", giảm triệu đồng cho khách quen, link mẫu là goo.gl/mau-khac.'),
+    seg(50, 80, 'Hà', 'Hẹn họp lại sau.'),
+  ];
+
+  it('keeps a quotation the cited line holds, and one the recorder\'s notes hold, and drops one that only another line holds', () => {
+    expect(added(QUOTED, [{ text: 'Khách nói "giá này là cuối cùng".', seconds: 5 }])).toEqual(['Khách nói "giá này là cuối cùng".']);
+    expect(added(QUOTED, [{ text: 'Khách nói "Giá  này là CUỐI cùng".', seconds: 5 }])).toEqual(['Khách nói "Giá này là CUỐI cùng".']);
+    expect(added(QUOTED, [{ text: 'Khách nói "chốt luôn trong tuần".', seconds: 5 }])).toEqual([]);
+    expect(added(QUOTED, [{ text: 'Khách nói "chốt luôn trong tuần".', seconds: 5 }], ['ghi chú: "chốt luôn trong tuần"'])).toEqual(['Khách nói "chốt luôn trong tuần".']);
+    expect(added(QUOTED, [{ text: 'Anh Khôi bảo "chốt luôn trong tuần".', seconds: 25 }])).toEqual(['Anh Khôi bảo "chốt luôn trong tuần".']);
+  });
+
+  it('keeps a link-like word the cited line, the notes or the glossary hold, and drops one that only another line holds', () => {
+    expect(added(QUOTED, [{ text: 'Xem báo giá tại forms.gle/bao-gia.', seconds: 5 }])).toEqual(['Xem báo giá tại forms.gle/bao-gia.']);
+    expect(added(QUOTED, [{ text: 'Xem báo giá tại goo.gl/mau-khac.', seconds: 5 }])).toEqual([]);
+    expect(added(QUOTED, [{ text: 'Xem báo giá tại goo.gl/mau-khac.', seconds: 5 }], ['mẫu ở goo.gl/mau-khac'])).toEqual(['Xem báo giá tại goo.gl/mau-khac.']);
+    expect(added(QUOTED, [{ text: 'Xem báo giá tại goo.gl/mau-khac.', seconds: 5 }], ['báo giá khách A'], ['goo.gl/mau-khac'])).toEqual(['Xem báo giá tại goo.gl/mau-khac.']);
+  });
+
+  it('keeps a scale or money word the cited line or the notes say, and drops one that only another line says', () => {
+    expect(added(QUOTED, [{ text: 'Chiết khấu cỡ triệu để sau.', seconds: 5 }])).toEqual(['Chiết khấu cỡ triệu để sau.']);
+    expect(added(QUOTED, [{ text: 'Giảm triệu đồng cho khách quen.', seconds: 5 }])).toEqual([]);
+    expect(added(QUOTED, [{ text: 'Giảm triệu đồng cho khách quen.', seconds: 5 }], ['khách quen giảm triệu đồng'])).toEqual(['Giảm triệu đồng cho khách quen.']);
+    expect(added(QUOTED, [{ text: 'Giảm triệu đồng cho khách quen.', seconds: 25 }])).toEqual(['Giảm triệu đồng cho khách quen.']);
+  });
 
   it('stays linear on a long transcript with many lines added (the whole-transcript scans of the checks are read once, not for every line)', () => {
     // 20,000 segments are far more than a real call (the feature caps the transcript at 60 KB); the whole-transcript scale and money scan used to run for every added line (7.6 s here, 0.75 s since it is read once).

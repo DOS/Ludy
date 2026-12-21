@@ -21,6 +21,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { nameGuard } from '../added-names.ts';
 import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
+import { quotesGrounded } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
@@ -582,6 +583,11 @@ interface CitedScope {
   dayWords: Set<string>;
   swapped: (text: string) => boolean;
   names: (text: string) => boolean;
+  // (#9406) Whether every phrase a sentence puts in quotation marks is held by a line of the scope or a note; whether a link-like word it repeats is held by the scope, the notes or the glossary; and whether the scope and the notes
+  // say a scale or money word nobody can ground (a sentence may say one only when they do).
+  quotesHeld: (text: string) => boolean;
+  linkInvented: (text: string) => boolean;
+  hasMoneyScaleWords: boolean;
   // The lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
   lines: SummarySegment[];
 }
@@ -677,6 +683,9 @@ export function checkEnhanced(
       dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
       swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
+      quotesHeld: (text: string): boolean => quotesGrounded(text, [...citedTexts, ...notes]),
+      linkInvented: linkGuardFor([...citedTexts, ...notes, ...glossary].join('\n')),
+      hasMoneyScaleWords: hasUngroundedMoneyOrScaleWords([citedText, noteText].join('\n')),
       lines: scopeLines,
     };
     scopes.set(second, scope);
@@ -689,7 +698,11 @@ export function checkEnhanced(
       numberWordsIn(text).some((w) => !scope.numberWords.has(w)) ||
       dayWordsIn(text).some((d) => !scope.dayWords.has(d)) ||
       scope.swapped(text) ||
-      scope.names(text)
+      scope.names(text) ||
+      // (#9406) The same per-line reading for what is quoted, a link-like word and a scale or money word, as drops only: the checks of the whole transcript below stay.
+      !scope.quotesHeld(text) ||
+      scope.linkInvented(text) ||
+      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text))
     );
   };
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.

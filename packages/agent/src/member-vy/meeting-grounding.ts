@@ -6,7 +6,7 @@
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
 import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
-import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
+import { quotesGrounded } from './quoted-phrases.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 
@@ -363,15 +363,8 @@ function joinedHeld(texts: readonly string[], holds: (text: string) => boolean, 
   return held;
 }
 
-/** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the cited texts. */
-export function quotesGrounded(text: string, cited: readonly string[]): boolean {
-  const haystack = cited.map(squashSpaces);
-  for (const phrase of quotedPhrases(text)) {
-    const needle = squashSpaces(phrase);
-    if (needle === '' || !haystack.some((line) => line.includes(needle))) return false;
-  }
-  return true;
-}
+// `quotesGrounded` lives in quoted-phrases.ts (a leaf module, #9406); the old name stays exported from here.
+export { quotesGrounded };
 
 /** Whether every number a sentence says in words ("hai ngày", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, citedText: string): boolean {
