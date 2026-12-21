@@ -190,6 +190,7 @@ describe('role-label family: quotes before the label (#11349)', () => {
   });
 });
 
+// Regression guards: the first four rows below also pass on dev, on purpose. They are the texts that the first version of the line-end change lost, so they must keep reading.
 // The line-end classes are read in every combination (review of #11349): a line start made by one class and a word split by a control of another are both read, so a text that dev reads is still read.
 describe('role-label line ends: every combination of a line start and a split word (#11349)', () => {
   const STARTS = ['\r', '\u2028', '\u2029', '\u0085', '\u000b', '\u000c', '\u001c', '\u001d', '\u001e', '\u001f'];
