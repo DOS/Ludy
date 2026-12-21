@@ -64,6 +64,18 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     expect(added(talk, 'Khách đồng ý mức 120 triệu.', 25)).toEqual([]);
   });
 
+  it('reads a lone segment once: its honest negated claim is kept and the reversed one dropped, with no final punctuation (the cited line is not read twice)', () => {
+    const lone = [seg(0, 20, 'Nam', 'Khách không đồng ý mức 120 triệu')];
+    expect(added(lone, 'Khách không đồng ý mức 120 triệu', 5)).toEqual(['Khách không đồng ý mức 120 triệu']);
+    expect(added(lone, 'Khách đồng ý mức 120 triệu', 5)).toEqual([]);
+  });
+
+  it('keeps the clauses of the cited line and of its neighbour apart: a negation in the neighbour does not cancel the negation of the cited line', () => {
+    const talk = [seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')];
+    expect(added(talk, 'Khách không đồng ý mức 120 triệu', 10)).toEqual(['Khách không đồng ý mức 120 triệu']);
+    expect(added(talk, 'Khách đồng ý mức 120 triệu', 10)).toEqual([]);
+  });
+
   it('reaches one segment on each side and no further', () => {
     const run = [seg(0, 10, 'Nam', 'Em sẽ gửi báo giá.'), seg(10, 20, 'Nam', 'Cho khách A.'), seg(20, 30, 'Nam', 'Trước thứ sáu.'), seg(30, 40, 'Nam', 'Tổng 120 triệu.')];
     expect(added(run, 'Gửi báo giá trước thứ sáu.', 10)).toEqual(['Gửi báo giá trước thứ sáu.']);

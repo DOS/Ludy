@@ -582,8 +582,8 @@ interface CitedScope {
   dayWords: Set<string>;
   swapped: (text: string) => boolean;
   names: (text: string) => boolean;
-  // The text of the lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
-  texts: string[];
+  // The lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
+  lines: SummarySegment[];
 }
 
 /**
@@ -610,14 +610,26 @@ export function checkEnhanced(
   const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || dayWordsIn(text).some((d) => !heldDayWords.has(d));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
+  // The lines of a moment: the ones that cover the cited second, then the lines the cited line's scope takes in besides (#11291: the same speaker's contiguous neighbours that are no instruction), each one once (a line that is both
+  // covering and in the scope would be read twice: the amount pairing counts the figures of the source and the negation check counts the clauses of it).
+  const linesAround = (second: number): SummarySegment[] => {
+    const covering = segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds));
+    const held = new Set<SummarySegment>(covering);
+    return [...covering, ...scopeAt(second).lines.filter((line) => !held.has(line))];
+  };
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
   const swappedAmountAt = (seconds: number, text: string): boolean =>
-    swappedAmountGuard([...segments.filter((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds)).map((s) => s.text), ...scopeAt(seconds).texts, ...notes].join('\n'))(text);
+    swappedAmountGuard([...linesAround(seconds).map((s) => s.text), ...notes].join('\n'))(text);
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // The same, with the lines the cited line's scope takes in (#11291): a claim that only a neighbour holds is judged against the neighbour's negation too, or citing the start of a split turn would launder a flipped meaning.
-  const textWithScope = (second: number): string => [textAt(second), ...scopeAt(second).texts].join(' ');
+  // The covering lines as before (joined by a blank), then each other line of the scope on a line of its own: a new line ends a clause for the negation check, so a neighbour's clause never merges with the cited one.
+  const textWithScope = (second: number): string => {
+    const covering = textAt(second);
+    const extra = linesAround(second).filter((line) => !(second >= Math.floor(line.startSeconds) && second <= Math.ceil(line.endSeconds)));
+    return [covering, ...extra.map((line) => line.text)].join('\n');
+  };
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
@@ -639,7 +651,8 @@ export function checkEnhanced(
   const scopeAt = (second: number): CitedScope => {
     const held = scopes.get(second);
     if (held !== undefined) return held;
-    const citedTexts = citedScopeLines(segments, second, segmentIndex).map((s) => s.text);
+    const scopeLines = citedScopeLines(segments, second, segmentIndex);
+    const citedTexts = scopeLines.map((s) => s.text);
     const citedText = citedTexts.join('\n');
     const scope: CitedScope = {
       numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
@@ -647,7 +660,7 @@ export function checkEnhanced(
       dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
       swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
-      texts: citedTexts,
+      lines: scopeLines,
     };
     scopes.set(second, scope);
     return scope;
