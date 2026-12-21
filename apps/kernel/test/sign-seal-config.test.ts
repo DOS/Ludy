@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CredentialVault, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, EgressError, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
 import { buildDeterministicSealExplanation, classifySealCertExpiry } from '@ludy/mod-sign';
 import { cmsHasCadesSignedAttrs, isCmsSignedDataDer } from '@ludy/sign';
 import {
@@ -163,6 +163,31 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
     expect(seenUrls).toEqual(['https://cs-try.ssl.com/csc/v1/signatures/signHash']);
     expect(isCmsSignedDataDer(result.cmsDer)).toBe(true);
     expect(cmsHasCadesSignedAttrs(result.cmsDer)).toBe(true);
+
+    // Permanent CSC auth failure (401) maps to 422 DomainError; EgressError('blocked') propagates as EgressError.
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'revoked-token',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => new Response('unauthorized', { status: 401 }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_AUTH_OR_CONFIG', status: 422 });
+
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => {
+          throw new EgressError('blocked', 'private ip');
+        },
+      }),
+    ).rejects.toBeInstanceOf(EgressError);
   });
 
   it('classifies expiry <= 30 days as expiring_soon and provides 100% deterministic Vietnamese explainer', () => {

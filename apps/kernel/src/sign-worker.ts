@@ -17,6 +17,7 @@ import {
   BlobTooLargeError,
   CredentialError,
   DomainError,
+  EgressError,
   fileKey,
   putFile,
   readVerified,
@@ -745,6 +746,13 @@ export async function runSignPdfSealJob(
             digestSha256,
             ...(secretPayload.certPem ? { certPem: secretPayload.certPem } : {}),
           });
+      if (signed.subFilter !== expectedSubFilter) {
+        throw new DomainError(
+          'SIGN_SEAL_SUBFILTER_MISMATCH',
+          422,
+          `BYO seal subFilter mismatch (expected ${expectedSubFilter}, got ${signed.subFilter})`,
+        );
+      }
       const finalPayload = encodePdfEmbedCmsInput({
         pdfBase64: Buffer.from(sealedBytes).toString('base64'),
         cmsDerBase64: Buffer.from(signed.cmsDer).toString('base64'),
@@ -776,12 +784,26 @@ export async function runSignPdfSealJob(
       }
       sealedBytes = byoSealedBytes;
     } catch (error) {
-      // On permanent 4xx BYO configuration/certificate/auth errors (e.g. expired cert or revoked CSC token),
+      // On permanent 4xx BYO configuration/certificate/auth/egress-policy/key errors,
       // preserve the valid $0 self-signed sealedBytes so a lapsed org cert never fails a fully signed contract.
-      // Transient 5xx/429/network/extract errors rethrow so pg-boss retries the job.
-      if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
+      // Transient 5xx/429/timeout/network errors rethrow so pg-boss retries the job.
+      const isPermanentDomain = error instanceof DomainError && error.status >= 400 && error.status < 500;
+      const isPermanentEgress =
+        error instanceof EgressError &&
+        (error.kind === 'blocked' ||
+          error.kind === 'invalid_url' ||
+          error.kind === 'dns' ||
+          error.kind === 'redirects');
+      const isPermanentCred = error instanceof CredentialError;
+      if (isPermanentDomain || isPermanentEgress || isPermanentCred) {
+        const reasonCode =
+          error instanceof DomainError
+            ? error.code
+            : error instanceof EgressError
+              ? `EGRESS_${error.kind.toUpperCase()}`
+              : 'CREDENTIAL_OPEN_FAILED';
         console.warn(
-          `[sign-seal] BYO seal skipped (${error.code}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
+          `[sign-seal] BYO seal skipped (${reasonCode}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
         );
       } else {
         throw error;

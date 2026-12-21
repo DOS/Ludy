@@ -298,10 +298,19 @@ export function signDigestWithLocalSealKey(input: {
   subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
 } {
   const meta = parseAndValidateSealCertPem(input.certPem, input.now ?? new Date());
-  const privateKey = createPrivateKey({
-    key: input.privateKeyPem,
-    ...(input.passphrase ? { passphrase: input.passphrase } : {}),
-  });
+  let privateKey;
+  try {
+    privateKey = createPrivateKey({
+      key: input.privateKeyPem,
+      ...(input.passphrase ? { passphrase: input.passphrase } : {}),
+    });
+  } catch {
+    throw new DomainError(
+      'SIGN_SEAL_INVALID_PRIVATE_KEY',
+      422,
+      'Stored BYO private key could not be unlocked with configured passphrase',
+    );
+  }
   const prepared = preparePadesSignedAttrs({
     digestSha256: input.digestSha256,
     certificateChainDer: meta.chainDer,

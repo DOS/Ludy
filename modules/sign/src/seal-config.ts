@@ -311,6 +311,7 @@ const zSignSealConfigUpsertCommandInput = z.strictObject({
   credentialKeyId: z.string().min(1).max(128).optional(),
   credentialEnvelopeBase64: z.string().min(1).max(300_000).optional(),
   credentialHint: z.string().min(1).max(64).optional(),
+  credentialSecretRotated: z.boolean().optional(),
   certSubject: z.string().max(512).nullable().optional(),
   certIssuer: z.string().max(512).nullable().optional(),
   certSerial: z.string().max(128).nullable().optional(),
@@ -360,11 +361,12 @@ const signSealConfigUpsert = defineCommand({
       throw new DomainError('SIGN_SEAL_CSC_HTTPS_REQUIRED', 422, 'URL dịch vụ CSC Cloud HSM bắt buộc dùng HTTPS');
     }
 
+    const secretRotated = input.credentialSecretRotated ?? hasNewSecret;
     if (
       nextMode === 'csc' &&
       existing?.credential_key_id &&
       nextCscBaseUrl !== (existing.csc_base_url ?? null) &&
-      !hasNewSecret &&
+      !secretRotated &&
       !input.clearCredential
     ) {
       throw new DomainError(
@@ -433,7 +435,7 @@ const signSealConfigUpsert = defineCommand({
           ? null
           : (existing?.cert_valid_until ? new Date(existing.cert_valid_until).toISOString() : null);
 
-    if (nextCertValidUntil) {
+    if (nextCertValidUntil && (nextEnabled || input.certValidUntil !== undefined)) {
       const expiresAt = new Date(nextCertValidUntil);
       if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= now.getTime()) {
         throw new DomainError(
@@ -548,6 +550,14 @@ const signSealConfigDisable = defineCommand({
   writes: [SIGN_SEAL_CONFIG_WRITE],
   handler: async (ctx, input): Promise<SignSealConfigView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
+
+    if (!hasFreshMfa(ctx.actor)) {
+      throw new DomainError(
+        'STEP_UP_REQUIRED',
+        403,
+        'Cần xác thực lại MFA để tắt hoặc xóa cấu hình chứng thư niêm phong PDF',
+      );
+    }
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(

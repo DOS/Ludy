@@ -16964,6 +16964,7 @@ export function createRpcHandler(
               credentialKeyId?: string;
               credentialEnvelopeBase64?: string;
               credentialHint?: string;
+              credentialSecretRotated?: boolean;
             } = {};
 
             if (rest.mode === 'pkcs12' && (pkcs12Base64 || privateKeyPem || certPem)) {
@@ -17034,13 +17035,13 @@ export function createRpcHandler(
                 {},
                 { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
               );
-              if (
-                existingSys?.cscBaseUrl &&
-                safeCscUrl &&
-                existingSys.cscBaseUrl !== safeCscUrl &&
-                !cscApiSecret &&
-                !rest.clearCredential
-              ) {
+              const nextNormalizedCscUrl =
+                safeCscUrl !== undefined ? safeCscUrl : (existingSys?.cscBaseUrl ?? null);
+              const cscUrlChanged =
+                existingSys?.mode === 'csc' &&
+                Boolean(existingSys.credentialKeyId) &&
+                nextNormalizedCscUrl !== (existingSys.cscBaseUrl ?? null);
+              if (cscUrlChanged && !cscApiSecret && !rest.clearCredential) {
                 throw new DomainError(
                   'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE',
                   422,
@@ -17071,7 +17072,8 @@ export function createRpcHandler(
                   existingSys.mode === 'csc' &&
                   existingSys.credentialKeyId &&
                   existingSys.credentialEnvelopeBase64 &&
-                  !rest.clearCredential
+                  !rest.clearCredential &&
+                  !cscUrlChanged
                     ? openOrgSealCredential(
                         broker,
                         orgId,
@@ -17097,6 +17099,7 @@ export function createRpcHandler(
                     credentialKeyId: sealed.keyId,
                     credentialEnvelopeBase64: sealed.envelopeBase64,
                     credentialHint: sealed.hint,
+                    credentialSecretRotated: Boolean(cscApiSecret),
                   };
                 }
               }
@@ -17134,9 +17137,8 @@ export function createRpcHandler(
             );
             const language = input.language ?? 'vi';
             const deterministic = buildDeterministicSealExplanation(view, language);
-            const aiStatus = signCoworker.reader ? 'ok' : 'off';
             return {
-              ai: aiStatus,
+              ai: 'off' as const,
               source: 'deterministic' as const,
               tainted: true as const,
               proposedByAi: false,
