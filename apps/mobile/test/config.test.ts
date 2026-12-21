@@ -95,14 +95,34 @@ describe('build configuration', () => {
     const rawEas = readFileSync(join(mobileRoot, 'eas.json'), 'utf8');
     const eas = JSON.parse(rawEas) as {
       cli?: { version?: string; appVersionSource?: string };
-      build?: Record<string, { distribution?: string; channel?: string; autoIncrement?: boolean; env?: Record<string, string> }>;
+      build?: Record<
+        string,
+        {
+          distribution?: string;
+          channel?: string;
+          autoIncrement?: boolean;
+          node?: string;
+          pnpm?: string;
+          android?: { buildType?: string };
+          env?: Record<string, string>;
+        }
+      >;
       submit?: Record<string, Record<string, unknown>>;
     };
     const pkg = JSON.parse(readFileSync(join(mobileRoot, 'package.json'), 'utf8')) as { version?: string };
+    const rootPkg = JSON.parse(readFileSync(join(mobileRoot, '..', '..', 'package.json'), 'utf8')) as { packageManager?: string };
+    const pnpmVersionMatch = /^pnpm@(\d+\.\d+\.\d+)$/.exec(rootPkg.packageManager ?? '');
 
     expect(pkg.version).toBe(APP_VERSION);
+    expect(pnpmVersionMatch).not.toBeNull();
+    const expectedPnpm = pnpmVersionMatch?.[1];
     expect(eas.cli?.appVersionSource).toBe('local');
     expect(eas.cli?.version).toBeTruthy();
+
+    for (const profile of ['development', 'preview', 'production'] as const) {
+      expect(eas.build?.[profile]?.pnpm).toBe(expectedPnpm);
+      expect(eas.build?.[profile]?.node).toMatch(/^\d+\.\d+\.\d+$/);
+    }
 
     expect(eas.build?.['development']?.channel).toBe('development');
     expect(eas.build?.['development']?.distribution).toBe('internal');
@@ -112,6 +132,7 @@ describe('build configuration', () => {
     expect(eas.build?.['preview']?.channel).toBe('preview');
     expect(eas.build?.['preview']?.distribution).toBe('internal');
     expect(eas.build?.['preview']?.autoIncrement).toBe(false);
+    expect(eas.build?.['preview']?.android?.buildType).toBe('apk');
     expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_URL']).toBe('https://api.ludy.vn');
     expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_APP_URL']).toBe('https://app.ludy.vn');
 
