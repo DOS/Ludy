@@ -468,10 +468,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   }
 
   function handleScopeRevoked(reason: 'module-disabled' | 'auth') {
-    if (!mountedRef.current || revokedRef.current) return;
+    if (revokedRef.current) return;
     revokedRef.current = true;
     void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => {});
     clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    if (!mountedRef.current) return;
     resetTransientState();
     onScopeRevokedRef.current(reason);
     onCloseRef.current();
@@ -1318,6 +1319,14 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                           onPress={() => void glossaryQuery.refetch()}
                         />
                       </View>
+                    </View>
+                  ) : isStaleQueryError(glossaryQuery.error) && !glossaryQuery.data ? (
+                    <View style={{ alignSelf: 'flex-start' }}>
+                      <SecondaryButton
+                        label={t('meetings.prep.retry')}
+                        disabled={isReadOnly}
+                        onPress={() => void glossaryQuery.refetch()}
+                      />
                     </View>
                   ) : terms.length === 0 ? (
                     <Body tone="muted">{t('meetings.admin.glossary.empty')}</Body>

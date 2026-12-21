@@ -140,7 +140,7 @@ const runtimeHarness = vi.hoisted(() => {
     boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
     listeners,
     reportKernelError: vi.fn(),
-    clearScope: vi.fn(async () => undefined),
+    clearScope: vi.fn(async (_scope?: unknown) => undefined),
     clientFor: vi.fn((serverUrl: string) => ({ serverUrl })),
     emitSessionChange() {
       for (const listener of Array.from(listeners)) {
@@ -152,7 +152,7 @@ const runtimeHarness = vi.hoisted(() => {
 
 const queryClientHarness = vi.hoisted(() => ({
   removeQueries: vi.fn(),
-  invalidateQueries: vi.fn(async () => undefined),
+  invalidateQueries: vi.fn(async (_opts?: unknown) => undefined),
   setQueryData: vi.fn(),
 }));
 
@@ -177,7 +177,7 @@ const queryHarness = vi.hoisted(() => ({
       isError: false,
       error: null as MockQueryError | null,
       refetch: vi.fn(async () => undefined),
-    },
+    } as MockQueryState<GlossaryTerms>,
     'org-minutes-links': {
       data: undefined as OrgMinutesLinksGovernanceState | undefined,
       isPending: false,
@@ -185,7 +185,7 @@ const queryHarness = vi.hoisted(() => ({
       isError: false,
       error: null as MockQueryError | null,
       refetch: vi.fn(async () => undefined),
-    },
+    } as MockQueryState<OrgMinutesLinksGovernanceState>,
     'org-settings': {
       data: undefined as
         | {
@@ -199,7 +199,11 @@ const queryHarness = vi.hoisted(() => ({
       isError: false,
       error: null as MockQueryError | null,
       refetch: vi.fn(async () => undefined),
-    },
+    } as MockQueryState<{
+      settings: MeetingSettings;
+      consentPolicy: MeetingConsentPolicyState;
+      minutesEsign: MeetingMinutesEsignState;
+    }>,
     'admin-templates': {
       data: undefined as { templates: MinutesTemplateView[] } | undefined,
       isPending: false,
@@ -207,7 +211,7 @@ const queryHarness = vi.hoisted(() => ({
       isError: false,
       error: null as MockQueryError | null,
       refetch: vi.fn(async () => undefined),
-    },
+    } as MockQueryState<{ templates: MinutesTemplateView[] }>,
   },
 }));
 
@@ -1655,7 +1659,7 @@ describe('MeetingsOrgAdminModal hardening (#10881)', () => {
     });
 
     it('strips C0/C1 controls, bidi/zero-width/format chars, Unicode Tags, and lone UTF-16 surrogates from rendered strings', () => {
-      const dirty = `Họp\u0007\u009F\u202E\u200B\uFEFF\u{E0041}\uD800\uDC00 quý\n2026`;
+      const dirty = `Họp\u0007\u009F\u202E\u200B\uFEFF\u{E0041}\uD800 quý\uDC00\n2026`;
       expect(sanitizeAdminDisplayText(dirty)).toBe('Họp quý 2026');
       // Preserves valid astral emoji surrogate pair
       expect(sanitizeAdminDisplayText('Ludy 🚀\u202E')).toBe('Ludy 🚀');
