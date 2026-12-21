@@ -154,4 +154,9 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
   it('drops the flipped line when a segment of another speaker sits between the covering lines and the neighbour (the covering lines stay together)', () => {
     expect(added([seg(0, 100, 'Lan', 'Khách không'), seg(40, 49, 'Nam', 'Vâng'), seg(50, 60, 'Nam', 'đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 50)).toEqual([]);
   });
+
+  // Not asserted on purpose (a test must not pin a weakness): the delta review of 907e6076e reports a residual that is no looser than dev's single segment but is tracked in #11382: a first half with a negation, more than 25
+  // content words and no stop, then a short second segment holding the figure ("mức 120 triệu"). The widened readings cannot match a clause that long ((iii) joins it, the clause is over the size the negation check reads) and
+  // reading (ii) then supports the flipped line. A probe of this branch with a 51-word first half dropped the flipped line on dev and on this branch, so the exact text is to be settled in #11382.
+  it.todo('drops the flipped line of a long unpunctuated first half with a negation followed by a short second segment with the figure (#11382)');
 });
