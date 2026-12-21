@@ -719,6 +719,8 @@ describe('meeting-delivery-workbench hardening (#10589)', () => {
       expect(channelCounts.all).toBe(channelCounts.slack + channelCounts.teams);
 
       expect(filterChatChannels(null as unknown as ChatPreviewChannel[], 'all', 'ban')).toEqual([]);
+      expect(filterChatChannels(mixedChannels, 'all', '').map((c) => c.id)).toEqual([CH_1, CH_2]);
+      expect(filterChatChannels(mixedChannels, 'all', '')).toHaveLength(channelCounts.all);
       expect(
         filterChatChannels(mixedChannels, 'slack', null as unknown as string).map((c) => c.id),
       ).toEqual([CH_1]);

@@ -374,7 +374,12 @@ export interface FormatTranslatedSummaryInput {
  */
 export function formatTranslatedSummaryCopy(input: FormatTranslatedSummaryInput): string {
   if (!isObjectRecord(input)) return '';
-  const translation = safeProp(input, 'translation');
+  let translation: unknown;
+  try {
+    translation = input.translation;
+  } catch {
+    return '';
+  }
   const original = safeProp(input, 'original');
   if (!isObjectRecord(translation) || !isObjectRecord(original)) return '';
   const labels = safeProp(input, 'labels');
@@ -680,7 +685,10 @@ export function filterChatChannels<T extends Pick<ChatPreviewChannel, 'kind' | '
   kindFilter: ChatChannelKindFilter,
   query: string,
 ): T[] {
-  const validChannels = safeRecordEntries<T>(channels);
+  const validChannels = safeRecordEntries<T>(channels).filter((c) => {
+    const kind = safeProp(c, 'kind');
+    return kind === 'slack' || kind === 'teams';
+  });
   const byKind =
     kindFilter === 'all'
       ? validChannels
