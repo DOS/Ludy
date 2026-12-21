@@ -72,8 +72,11 @@ function throwSettlementProblem(
     entryDate?: string | undefined;
     toleranceMax?: string | undefined;
     feeAmount?: string | undefined;
+    bookCurrency?: string | undefined;
   } = {},
 ): never {
+  const book = (extra.bookCurrency ?? 'VND').trim().toUpperCase();
+  const unit = book === 'VND' ? 'đ' : book;
   switch (problem) {
     case 'PERIOD_LOCKED':
       throw new DomainError(
@@ -88,7 +91,9 @@ function throwSettlementProblem(
       throw new DomainError(
         'BANK_FEE_SETTLEMENT_CURRENCY',
         422,
-        'Tất toán trừ phí ngân hàng chỉ áp dụng cho hóa đơn VND; hóa đơn ngoại tệ cần hạch toán qua luồng chênh lệch tỷ giá (515/635)',
+        book === 'VND'
+          ? 'Tất toán trừ phí ngân hàng chỉ áp dụng cho hóa đơn VND; hóa đơn ngoại tệ cần hạch toán qua luồng chênh lệch tỷ giá (515/635)'
+          : `Tất toán trừ phí ngân hàng chỉ áp dụng cho hóa đơn ${book}; hóa đơn ngoại tệ cần hạch toán qua luồng chênh lệch tỷ giá (515/635)`,
         { problem },
       );
     case 'DIRECTION_MISMATCH':
@@ -105,13 +110,15 @@ function throwSettlementProblem(
         'Chênh lệch phí ngân hàng phải lớn hơn 0 (thu 131: tiền về nhỏ hơn số còn phải thu; chi 331: tiền chi lớn hơn số còn phải trả)',
         { problem, feeAmount: extra.feeAmount },
       );
-    case 'FEE_OUT_OF_TOLERANCE':
+    case 'FEE_OUT_OF_TOLERANCE': {
+      const floorText = book === 'VND' ? '50.000 đ' : `${defaultBankFeeToleranceMin(book)} ${book}`;
       throw new DomainError(
         'BANK_FEE_SETTLEMENT_OUT_OF_TOLERANCE',
         422,
-        `Chênh lệch phí ngân hàng (${extra.feeAmount ?? ''} đ) vượt quá ngưỡng mặc định (${extra.toleranceMax ?? ''} đ = max(50.000 đ, 2% giá trị còn mở))`,
+        `Chênh lệch phí ngân hàng (${extra.feeAmount ?? ''} ${unit}) vượt quá ngưỡng mặc định (${extra.toleranceMax ?? ''} ${unit} = max(${floorText}, 2% giá trị còn mở))`,
         { problem, feeAmount: extra.feeAmount, toleranceMax: extra.toleranceMax },
       );
+    }
     case 'CASH_ACCOUNT_TYPE':
       throw new DomainError('BANK_FEE_SETTLEMENT_ACCOUNT', 422, 'Tài khoản ngân hàng phải thuộc nhóm 112', { problem });
     case 'CONTROL_ACCOUNT_INVALID':
@@ -593,6 +600,7 @@ export async function validateVoucherFeeSettlement(
       entryDate: params.date,
       toleranceMax: built.toleranceMax,
       feeAmount: built.feeAmount,
+      bookCurrency,
     });
   }
   if (!money(built.plan.feeAmount).equals(money(fee.feeAmount))) {
@@ -726,6 +734,7 @@ async function validateSettlement(
       entryDate: line.date,
       toleranceMax: built.toleranceMax,
       feeAmount: built.feeAmount,
+      bookCurrency,
     });
   }
 

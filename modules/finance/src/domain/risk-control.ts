@@ -278,7 +278,7 @@ export function findHighValueMissingTaxCode(
   thresholdVnd?: string | undefined,
   options?: { bookCurrency?: string | undefined; localizationPack?: string | undefined },
 ): RiskControlHighValueMissingTaxCodeItem[] {
-  const localizationPack = options?.localizationPack ?? 'vn';
+  const localizationPack = (options?.localizationPack ?? 'vn').trim().toLowerCase();
   // Vietnam statutory 5M/20M VND missing-MST non-cash gate applies strictly to VN orgs unless an explicit custom override is given.
   if (localizationPack !== 'vn' && thresholdVnd === undefined) {
     return [];
@@ -412,7 +412,7 @@ export function findStalePendingProposals(
 export function evaluateRiskControlSummary(input: EvaluateRiskControlInput): FinanceRiskControlSummary {
   const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
   const bookCurrency = (input.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
-  const localizationPack = input.localizationPack ?? 'vn';
+  const localizationPack = (input.localizationPack ?? 'vn').trim().toLowerCase();
   const periodThreshold = resolveRiskControlThreshold(input.month, input.highValueThresholdVnd);
   const duplicateInvoices = findDuplicateSupplierInvoices(input.purchaseDocs, bookCurrency);
   const highValueMissingTaxCode = findHighValueMissingTaxCode(input.purchaseDocs, input.highValueThresholdVnd, {

@@ -247,7 +247,7 @@ describe('recurring sales multi-currency (#11183)', () => {
   it('computes 2-decimal USD/EUR line amounts and VAT while keeping VND whole-dong rounding unchanged', () => {
     const usd = computeRecurringSalesLines(
       [{ description: 'Retainer', unit: 'mo', quantity: '3', unitPrice: '33.335', vatRate: '10%' }],
-      'USD',
+      ' usd ',
     );
     expect(usd.error).toBeNull();
     expect(usd.computed.subtotal).toBe('100.01');
@@ -417,6 +417,7 @@ describe('searchAmount multi-currency (#11183)', () => {
     expect(searchAmount('12.50', 'VND')).toBeNull();
 
     expect(searchAmount('$1,234.56', 'USD')).toBe('1234.56');
+    expect(searchAmount('USD $100.50', 'USD')).toBe('100.5');
     expect(searchAmount('1234.50 USD', 'USD')).toBe('1234.5');
     expect(searchAmount('USD 99.99', 'USD')).toBe('99.99');
     expect(searchAmount('1.234,50 €', 'EUR')).toBe('1234.5');

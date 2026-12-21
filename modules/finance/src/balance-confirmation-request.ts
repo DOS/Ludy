@@ -601,7 +601,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
       );
     }
 
-    const bookCurrency = req.currency?.trim() ? req.currency.trim().toUpperCase() : await orgBookCurrency(ctx);
+    const bookCurrency = await orgBookCurrency(ctx);
     const deltaTolerance = new Decimal(minorUnitStep(bookCurrency));
     const bookClosing = canonicalStr(req.closing_balance);
     const claimed = req.dispute_claimed_amount !== null ? canonicalStr(req.dispute_claimed_amount) : null;

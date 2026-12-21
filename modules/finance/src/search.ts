@@ -82,7 +82,7 @@ export function searchAmount(text: string, bookCurrency = 'VND'): string | null 
   } else if (upper.startsWith(code)) {
     t = t.slice(code.length).trim();
   }
-  t = t.replace(/[$€£¥]$/, '').trim();
+  t = t.replace(/^[$€£¥]/, '').replace(/[$€£¥]$/, '').trim();
   if (t.length === 0) return null;
 
   // Determine whether the trailing separator is a decimal point (1..scale digits after '.' or ',').

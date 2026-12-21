@@ -122,7 +122,7 @@ async function allocatedVoucherRows(
         ON td.legal_entity_id = av.legal_entity_id
        AND td.party_group_id = av.party_group_id
        AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
-     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}(\.[0-9]{1,4})?$'
+     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}([.][0-9]{1,4})?$'
     UNION ALL
     -- Proposal-backed net-of-fee bank settlements (#10432): q.payload.feeSettlement names the settled invoice.
     SELECT td.id::text AS document_id,
@@ -141,7 +141,7 @@ async function allocatedVoucherRows(
         ON q.org_id = cv.org_id
        AND q.id = cv.proposal_id
        AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
-       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}(\.[0-9]{1,4})?$'
+       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}([.][0-9]{1,4})?$'
       JOIN target_docs td
         ON td.legal_entity_id = gp.legal_entity_id
        AND td.party_group_id = gp.party_group_id

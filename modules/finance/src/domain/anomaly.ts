@@ -280,7 +280,7 @@ export function anomalyChecks(
 // never blocks, in the same family as the flags above, so the proposal that carries it is approved one by one.
 // Applies strictly to the Vietnam statutory pack (`localizationPack === 'vn'`).
 export function payrollCashCheck(count: number, localizationPack = 'vn'): InvoiceCheck | null {
-  if (localizationPack !== 'vn') return null;
+  if (localizationPack.trim().toLowerCase() !== 'vn') return null;
   if (!Number.isInteger(count) || count <= 0) return null;
   return {
     id: 'anomaly_cash',
@@ -319,7 +319,7 @@ export function supplierCashCheck(
   rules?: readonly NonCashThreshold[],
   localizationPack = 'vn',
 ): InvoiceCheck | null {
-  if (localizationPack !== 'vn') return null;
+  if (localizationPack.trim().toLowerCase() !== 'vn') return null;
   if (input.type !== 'cash_payment') return null;
   if (!input.isSupplier && !input.lines.some((line) => isSupplierCashAccount(line.account))) return null;
   if (input.amount === null) return null;

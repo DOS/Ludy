@@ -134,7 +134,7 @@ export function computeRecurringSalesLines(
   if (lines.length === 0) {
     return { normalized: [], computed: { lines: [], subtotal: '0', vatAmount: '0', total: '0' }, error: 'EMPTY' };
   }
-  const scale = minorUnits(currency);
+  const scale = minorUnits(currency.trim().toUpperCase());
   const normalized: RecurringSalesLineInput[] = [];
   const computedLines: ComputedLine[] = [];
   let subtotal = money(0);

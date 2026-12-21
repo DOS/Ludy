@@ -216,7 +216,7 @@ export function noticeLevel(overdue: readonly { daysOverdue: number }[]): Notice
 
 // The language of a reminder: English for non-VN localization packs or a customer whose invoices are all in a foreign currency, Vietnamese otherwise.
 export function reminderLang(invoices: readonly { currency: string }[], localizationPack = 'vn'): ReminderLang {
-  if (localizationPack !== 'vn') return 'en';
+  if (localizationPack.trim().toLowerCase() !== 'vn') return 'en';
   // Compared as the books' own check does (documents recorded before the currency rules may spell it in lower case).
   return invoices.length > 0 && invoices.every((i) => i.currency.trim().toUpperCase() !== 'VND') ? 'en' : 'vi';
 }
