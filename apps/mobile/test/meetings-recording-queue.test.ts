@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
@@ -1085,6 +1087,129 @@ describe('recording queue hardening (#10776)', () => {
     clock.t = NOW + UNREADABLE_OVERWRITE_AFTER_MS + 1000;
     expect(await store.save(SCOPE_A, [makeRecording(2)])).toBe(true);
     expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-2']);
+  });
+});
+
+describe('recording queue Hermes regex safety and clearScope hardening (#11191)', () => {
+  it('contains zero ES2018 Unicode property escapes, zero regex lookbehinds, and zero em dashes in recording-queue.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'recording-queue.ts'),
+      'utf8',
+    );
+    const forbiddenTokens = [`\\${'p'}{`, `\\${'P'}{`, `(?<${'='}`, `(?<${'!'}`] as const;
+    for (const token of forbiddenTokens) {
+      expect(src, `recording-queue.ts must not contain ${token}`).not.toContain(token);
+    }
+    expect(src).not.toContain('\u2014');
+  });
+
+  it('returns safely without bumping clearEpoch or poisoning concurrent scopes when clearScope receives an invalid scope', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+
+    expect(await store.save(SCOPE_A, [makeRecording(1)])).toBe(true);
+    const epochBefore = store.epoch();
+
+    const invalidScopes: unknown[] = [
+      null,
+      undefined,
+      'invalid',
+      42,
+      [],
+      {},
+      { serverUrl: '', orgId: SCOPE_A.orgId, userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
+      { serverUrl: SCOPE_A.serverUrl, orgId: '', userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
+      { serverUrl: SCOPE_A.serverUrl, orgId: SCOPE_A.orgId, userId: '', orgSlug: SCOPE_A.orgSlug },
+      Object.create(SCOPE_A),
+    ];
+
+    for (const badScope of invalidScopes) {
+      await expect(
+        store.clearScope(badScope as Parameters<typeof store.clearScope>[0]),
+      ).resolves.toBeUndefined();
+      expect(store.epoch(), `epoch unchanged for ${String(badScope)}`).toBe(epochBefore);
+    }
+
+    // Valid concurrent write using the original epoch still succeeds and Scope A remains intact.
+    expect(await store.save(SCOPE_B_ORG, [makeRecording(2)], { expectedEpoch: epochBefore })).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+
+    // Valid (serverUrl, orgId, userId) with empty or non-string orgSlug still wipes the slot (fail-closed on retention) while preserving verified orgs.
+    await store.rememberVerifiedOrgId(SCOPE_A);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: '',
+    });
+    expect(store.epoch()).toBe(epochBefore + 1);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
+    expect(await store.save(SCOPE_A, [makeRecording(3)])).toBe(true);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: 123 as unknown as string,
+    });
+    expect(store.epoch()).toBe(epochBefore + 2);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
+    // Valid scope without optional own orgSlug ignores any prototype-inherited orgSlug and clears its slot cleanly.
+    expect(await store.save(SCOPE_A, [makeRecording(4)])).toBe(true);
+    await store.rememberVerifiedOrgId(SCOPE_B_ORG);
+    const inheritedSlugScope = Object.assign(
+      Object.create({ orgSlug: SCOPE_B_ORG.orgSlug }) as { orgSlug?: string },
+      {
+        serverUrl: SCOPE_A.serverUrl,
+        orgId: SCOPE_A.orgId,
+        userId: SCOPE_A.userId,
+      },
+    );
+    await store.clearScope(inheritedSlugScope);
+    expect(store.epoch()).toBe(epochBefore + 3);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    expect(await store.resolveVerifiedOrgId(SCOPE_B_ORG.serverUrl, SCOPE_B_ORG.orgSlug, SCOPE_B_ORG.userId)).toBe(
+      SCOPE_B_ORG.orgId,
+    );
+  });
+
+  it('strips extended BMP/supplementary Cf controls, variation selectors, and invisible fillers across persisted entries and fileKeyOf', async () => {
+    const noise =
+      '\u00AD\u034F\u0600\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u115F\u1160\u180B\u180E' +
+      '\u200B\u200F\u202A\u202E\u2060\u206F\u2800\u3164\uFE00\uFE0F\uFEFF\uFFA0\uFFF9\uFFFB' +
+      '\u{110BD}\u{110CD}\u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\u{1D173}\u{1D17A}\u{E0000}\u{E007F}\u{E0100}\u{E01EF}';
+
+    expect(fileKeyOf(`file:///var/mobile/${noise}${'Cuộc-họp.m4a'.normalize('NFD')}`)).toBe(
+      'cuộc-họp.m4a'.normalize('NFC'),
+    );
+    expect(fileKeyOf(`file:///var/mobile/${noise}`)).toBe('');
+
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [
+      makeRecording(1, { title: noise }),
+      makeRecording(2, {
+        title: `${noise}${'Họp giao ban'.normalize('NFD')}🎙`,
+        filename: `${noise}${'Biên bản.m4a'.normalize('NFD')}`,
+      }),
+    ]);
+
+    const reloaded = await createMeetingRecordingQueueStore(kv).load(SCOPE_A);
+    expect(reloaded).toHaveLength(1);
+    expect(reloaded[0]?.id).toBe('rec-2');
+    expect(reloaded[0]?.title).toBe('Họp giao ban🎙');
+    expect(reloaded[0]?.title).toBe(reloaded[0]?.title.normalize('NFC'));
+    expect(reloaded[0]?.filename).toBe('Biên bản.m4a');
+    expect(reloaded[0]?.filename).toBe(reloaded[0]?.filename.normalize('NFC'));
   });
 });
 

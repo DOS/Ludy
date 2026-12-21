@@ -2,6 +2,8 @@
 // Hardening unit tests for Mobile Meetings Open Actions filters, grouping,
 // FlatList key deduplication, contact/URL scrubbing, and Zalo checklist export (#10632).
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { OpenActionItemRow } from '../src/screens/meetings/model.ts';
 import {
@@ -429,5 +431,106 @@ describe('open-actions-filters hardening (#10632)', () => {
     expect(byMeetingEn).not.toContain('(2026-02-31)');
     // Valid leap-year heldAt ('2024-02-29') included in heading
     expect(byMeetingEn).toContain('\n\nHọp năm nhuận (2024-02-29)\n- [ ] ');
+  });
+});
+
+describe('open-actions-filters Hermes regex safety and state/Unicode hardening (#11191)', () => {
+  it('contains zero ES2018 Unicode property escapes, zero regex lookbehinds, and zero em dashes in open-actions-filters.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'open-actions-filters.ts'),
+      'utf8',
+    );
+    const forbiddenTokens = [`\\${'p'}{`, `\\${'P'}{`, `(?<${'='}`, `(?<${'!'}`] as const;
+    for (const token of forbiddenTokens) {
+      expect(src, `open-actions-filters.ts must not contain ${token}`).not.toContain(token);
+    }
+    expect(src).not.toContain('\u2014');
+  });
+
+  it('guards nullish/non-object filter states and treats invisible-only entity IDs and search queries as inactive', () => {
+    for (const badState of [null, undefined, 42, 'invalid', [], {}]) {
+      expect(
+        hasActiveOpenActionsQueryFilters(
+          badState as unknown as Parameters<typeof hasActiveOpenActionsQueryFilters>[0],
+        ),
+        String(badState),
+      ).toBe(false);
+      expect(
+        hasActiveOpenActionsFilters(
+          badState as unknown as Parameters<typeof hasActiveOpenActionsFilters>[0],
+        ),
+        String(badState),
+      ).toBe(false);
+    }
+
+    const invisibleState = {
+      ...DEFAULT_OPEN_ACTIONS_FILTER_STATE,
+      q: '\u200B\u202E\u3164\u2800\u034F\u{E0041}\uD83D',
+      partyId: '\u200B\u200D\u3164\uFFA0',
+      dealId: '\u0600\u06DD\u{110BD}\u{13430}\u{1BCA0}\u{1D173}',
+      projectId: '\u034F\u115F\u1160\u180B\u2800\uFE0F\u{E0100}',
+    };
+    expect(hasActiveOpenActionsQueryFilters(invisibleState)).toBe(false);
+    expect(hasActiveOpenActionsFilters(invisibleState)).toBe(false);
+  });
+
+  it('strips invisible fillers, extended Cf controls, and variation selectors while normalizing Vietnamese NFD to NFC', () => {
+    const noise =
+      '\u034F\u0600\u06DD\u070F\u0890\u08E2\u115F\u1160\u180B\u2800\u3164\uFE0F\uFFA0' +
+      '\u{110BD}\u{110CD}\u{13430}\u{1BCA0}\u{1D173}\u{E0041}\u{E0100}';
+    const nfdTitle = 'Gửi hợp đồng quý 4'.normalize('NFD');
+    const nfdMeeting = 'Họp giao ban'.normalize('NFD');
+    const nfdOwner = 'Nguyễn Thị Lan'.normalize('NFD');
+
+    const rows = [
+      makeRow({
+        id: ITEM_1,
+        meetingId: MEETING_1,
+        meetingTitle: `${noise}${nfdMeeting}`,
+        title: `${noise}${nfdTitle}`,
+        who: `${noise}${nfdOwner}`,
+        assigneeSeat: null,
+        whoUserId: null,
+      }),
+      makeRow({
+        id: ITEM_2,
+        meetingId: MEETING_1,
+        meetingTitle: nfdMeeting,
+        title: noise,
+        who: noise,
+        assigneeSeat: null,
+        whoUserId: null,
+        assigned: false,
+      }),
+      makeRow({
+        id: ITEM_3,
+        meetingId: MEETING_2,
+        meetingTitle: 'Họp khách hàng',
+        title: 'Gọi xác nhận',
+        who: '090\u3164123\u034F4567',
+        assigneeSeat: null,
+        whoUserId: null,
+        assigned: false,
+      }),
+    ];
+
+    const checklist = formatOpenActionsChecklistForShare({
+      rows,
+      groupBy: 'flat',
+      locale: 'vi',
+    });
+    expect(checklist).not.toBeNull();
+    expect(checklist).toBe(checklist?.normalize('NFC'));
+    expect(checklist).toContain('Danh sách việc mở (2)');
+    expect(checklist).toContain('- [ ] Gửi hợp đồng quý 4 (Nguyễn Thị Lan | Hạn: 18/12/2026 | Họp giao ban)');
+    expect(checklist).toContain('- [ ] Gọi xác nhận (Chưa giao | Hạn: 18/12/2026 | Họp khách hàng)');
+    expect(checklist).not.toContain('090');
+
+    const ownerMeta = openActionOwnerMeta(
+      { whoUserId: null, who: `${noise}${nfdOwner}`, assigneeSeat: null },
+      'Chưa giao',
+    );
+    expect(ownerMeta.label).toBe('Nguyễn Thị Lan');
+    expect(ownerMeta.label).toBe(ownerMeta.label.normalize('NFC'));
   });
 });
