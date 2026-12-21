@@ -42100,6 +42100,7 @@ export const en = {
       PROJECT_AUTOMATION_RULE_LIMIT: 'Each project can have at most 25 enabled automation rules.',
       PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED: 'This proposal has already been decided.',
       PROJECT_AUTOMATION_PROPOSAL_EXPIRED: 'This proposal has expired and can no longer be approved.',
+      PROJECT_AUTOMATION_PROPOSAL_STALE: 'This proposal was updated after you opened it. Refresh to review the latest version before approving.',
       PROJECT_AUTOMATION_RUN_NOT_FOUND: 'This automation execution run was not found in the project.',
       PROJECT_AUTOMATION_RUN_NOT_RETRYABLE: 'Only failed or deferred-locked runs can be retried.',
       PROJECT_AUTOMATION_RETRY_MEETING_FORBIDDEN: 'Retrying runs triggered by meetings is not supported.',

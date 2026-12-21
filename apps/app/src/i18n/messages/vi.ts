@@ -42122,6 +42122,7 @@ export const vi = {
       PROJECT_AUTOMATION_RULE_LIMIT: 'Mỗi dự án chỉ bật tối đa 25 quy tắc tự động cùng lúc',
       PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED: 'Đề xuất này đã được duyệt hoặc từ chối trước đó',
       PROJECT_AUTOMATION_PROPOSAL_EXPIRED: 'Đề xuất này đã hết hạn nên không thể phê duyệt',
+      PROJECT_AUTOMATION_PROPOSAL_STALE: 'Đề xuất này vừa được chỉnh sửa. Tải lại để xem bản mới nhất trước khi duyệt',
       PROJECT_AUTOMATION_RUN_NOT_FOUND: 'Không tìm thấy lượt thực thi quy tắc tự động này trong dự án',
       PROJECT_AUTOMATION_RUN_NOT_RETRYABLE: 'Chỉ có thể chạy lại lượt thực thi bị lỗi hoặc hoãn do khóa',
       PROJECT_AUTOMATION_RETRY_MEETING_FORBIDDEN: 'Không hỗ trợ chạy lại quy tắc xuất phát từ cuộc họp',

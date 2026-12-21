@@ -1546,13 +1546,28 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
       .calls[1]?.[0] as Record<string, unknown>;
     expect(secondCallArg).not.toHaveProperty('expectedUpdatedAt');
 
-    // Stale automation proposal and handoff-locked time entry errors normalize to conflict
+    // Stale automation proposal, kernel inbox conflict/eligibility, and handoff-locked time entry errors normalize accurately
     expect(
       normalizeManagerApprovalsError({ status: 409, code: 'PROJECT_AUTOMATION_PROPOSAL_STALE' }),
     ).toMatchObject({ ok: false, kind: 'conflict', code: 'PROJECT_AUTOMATION_PROPOSAL_STALE' });
     expect(
       normalizeManagerApprovalsError({ status: 409, code: 'TIME_ENTRY_HANDOFF_LOCKED' }),
     ).toMatchObject({ ok: false, kind: 'conflict', code: 'TIME_ENTRY_HANDOFF_LOCKED' });
+    expect(normalizeManagerApprovalsError({ code: 'STALE_REVISION' })).toMatchObject({
+      ok: false,
+      kind: 'conflict',
+      code: 'STALE_REVISION',
+    });
+    expect(normalizeManagerApprovalsError({ code: 'PROPOSAL_DECIDED' })).toMatchObject({
+      ok: false,
+      kind: 'conflict',
+      code: 'PROPOSAL_DECIDED',
+    });
+    expect(normalizeManagerApprovalsError({ code: 'NOT_ELIGIBLE' })).toMatchObject({
+      ok: false,
+      kind: 'forbidden',
+      code: 'NOT_ELIGIBLE',
+    });
 
     const rejected = await rejectAutomationProposalOnServer({
       client,

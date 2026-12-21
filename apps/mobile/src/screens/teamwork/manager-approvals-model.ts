@@ -345,7 +345,12 @@ export function normalizeManagerApprovalsError(
   ) {
     return { ok: false, kind: 'module-disabled', code, message };
   }
-  if (status === 403 || code === 'FORBIDDEN' || code === 'ROLE_FORBIDDEN') {
+  if (
+    status === 403 ||
+    code === 'FORBIDDEN' ||
+    code === 'ROLE_FORBIDDEN' ||
+    code === 'NOT_ELIGIBLE'
+  ) {
     return { ok: false, kind: 'forbidden', code, message };
   }
   if (status === 404 || code === 'NOT_FOUND') {
@@ -354,7 +359,9 @@ export function normalizeManagerApprovalsError(
   if (
     status === 409 ||
     code === 'CONFLICT' ||
+    code === 'STALE_REVISION' ||
     code === 'REVISION_MISMATCH' ||
+    code === 'PROPOSAL_DECIDED' ||
     code === 'PROPOSAL_ALREADY_DECIDED' ||
     code === 'PROPOSAL_EXPIRED' ||
     code === 'PROJECT_AUTOMATION_PROPOSAL_STALE' ||
@@ -1194,7 +1201,9 @@ export async function loadManagerApprovalsFromServer(input: {
   }
 
   // Pre-check server four-eyes / eligibility status (`canApprove`, `approveReason`, `canReject`)
-  // for matched pending Finance vouchers (bounded to avoid N+1 fan-out).
+  // for matched pending Finance vouchers (bounded to avoid N+1 fan-out; vouchers beyond the
+  // MAX_PENDING_VOUCHER_DETAIL_PRECHECKS cap intentionally retain `canApprove: null` and rely on
+  // server enforcement + client recovery on FOUR_EYES_REQUIRED / NOT_ELIGIBLE).
   if (input.client.inbox.get && pendingInboxById.size > 0) {
     const matchedPendingProposalIds = new Set<string>();
     for (const row of perProjectSettled) {
