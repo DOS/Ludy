@@ -12,14 +12,14 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await signUp(page, newEmail('settings-tabs'));
   const slug = await createOrg(page, 'Công ty chia thẻ');
-  const railSettings = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
+  const railSettings = page.getByTestId('rail-settings-link');
   await expect(page.getByRole('banner').getByTestId('topbar-settings-link')).toHaveCount(0);
   await railSettings.click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/settings$`));
 
   await expect(page.getByRole('list', { name: 'Các thẻ của màn hình' })).toHaveCount(0);
   await expect(railSettings).toHaveAttribute('aria-current', 'true');
-  const menu = page.getByRole('navigation').getByRole('region', { name: 'Cài đặt', exact: true });
+  const menu = page.getByRole('navigation', { name: 'Menu chính' }).getByRole('region', { name: 'Cài đặt', exact: true });
   await expect(menu.getByRole('link')).toHaveText(Object.values(SETTINGS_TAB));
   await expect(menu.getByRole('link', { name: SETTINGS_TAB.org, exact: true })).toHaveAttribute('aria-current', 'page');
 

@@ -18,19 +18,19 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Deals' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   const titles = ['Gói kế toán năm', 'Tư vấn thuế', 'Báo cáo tài chính', 'Quyết toán cuối năm'];
   await test.step('adds four deals', async () => {
     for (const title of titles) {
-      await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-      const form = page.getByRole('form', { name: 'Thêm cơ hội' });
-      await form.getByLabel('Tên cơ hội').fill(title);
+      await page.getByRole('button', { name: 'Thêm deal' }).click();
+      const form = page.getByRole('form', { name: 'Thêm deal' });
+      await form.getByLabel('Tên deal').fill(title);
       await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
       await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
       await form.getByLabel('Số tiền (VND)').fill('5000000');
-      await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+      await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
       await expect(page.getByTestId('deal-card').filter({ hasText: title })).toBeVisible();
     }
     // None is stale yet: no badge, and no number on the tab.
@@ -55,8 +55,8 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
     const steps = page.getByTestId('next-step');
     await expect(steps).toHaveCount(4);
     await expect(steps.first()).toContainText('Lâu chưa có thay đổi');
-    await expect(steps.first()).toContainText('Nhắc: cơ hội này chưa có thay đổi từ ngày');
-    await page.getByRole('button', { name: 'Xong: việc của cơ hội Tư vấn thuế' }).click();
+    await expect(steps.first()).toContainText('Nhắc: deal này chưa có thay đổi từ ngày');
+    await page.getByRole('button', { name: 'Xong: việc của deal Tư vấn thuế' }).click();
     await expect(steps).toHaveCount(3);
     await expect(page.getByRole('status').filter({ hasText: 'Đã đánh dấu xong 1 việc.' })).toBeVisible();
     await expect(page.getByTestId('next-steps-tab')).toHaveText('Việc tiếp theo (3)');
@@ -66,7 +66,7 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
     // #3650: one "Hoãn..." menu per row, in place of three buttons; "Xong" and the draft stay as buttons.
     const row = page.getByTestId('next-step').filter({ hasText: 'Báo cáo tài chính' });
     await expect(row.getByRole('button')).toHaveCount(2);
-    await row.getByRole('combobox', { name: 'Hoãn việc của cơ hội Báo cáo tài chính' }).selectOption({ label: 'Hoãn 7 ngày' });
+    await row.getByRole('combobox', { name: 'Hoãn việc của deal Báo cáo tài chính' }).selectOption({ label: 'Hoãn 7 ngày' });
     await expect(page.getByTestId('next-step')).toHaveCount(2);
     await expect(page.getByRole('status').filter({ hasText: 'Đã hoãn 1 việc.' })).toBeVisible();
     // The badge follows: the snoozed and the done deals show none.
@@ -97,9 +97,12 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   });
 
   await test.step('the owner sets the days, within 7 to 60', async () => {
-    // The setting sits in Settings, "Quy trình bán hàng" (#3647), a link from the Deals screen.
+    // "Sửa giai đoạn" opens the in-place PipelineStagesDialog, which links to full Sales Settings (#10660).
     await page.getByRole('tab', { name: 'Bảng' }).click();
-    await page.getByRole('link', { name: 'Sửa giai đoạn' }).click();
+    await page.getByRole('button', { name: 'Sửa giai đoạn' }).click();
+    const stagesDialog = page.getByTestId('pipeline-stages-dialog');
+    await expect(stagesDialog).toBeVisible();
+    await stagesDialog.getByTestId('pipeline-stages-settings-link').click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#sales-process$`));
     const setting = page.getByTestId('stale-setting');
     await expect(setting.getByLabel('Số ngày')).toHaveValue('14');

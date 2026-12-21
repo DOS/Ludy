@@ -6,6 +6,8 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  DyBundleWriter,
+  EmailReplyOptOutWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -13,8 +15,15 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
+  WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
+  StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -274,6 +283,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    taxCalendarBrief: async () => ({
+      output: {
+        summary: 'Lịch thuế có 1 nghĩa vụ quá hạn và 1 mục có điểm chặn. Nên ưu tiên xử lý tờ khai thuế GTGT kỳ 2026-09 trước hạn thuế nhà thầu FCT trong 5 ngày tới.',
+        topActions: [
+          { obligation: 'vat_return', period: '2026-09', reason: 'Nên rà soát 1 điểm chặn cho tờ khai thuế GTGT kỳ 2026-09.' },
+          { obligation: 'fct_withholding', period: '2026-10', reason: 'Cần chuẩn bị hồ sơ thuế nhà thầu FCT kỳ 2026-10 trong 5 ngày tới.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     yearEnd: async () => ({
       output: {
         note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',
@@ -304,6 +323,20 @@ function createStubRuntime() {
       output: {
         sentence:
           'Nhóm chi phí quảng cáo có dấu hiệu vượt hạn mức tháng và nhóm vận chuyển đang tiệm cận ngân sách dự kiến.',
+      },
+      usage: zeroUsage,
+    }),
+    recurringSalesBrief: async () => ({
+      output: {
+        sentence:
+          'Có dấu hiệu tồn bản nháp hóa đơn định kỳ quá ngày lập đang chờ rà soát và phát hành sớm.',
+      },
+      usage: zeroUsage,
+    }),
+    documentRequestAssist: async () => ({
+      output: {
+        sentence:
+          'Có dấu hiệu chứng từ lệch nhẹ và đang chờ xác nhận đúng dòng cho tệp tải lên chung.',
       },
       usage: zeroUsage,
     }),
@@ -394,6 +427,30 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    companyDossier: async () => ({
+      output: {
+        claims: [{ page: 1, topic: 'product' as const, quote: 'Giai phap phan mem quan ly ban hang cho cua hang nho' }],
+        questions: [{ topic: 'customers' as const, text: 'Hien cong ty dang phuc vu nhom khach hang nao?' }],
+      },
+      usage: zeroUsage,
+    }),
+    enrichmentSignature: async () => ({
+      output: {
+        items: [
+          {
+            partyId: '00000000-0000-4000-8000-000000000001',
+            email: null,
+            phone: '0912345678',
+            companyName: 'Cong ty Hoa Mai',
+            jobTitle: 'Truong phong Kinh doanh',
+            taxCode: '0312345670',
+            address: null,
+            website: 'https://hoamai.test',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     pipelineInsights: async () => ({
       output: {
         summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
@@ -462,6 +519,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMetaFieldSchema: async () => ({
+      output: {
+        suggestions: [
+          {
+            key: 'gia_tri_hd',
+            label: 'Gia tri HD',
+            fieldType: 'money',
+            currencyCode: 'VND',
+            reason: 'Theo doi tong gia tri hop dong theo tung du an.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCommsThreadDigest: async () => ({
       output: {
         summary: 'Nhom da thong nhat lich ban giao trang chu va con mot cau hoi ve tai lieu huong dan.',
@@ -523,6 +594,38 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalReplyDraft: async () => ({
+      output: {
+        draftReply:
+          'Chao Anh Tuan, cam on anh da gui gop y cho hang muc Thiet ke trang chu. Nhom da tiep nhan va se cap nhat ban sua som tren cong khach hang.',
+      },
+      usage: zeroUsage,
+    }),
+    projectPortalDocReminderDraft: async () => ({
+      output: {
+        zaloMessage:
+          'Chao anh/chi, du an Du an Web Ban Hang hien con 2 tai lieu can bo sung tren cong khach hang da chia se (trong do co 1 muc qua han ngay 10/12/2026 va 1 muc can tai lai). Anh/chi sap xep tai len giup nhom nhe.',
+        emailSubject: 'Nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang',
+        emailBody:
+          'Kinh gui anh/chi,\n\nNhom xin gui loi nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang tren cong khach hang da chia se:\n1. Giay phep kinh doanh ban scan (han 10/12/2026)\n2. Logo vector dinh dang PDF (can tai lai, han 18/12/2026)\n\nTran trong,',
+      },
+      usage: zeroUsage,
+    }),
+    projectClientDeliveryBrief: async () => ({
+      output: {
+        healthVerdict: 'watch',
+        renewalReadiness: 'needs_attention',
+        summary:
+          'Tai khoan Cong ty Minh Anh hien co 2 du an (1 dang chay, 1 hoan thanh, tien do trung binh 80%), can xu ly 1 tai lieu cong khach hang dang cho truoc khi de xuat gia han.',
+        highlights: [
+          '1 du an da hoan thanh va xuat ban goi ban giao len cong khach hang.',
+          'Tien do trung binh dat 80%.',
+        ],
+        risks: ['Con 1 tai lieu khach hang chua tai len tren cong.'],
+        nextSteps: ['Nhac khach hang bo sung 1 tai lieu con thieu truoc khi trao doi gia han.'],
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
@@ -537,6 +640,336 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectOkrRiskBrief: async () => ({
+      output: {
+        bullets: [
+          'Quy 2026-Q4 co 1 tren 2 muc tieu cong ty bi anh huong boi 1 du an cham voi 3 viec qua han va 1 moc tre.',
+          'Muc tieu Mo rong khach hang SME quy 4 co tien do du an 40% cham hon KR 70% khoang 30 diem % tai du an Cong thanh toan SME.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectCashGapBrief: async () => ({
+      output: {
+        bullets: [
+          'Co 1 du an can thu tien voi 1 cot moc cho nghiem thu va 1 cot moc qua han.',
+          'Tien te VND co khoang ho 15.000.000 VND tai du an Cong thanh toan SME can theo doi thu tien.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectRetainerAdvisor: async () => ({
+      output: {
+        bullets: [
+          'Co 1 goi dich vu dinh ky dang hoat dong can ra soat voi 1 goi vuot 100% han muc gio.',
+          'Du an Vận hành SME trong ky 2026-12 da dung 42 gio tren han muc 40 gio (105%, vuot 2 gio) voi phi 15.000.000 VND.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectMarginAudit: async () => ({
+      output: {
+        bullets: [
+          'Danh mục 2 dự án ghi nhận 1 dự án biên âm với doanh thu 20.000.000 VND, lãi ròng -2.000.000 VND (-10%) và đơn giá thực tế 400.000 VND/giờ.',
+          'Dự án Vận hành SME của Công ty Minh An dùng 42/40 giờ (105%), còn 5.000.000 VND chưa lập hóa đơn và thành viên M1 đang quá tải ở mức 115%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectRetainerMonthEndBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-12 có 2 dự án retainer: 1 vượt định mức, 1 nguy cơ giảm gia hạn và 15.000.000 VND chưa lập hóa đơn.',
+        riskCategories: [
+          {
+            category: 'over_serviced',
+            headline: '1 dự án vượt định mức giờ',
+            detail:
+              'Vận hành SME đã dùng 42 giờ trên định mức 40 giờ (105%, vượt 2 giờ, biên -10%).',
+          },
+          {
+            category: 'under_utilized_churn',
+            headline: '1 dự án dùng thấp cần rà soát gia hạn',
+            detail:
+              'Bảo trì Web mới dùng 25% định mức, còn dư 30 giờ và còn 11 ngày đến gia hạn.',
+          },
+          {
+            category: 'collection_bottleneck',
+            headline: '1 mốc retainer sẵn sàng đề xuất hóa đơn',
+            detail:
+              'Vận hành SME có khoản 15.000.000 VND chưa lập hóa đơn với hạn 2026-12-25.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_billing',
+            projectId: '11111111-1111-4111-8111-111111111111',
+            milestoneId: '22222222-2222-4222-8222-222222222222',
+            label: 'Đề xuất hóa đơn nháp',
+            reason: 'Vận hành SME sẵn sàng gửi duyệt hóa đơn 15.000.000 VND.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    notesWikiSopAudit: async () => ({
+      output: {
+        summary:
+          'Điểm độ mới 63/100 trên 1 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày và 1 lượt xác nhận hội nhập còn thiếu.',
+        drafts: [
+          {
+            kind: 'sop_refresh',
+            targetDocKind: 'sop',
+            sourceNoteId: '11111111-1111-4111-8111-111111111111',
+            title: 'Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng',
+            markdown:
+              '# Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng\n\n## Các bước chính\n1. Ghi nhận yêu cầu chuẩn hóa.\n2. Xác nhận đầu mối xử lý và thời hạn phản hồi.',
+            tags: ['sop', 'refresh-draft'],
+            rationale: 'SOP hiện tại đã quá hạn rà soát và cần người phụ trách kiểm tra.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectEsignHandoffDraft: async () => ({
+      output: {
+        clauses: [
+          'Điều 1. Phạm vi điều chỉnh: Phụ lục CO-001 bổ sung mô-đun thanh toán trả góp cho Dự án Triển khai Website Bán hàng.',
+          'Điều 2. Giá trị điều chỉnh: Tổng giá trị điều chỉnh tăng 15.000.000 VND, tăng 20 giờ công và thêm 5 ngày tiến độ theo hợp đồng chính.',
+        ],
+        summary: 'Phụ lục CO-001 điều chỉnh tăng 15.000.000 VND và chờ hai bên rà soát trước khi ký.',
+        subject: null,
+        body: null,
+      },
+      usage: zeroUsage,
+    }),
+    projectPortalCashCsatDraft: async () => ({
+      output: {
+        subject: 'Nhắc thanh toán cột mốc Giai đoạn 2: Nghiệm thu giao diện (INV-2026-088)',
+        messageBody:
+          'Kính gửi Quý khách, đội ngũ Dự án Triển khai Website Bán hàng xin gửi lời nhắc lịch sự về khoản thanh toán còn lại 15.000.000 VND cho cột mốc Giai đoạn 2: Nghiệm thu giao diện (hóa đơn INV-2026-088, hạn 2026-12-25). Quý khách có thể chuyển khoản về Vietcombank số tài khoản 0011223344 với nội dung LDY12345678.',
+        internalChecklist: [
+          'Đối chiếu số tiền còn lại 15.000.000 VND và số tài khoản 0011223344 trước khi gửi.',
+          'Kiểm tra mã nội dung chuyển khoản LDY12345678 khớp chứng từ.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    teamworkMobileDailyBrief: async () => ({
+      output: {
+        bullets: [
+          'Ngay 15/12/2026 ban co 1 viec qua han, 2 viec hom nay va 3 viec trong 7 ngay toi.',
+          'Uu tien hang dau la Xac nhan don hang SME va theo doi 1 canh bao viec qua han.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectHandoverClientSummary: async () => ({
+      output: {
+        clientSummaryMd:
+          '## Tom tat ban giao Website Ban Hang SME\n\nTinh den 19/12/2026 da hoan thanh 1/1 moc tien do voi 40 gio thuc hien va tong hoa don 20.000.000 VND.',
+        highlights: ['Hoan thanh 1/1 moc tien do va 1/1 hang muc ban giao.', 'Tong hoa don 20.000.000 VND.'],
+      },
+      usage: zeroUsage,
+    }),
+    projectHandoverRetroDraft: async () => ({
+      output: {
+        retroWentWell: '- Hoan thanh 8/10 cong viec va 1/2 moc voi 36 gio tinh phi.',
+        retroImprove: '- Con 2 cong viec qua han va 4 gio khong tinh phi tren tong 40 gio.',
+        retroActionItems: [
+          {
+            title: 'Chuan hoa checklist ban giao giua moc',
+            owner: null,
+            dueDate: null,
+            createSop: true,
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectBulkTriageSuggest: async () => ({
+      output: {
+        columnId: '33333333-3333-4333-8333-333333333333',
+        priority: 'high',
+        issueType: 'bug',
+        assigneePositionId: '44444444-4444-4444-8444-444444444444',
+        milestoneId: '55555555-5555-4555-8555-555555555555',
+        cycleId: '66666666-6666-4666-8666-666666666666',
+        addLabelIds: ['77777777-7777-4777-8777-777777777777'],
+        reason: 'Cả hai công việc đều mô tả lỗi giao diện giỏ hàng cần xử lý ưu tiên cao trong đợt hiện tại.',
+        mixedTaskWarning: null,
+      },
+      usage: zeroUsage,
+    }),
+    projectSopAdvisor: async () => ({
+      output: {
+        summary: 'Qua 3 luot chay, buoc Kiem tra phap ly la diem nghen chinh can dieu chinh moc han.',
+        findings: [
+          'Buoc Kiem tra phap ly ghi nhan 2 lan xong tre va 1 viec bi chan.',
+        ],
+        stepAdjustments: [
+          {
+            stepTitle: 'Kiem tra phap ly',
+            suggestedRelativeWorkingDays: 3,
+            action: 'extend_offset',
+            rationale: 'Chu ky thuc te trung binh 3 ngay, vuot moc T+1 ngay lam viec.',
+            checklistSuggestions: ['Chuan bi truoc bieu mau hop dong truoc khi chuyen duyet'],
+          },
+        ],
+        proposedSopMarkdown: '# SOP Onboarding SME\n- [ ] Kiem tra phap ly (Ngay +3)',
+      },
+      usage: zeroUsage,
+    }),
+    projectExpenseCostAudit: async () => ({
+      output: {
+        summary:
+          'Du an Cong thanh toan SME co 2 khoan chi phi tong 15.000.000 VND, trong do 1 khoan 5.000.000 VND qua 7 ngay chua gui phieu chi.',
+        highlights: [
+          'Khoan Phi server thang 12 tri gia 5.000.000 VND da 14 ngay chua gui de xuat phieu chi.',
+          'Co 1 khoan thu ho 5.000.000 VND chua lap hoa don nhap cho khach hang.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_finance_voucher',
+            priority: 'high',
+            flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
+            citedExpenseIds: ['01900000-0000-7000-8000-000000000991'],
+            label: 'Gui de xuat phieu chi cho khoan qua han',
+            rationale: 'Ra soat chung tu khoan 5.000.000 VND da qua 7 ngay de gui duyet.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectMessengerThreadActions: async () => ({
+      output: {
+        summary: 'Nhom da thong nhat ke hoach kiem thu va chuan bi ban giao giao dien moi.',
+        proposedTasks: [
+          {
+            title: 'Hoan thien kiem thu giao dien ban giao',
+            description: 'Ra soat danh muc kiem thu truoc buoi hop chot tuan nay.',
+            priority: 'high',
+            issueType: 'task',
+            sourceMessageId: '01950000-0000-7000-8000-000000000801',
+            rationale: 'Duoc nhac trong tin nhan phan cong kiem thu cua Minh.',
+          },
+        ],
+        decisionNoteDraft: {
+          title: 'Quyet dinh chot pham vi ban giao tuan nay',
+          context: 'Nhom trao doi ve lich kiem thu va ban giao giao dien.',
+          decision: 'Thong nhat chot pham vi kiem thu truoc khi ban giao.',
+          actionItems: ['Hoan thien kiem thu giao dien ban giao'],
+        },
+      },
+      usage: zeroUsage,
+    }),
+    projectTimeBillingAudit: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai ERP SME có 2 lượt chấm công với tổng 10 giờ, trong đó 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày chưa lập hóa đơn.',
+        highlights: [
+          'Công việc Thiết kế luồng thanh toán có 6 giờ trị giá 3.000.000 VND đã chờ 14 ngày chưa lập nháp hóa đơn.',
+          'Tổng giờ tính phí đã duyệt chưa lập hóa đơn hiện là 6 giờ tương ứng 3.000.000 VND.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'create_finance_invoice_draft',
+            priority: 'high',
+            flagCode: 'STALE_UNBILLED_BILLABLE_HOURS',
+            citedEntryIds: ['01900000-0000-7000-8000-000000000992'],
+            label: 'Lập nháp hóa đơn cho giờ công quá hạn',
+            rationale: 'Rà soát 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectChangeOrderDraft: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai cổng khách hàng SME ghi nhận 1 công việc vượt 3 giờ, 1 mốc quá hạn 5 ngày và 1 yêu cầu chỉnh sửa đang mở.',
+        title: 'Phụ lục điều chỉnh phạm vi luồng duyệt báo giá',
+        description:
+          'Bổ sung 3 giờ triển khai cho công việc Thiết kế luồng duyệt báo giá với giá trị 1.500.000 VND theo đơn giá 500.000 VND/giờ và điều chỉnh tiến độ thêm 5 ngày.',
+        suggestedAmountDelta: '1500000.00',
+        suggestedHoursDeltaMinutes: 180,
+        suggestedScheduleDeltaDays: 5,
+        rationale:
+          'Đề xuất dựa trên 1 công việc vượt 180 phút, 1 mốc trễ 5 ngày và 1 phản hồi cần chỉnh sửa để quản lý thẩm định.',
+        citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
+        citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
+        citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
+      },
+      usage: zeroUsage,
+    }),
+    projectWorkOrderSubmissionAudit: async () => ({
+      output: {
+        summary:
+          'Vòng 1 cho Nguyễn Minh An đề nghị 3.500.000 VND, cao hơn 500.000 VND so với thỏa thuận 3.000.000 VND, nộp trễ 2 ngày và có 1 liên kết cùng 1 tệp bàn giao.',
+        highlights: [
+          'Chênh lệch số tiền: đề nghị 3.500.000 VND so với thỏa thuận 3.000.000 VND, tăng 500.000 VND cần quản lý kiểm tra trước nghiệm thu.',
+          'Hồ sơ bàn giao gồm 1 liên kết và 1 tệp đính kèm, nộp ngày 2026-12-20 sau hạn 2026-12-18 khoảng 2 ngày.',
+          'Thầu phụ cá nhân có giá trị từ 2.000.000 VND cần lưu ý khấu trừ 10% thuế TNCN theo Thông tư 111/2013 hoặc bản cam kết 08/CK-TNCN (TK 3335).',
+        ],
+        checklistFindings: [
+          'Xác nhận lý do chênh lệch 500.000 VND trước khi bấm nghiệm thu.',
+        ],
+        verifiedAgreedAmount: '3000000',
+        verifiedClaimedAmount: '3500000',
+        verifiedDeliverableUrlCount: 1,
+        verifiedAttachmentCount: 1,
+        verifiedFlagCodes: [
+          'claimed_amount_mismatch',
+          'individual_pit_reminder',
+          'late_submission',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectCrmKickoffPlan: async ({ prompt }) => {
+      const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
+      return {
+        output: {
+          summary: 'Ke hoach khoi dong cho bao gia BG-2026-001 gom 1 cot moc va 2 cong viec ban dau de doi ngu ra soat.',
+          milestones: [
+            {
+              name: 'Thiet ke website doanh nghiep',
+              description: 'Trien khai pham vi tu dong 1 cua bao gia BG-2026-001.',
+              targetOffsetDays: 14,
+              sourceLineNos: [1],
+              tasks: [
+                {
+                  title: 'Chot yeu cau va tieu chi nghiem thu',
+                  description: 'Thong nhat danh muc trang va tai lieu dau vao.',
+                  priority: 'high',
+                  dueOffsetDays: 3,
+                },
+                {
+                  title: 'Hoan thien thiet ke giao dien va ban giao',
+                  description: 'Gui ban mau de khach hang ra soat.',
+                  priority: 'medium',
+                  dueOffsetDays: 14,
+                },
+              ],
+            },
+          ],
+          kickoffRisks: [
+            {
+              title: 'Rui ro cham phan hoi noi dung dau vao',
+              severity: 'medium',
+              mitigation: 'Thong nhat lich cung cap tai lieu voi dau moi khach hang ngay trong buoi khoi dong.',
+            },
+          ],
+          onboardingChecklist: [
+            'Xac nhan dau moi khach hang va lich hop khoi dong.',
+            'Doi chieu tieu chi nghiem thu tung cot moc.',
+          ],
+          recommendedPlaybookId: hasPlaybook ? '00000000-0000-4000-8000-000000000901' : null,
+          recommendedPlaybookReason: hasPlaybook ? 'Phu hop voi goi thiet ke website gom 3 buoc chuan.' : null,
+        },
+        usage: zeroUsage,
+      };
+    },
     projectCycleSummary: async () => ({
       output: {
         sentences: [
@@ -1171,6 +1604,50 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrAttendancePayBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-10: 3/5 nhân sự đạt thưởng Chuyên cần, 1 nhân sự suýt đạt, 1 nhân sự vượt trần miễn thuế phụ cấp ăn trưa 1.200.000 đồng và 1/2 chi nhánh tăng chi phí nhân công.',
+        highlights: [
+          'E1 suýt đạt thưởng 500.000 đồng do đi trễ 1 lần; E2 có 200.000 đồng phụ cấp ăn trưa chịu thuế.',
+          'B1 có chi phí nhân công 60.000.000 đồng, tăng 33,3% so với 45.000.000 đồng tháng trước.',
+        ],
+        nextActions: [
+          'HR kiểm tra lại chấm công của E1 và chủ doanh nghiệp rà soát chi phí điều chuyển tại B1 trước khi duyệt kỳ lương.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrStaffExpenseBrief: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-10: 4 khoản chi (2 chờ duyệt, 2 đã duyệt, 1 chưa thanh toán), phát hiện 1 cảnh báo trùng biên lai, 1 nhóm hạn mức chi phí tháng (1 vượt ngưỡng) và 1 khoản thiếu hóa đơn GTGT.',
+        highlights: [
+          'E1 tại B1 có khoản chi 350.000 đồng bị cảnh báo trùng biên lai.',
+          'B1 đã chi 5.500.000 đồng so với hạn mức 5.000.000 đồng (110,0%).',
+          'E2 tại B1 có khoản chi 450.000 đồng từ ngưỡng 200.000 đồng chưa kèm hóa đơn GTGT.',
+        ],
+        nextActions: [
+          'Quản lý và chủ doanh nghiệp kiểm tra lại chứng từ gốc trước khi phê duyệt và ghi nhận thanh toán.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrCommissionBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-10: có 4 dòng hoa hồng (2 nháp, 2 đã duyệt, 1 đã đồng bộ), phải trả ròng 14.000.000 đồng, 1 rủi ro đơn chưa thu tiền 131 và 1 cảnh báo thu hồi.',
+        highlights: [
+          'E1 với O1 có khoản hoa hồng 5.000.000 đồng chưa thu tiền 131.',
+          'E2 với O2 có đơn đã hủy trị giá hoa hồng 4.000.000 đồng cần lập thu hồi.',
+          'Quỹ hoa hồng đạt 18.000.000 đồng (9,0% doanh thu), tăng 50,0% so với trung bình 3 tháng.',
+        ],
+        nextActions: [
+          'Quản lý đối chiếu công nợ 131 và duyệt thu hồi trước khi đồng bộ bảng lương nháp.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1178,6 +1655,17 @@ function createStubRuntime() {
       fromText: async (text) => (hasLeakedInjectionPayload(text, ['0101234564', '0301234567']) ? null : CLEAN_INVOICE),
     },
     inbox,
+    dyBundle: new DyBundleWriter(STUB_CONFIG, async () => ({
+      output: {
+        dealNoteSummary: 'Nhom da thong nhat phuong an trien khai cho Anh Hung.',
+        dealNextStep: 'Gui bao gia chi tiet cho Anh Hung.',
+        replySubject: 'Trao doi sau buoi hop chot bao gia',
+        replyBody: 'Chao Anh Hung, cam on anh da trao doi ve hop dong chuyen doi so. Ben em xin gui lai tom tat phuong an trien khai de anh xem qua a.',
+        taskTitle: 'Gui bao gia chi tiet cho Anh Hung',
+        taskDescription: 'Kiem tra lai bao gia BG-001 truoc khi gui cho khach.',
+      },
+      usage: zeroUsage,
+    })),
     social: new SocialWriter(
       STUB_CONFIG,
       async () => ({ body: 'Khai truong tiem banh mi sang thu Bay!', title: null, variants: [] }),
@@ -1254,11 +1742,34 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      async () => ({
+        output: {
+          explanation:
+            'Khách hàng hay bấm và trả lời vào lúc 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email gửi thành công trong 90 ngày qua).',
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          overview: 'Chuỗi trong 30 ngày qua có 20 liên hệ tham gia, 12 hoàn tất (60%) và 45 thư tới hộp thư.',
+          takeaways: [
+            'Bước 1 tạo 3 phản hồi tích cực (15%); nên giữ nguyên cấu trúc câu hỏi mở ở bước này.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     ),
-    conversation: new ConversationWriter(STUB_CONFIG, async () => ({
-      output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
-      usage: zeroUsage,
-    })),
+    conversation: new ConversationWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: { summary: 'Tệp đơn đặt hàng mẫu gồm cà phê rang xay và bình pha trà. Mở tệp gốc để kiểm tra chi tiết số lượng và đơn giá.' },
+        usage: zeroUsage,
+      }),
+    ),
     ads: new AdsCampaignWriter(STUB_CONFIG, async () => ({
       output: {
         name: 'Quang ba ca phe rang xay',
@@ -1308,6 +1819,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     })),
+    capitalizationGuardClassify: new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45/2013 với thời gian khấu hao dự kiến 36 tháng.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    })),
     taxRiskExplanationDraft: new TaxRiskExplanationDraftCoworker(STUB_CONFIG, async () => ({
       output: {
         draft: 'Gợi ý giải trình: Cần rà soát các chứng từ chi phí khác để loại trừ khoản không được trừ khi tính thuế thu nhập doanh nghiệp.',
@@ -1321,6 +1846,51 @@ function createStubRuntime() {
     ownerTaxBrief: new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
       output: {
         note: 'Vui lòng rà soát bảng thuế phải nộp và đối chiếu tờ khai trước khi xác nhận kỳ này.',
+      },
+      usage: zeroUsage,
+    })),
+    supplierRiskSummary: new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    citEvidenceSummary: new CitEvidenceSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 3 hóa đơn cần hồ sơ chứng từ chi phí TNDN kỳ 2026-07 (3 mục còn thiếu) với rủi ro ước tính 6.200.000 VND.',
+      },
+      usage: zeroUsage,
+    })),
+    taxDossierReadiness: new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát hồ sơ kiểm tra thuế 5 thư mục kỳ 2026-07: còn 3 tài khoản CĐKT (TK 331, 335, 341) và 4 lưu ý cần bổ sung chứng từ trước khi xuất ZIP.',
+      },
+      usage: zeroUsage,
+    })),
+    workingCapitalCommentary: new WorkingCapitalCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    inventoryHealthCommentary: new InventoryHealthCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-07, cần rà soát tổng tồn kho 180.000.000 VND (DIO 62.0 ngày), 2 mặt hàng âm kho ước tính thiếu giá vốn 6.000.000 VND và 1 tháng chưa đóng sổ kho.',
+      },
+      usage: zeroUsage,
+    })),
+    statementVarianceCommentary: new StatementVarianceCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 2 chỉ tiêu biến động trọng yếu trên B02 và B01.',
+        highlights: [
+          'Cần kiểm tra B02 mã 10: tăng 15.000.000 VND (25.00%) so với kỳ 2026-06.',
+          'Nên đối chiếu B01 mã 131: giảm 5.000.000 VND (-12.50%) so với 2025-12-31.',
+        ],
       },
       usage: zeroUsage,
     })),
@@ -1661,6 +2231,10 @@ function createStubRuntime() {
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
+      usage: zeroUsage,
+    })),
+    emailReplyOptOut: new EmailReplyOptOutWriter(STUB_CONFIG, async () => ({
+      output: { isOptOut: true, confidence: 'high' },
       usage: zeroUsage,
     })),
     memberPorts: bindPorts({ orgId: 'eval-org', memberUserId: 'eval-user' }, ports),

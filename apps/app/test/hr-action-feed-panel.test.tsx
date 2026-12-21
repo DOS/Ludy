@@ -222,7 +222,7 @@ describe('HR Stage 14A Action Feed Panel UI (#6971)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  it('has complete vi/en i18n coverage for all 18 item IDs, brief keys, command label, and zero em/en dashes', () => {
+  it('has complete vi/en i18n coverage for all 20 item IDs, brief keys, command label, and zero em/en dashes', () => {
     expect(viMessages.commands.hr.action_feed).toBeTruthy();
     expect(en.commands.hr.action_feed).toBeTruthy();
 

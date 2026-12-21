@@ -13,6 +13,7 @@ import {
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { orgBookCurrency } from './book-currency.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import {
@@ -89,7 +90,10 @@ export const financeRecoveryVoidedListQuery = defineQuery({
     ctx,
     input: FinanceRecoveryVoidedListInput,
   ): Promise<FinanceRecoveryVoidedListResult> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [legalEntityId, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
     const days = input.days ?? VOUCHER_RECOVERY_DEFAULT_DAYS;
     const kind = input.kind ?? 'all';
     const limit = Math.min(input.limit ?? VOUCHER_RECOVERY_DEFAULT_LIMIT, VOUCHER_RECOVERY_MAX_LIMIT);
@@ -201,7 +205,7 @@ export const financeRecoveryVoidedListQuery = defineQuery({
           reversalEntryId: row.reversal_entry_id,
           originalEntryId: row.original_entry_id,
           amount: row.amount,
-          currency: 'VND',
+          currency: bookCurrency,
           partyId: row.party_id,
           partyName: row.party_name ?? row.person_name,
           originalMemo: row.description,
@@ -261,7 +265,7 @@ export const financeRecoveryVoidedListQuery = defineQuery({
           reversalEntryId: row.reversal_entry_id,
           originalEntryId: row.original_entry_id,
           amount: row.amount,
-          currency: 'VND',
+          currency: bookCurrency,
           partyId: null,
           partyName: null,
           originalMemo: row.description,

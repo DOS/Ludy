@@ -2,7 +2,7 @@
 // Envelope detail, pure-JS PDF field placer, Vy AI proposal overlays, send confirmation, and audit evidence (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,7 +25,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
-import { SendLaterDialog } from '../components/sign/send-later-dialog.tsx';
+import { FieldValidationEditor } from '../components/sign/field-validation-editor.tsx';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { scheduledSendAtOf } from '../lib/sign-send-later.ts';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
@@ -56,10 +56,7 @@ import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.ts
 import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compare-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
-import { CloneEnvelopeDialog } from '../components/sign/clone-envelope-dialog.tsx';
 import { isSaveAsTemplateEligible, SaveAsTemplateDialog } from '../components/sign/save-as-template-dialog.tsx';
-import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
-import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignFieldPalettePanel, SignPrepareStudio } from '../components/sign/sign-prepare-studio.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
@@ -71,9 +68,7 @@ import { clearCompletionKitDrafts, isCompletionHandoffEligible } from '../lib/si
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
-import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
-import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -81,8 +76,6 @@ import {
   type AddSignerFormInput,
   type SignerCrmContactLike,
 } from '../components/sign/signer-panel.tsx';
-import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
-import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
 import type {
   DryRunDepositInput,
   DryRunDocumentInput,
@@ -94,9 +87,8 @@ import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-p
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
-import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
+import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
-import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { Empty, ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -129,7 +121,7 @@ import {
   type SignSharedSummary,
   type SignSignerRecord,
 } from '../lib/sign-api.ts';
-import { canManageSignCa } from './sign-settings.tsx';
+import { canManageSignCa } from '../lib/sign-viewer-role.ts';
 import {
   SIGN_DELIVERY_MODES,
   autoFieldKeyFromLabel,
@@ -142,11 +134,13 @@ import {
   isChoiceFieldType,
   isPricingTableFieldType,
   normalizeChoiceOptions,
+  normalizeFieldPrefillValue,
   nudgeFieldBox,
   planDetectedTagsForSigners,
   planInitialAllPrecedingPages,
   planInitialsForAllSigners,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  SIGN_FIELD_PREFILL_MAX_CHARS,
   planAttachmentChecklistPack,
   type SignAttachmentChecklistPackKey,
   resizeFieldBox,
@@ -159,6 +153,7 @@ import {
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
 import {
+  STUDIO_CONTACT_PRESETS,
   canEditDraftEnvelope,
   canRedoFieldHistory,
   canUndoFieldHistory,
@@ -168,8 +163,12 @@ import {
   matchStudioHistoryShortcut,
   pushFieldHistory,
   redoFieldHistory,
+  resolveContactPresetPrefillValue,
+  resolveUniqueContactFieldKey,
   undoFieldHistory,
   type FieldHistoryState,
+  type StudioContactPresetId,
+  type StudioCrmContactContext,
 } from '../lib/sign-prepare-studio.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
@@ -190,6 +189,47 @@ import {
 import { parseInstallmentHandoffSearch } from '../lib/sign-installment-invoice.ts';
 import { extractSignedPricingTable } from '../lib/sign-pricing-invoice.ts';
 import { toast } from '../lib/toast.ts';
+
+const SendLaterDialog = lazy(() =>
+  import('../components/sign/send-later-dialog.tsx').then((m) => ({ default: m.SendLaterDialog })),
+);
+const CloneEnvelopeDialog = lazy(() =>
+  import('../components/sign/clone-envelope-dialog.tsx').then((m) => ({ default: m.CloneEnvelopeDialog })),
+);
+const FollowupEnvelopeDialog = lazy(() =>
+  import('../components/sign/followup-envelope-dialog.tsx').then((m) => ({ default: m.FollowupEnvelopeDialog })),
+);
+const RevisionEnvelopeDialog = lazy(() =>
+  import('../components/sign/revision-envelope-dialog.tsx').then((m) => ({ default: m.RevisionEnvelopeDialog })),
+);
+const SignExtendExpiryDialog = lazy(() =>
+  import('../components/sign/sign-extend-expiry-dialog.tsx').then((m) => ({ default: m.SignExtendExpiryDialog })),
+);
+const SignSmartRemindDialog = lazy(() =>
+  import('../components/sign/sign-smart-remind-dialog.tsx').then((m) => ({ default: m.SignSmartRemindDialog })),
+);
+const SignCounterQrDialog = lazy(() =>
+  import('../components/sign/sign-counter-qr-dialog.tsx').then((m) => ({ default: m.SignCounterQrDialog })),
+);
+const SignSignerDryRunDialog = lazy(() =>
+  import('../components/sign/sign-signer-dry-run-dialog.tsx').then((m) => ({ default: m.SignSignerDryRunDialog })),
+);
+const VersionDiffDialog = lazy(() =>
+  import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
+);
+const VyClauseSheet = lazy(() =>
+  import('../components/sign/vy-clause-panel.tsx').then((m) => ({ default: m.VyClauseSheet })),
+);
+
+function useEverOpened(open: boolean): boolean {
+  const [everOpened, setEverOpened] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setEverOpened(true);
+    }
+  }, [open]);
+  return open || everOpened;
+}
 
 export type ResolveDetailDocxWarningsResult =
   | {
@@ -363,6 +403,8 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     fieldKey: f.fieldKey ?? null,
     condition: f.condition ?? null,
     formula: f.formula ?? null,
+    validation: f.validation ?? null,
+    prefillValue: f.fieldType === 'text' ? (f.valueText ?? null) : null,
   }));
 }
 
@@ -637,6 +679,7 @@ export function SignEnvelopeDetailPage() {
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [diffParentId, setDiffParentId] = useState<string | null>(null);
   const [vyOpen, setVyOpen] = useState(false);
+  const mountVySheet = useEverOpened(vyOpen);
   const [vyLogicResult, setVyLogicResult] = useState<SignAiSuggestLogicResult | null>(null);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const [voidDialogOpen, setVoidDialogOpen] = useState(false);
@@ -657,6 +700,7 @@ export function SignEnvelopeDetailPage() {
   const [detailTab, setDetailTab] = useState<'documents' | 'actions' | 'audit' | 'obligations'>('documents');
   const [counterQrSignerId, setCounterQrSignerId] = useState<string | null>(null);
   const [dryRunOpen, setDryRunOpen] = useState(false);
+  const mountDryRunDialog = useEverOpened(dryRunOpen);
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -878,6 +922,7 @@ export function SignEnvelopeDetailPage() {
         options: df.options,
         condition: df.condition ?? null,
         formula: df.formula ?? null,
+        valueText: df.fieldType === 'text' ? (df.prefillValue ?? null) : null,
       }));
     }
     return (detailQuery.data?.fields ?? []).map((sf) => ({
@@ -1470,6 +1515,12 @@ export function SignEnvelopeDetailPage() {
           ...(fItem.fieldType === 'formula'
             ? { formula: fItem.formula ?? { expression: '', decimals: 0, currency: 'VND' } }
             : { formula: null }),
+          ...(fItem.fieldType === 'text' && fItem.validation
+            ? { validation: fItem.validation }
+            : { validation: null }),
+          ...(fItem.fieldType === 'text'
+            ? { prefillValue: normalizeFieldPrefillValue(fItem.prefillValue) }
+            : {}),
         })),
       );
       return { result, revision };
@@ -1506,6 +1557,31 @@ export function SignEnvelopeDetailPage() {
     ...(dirtyMetaFields.has('message') ? { message: messageInput.trim() || null } : {}),
     ...(dirtyMetaFields.has('expiresAt') ? { expiresAt: fromDatetimeLocalValue(expiresAtInput) } : {}),
     ...(dirtyMetaFields.has('autoRemindBeforeExpiry') ? { autoRemindBeforeExpiry: autoRemindInput } : {}),
+  });
+
+  const prepPagesMutation = useMutation({
+    mutationFn: async (vars: {
+      pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
+      confirmDropAffectedFields: boolean;
+    }) =>
+      signApi.prepEnvelopePages({
+        envelopeId: id,
+        ...(activeDocId ? { documentId: activeDocId } : {}),
+        pages: vars.pages,
+        confirmDropAffectedFields: vars.confirmDropAffectedFields,
+      }),
+    onSuccess: (result) => {
+      setPageNumber((prev) => Math.max(1, Math.min(prev, result.pageCount)));
+      setDetectedPages(result.pageCount);
+      setFieldsDirty(false);
+      setAiAnalysisOverride(null);
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', id] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'ai', id] });
+      toast(t('prepareStudio.pagePrep.appliedToast'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const updateMetaMutation = useMutation({
@@ -2135,6 +2211,63 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(localId);
   };
 
+  const handleAddContactPreset = (
+    presetId: StudioContactPresetId,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+  ) => {
+    if (!canEditDraft || !activeSignerId) return;
+    const preset = STUDIO_CONTACT_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    const targetPage = coords?.pageNumber ?? pageNumber;
+    const existingOnPageCount = fieldsForActiveDoc.filter((item) => item.pageNumber === targetPage).length;
+    const box = createPlacedFieldBox({
+      fieldType: 'text',
+      ...(coords ? { xCenterNorm: coords.xCenterNorm, yCenterNorm: coords.yCenterNorm } : {}),
+      existingOnPageCount,
+    });
+    const activeSignerRecord = signers.find((s) => s.id === activeSignerId) ?? null;
+    const crmItems = (crmContactsForDirectoryQuery.data?.items ?? []) as readonly StudioCrmContactContext[];
+    const prefillValue = resolveContactPresetPrefillValue(preset.id, activeSignerRecord, crmItems);
+    const localId = `draft-${globalThis.crypto.randomUUID()}`;
+    const label = t(`prepareStudio.contactPresets.${preset.id}`);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = resolveUniqueContactFieldKey(preset.fieldKey, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: activeDocId,
+          signerId: activeSignerId,
+          fieldType: 'text',
+          pageNumber: targetPage,
+          ...box,
+          label,
+          required: true,
+          proposedByAi: false,
+          options: null,
+          fieldKey,
+          condition: null,
+          formula: null,
+          prefillValue,
+        },
+      ];
+    });
+    setSelectedFieldId(localId);
+  };
+
+  const handleUpdateFieldPrefill = (fieldId: string, nextValue: string | null) => {
+    if (!canEditDraft) return;
+    const bounded = nextValue === null ? null : nextValue.slice(0, SIGN_FIELD_PREFILL_MAX_CHARS);
+    updateDraftFields((prev) =>
+      prev.map((item) =>
+        item.localId === fieldId && item.fieldType === 'text'
+          ? { ...item, prefillValue: bounded && bounded.length > 0 ? bounded : null }
+          : item,
+      ),
+    );
+  };
+
   const handleAddAttachmentPack = (packKey: SignAttachmentChecklistPackKey) => {
     if (!canEditDraft || !activeSignerId) return;
     const presetKeys = SIGN_ATTACHMENT_CHECKLIST_PACKS[packKey];
@@ -2726,6 +2859,38 @@ export function SignEnvelopeDetailPage() {
             />
           </div>
 
+          {selectedField.fieldType === 'text' ? (
+            <div className="space-y-1" data-testid="field-prefill-inspector">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="field-prefill-input" className="text-xs">
+                  {t('prepareStudio.senderPrefill.inspectorLabel')}
+                </Label>
+                {selectedField.prefillValue?.trim() ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 px-2 text-xs"
+                    data-testid="field-prefill-clear-btn"
+                    onClick={() => handleUpdateFieldPrefill(selectedField.localId, null)}
+                  >
+                    {t('prepareStudio.senderPrefill.clearButton')}
+                  </Button>
+                ) : null}
+              </div>
+              <Input
+                id="field-prefill-input"
+                value={selectedField.prefillValue ?? ''}
+                maxLength={SIGN_FIELD_PREFILL_MAX_CHARS}
+                placeholder={t('prepareStudio.senderPrefill.inspectorPlaceholder')}
+                className="min-h-11 text-xs"
+                data-testid="field-prefill-input"
+                onChange={(e) => handleUpdateFieldPrefill(selectedField.localId, e.target.value || null)}
+              />
+              <p className="text-xs text-muted-foreground">{t('prepareStudio.senderPrefill.inspectorHint')}</p>
+            </div>
+          ) : null}
+
           <label htmlFor="field-required-checkbox" className="flex cursor-pointer items-center gap-2">
             <Checkbox
               id="field-required-checkbox"
@@ -2771,6 +2936,18 @@ export function SignEnvelopeDetailPage() {
               }}
             />
           ) : null}
+
+          <FieldValidationEditor
+            fieldType={selectedField.fieldType}
+            validation={selectedField.validation}
+            onChangeValidation={(nextValidation) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, validation: nextValidation } : item,
+                ),
+              );
+            }}
+          />
 
           <FieldLogicEditor
             field={{
@@ -3246,24 +3423,28 @@ export function SignEnvelopeDetailPage() {
         }
       />
 
-      <VyClauseSheet
-        open={vyOpen}
-        onClose={() => setVyOpen(false)}
-        triggerRef={vyTriggerRef}
-        aiAnalysis={effectiveAi}
-        pendingProposals={pendingProposals}
-        editable={canEditDraft}
-        analyzing={analyzeMutation.isPending}
-        onAnalyze={() => analyzeMutation.mutate()}
-        onJumpToPage={(targetPage) => {
-          const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-          setActiveDocKey(doc1Id ?? 'doc-1');
-          setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
-          setDetailTab('documents');
-          setVyOpen(false);
-        }}
-        onApplyAllProposals={handleApplyAllProposals}
-      />
+      {mountVySheet ? (
+        <Suspense fallback={null}>
+          <VyClauseSheet
+            open={vyOpen}
+            onClose={() => setVyOpen(false)}
+            triggerRef={vyTriggerRef}
+            aiAnalysis={effectiveAi}
+            pendingProposals={pendingProposals}
+            editable={canEditDraft}
+            analyzing={analyzeMutation.isPending}
+            onAnalyze={() => analyzeMutation.mutate()}
+            onJumpToPage={(targetPage) => {
+              const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+              setActiveDocKey(doc1Id ?? 'doc-1');
+              setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
+              setDetailTab('documents');
+              setVyOpen(false);
+            }}
+            onApplyAllProposals={handleApplyAllProposals}
+          />
+        </Suspense>
+      ) : null}
 
       {envelope.sourceKind === 'hr_contract' ? (
         <Alert data-testid="sign-hr-contract-nd337-banner">
@@ -3479,23 +3660,25 @@ export function SignEnvelopeDetailPage() {
         </Card>
       ) : null}
 
-      {envelope && (canScheduleSend || canManageSchedule) ? (
-        <SendLaterDialog
-          open={sendLaterOpen}
-          onOpenChange={setSendLaterOpen}
-          envelopeId={envelope.id}
-          envelopeTitle={envelope.title}
-          expiresAt={envelope.expiresAt}
-          currentScheduledAt={scheduledSendAt}
-          recipientCount={assignableSigners.length}
-          hasLinkSigners={assignableSigners.some((signer) => signer.deliveryMode === 'link')}
-          beforeSchedule={saveUnsavedDraftChanges}
-          onScheduled={async (result) => {
-            const label = formatIctDateTime(Date.parse(result.scheduledSendAt), locale === 'en' ? 'en' : 'vi');
-            toast(result.rescheduled ? t('sendLater.changedToast', { time: label }) : t('sendLater.scheduledToast', { time: label }));
-            await invalidateAll();
-          }}
-        />
+      {envelope && (canScheduleSend || canManageSchedule) && sendLaterOpen ? (
+        <Suspense fallback={null}>
+          <SendLaterDialog
+            open={sendLaterOpen}
+            onOpenChange={setSendLaterOpen}
+            envelopeId={envelope.id}
+            envelopeTitle={envelope.title}
+            expiresAt={envelope.expiresAt}
+            currentScheduledAt={scheduledSendAt}
+            recipientCount={assignableSigners.length}
+            hasLinkSigners={assignableSigners.some((signer) => signer.deliveryMode === 'link')}
+            beforeSchedule={saveUnsavedDraftChanges}
+            onScheduled={async (result) => {
+              const label = formatIctDateTime(Date.parse(result.scheduledSendAt), locale === 'en' ? 'en' : 'vi');
+              toast(result.rescheduled ? t('sendLater.changedToast', { time: label }) : t('sendLater.scheduledToast', { time: label }));
+              await invalidateAll();
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {isDraft ? (
@@ -4005,6 +4188,7 @@ export function SignEnvelopeDetailPage() {
                   fields={draftFields}
                   editable={canEditDraft}
                   onAddField={(fieldType, labelOverride) => handleAddField(fieldType, undefined, labelOverride)}
+                  onAddContactPreset={(presetId) => handleAddContactPreset(presetId)}
                   onAddAttachmentPack={handleAddAttachmentPack}
                   effectivePageCount={effectivePageCount}
                   initialAllPosition={initialAllPosition}
@@ -4163,6 +4347,13 @@ export function SignEnvelopeDetailPage() {
                 canEditDraft && !isViewingSealedUnified
                   ? (fieldType, targetPage, xNorm, yNorm) => {
                       handleAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
+                    }
+                  : undefined
+              }
+              onContactPresetDrop={
+                canEditDraft && !isViewingSealedUnified
+                  ? (presetId, targetPage, xNorm, yNorm) => {
+                      handleAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
                     }
                   : undefined
               }
@@ -4823,74 +5014,80 @@ export function SignEnvelopeDetailPage() {
       </TabsContent>
 
       {smartRemindOpen ? (
-        <SignSmartRemindDialog
-          open={smartRemindOpen}
-          onOpenChange={(open) => {
-            setSmartRemindOpen(open);
-            if (!open) {
-              smartRemindMutation.reset();
-              setSmartRemindSignerId(null);
-            }
-          }}
-          envelopeId={envelope.id}
-          docTitle={envelope.title}
-          signers={signers}
-          initialSignerId={smartRemindSignerId}
-          sending={smartRemindMutation.isPending}
-          sendError={smartRemindMutation.error}
-          onSend={async (input) => smartRemindMutation.mutateAsync(input)}
-          {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
-          {...(canCopyZaloReminder ? { onCopyZaloReminder: handleCopyZaloReminder } : {})}
-        />
+        <Suspense fallback={null}>
+          <SignSmartRemindDialog
+            open={smartRemindOpen}
+            onOpenChange={(open) => {
+              setSmartRemindOpen(open);
+              if (!open) {
+                smartRemindMutation.reset();
+                setSmartRemindSignerId(null);
+              }
+            }}
+            envelopeId={envelope.id}
+            docTitle={envelope.title}
+            signers={signers}
+            initialSignerId={smartRemindSignerId}
+            sending={smartRemindMutation.isPending}
+            sendError={smartRemindMutation.error}
+            onSend={async (input) => smartRemindMutation.mutateAsync(input)}
+            {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
+            {...(canCopyZaloReminder ? { onCopyZaloReminder: handleCopyZaloReminder } : {})}
+          />
+        </Suspense>
       ) : null}
 
       {extendExpiryOpen && envelope ? (
-        <SignExtendExpiryDialog
-          open={extendExpiryOpen}
-          onOpenChange={(open) => {
-            setExtendExpiryOpen(open);
-            if (!open) {
-              extendExpiryMutation.reset();
-            }
-          }}
-          currentExpiresAt={envelope.expiresAt ?? null}
-          autoRemindBeforeExpiry={envelope.autoRemindBeforeExpiry ?? true}
-          expectedVersion={envelope.version}
-          saving={extendExpiryMutation.isPending}
-          saveError={extendExpiryMutation.error}
-          onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
-        />
+        <Suspense fallback={null}>
+          <SignExtendExpiryDialog
+            open={extendExpiryOpen}
+            onOpenChange={(open) => {
+              setExtendExpiryOpen(open);
+              if (!open) {
+                extendExpiryMutation.reset();
+              }
+            }}
+            currentExpiresAt={envelope.expiresAt ?? null}
+            autoRemindBeforeExpiry={envelope.autoRemindBeforeExpiry ?? true}
+            expectedVersion={envelope.version}
+            saving={extendExpiryMutation.isPending}
+            saveError={extendExpiryMutation.error}
+            onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
+          />
+        </Suspense>
       ) : null}
 
       {cloneDialogOpen && envelope ? (
-        <CloneEnvelopeDialog
-          open={cloneDialogOpen}
-          onOpenChange={setCloneDialogOpen}
-          envelopeId={envelope.id}
-          envelopeTitle={envelope.title}
-          canDuplicate={canDuplicateEnvelope}
-          documentCount={documents.length}
-          signers={signers}
-          fields={detailQuery.data?.fields ?? []}
-          directoryOptions={directoryOptions}
-          onCompleted={(result) => {
-            void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-            void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
-            if (result.partialWarning) {
-              toast(t('cloneDialog.partialSwapWarningToast'), 'error');
-            } else if (result.swappedCount > 0) {
-              toast(t('cloneDialog.successSwappedToast', { count: String(result.swappedCount) }));
-            } else {
-              toast(t('cloneDialog.successToast'));
-            }
-            if (slug) {
-              void navigate({
-                to: '/$slug/sign/envelopes/$id',
-                params: { slug, id: result.envelopeId },
-              });
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <CloneEnvelopeDialog
+            open={cloneDialogOpen}
+            onOpenChange={setCloneDialogOpen}
+            envelopeId={envelope.id}
+            envelopeTitle={envelope.title}
+            canDuplicate={canDuplicateEnvelope}
+            documentCount={documents.length}
+            signers={signers}
+            fields={detailQuery.data?.fields ?? []}
+            directoryOptions={directoryOptions}
+            onCompleted={(result) => {
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
+              if (result.partialWarning) {
+                toast(t('cloneDialog.partialSwapWarningToast'), 'error');
+              } else if (result.swappedCount > 0) {
+                toast(t('cloneDialog.successSwappedToast', { count: String(result.swappedCount) }));
+              } else {
+                toast(t('cloneDialog.successToast'));
+              }
+              if (slug) {
+                void navigate({
+                  to: '/$slug/sign/envelopes/$id',
+                  params: { slug, id: result.envelopeId },
+                });
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {saveTemplateOpen && envelope ? (
@@ -5116,26 +5313,30 @@ export function SignEnvelopeDetailPage() {
         </DialogContent>
       </Dialog>
 
-      <SignCounterQrDialog
-        open={counterQrSignerId !== null}
-        onOpenChange={(open) => {
-          if (!open) setCounterQrSignerId(null);
-        }}
-        envelopeId={envelope.id}
-        envelopeTitle={envelope.title}
-        initialSignerId={counterQrSignerId}
-        initialSignerName={signers.find((s) => s.id === counterQrSignerId)?.name}
-        onSignedOrChanged={invalidateAll}
-        onJumpToKyc={() => {
-          setDetailTab('audit');
-          requestAnimationFrame(() => {
-            const target = kycSectionRef.current;
-            if (!target) return;
-            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            target.focus();
-          });
-        }}
-      />
+      {counterQrSignerId !== null ? (
+        <Suspense fallback={null}>
+          <SignCounterQrDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setCounterQrSignerId(null);
+            }}
+            envelopeId={envelope.id}
+            envelopeTitle={envelope.title}
+            initialSignerId={counterQrSignerId}
+            initialSignerName={signers.find((s) => s.id === counterQrSignerId)?.name}
+            onSignedOrChanged={invalidateAll}
+            onJumpToKyc={() => {
+              setDetailTab('audit');
+              requestAnimationFrame(() => {
+                const target = kycSectionRef.current;
+                if (!target) return;
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                target.focus();
+              });
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       <SignQrModal
         open={qrModalTarget !== null}
@@ -5151,33 +5352,37 @@ export function SignEnvelopeDetailPage() {
       />
 
       {followupOpen ? (
-        <FollowupEnvelopeDialog
-          parentEnvelopeId={envelope.id}
-          parentTitle={envelope.title}
-          onClose={() => setFollowupOpen(false)}
-          onCreated={(newEnvelopeId) => {
-            setFollowupOpen(false);
-            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
-          }}
-        />
+        <Suspense fallback={null}>
+          <FollowupEnvelopeDialog
+            parentEnvelopeId={envelope.id}
+            parentTitle={envelope.title}
+            onClose={() => setFollowupOpen(false)}
+            onCreated={(newEnvelopeId) => {
+              setFollowupOpen(false);
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
       ) : null}
       {revisionOpen ? (
-        <RevisionEnvelopeDialog
-          parentEnvelopeId={envelope.id}
-          parentTitle={envelope.title}
-          parentCanVoid={parentCanVoidForRevision}
-          onClose={() => setRevisionOpen(false)}
-          onCreated={(newEnvelopeId, docxWarnings) => {
-            if (docxWarnings && docxWarnings.length > 0 && noticeOrg && currentUserId) {
-              saveCreatedDocxWarnings(newEnvelopeId, docxWarnings, {
-                org: noticeOrg,
-                userId: currentUserId,
-              });
-            }
-            setRevisionOpen(false);
-            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
-          }}
-        />
+        <Suspense fallback={null}>
+          <RevisionEnvelopeDialog
+            parentEnvelopeId={envelope.id}
+            parentTitle={envelope.title}
+            parentCanVoid={parentCanVoidForRevision}
+            onClose={() => setRevisionOpen(false)}
+            onCreated={(newEnvelopeId, docxWarnings) => {
+              if (docxWarnings && docxWarnings.length > 0 && noticeOrg && currentUserId) {
+                saveCreatedDocxWarnings(newEnvelopeId, docxWarnings, {
+                  org: noticeOrg,
+                  userId: currentUserId,
+                });
+              }
+              setRevisionOpen(false);
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
       ) : null}
       {canEditDraft ? (
         <SignPrepareStudio
@@ -5212,6 +5417,8 @@ export function SignEnvelopeDetailPage() {
           selectedFieldId={selectedFieldId}
           onSelectField={setSelectedFieldId}
           onAddField={handleAddField}
+          onAddContactPreset={handleAddContactPreset}
+          onUpdateFieldPrefill={handleUpdateFieldPrefill}
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
           onDeleteField={handleDeleteField}
@@ -5247,38 +5454,54 @@ export function SignEnvelopeDetailPage() {
           vySuggestingFields={analyzeMutation.isPending}
           vyConfidentialBlocked={vyConfidentialBlocked}
           inspectorContent={fieldInspectorNode}
+          canPrepPages={canEditDraft && !isViewingSealedUnified && envelope.inspectStatus === 'passed'}
+          preppingPages={prepPagesMutation.isPending}
+          onApplyPagePrep={async (pages, confirmDropAffectedFields) => {
+            if (fieldsDirty) {
+              await saveFieldsMutation.mutateAsync(draftFields);
+            }
+            await prepPagesMutation.mutateAsync({ pages, confirmDropAffectedFields });
+          }}
         />
       ) : null}
-      <SignSignerDryRunDialog
-        open={dryRunOpen}
-        onOpenChange={setDryRunOpen}
-        triggerRef={dryRunTriggerRef}
-        mode="envelope"
-        envelopeId={envelope.id}
-        envelopeStatus={envelope.status}
-        title={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
-        routingMode={envelope.routingMode}
-        sourceKind={envelope.sourceKind}
-        roles={dryRunRoles}
-        fields={dryRunFields}
-        documents={dryRunDocuments}
-        deposit={dryRunDeposit}
-        canWrite={Boolean(roleHere && roleHere !== 'viewer')}
-        hasUnsavedChanges={isDraft && fieldsDirty}
-      />
-      <VersionDiffDialog
-        open={diffParentId !== null}
-        onOpenChange={(next) => {
-          if (!next) setDiffParentId(null);
-        }}
-        existingEnvelopes={diffEnvelopes}
-        initialV1EnvelopeId={diffParentId ?? undefined}
-        initialV2EnvelopeId={envelope.id}
-        onEnvelopeCreated={(newEnvelopeId) => {
-          setDiffParentId(null);
-          void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
-        }}
-      />
+      {mountDryRunDialog ? (
+        <Suspense fallback={null}>
+          <SignSignerDryRunDialog
+            open={dryRunOpen}
+            onOpenChange={setDryRunOpen}
+            triggerRef={dryRunTriggerRef}
+            mode="envelope"
+            envelopeId={envelope.id}
+            envelopeStatus={envelope.status}
+            title={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
+            routingMode={envelope.routingMode}
+            sourceKind={envelope.sourceKind}
+            roles={dryRunRoles}
+            fields={dryRunFields}
+            documents={dryRunDocuments}
+            deposit={dryRunDeposit}
+            canWrite={Boolean(roleHere && roleHere !== 'viewer')}
+            hasUnsavedChanges={isDraft && fieldsDirty}
+          />
+        </Suspense>
+      ) : null}
+      {diffParentId !== null ? (
+        <Suspense fallback={null}>
+          <VersionDiffDialog
+            open
+            onOpenChange={(next) => {
+              if (!next) setDiffParentId(null);
+            }}
+            existingEnvelopes={diffEnvelopes}
+            initialV1EnvelopeId={diffParentId}
+            initialV2EnvelopeId={envelope.id}
+            onEnvelopeCreated={(newEnvelopeId) => {
+              setDiffParentId(null);
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
+      ) : null}
     </Tabs>
   );
 }

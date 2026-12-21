@@ -457,7 +457,7 @@ export function SocialConnectDialog({
               >
                 <div className="space-y-1.5">
                   <Label htmlFor="wa-token">{t('whatsappAccessToken')}</Label>
-                  <Input id="wa-token" type="password" autoComplete="off" value={wa.accessToken} placeholder="EAAG..." onChange={(e) => setWa({ ...wa, accessToken: e.target.value })} />
+                  <Input id="wa-token" type="password" autoComplete="new-password" value={wa.accessToken} placeholder="EAAG..." onChange={(e) => setWa({ ...wa, accessToken: e.target.value })} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="wa-phone">{t('whatsappPhoneNumberId')}</Label>
@@ -488,7 +488,7 @@ export function SocialConnectDialog({
               >
                 <div className="space-y-1.5">
                   <Label htmlFor="tg-token">{t('telegramBotToken')}</Label>
-                  <Input id="tg-token" type="password" autoComplete="off" value={tg.botToken} placeholder="123456789:AA..." onChange={(e) => setTg({ ...tg, botToken: e.target.value })} />
+                  <Input id="tg-token" type="password" autoComplete="new-password" value={tg.botToken} placeholder="123456789:AA..." onChange={(e) => setTg({ ...tg, botToken: e.target.value })} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="tg-channel">{t('telegramChannel')}</Label>
@@ -516,7 +516,7 @@ export function SocialConnectDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="bsky-password">{t('blueskyAppPassword')}</Label>
-                  <Input id="bsky-password" type="password" autoComplete="off" value={bsky.appPassword} placeholder="xxxx-xxxx-xxxx-xxxx" onChange={(e) => setBsky({ ...bsky, appPassword: e.target.value })} />
+                  <Input id="bsky-password" type="password" autoComplete="new-password" value={bsky.appPassword} placeholder="xxxx-xxxx-xxxx-xxxx" onChange={(e) => setBsky({ ...bsky, appPassword: e.target.value })} />
                 </div>
                 <p className="text-xs text-subtle-foreground">{t('blueskyHint')}</p>
                 <Button type="submit" size="lg" className="w-full max-md:min-h-11" disabled={!bsky.handle.trim() || !bsky.appPassword.trim() || connectBluesky.isPending}>
@@ -540,7 +540,7 @@ export function SocialConnectDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="mdn-token">{t('mastodonToken')}</Label>
-                  <Input id="mdn-token" type="password" autoComplete="off" value={mdn.accessToken} onChange={(e) => setMdn({ ...mdn, accessToken: e.target.value })} />
+                  <Input id="mdn-token" type="password" autoComplete="new-password" value={mdn.accessToken} onChange={(e) => setMdn({ ...mdn, accessToken: e.target.value })} />
                 </div>
                 <p className="text-xs text-subtle-foreground">{t('mastodonHint')}</p>
                 <Button type="submit" size="lg" className="w-full max-md:min-h-11" disabled={!mdn.instance.trim() || !mdn.accessToken.trim() || connectMastodon.isPending}>
@@ -568,7 +568,7 @@ export function SocialConnectDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="wp-password">{t('wordpressAppPassword')}</Label>
-                  <Input id="wp-password" type="password" autoComplete="off" value={wp.appPassword} placeholder="xxxx xxxx xxxx xxxx xxxx xxxx" onChange={(e) => setWp({ ...wp, appPassword: e.target.value })} />
+                  <Input id="wp-password" type="password" autoComplete="new-password" value={wp.appPassword} placeholder="xxxx xxxx xxxx xxxx xxxx xxxx" onChange={(e) => setWp({ ...wp, appPassword: e.target.value })} />
                 </div>
                 <p className="text-xs text-subtle-foreground">{t('wordpressHint')}</p>
                 <Button type="submit" size="lg" className="w-full max-md:min-h-11" disabled={!wp.site.trim() || !wp.username.trim() || !wp.appPassword.trim() || connectWordPress.isPending}>
@@ -588,7 +588,7 @@ export function SocialConnectDialog({
               >
                 <div className="space-y-1.5">
                   <Label htmlFor="dc-webhook">{t('discordWebhook')}</Label>
-                  <Input id="dc-webhook" type="password" autoComplete="off" value={webhookUrl} placeholder="https://discord.com/api/webhooks/..." onChange={(e) => setWebhookUrl(e.target.value)} />
+                  <Input id="dc-webhook" type="password" autoComplete="new-password" value={webhookUrl} placeholder="https://discord.com/api/webhooks/..." onChange={(e) => setWebhookUrl(e.target.value)} />
                 </div>
                 <p className="text-xs text-subtle-foreground">{t('discordHint')}</p>
                 <Button type="submit" size="lg" className="w-full max-md:min-h-11" disabled={!webhookUrl.trim() || connectDiscord.isPending}>

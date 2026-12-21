@@ -23,7 +23,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.tsx';
+import { HrHubSkeleton } from './hr/hr-skeletons.tsx';
+import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -335,12 +336,21 @@ export function HrPayrollGlReconcilePanel({
       {queryError && <ErrorText>{errorMessage(queryError)}</ErrorText>}
       {explainError && <ErrorText>{errorMessage(explainError)}</ErrorText>}
 
-      {isPending && !data && <TableSkeleton columns={7} rows={7} />}
+      {isPending && !data && (
+        <HrHubSkeleton
+          columns={7}
+          rows={7}
+          hasReadinessBanner
+          hasStatStrip
+          hasToolbar={false}
+          testId="hr-gl-reconcile-skeleton"
+        />
+      )}
 
       {data && (
         <div className="space-y-4">
           <div
-            className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+            className="space-y-2 rounded-lg bg-muted/30 p-3 text-xs"
             data-testid="hr-gl-reconcile-map-notice"
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -434,6 +444,7 @@ export function HrPayrollGlReconcilePanel({
           ) : (
             <div data-testid="hr-gl-reconcile-table">
               <DataTable
+                scrollFade
                 stacked
                 head={[
                   t('cols.account'),
@@ -479,7 +490,11 @@ export function HrPayrollGlReconcilePanel({
             </div>
           )}
 
-          <Card className="block space-y-3 p-4" data-testid="hr-gl-reconcile-pit-tieout">
+          <section
+            className="space-y-3 rounded-lg bg-muted/30 p-4"
+            aria-label={t('pitTieOut.title', { quarter: data.pitTieOut.quarter })}
+            data-testid="hr-gl-reconcile-pit-tieout"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
@@ -493,25 +508,25 @@ export function HrPayrollGlReconcilePanel({
             </div>
 
             <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-md border border-border bg-background p-2.5">
+              <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterExpected')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
                   <MoneyText>{f.money(data.pitTieOut.quarterExpectedPit, 'VND')}</MoneyText>
                 </dd>
               </div>
-              <div className="rounded-md border border-border bg-background p-2.5">
+              <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterGlCredit')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
                   <MoneyText>{f.money(data.pitTieOut.quarterGl3335Credit, 'VND')}</MoneyText>
                 </dd>
               </div>
-              <div className="rounded-md border border-border bg-background p-2.5">
+              <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterGlDebit')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
                   <MoneyText>{f.money(data.pitTieOut.quarterGl3335Debit, 'VND')}</MoneyText>
                 </dd>
               </div>
-              <div className="rounded-md border border-border bg-background p-2.5">
+              <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterDelta')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
                   <MoneyText>{formatSignedVnd(f.money, data.pitTieOut.quarterDelta)}</MoneyText>
@@ -533,11 +548,11 @@ export function HrPayrollGlReconcilePanel({
                   })
                 : t('pitTieOut.noFrozenMonths')}
             </p>
-          </Card>
+          </section>
 
           {explainResult && (
             <div
-              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              className="space-y-3 rounded-lg bg-muted/30 p-4"
               data-testid="hr-gl-reconcile-explain-box"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -564,7 +579,7 @@ export function HrPayrollGlReconcilePanel({
                   </ul>
                 </div>
               )}
-              <p className="text-xs text-subtle-foreground">{t('ai.advisoryNote')}</p>
+              <p className="text-xs text-muted-foreground">{t('ai.advisoryNote')}</p>
             </div>
           )}
         </div>

@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link, useLocation, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
+import { WhatsAppTemplatesCard } from '../../components/whatsapp-templates-card.tsx';
 import { ConversationRetentionCard } from '../../components/conversation-retention.tsx';
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
 import { ExtensionDevices } from '../../components/extension-devices.tsx';
 import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
 import { GlossaryCard } from '../../components/glossary-card.tsx';
 import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
+import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
+import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
@@ -36,7 +41,7 @@ import { MarketplaceVatRateCard } from '../marketplace-vat-rate.tsx';
 import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
-import { AddressField, ContactEmailField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
+import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -95,6 +100,14 @@ export function SettingsOrgPage() {
                   <dd className="font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
+              {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
+              <OrgLocaleField
+                key={`locale:${org.slug}:${org.localizationPack}:${org.countryCode}:${org.baseCurrency}`}
+                countryCode={org.countryCode}
+                localizationPack={org.localizationPack}
+                baseCurrency={org.baseCurrency}
+                canManage={canManage}
+              />
               {/* Keyed by org too: a value typed in one org must not stay in the form when the page shows another. */}
               <AddressField key={`address:${org.slug}:${org.address ?? ''}`} address={org.address ?? null} canManage={canManage} />
               {modules.includes('finance') && (
@@ -113,10 +126,12 @@ export function SettingsOrgPage() {
             </dl>
             {org.role === 'owner' && org.inboundAddress && <RotateInboundAddress />}
           </Card>
-          {/* The tax code lookup of the whole org (contacts, import, the tax code below), off until an owner or admin turns it on (#7280). */}
-          <TaxLookupSwitchCard key={`tax-lookup-switch:${org.slug}`} canManage={canManage} />
+          {/* Vietnam tax registry lookup and Vietnam tax profile (MST, VAT filing period, VN tax calendar) are shown only for Vietnam pack orgs (#11155). */}
+          {org.localizationPack !== 'global' && (
+            <TaxLookupSwitchCard key={`tax-lookup-switch:${org.slug}`} canManage={canManage} />
+          )}
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
-          {modules.includes('finance') && (
+          {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
             <Card padding="md" className="block">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
@@ -184,7 +199,7 @@ export function SettingsAppsPage() {
 // Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
-  sales: [SETTINGS_CARD.salesProcess],
+  sales: [SETTINGS_CARD.salesProcess, 'whatsapp-templates'],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;
@@ -221,6 +236,8 @@ export function SettingsSalesPage() {
                 <ZaloShareInfoCard key={`zalo-share-info:${org.slug}`} />
                 {/* Zalo OA follower broadcast (#8182, owner decision 2026-12-12): owner-configured monthly VND cap (default 0), 7-day cooldown, AI-off composer and Uy drafts. */}
                 <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
+                {/* WhatsApp Business outbound templates under monthly VND cap (#9795): server-owned fixed templates, PDPL consent, Dy proposals, and AI-off send controls. */}
+                {crm && <WhatsAppTemplatesCard key={`whatsapp-templates:${org.slug}`} canManage={canManage} />}
               </SettingsSection>
             )}
             {showQuotes && (
@@ -246,41 +263,51 @@ export function SettingsSalesPage() {
 export function SettingsAccountingPage() {
   return (
     <SettingsFrame>
-      {({ org, canManage }) => (
-        <>
-          {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
-          <Anchor id={SETTINGS_CARD.booksRegime}>
-            <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
-          </Anchor>
-          {/* Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461). Optional view over TT133, Draft/Preview until #61. */}
-          <Anchor id={SETTINGS_CARD.tt58Profile}>
-            <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
-          </Anchor>
-          {/* The chart of accounts belongs to the finance module (#319). */}
-          <Anchor id={SETTINGS_CARD.chartOfAccounts}>
-            <ChartOfAccountsCard canManage={canManage} />
-          </Anchor>
-          {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
-          <Anchor id={SETTINGS_CARD.misaGoodsCodes}>
-            <MisaGoodsCodesCard key={`misa-goods:${org.slug}`} canManage={canManage} />
-          </Anchor>
-          {/* The account rules learned from approvals, and keyword rules (#1399). */}
-          <Anchor id={SETTINGS_CARD.accountRules}>
-            <AccountRulesCard key={`account-rules:${org.slug}`} canManage={canManage} />
-          </Anchor>
-          <Card className="block divide-y p-0">
-            <Anchor id={SETTINGS_CARD.bankPartyRules}>
-              <BankPartyRulesCard embedded key={`bank-party-rules:${org.slug}`} canManage={canManage} />
+      {({ org, canManage }) => {
+        const isGlobal = isGlobalPack(org);
+        return (
+          <>
+            {isGlobal && <GlobalFinanceInfoNote />}
+            {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.booksRegime}>
+                <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
+              </Anchor>
+            )}
+            {/* Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461). Optional view over TT133, Draft/Preview until #61. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.tt58Profile}>
+                <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
+              </Anchor>
+            )}
+            {/* The chart of accounts belongs to the finance module (#319). */}
+            <Anchor id={SETTINGS_CARD.chartOfAccounts}>
+              <ChartOfAccountsCard canManage={canManage} />
             </Anchor>
-            {/* Learned bank-line account rules when no party is named (#5427). */}
-            <Anchor id={SETTINGS_CARD.bankAccountRules}>
-              <BankAccountRulesCard embedded key={`bank-account-rules:${org.slug}`} canManage={canManage} />
+            {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.misaGoodsCodes}>
+                <MisaGoodsCodesCard key={`misa-goods:${org.slug}`} canManage={canManage} />
+              </Anchor>
+            )}
+            {/* The account rules learned from approvals, and keyword rules (#1399). */}
+            <Anchor id={SETTINGS_CARD.accountRules}>
+              <AccountRulesCard key={`account-rules:${org.slug}`} canManage={canManage} />
             </Anchor>
-          </Card>
-          {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
-          <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />
-        </>
-      )}
+            <Card className="block divide-y p-0">
+              <Anchor id={SETTINGS_CARD.bankPartyRules}>
+                <BankPartyRulesCard embedded key={`bank-party-rules:${org.slug}`} canManage={canManage} />
+              </Anchor>
+              {/* Learned bank-line account rules when no party is named (#5427). */}
+              <Anchor id={SETTINGS_CARD.bankAccountRules}>
+                <BankAccountRulesCard embedded key={`bank-account-rules:${org.slug}`} canManage={canManage} />
+              </Anchor>
+            </Card>
+            {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
+            {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+          </>
+        );
+      }}
     </SettingsFrame>
   );
 }
@@ -294,7 +321,14 @@ export function SettingsConnectionsPage() {
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
-          {modules.includes('finance') && <IntegrationsSection key={`integrations:${org.slug}`} role={org.role} orgSlug={org.slug} />}
+          {modules.includes('finance') && (
+            <IntegrationsSection
+              key={`integrations:${org.slug}`}
+              role={org.role}
+              orgSlug={org.slug}
+              isGlobalPack={isGlobalPack(org)}
+            />
+          )}
           {/* The numbers of the bank accounts (#2183): how a statement file finds its account without a bank feed; owners and admins. */}
           {modules.includes('finance') && canManage && (
             <Anchor id={SETTINGS_CARD.bankAccountNumbers}>
@@ -320,6 +354,22 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
+          {/* Unified organization API keys (#10368) and External Email API v1.1 signed delivery webhooks (#10370): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys or #email-webhooks. */}
+          <SettingsSection
+            id="org-api-keys"
+            title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
+            cards={modules.includes('email') ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks] : [SETTINGS_CARD.orgApiKeys]}
+            defaultOpen={false}
+          >
+            <Anchor id={SETTINGS_CARD.orgApiKeys}>
+              <OrgApiKeysCard key={`org-api-keys:${org.slug}`} slug={org.slug} role={org.role} />
+            </Anchor>
+            {modules.includes('email') && (
+              <Anchor id={SETTINGS_CARD.emailWebhooks}>
+                <EmailWebhooksCard key={`email-webhooks:${org.slug}`} slug={org.slug} role={org.role} />
+              </Anchor>
+            )}
+          </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
             <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-ai-connections-card">

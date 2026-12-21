@@ -5,6 +5,7 @@ import { useTranslations } from 'use-intl';
 import type {
   SignFieldCondition,
   SignFieldFormula,
+  SignFieldValidation,
   SignPricingTableConfig,
   SignTemplateSuggestedField,
 } from '@ludy/kernel-contract';
@@ -46,6 +47,7 @@ import {
 } from '../../lib/sign-template-studio.ts';
 import { FieldLogicEditor } from './field-logic-editor.tsx';
 import { FieldOptionsAndAttachmentEditor } from './field-options-editor.tsx';
+import { FieldValidationEditor } from './field-validation-editor.tsx';
 import { PricingTableConfigEditor } from './field-placer.tsx';
 import { SignPrepareStudio } from './sign-prepare-studio.tsx';
 
@@ -105,6 +107,7 @@ export interface SignTemplateStudioAdapterProps {
       fieldKey: string | null;
       condition: SignFieldCondition | null;
       formula: SignFieldFormula | null;
+      validation: SignFieldValidation | null;
     }>,
   ) => void;
   readonly onAddAttachmentPack: (packKey: SignAttachmentChecklistPackKey) => void;
@@ -588,6 +591,15 @@ export function SignTemplateStudioAdapter({
           }
         />
       ) : null}
+
+      <FieldValidationEditor
+        fieldType={selectedField.fieldType}
+        validation={selectedField.validation}
+        disabled={savingFields}
+        onChangeValidation={(nextValidation) =>
+          onPatchSelectedField(selectedField.localId, { validation: nextValidation })
+        }
+      />
 
       {!savingFields ? (
         <FieldLogicEditor

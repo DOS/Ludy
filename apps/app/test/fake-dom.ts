@@ -74,7 +74,7 @@ export class FakeDomNode {
   className = '';
   disabled = false;
   checked = false;
-  selected = false;
+  private _selected = false;
   defaultSelected = false;
   multiple = false;
   tabIndex = 0;
@@ -131,6 +131,23 @@ export class FakeDomNode {
     if (this.tagName === 'SELECT') {
       for (const opt of this.options) {
         opt.selected = opt.value === s;
+      }
+    }
+  }
+  get selected(): boolean {
+    return this._selected;
+  }
+  set selected(v: boolean) {
+    const next = Boolean(v);
+    this._selected = next;
+    if (!next || this.tagName !== 'OPTION') return;
+    let cur = this.parentNode;
+    while (cur && cur.tagName !== 'SELECT') {
+      cur = cur.parentNode;
+    }
+    if (cur && !cur.multiple) {
+      for (const opt of cur.options) {
+        if (opt !== this) opt._selected = false;
       }
     }
   }

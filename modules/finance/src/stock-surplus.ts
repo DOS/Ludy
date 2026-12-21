@@ -22,6 +22,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { SURPLUS_ACCOUNT } from './domain/stock-count.ts';
 import { isSurplusVoucher, surplusAmount, surplusDescription, surplusVoucherLines } from './domain/stock-surplus.ts';
 import { databaseToday } from './period-lock.ts';
@@ -50,7 +51,8 @@ async function countSurplus(ctx: Ctx, countId: string, lock: boolean): Promise<C
     FROM ludy_finance.stock_move m
     JOIN ludy_finance.stock_count_line l ON l.org_id = m.org_id AND l.id = m.count_line_id
     WHERE m.org_id = ${ctx.orgId}::uuid AND l.count_id = ${countId}::uuid AND m.source_type = 'count'`.execute(ctx.trx);
-  return { countId: head.id, legalEntityId: head.legal_entity_id, countDate: head.count_date, status: head.status, amount: surplusAmount(moves) };
+  const bookCurrency = await orgBookCurrency(ctx);
+  return { countId: head.id, legalEntityId: head.legal_entity_id, countDate: head.count_date, status: head.status, amount: surplusAmount(moves, bookCurrency) };
 }
 
 // The voucher that resolved a count's surplus, and the proposal of one that waits (or was approved and has not run), other than `ownProposalId`.
@@ -148,7 +150,9 @@ export const surplusSource = defineQuery({
       JOIN ludy_finance.stock_item i ON i.org_id = m.org_id AND i.id = m.item_id
       WHERE m.org_id = ${ctx.orgId}::uuid AND l.count_id = ${countId}::uuid AND m.source_type = 'count' AND m.amount > 0
       ORDER BY m.amount DESC, i.name, m.id`.execute(ctx.trx);
-    const shown = moves.slice(0, STOCK_SURPLUS_NOTE_ITEMS).map((m) => ({ name: m.name, quantity: plainQuantity(m.quantity), unit: m.unit, value: money(m.amount).toDecimalPlaces(0).toFixed() }));
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
+    const shown = moves.slice(0, STOCK_SURPLUS_NOTE_ITEMS).map((m) => ({ name: m.name, quantity: plainQuantity(m.quantity), unit: m.unit, value: money(m.amount).toDecimalPlaces(scale).toFixed() }));
     // The party of the latest purchase that received any of these items, in the count's own entity, up to the count date; a voided document is none.
     const itemIds = [...new Set(moves.map((m) => m.item_id))];
     let supplier: StockSurplusSource['supplier'] = null;

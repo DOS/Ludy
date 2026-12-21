@@ -327,7 +327,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
   await signInNewUser(page, newEmail('hr-iso-owner'));
   const slug = await createOrg(page, 'Công ty Cách Ly Lương');
 
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'security');
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
@@ -389,7 +389,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
 
     await page.reload();
     const memberRow = page.getByRole('listitem').filter({ hasText: memberEmail }).first();
@@ -415,7 +415,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
 
     // Admin HR navigation links stay hidden for non-admin/non-owner roles; members only see self-service /hr/my.
     await memberPage.goto(`/${slug}/overview`);
-    const nav = memberPage.getByRole('navigation');
+    const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
     await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
@@ -502,7 +502,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
       }
 
       await memberPage.goto(`/${slug}/overview`);
-      await expect(memberPage.getByRole('navigation')).toBeVisible();
+      await expect(memberPage.getByRole('navigation', { name: 'Ứng dụng' })).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
       await expect(palette).toBeVisible();

@@ -68,6 +68,8 @@ describe('proxy', () => {
     expect(response.headers.get('x-middleware-next')).toBe('1');
     expect(response.headers.get('vary')).toMatch(/cookie/i);
     expect(response.headers.get('vary')).toMatch(/accept-language/i);
+    expect(response.headers.get('vary')).toMatch(/\bhost\b/i);
+    expect(response.headers.get('vary')).toMatch(/x-forwarded-host/i);
   });
 
   it('rewrites to the English route, keeping the address, for an English browser or cookie', () => {
@@ -84,22 +86,67 @@ describe('proxy', () => {
     expect(proxy(visit('/', { cookie: 'ludy-lang=en' })).headers.get('vary')).toMatch(/cookie/i);
   });
 
-  it('serves /privacy, /terms and /support the same on ludy.vn and ludy.so: Vietnamese in place, English by rewrite, never a redirect away', () => {
+  it('serves /privacy, /terms and /support on both ludy.vn and ludy.so with zero redirects away', () => {
     for (const path of ['/privacy', '/terms', '/support'] as const) {
-      for (const host of ['https://ludy.vn', 'https://ludy.so']) {
-        const vietnamese = proxy(new NextRequest(`${host}${path}`));
-        expect(vietnamese.status, `${host}${path}`).toBe(200);
-        expect(vietnamese.headers.get('x-middleware-rewrite'), `${host}${path}`).toBeNull();
-        expect(vietnamese.headers.get('location'), `${host}${path}`).toBeNull();
-        const english = proxy(new NextRequest(`${host}${path}`, { headers: { 'accept-language': 'en' } }));
-        expect(english.headers.get('x-middleware-rewrite'), `${host}${path}`).toBe(`${host}/en${path}`);
-        expect(english.headers.get('location'), `${host}${path}`).toBeNull();
+      // On ludy.vn: Vietnamese in place by default, English by rewrite when requested.
+      const vnDefault = proxy(new NextRequest(`https://ludy.vn${path}`));
+      expect(vnDefault.status, `ludy.vn${path}`).toBe(200);
+      expect(vnDefault.headers.get('x-middleware-rewrite'), `ludy.vn${path}`).toBeNull();
+      expect(vnDefault.headers.get('location'), `ludy.vn${path}`).toBeNull();
+      const vnEnglish = proxy(new NextRequest(`https://ludy.vn${path}`, { headers: { 'accept-language': 'en' } }));
+      expect(vnEnglish.status, `ludy.vn${path} en`).toBe(200);
+      expect(vnEnglish.headers.get('x-middleware-rewrite'), `ludy.vn${path} en`).toBe(`https://ludy.vn/en${path}`);
+      expect(vnEnglish.headers.get('location'), `ludy.vn${path} en`).toBeNull();
+
+      // On ludy.so and www.ludy.so: English by rewrite by default (never a redirect away), Vietnamese in place when cookie=vi.
+      for (const host of ['https://ludy.so', 'https://www.ludy.so']) {
+        const globalDefault = proxy(new NextRequest(`${host}${path}`));
+        expect(globalDefault.status, `${host}${path}`).toBe(200);
+        expect(globalDefault.headers.get('x-middleware-rewrite'), `${host}${path}`).toBe(`${host}/en${path}`);
+        expect(globalDefault.headers.get('location'), `${host}${path}`).toBeNull();
+        expect(globalDefault.headers.get('vary'), `${host}${path}`).toMatch(/\bhost\b/i);
+        expect(globalDefault.headers.get('vary'), `${host}${path}`).toMatch(/x-forwarded-host/i);
+
+        const globalVietnamese = proxy(new NextRequest(`${host}${path}`, { headers: { cookie: 'ludy-lang=vi' } }));
+        expect(globalVietnamese.status, `${host}${path} vi`).toBe(200);
+        expect(globalVietnamese.headers.get('x-middleware-rewrite'), `${host}${path} vi`).toBeNull();
+        expect(globalVietnamese.headers.get('location'), `${host}${path} vi`).toBeNull();
       }
+
       // The old /en address goes to the public one, like any page.
       const legacy = proxy(visit(`/en${path}`));
       expect(legacy.status, path).toBe(301);
       expect(new URL(legacy.headers.get('location')!).pathname, path).toBe(path);
     }
+  });
+
+  it('defaults ludy.so and www.ludy.so to English even with Vietnamese Accept-Language, unless ludy-lang=vi is explicitly chosen', () => {
+    for (const host of ['https://ludy.so', 'https://www.ludy.so']) {
+      const home = proxy(new NextRequest(`${host}/`, { headers: { 'accept-language': 'vi-VN,vi;q=0.9' } }));
+      expect(home.status, host).toBe(200);
+      expect(home.headers.get('x-middleware-rewrite'), host).toBe(`${host}/en`);
+      expect(home.headers.get('location'), host).toBeNull();
+      expect(home.headers.get('vary'), host).toMatch(/\bhost\b/i);
+      expect(home.headers.get('vary'), host).toMatch(/x-forwarded-host/i);
+
+      const finance = proxy(new NextRequest(`${host}/ke-toan`));
+      expect(finance.headers.get('x-middleware-rewrite'), `${host}/ke-toan`).toBe(`${host}/en/accounting`);
+
+      // Explicit ?lang=vi sets the cookie and redirects cleanly back to the same host & path.
+      const toggleVi = proxy(new NextRequest(`${host}/?lang=vi`));
+      expect(toggleVi.status, `${host}/?lang=vi`).toBe(302);
+      expect(toggleVi.headers.get('location'), `${host}/?lang=vi`).toBe(`${host}/`);
+      expect(toggleVi.cookies.get('ludy-lang')?.value, `${host}/?lang=vi`).toBe('vi');
+
+      // With cookie ludy-lang=vi, ludy.so serves Vietnamese in place.
+      const withCookieVi = proxy(new NextRequest(`${host}/`, { headers: { cookie: 'ludy-lang=vi' } }));
+      expect(withCookieVi.headers.get('x-middleware-rewrite'), `${host}/ vi`).toBeNull();
+      expect(withCookieVi.headers.get('x-middleware-next'), `${host}/ vi`).toBe('1');
+    }
+
+    // X-Forwarded-Host: ludy.so behind a proxy also selects Global English default.
+    const forwarded = proxy(new NextRequest('https://internal.local/', { headers: { 'x-forwarded-host': 'ludy.so', 'accept-language': 'vi-VN' } }));
+    expect(forwarded.headers.get('x-middleware-rewrite')).toBe('https://internal.local/en');
   });
 
   it('keeps Vietnamese for a cookie that says so, whatever the browser asks for', () => {

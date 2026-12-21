@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { createClient, LudyError } from '../src/api.ts';
 import { heldOf } from '../src/capture-run.ts';
-import { FEATURES, permissionsToRemove } from '../src/features.ts';
+import { FEATURES, originsToRemove, permissionsToRemove } from '../src/features.ts';
+import { MEETINGS_OPTIONAL_HOST_PERMISSIONS } from '../src/manifest-policy.ts';
 import { parseCaptureStart, parseStartRequest, tabAddress } from '../src/messages.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
@@ -102,13 +103,17 @@ describe('the refusal in words', () => {
   });
 });
 
-describe('activeTab permission for reading meeting tab URLs', () => {
-  it('requests activeTab when meetings turns on and keeps it while the other feature stays enabled', () => {
+describe('activeTab, scripting, and meeting origins permission lifecycle', () => {
+  it('requests activeTab + scripting + pinned origins when meetings turns on and keeps shared permissions while the other feature stays enabled', () => {
     const meetings = FEATURES.find((f) => f.id === 'meetings')!;
     expect(meetings.permissions).toContain('activeTab');
-    expect(permissionsToRemove('meetings', { meetings: true }).sort()).toEqual(['activeTab', 'offscreen', 'tabCapture']);
+    expect(meetings.permissions).toContain('scripting');
+    expect([...(meetings.origins ?? [])].sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
+    expect(permissionsToRemove('meetings', { meetings: true }).sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
     expect(permissionsToRemove('meetings', { meetings: true, clipper: true }).sort()).toEqual(['offscreen', 'tabCapture']);
     expect(permissionsToRemove('clipper', { clipper: true }).sort()).toEqual(['activeTab', 'scripting']);
-    expect(permissionsToRemove('clipper', { clipper: true, meetings: true })).toEqual(['scripting']);
+    expect(permissionsToRemove('clipper', { clipper: true, meetings: true })).toEqual([]);
+    expect(originsToRemove('meetings').sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
+    expect(originsToRemove('clipper')).toEqual([]);
   });
 });

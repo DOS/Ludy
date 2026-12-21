@@ -17,8 +17,8 @@ import { sql } from 'kysely';
 import { zTranscribeCancel, zTranscribeRunRef, zTranscribeStart, type TranscribeStatus } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
-import { vnDay } from './retention.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
 // Whether this deployment transcribes (MEETINGS_TRANSCRIBE=on with a provider), set at start-up from the config like the Message-ID domain: false until set.
 // False: no run starts and the screen shows no button.
@@ -42,7 +42,47 @@ const FEATURE = TRANSCRIBE_FEATURE;
 // pass the "another meeting is being transcribed" check before either commits, and the second supersedes the first run. With it the second waits for the first, then finds the
 // first run live and is refused. The lock is released at commit or rollback.
 async function lockTranscription(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.transcribe:${orgId}:${userId}`}, 0))`.execute(trx);
+  const key = `meetings.transcribe:${orgId.trim().toLowerCase()}:${userId.trim().toLowerCase()}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+// Acquires FOR SHARE on the meeting row and re-verifies active text retention against vnDay(now)
+// and recorder ownership under the lock (#11169). When meeting_update RLS returns 0 rows, re-reads
+// unlocked to distinguish a concurrent recorder transfer on a readable unexpired meeting (403)
+// from concurrent deletion or text-retention expiry (404).
+async function lockMeetingForStart(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  now: Date,
+): Promise<{ id: string; recorder_user_id: string; audio_day: string | null; text_day: string | null }> {
+  const locked = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select([
+      'id',
+      'recorder_user_id',
+      sql<string | null>`audio_retention_date::text`.as('audio_day'),
+      sql<string | null>`text_retention_date::text`.as('text_day'),
+    ])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .forShare()
+    .executeTakeFirst();
+  if (!locked) {
+    const readable = await openMeeting(trx, orgId, meetingId, now);
+    if (readable.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can start its transcription');
+    }
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  if (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now)) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  if (locked.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+    throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can start its transcription');
+  }
+  return locked;
 }
 
 async function meetingHasAudio(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<boolean> {
@@ -61,8 +101,11 @@ export const transcriptStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can start its transcription');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can start its transcription');
+    }
     // The meeting's media lock, as a recording takes it (#3187): a late complete upload that replaces a joined recording checks, under the lock, that no run was started on
     // the joined audio. A start either commits first and is seen there, or waits for the replacement and then finds the new audio.
     await lockMeetingMedia(ctx, input.meetingId);
@@ -70,13 +113,12 @@ export const transcriptStart = defineCommand({
     if (!transcribeBroker) throw new DomainError('TRANSCRIBE_NO_BROKER', 503, 'Transcription needs the deployment credential key (CREDENTIAL_KEY or CREDENTIAL_KEY_FILE); ask the operator');
     // The meeting row is held while the run is made, so a delete that races this start waits for it (and then removes the run through the trigger) instead of
     // leaving an empty failed result row behind.
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
+    const locked = await lockMeetingForStart(ctx.trx, ctx.orgId, input.meetingId, userId, now);
     if (!(await meetingHasAudio(ctx.trx, ctx.orgId, input.meetingId))) throw new DomainError('MEETING_NO_AUDIO', 422, 'This meeting has no audio to transcribe');
     // The audio's period ends on its date, not at the nightly shred (#2579): from that day a run would only fail, so none starts (the door refuses it too, #2863 item 1).
-    const audioDay = (
-      await ctx.trx.selectFrom('ludy_meetings.meeting').select('audio_retention_date').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirstOrThrow()
-    ).audio_retention_date;
-    if (String(audioDay) <= vnDay(ctx.now)) throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
+    if (locked.audio_day === null || dayText(locked.audio_day) <= vnDay(now)) {
+      throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
+    }
     await lockTranscription(ctx.trx, ctx.orgId, userId);
     // A run of this meeting that is still going is not started over: the kernel's start would cancel it after it spent budget. Nor is a transcription of ANOTHER meeting of
     // the recorder that is still going (live and not expired) cut off by this one (#3029): the kernel's rule is that a start supersedes a run of the same feature, which is
@@ -88,8 +130,22 @@ export const transcriptStart = defineCommand({
     // A meeting whose transcription is finished is not transcribed again by one click (#6032): the provider bills the whole audio again, and the recorder already has the result (in their
     // private result for 30 days, or in the draft they copied it into). A redo names itself (`confirmRedo`, the recorder's own confirmation on the screen). A first transcription, and a retry
     // after a failed or stopped run (the latest run is then failed, which costs nothing it already had), need nothing. The result a redaction dropped is no finished run: the redo it needs is allowed.
-    const finished = await ctx.query<{ state: 'running' | 'ready' | 'failed' } | null>('kernel.member_vy.run.latest', { feature: FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
-    const redo = finished.status === 'ok' && finished.value !== null && finished.value.state === 'ready';
+    const finished = await ctx.query<{ state: 'running' | 'ready' | 'failed'; expiresAt?: unknown } | null>('kernel.member_vy.run.latest', {
+      feature: FEATURE,
+      subjectType: 'meeting',
+      subjectId: input.meetingId,
+    });
+    if (finished.status !== 'ok') {
+      throw new DomainError('TRANSCRIBE_DONE', 409, 'Could not verify whether this meeting was already transcribed; try again');
+    }
+    let redo = false;
+    if (finished.value !== null && finished.value.state === 'ready') {
+      const expiresMs = typeof finished.value.expiresAt === 'string' ? Date.parse(finished.value.expiresAt) : Number.NaN;
+      const nowMs = now.getTime();
+      // A ready run whose finite expiresAt is <= clockNow(ctx) has no copyable result left (matching transcriptStatus -> 'none');
+      // fail closed (redo = true) when expiresAt is missing, non-string, unparseable, or still in the future.
+      redo = !Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs > nowMs;
+    }
     if (redo && input.confirmRedo !== true) {
       throw new DomainError('TRANSCRIBE_DONE', 409, 'This meeting was already transcribed; start again only to redo it, which uses the AI budget again');
     }
@@ -121,9 +177,18 @@ export const transcriptCancel = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can stop its transcription');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can stop its transcription');
+    }
     await lockTranscription(ctx.trx, ctx.orgId, userId);
+    // Re-verify meeting existence, text retention, and recorder ownership after waiting on the advisory lock
+    // (unlocked read avoids lock-order inversion with transcriptStart and meeting deletion).
+    const verified = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (verified.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can stop its transcription');
+    }
     // The recorder's own latest run for this meeting; the kernel command stops it only if it is still running, and answers the same for a run that is not (or no longer) theirs.
     const latest = await ctx.query<{ runId: string } | null>('kernel.member_vy.run.latest', { feature: FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
     if (latest.status !== 'ok' || latest.value === null) return { meetingId: input.meetingId, cancelled: false };
@@ -139,16 +204,22 @@ export const transcriptStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<TranscribeStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const none: TranscribeStatus = { meetingId: input.meetingId, enabled: transcribeEnabled && transcribeBroker, state: 'none', runId: null, errorCode: null };
-    if (meeting.recorder_user_id !== userId) return none;
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) return none;
     // The state of the recorder's own latest run for this meeting, from the kernel (no row of the private result is read here).
-    const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null; expiresAt: string } | null>('kernel.member_vy.run.latest', {
+    const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null; expiresAt?: unknown } | null>('kernel.member_vy.run.latest', {
       feature: FEATURE,
       subjectType: 'meeting',
       subjectId: input.meetingId,
     });
     if (latest.status !== 'ok' || latest.value === null) return none;
+    if (latest.value.state === 'ready') {
+      const expiresMs = typeof latest.value.expiresAt === 'string' ? Date.parse(latest.value.expiresAt) : Number.NaN;
+      const nowMs = now.getTime();
+      if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs <= nowMs) return none;
+    }
     return { meetingId: input.meetingId, enabled: transcribeEnabled && transcribeBroker, state: latest.value.state, runId: latest.value.runId, errorCode: latest.value.errorCode };
   },
 });

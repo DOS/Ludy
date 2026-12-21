@@ -3,10 +3,12 @@
 import {
   PROJECT_HEALTH_STATUSES,
   type ProjectHealthStatus,
+  type ProjectMetaField,
   type ProjectPortfolioItem,
 } from '@ludy/kernel-contract';
 import { effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
 import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
+import { formatMetaFieldCsvValue } from './project-meta-fields.ts';
 
 export type PortfolioGanttZoom = 'month' | 'quarter';
 
@@ -342,6 +344,8 @@ export interface PortfolioCsvLabels {
     tasks: string;
     overdue: string;
     budgetBurn: string;
+    actualCost?: string | undefined;
+    grossMargin?: string | undefined;
     owner: string;
   };
   statusLabels: Readonly<Record<string, string>>;
@@ -356,7 +360,10 @@ export interface PortfolioCsvLabels {
 export function buildPortfolioCsv(
   projects: readonly ProjectPortfolioItem[],
   labels: PortfolioCsvLabels,
+  metaFields: readonly ProjectMetaField[] = [],
 ): string {
+  const activeMetaFields = metaFields.filter((f) => f.archivedAt === null);
+  const includeCostColumns = labels.headers.actualCost !== undefined || labels.headers.grossMargin !== undefined;
   const headerCells = [
     labels.headers.project,
     labels.headers.status,
@@ -369,7 +376,10 @@ export function buildPortfolioCsv(
     labels.headers.tasks,
     labels.headers.overdue,
     labels.headers.budgetBurn,
+    ...(labels.headers.actualCost !== undefined ? [labels.headers.actualCost] : []),
+    ...(labels.headers.grossMargin !== undefined ? [labels.headers.grossMargin] : []),
     labels.headers.owner,
+    ...activeMetaFields.map((f) => f.label),
   ];
 
   const lines: string[] = [headerCells.map(sanitizeCsvCell).join(',')];
@@ -389,6 +399,10 @@ export function buildPortfolioCsv(
         ? effectiveProjectBudgetBurnFloorInt(project.budgetSummary)
         : null;
     const budgetBurnText = burnFloor !== null ? `${burnFloor}%` : '';
+    const margin = project.canManage ? project.marginSummary : undefined;
+    const actualCostCsv = margin?.hasCostData ? `${margin.totalActualCostAmount} ${margin.currency}` : '';
+    const grossMarginCsv = margin?.hasCostData && margin.grossMarginPct != null ? `${margin.grossMarginPct}%` : '';
+    const metaValueByFieldId = new Map((project.metaFieldValues ?? []).map((v) => [v.fieldId, v]));
 
     const rowCells = [
       project.name,
@@ -402,7 +416,10 @@ export function buildPortfolioCsv(
       `${project.completedTasks}/${project.totalTasks}`,
       String(project.overdueTasks),
       budgetBurnText,
+      ...(includeCostColumns && labels.headers.actualCost !== undefined ? [actualCostCsv] : []),
+      ...(includeCostColumns && labels.headers.grossMargin !== undefined ? [grossMarginCsv] : []),
       project.ownerName ?? labels.unassignedOwner,
+      ...activeMetaFields.map((field) => formatMetaFieldCsvValue(field, metaValueByFieldId.get(field.id))),
     ];
 
     lines.push(rowCells.map(sanitizeCsvCell).join(','));

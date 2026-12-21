@@ -111,9 +111,18 @@ suite('saved views of the deals on PostgreSQL (CRM K3, #2227)', () => {
     const p3 = await party('Phạm Thị D');
     const make = (partyId: string, title: string, amount: string, expectedClose: string | null, ownerUserId: string | null, stageId: string) =>
       exec<{ id: string; version: number }>(o, o.lan, 'crm.deal.create', { partyId, title, amount, expectedClose, ownerUserId, stageId });
-    await make(p1, 'Báo giá website Nguyễn', '5000000', day(-5), o.lan, open1);
-    await make(p2, 'Hợp đồng Trần', '20000000', day(2), o.admin, open2);
+    const d1 = await make(p1, 'Báo giá website Nguyễn', '5000000', day(-5), o.lan, open1);
+    const d2 = await make(p2, 'Hợp đồng Trần', '20000000', day(2), o.admin, open2);
     await make(p1, 'Dự án Lê', '0', null, null, open1);
+    // Deterministic follow-up records (#11028): d1 is active (open, unsnoozed); d2 is snoozed into the future.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, reason, since_on, snoozed_until) VALUES
+          ($1, $2, 'no_activity', current_date - 20, NULL),
+          ($1, $3, 'no_activity', current_date - 10, now() + interval '7 days')`,
+        [o.orgId, d1.id, d2.id],
+      ),
+    );
     const d = await make(p3, 'Đã thắng Phạm', '100.50', day(-9), o.lan, open1);
     await exec(o, o.lan, 'crm.deal.move', { dealId: d.id, version: d.version, stageId: won });
     const e = await make(p2, 'Mất Hoàng 50%', '1', day(30), o.admin, open1);
@@ -180,7 +189,16 @@ suite('saved views of the deals on PostgreSQL (CRM K3, #2227)', () => {
     expect(await q({ field: 'expected_close', op: 'within_next_days', value: 3 })).toEqual(['Hợp đồng Trần']);
     // The lost deal due in 30 days is closed, so it is never "due soon".
     expect(await q({ field: 'expected_close', op: 'within_next_days', value: 60 })).toEqual(['Hợp đồng Trần']);
+    const thisMonthPrefix = day(0).slice(0, 7);
+    const expectedThisMonth = [
+      ...(day(-5).startsWith(thisMonthPrefix) ? ['Báo giá website Nguyễn'] : []),
+      ...(day(2).startsWith(thisMonthPrefix) ? ['Hợp đồng Trần'] : []),
+    ].sort();
+    expect(await q({ field: 'expected_close', op: 'this_month' })).toEqual(expectedThisMonth);
     expect(await q({ field: 'expected_close', op: 'is_empty' })).toEqual(['Dự án Lê']);
+    // Follow-up filter (#11028): matches open unsnoozed next steps only (excludes future-snoozed and closed/none).
+    expect(await q({ field: 'needs_followup', op: 'is', value: true })).toEqual(['Báo giá website Nguyễn']);
+    expect(await q({ field: 'needs_followup', op: 'is', value: false })).toEqual(['Dự án Lê', 'Hợp đồng Trần', 'Mất Hoàng 50%', 'Đã thắng Phạm']);
   });
 
   it('matches what was created within the last N days, and ANDs conditions with each other and with the older filters', async () => {
@@ -206,6 +224,8 @@ suite('saved views of the deals on PostgreSQL (CRM K3, #2227)', () => {
       { v: 1, all: [{ field: 'owner', op: 'is_me' }] },
       { v: 1, all: [{ field: 'search', op: 'contains', value: 'nguyen' }] },
       { v: 1, all: [{ field: 'expected_close', op: 'overdue' }, { field: 'amount', op: 'gte', value: '1000' }] },
+      { v: 1, all: [{ field: 'expected_close', op: 'this_month' }] },
+      { v: 1, all: [{ field: 'needs_followup', op: 'is', value: true }] },
       { v: 1, all: [{ field: 'stage', op: 'in', value: [open1, won] }] },
       { v: 1, all: [{ field: 'owner', op: 'is', value: randomUUID() }] },
     ];
@@ -226,7 +246,8 @@ suite('saved views of the deals on PostgreSQL (CRM K3, #2227)', () => {
   it('runs every operator of the crm.deal scope in a case above', () => {
     const covered = new Set([
       'search:contains', 'stage:in', 'status:is', 'owner:is', 'owner:is_me', 'owner:is_empty', 'party:is', 'amount:gte', 'amount:lte',
-      'expected_close:before', 'expected_close:after', 'expected_close:overdue', 'expected_close:within_next_days', 'expected_close:is_empty', 'created:within_last_days',
+      'expected_close:before', 'expected_close:after', 'expected_close:overdue', 'expected_close:within_next_days', 'expected_close:this_month',
+      'expected_close:is_empty', 'needs_followup:is', 'created:within_last_days',
     ]);
     const registry = Object.entries(SAVED_VIEW_SCOPES['crm.deal'].fields).flatMap(([field, f]) => Object.keys(f.ops).map((op) => `${field}:${op}`));
     expect([...covered].sort()).toEqual(registry.sort());

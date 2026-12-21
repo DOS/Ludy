@@ -104,7 +104,7 @@ function invalidValue(message: string): DomainError {
   return new DomainError('CUSTOM_FIELD_VALUE_INVALID', 422, message);
 }
 
-function isUniqueViolation(error: unknown): boolean {
+export function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505';
 }
 
@@ -112,7 +112,7 @@ function escapeSqlLike(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
-function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
+export function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
   if (raw === null || raw === undefined) return null;
   const arr = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
   if (!Array.isArray(arr)) return null;
@@ -126,13 +126,13 @@ function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
   });
 }
 
-function formatDateCol(val: Date | string | null): string | null {
+export function formatDateCol(val: Date | string | null): string | null {
   if (val === null || val === undefined) return null;
   if (typeof val === 'string') return val.slice(0, 10);
   return val.toISOString().slice(0, 10);
 }
 
-function formatDecimalCol(val: string | null): string | null {
+export function formatDecimalCol(val: string | null): string | null {
   if (val === null || val === undefined) return null;
   return toMoney(money(val));
 }
@@ -171,7 +171,7 @@ function toTaskValueView(row: FieldValueJoinedRow): ProjectTaskCustomFieldValue 
   };
 }
 
-function slugifyFieldKey(name: string): string {
+export function slugifyFieldKey(name: string): string {
   const ascii = name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -186,7 +186,7 @@ function slugifyFieldKey(name: string): string {
   return base.slice(0, 32);
 }
 
-function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, now: Date): string {
+export function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, now: Date): string {
   if (!takenKeys.has(baseKey.toLowerCase()) && PROJECT_CUSTOM_FIELD_KEY_PATTERN.test(baseKey)) {
     return baseKey;
   }
@@ -200,7 +200,10 @@ function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, no
   return `cf_${now.getTime().toString(36).slice(-8)}`;
 }
 
-function validateNormalizedOptions(options: readonly ProjectCustomFieldOption[]): ProjectCustomFieldOption[] {
+export function validateNormalizedOptions(
+  options: readonly ProjectCustomFieldOption[],
+  onInvalid: (message: string) => DomainError = invalidValue,
+): ProjectCustomFieldOption[] {
   const normalized = options.map((opt) => ({
     key: opt.key.trim().toLowerCase(),
     label: opt.label.trim(),
@@ -208,25 +211,28 @@ function validateNormalizedOptions(options: readonly ProjectCustomFieldOption[])
   }));
   const seenKeys = new Set<string>();
   for (const opt of normalized) {
-    if (!opt.label) throw invalidValue('Nhãn lựa chọn không được để trống');
-    if (seenKeys.has(opt.key)) throw invalidValue('Mã lựa chọn bị trùng trong cùng một trường');
+    if (!opt.label) throw onInvalid('Nhãn lựa chọn không được để trống');
+    if (seenKeys.has(opt.key)) throw onInvalid('Mã lựa chọn bị trùng trong cùng một trường');
     seenKeys.add(opt.key);
   }
   const bytes = new TextEncoder().encode(JSON.stringify(normalized)).length;
   if (bytes > PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES) {
-    throw invalidValue('Danh sách lựa chọn vượt quá giới hạn dung lượng cho phép');
+    throw onInvalid('Danh sách lựa chọn vượt quá giới hạn dung lượng cho phép');
   }
   return normalized;
 }
 
-function normalizeDecimalString(raw: string): string {
+export function normalizeDecimalString(
+  raw: string,
+  onInvalid: (message: string) => DomainError = invalidValue,
+): string {
   const trimmed = raw.trim();
   if (!PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN.test(trimmed)) {
-    throw invalidValue('Giá trị số hoặc tiền phải là chuỗi thập phân hợp lệ');
+    throw onInvalid('Giá trị số hoặc tiền phải là chuỗi thập phân hợp lệ');
   }
   const parsed = money(trimmed);
   if (!parsed.isFinite() || parsed.abs().gte(MAX_DECIMAL_ABS)) {
-    throw invalidValue('Giá trị vượt quá giới hạn cho phép');
+    throw onInvalid('Giá trị vượt quá giới hạn cho phép');
   }
   return toMoney(parsed);
 }
@@ -675,6 +681,43 @@ export function computeCustomFieldRollups(
   return rollups;
 }
 
+interface ExistingTaskFieldValueRow {
+  task_id: string;
+  field_id: string;
+  text_value: string | null;
+  numeric_value: string | null;
+  currency_code: string | null;
+  date_value: Date | string | null;
+  bool_value: boolean | null;
+  option_keys: string[] | null;
+}
+
+function optionKeysEqual(a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function customFieldRowMatchesNormalized(
+  existing: ExistingTaskFieldValueRow | undefined,
+  normalized: NormalizedCustomFieldWrite | null,
+): boolean {
+  if (!existing && normalized === null) return true;
+  if (!existing || normalized === null) return false;
+  return (
+    (existing.text_value ?? null) === (normalized.textValue ?? null) &&
+    formatDecimalCol(existing.numeric_value) === formatDecimalCol(normalized.numericValue) &&
+    (existing.currency_code ?? null) === (normalized.currencyCode ?? null) &&
+    formatDateCol(existing.date_value) === (normalized.dateValue ?? null) &&
+    (existing.bool_value ?? null) === (normalized.boolValue ?? null) &&
+    optionKeysEqual(existing.option_keys, normalized.optionKeys)
+  );
+}
+
 async function upsertOrDeleteTaskFieldValue(
   ctx: CommandContext,
   projectId: string,
@@ -727,42 +770,124 @@ async function upsertOrDeleteTaskFieldValue(
     .execute();
 }
 
+export interface BulkCustomFieldChangedPair {
+  fieldId: string;
+  taskIds: string[];
+}
+
+export interface BulkCustomFieldUpdateResult {
+  changedFieldIds: string[];
+  changedTaskIds: string[];
+  changedPairs: BulkCustomFieldChangedPair[];
+}
+
 export async function applyBulkCustomFieldUpdates(
   ctx: CommandContext,
   projectId: string,
   taskIds: readonly string[],
   updates: readonly ProjectBulkCustomFieldUpdateItem[],
-): Promise<void> {
-  if (updates.length === 0 || taskIds.length === 0) return;
+): Promise<BulkCustomFieldUpdateResult> {
+  if (updates.length === 0 || taskIds.length === 0) {
+    return { changedFieldIds: [], changedTaskIds: [], changedPairs: [] };
+  }
   const fieldIds = updates.map((u) => u.fieldId);
-  const { rows: lockedFields } = await sql<FieldRow>`
-    SELECT id,
-           project_id,
-           key,
-           name,
-           field_type,
-           options,
-           show_on_card,
-           show_in_portal,
-           position,
-           archived_at,
-           created_at,
-           updated_at
-      FROM ludy_projects.project_custom_field
-     WHERE org_id = ${ctx.orgId}::uuid
-       AND project_id = ${projectId}::uuid
-       AND id = ANY(${fieldIds}::uuid[])
-     ORDER BY id ASC
-     FOR SHARE`.execute(ctx.trx);
+  const [{ rows: lockedFields }, existingRows] = await Promise.all([
+    sql<FieldRow>`
+      SELECT id,
+             project_id,
+             key,
+             name,
+             field_type,
+             options,
+             show_on_card,
+             show_in_portal,
+             position,
+             archived_at,
+             created_at,
+             updated_at
+        FROM ludy_projects.project_custom_field
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND project_id = ${projectId}::uuid
+         AND id = ANY(${fieldIds}::uuid[])
+       ORDER BY id ASC
+       FOR SHARE`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_projects.project_task_field_value')
+      .select([
+        'task_id',
+        'field_id',
+        'text_value',
+        'numeric_value',
+        'currency_code',
+        'date_value',
+        'bool_value',
+        'option_keys',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', projectId)
+      .where('task_id', 'in', [...taskIds])
+      .where('field_id', 'in', fieldIds)
+      .execute() as Promise<ExistingTaskFieldValueRow[]>,
+  ]);
+
+  const existingByPair = new Map<string, ExistingTaskFieldValueRow>();
+  for (const row of existingRows) {
+    existingByPair.set(`${row.task_id}:${row.field_id}`, row);
+  }
 
   const byId = new Map(lockedFields.map((r) => [r.id, toFieldView(r)]));
+  const changedFieldIds = new Set<string>();
+  const changedTaskIds = new Set<string>();
+  const changedTasksByField = new Map<string, Set<string>>();
+
   for (const item of updates) {
     const field = byId.get(item.fieldId);
     if (!field) throw fieldNotFound();
     if (field.archivedAt !== null) throw fieldArchived();
     const normalized = validateAndNormalizeCustomFieldWrite(field, item.value);
-    await upsertOrDeleteTaskFieldValue(ctx, projectId, taskIds, field.id, normalized);
+    const affectedTaskIds: string[] = [];
+    for (const taskId of taskIds) {
+      const pairKey = `${taskId}:${field.id}`;
+      const existing = existingByPair.get(pairKey);
+      if (!customFieldRowMatchesNormalized(existing, normalized)) {
+        affectedTaskIds.push(taskId);
+        changedFieldIds.add(field.id);
+        changedTaskIds.add(taskId);
+        let fieldTasks = changedTasksByField.get(field.id);
+        if (!fieldTasks) {
+          fieldTasks = new Set<string>();
+          changedTasksByField.set(field.id, fieldTasks);
+        }
+        fieldTasks.add(taskId);
+        if (normalized === null) {
+          existingByPair.delete(pairKey);
+        } else {
+          existingByPair.set(pairKey, {
+            task_id: taskId,
+            field_id: field.id,
+            text_value: normalized.textValue,
+            numeric_value: normalized.numericValue,
+            currency_code: normalized.currencyCode,
+            date_value: normalized.dateValue,
+            bool_value: normalized.boolValue,
+            option_keys: normalized.optionKeys,
+          });
+        }
+      }
+    }
+    if (affectedTaskIds.length > 0) {
+      await upsertOrDeleteTaskFieldValue(ctx, projectId, affectedTaskIds, field.id, normalized);
+    }
   }
+
+  return {
+    changedFieldIds: [...changedFieldIds],
+    changedTaskIds: [...changedTaskIds],
+    changedPairs: [...changedTasksByField.entries()].map(([fieldId, ids]) => ({
+      fieldId,
+      taskIds: [...ids].sort(),
+    })),
+  };
 }
 
 export const projectCustomFieldList = defineQuery({
@@ -1214,7 +1339,28 @@ export const projectTaskSetCustomField = defineCommand({
 
     const field = toFieldView(fieldRow);
     const normalized = validateAndNormalizeCustomFieldWrite(field, input.value);
-    await upsertOrDeleteTaskFieldValue(ctx, project.id, [task.id], field.id, normalized);
+    const existingRow = (await ctx.trx
+      .selectFrom('ludy_projects.project_task_field_value')
+      .select([
+        'task_id',
+        'field_id',
+        'text_value',
+        'numeric_value',
+        'currency_code',
+        'date_value',
+        'bool_value',
+        'option_keys',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', task.id)
+      .where('field_id', '=', field.id)
+      .executeTakeFirst()) as ExistingTaskFieldValueRow | undefined;
+
+    const changed = !customFieldRowMatchesNormalized(existingRow, normalized);
+    if (changed) {
+      await upsertOrDeleteTaskFieldValue(ctx, project.id, [task.id], field.id, normalized);
+    }
 
     const nextValue: ProjectTaskCustomFieldValue | null =
       normalized === null
@@ -1245,6 +1391,13 @@ export const projectTaskSetCustomField = defineCommand({
       text: auditValue(PROJECT_TASK_FIELD_VALUE, 'text_value', textValue),
     });
     await ctx.activity('projects.project', project.id, 'projects.task.custom_field_updated', `Cập nhật trường "${field.key}"`);
+    if (changed) {
+      await ctx.emit('projects.task.custom_field_updated', {
+        projectId: project.id,
+        taskId: task.id,
+        fieldId: field.id,
+      });
+    }
 
     return {
       projectId: project.id,

@@ -7,13 +7,20 @@ import { groupAmount } from '../lib/amount-input.ts';
 
 type Passed = Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'>;
 
-export function AmountInput({ value, onChange, onFocus, onBlur, ...props }: Passed & { value: string; onChange: (value: string) => void }) {
+export function AmountInput({
+  value,
+  onChange,
+  onFocus,
+  onBlur,
+  inputMode = 'numeric',
+  ...props
+}: Passed & { value: string; onChange: (value: string) => void }) {
   const { locale } = useLocaleSetting();
   const [focused, setFocused] = useState(false);
   return (
     <Input
       {...props}
-      inputMode="numeric"
+      inputMode={inputMode}
       autoComplete="off"
       value={focused ? value : groupAmount(value, locale)}
       onChange={(e) => onChange(e.target.value)}

@@ -18,9 +18,10 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 function formatCurrencyTotals(
   totals: Readonly<Record<string, string>>,
   locale: 'vi' | 'en',
+  baseCurrency = 'VND',
 ): string {
   const entries = Object.entries(totals);
-  if (entries.length === 0) return formatMoney('0', locale, 'VND');
+  if (entries.length === 0) return formatMoney('0', locale, baseCurrency);
   return entries.map(([currency, amount]) => formatMoney(amount, locale, currency)).join(' · ');
 }
 
@@ -63,9 +64,10 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
   }
 
   const summary = query.data;
+  const baseCurrency = summary.baseCurrency ?? 'VND';
   const fromLabel = formatDate(summary.weekStart, locale);
   const toLabel = formatDate(summary.weekEnd, locale);
-  const orderValueText = formatCurrencyTotals(summary.orders.valueByCurrency, locale);
+  const orderValueText = formatCurrencyTotals(summary.orders.valueByCurrency, locale, baseCurrency);
   const stageNameById = new Map(summary.openDealsByStage.map((s) => [s.stageId, s.stageName]));
   const active = hasAnyWeeklyActivity(summary);
   const sourceLabel = (source: SalesWeekContactSource) => t(`sources.${source}`);
@@ -176,7 +178,7 @@ export function SalesWeekCard({ onOpenDeal }: { onOpenDeal?: (dealId: string) =>
                       <span className="font-mono tabular-nums">{f.number(stage.count)}</span>
                       {Object.keys(stage.valueByCurrency).length > 0 && (
                         <span className="font-mono tabular-nums text-subtle-foreground">
-                          ({formatCurrencyTotals(stage.valueByCurrency, locale)})
+                          ({formatCurrencyTotals(stage.valueByCurrency, locale, baseCurrency)})
                         </span>
                       )}
                     </Badge>

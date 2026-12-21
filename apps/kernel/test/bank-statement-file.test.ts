@@ -3,7 +3,7 @@
 // runtime records what the worker asks of the finance module. What the command does with the lines (the mapping, the
 // dedupe keys, nothing written for an unmapped account) is covered on PostgreSQL in finance-bank.db.test.ts.
 import { describe, expect, it } from 'vitest';
-import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import { sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { readStatementFile, statementFileRows, type StatementStageOutcome } from '@ludy/mod-finance';
 import { inProcessExtract } from './extract-service.ts';
@@ -319,6 +319,113 @@ describe('readStatementFile', () => {
     expect(h.stages).toEqual([]);
     expect(h.calls[0]?.input).toMatchObject({ status: 'failed' });
     expect(String(h.calls[0]?.input['error'])).toContain('dòng 3, 4');
+  });
+
+  it('stages a recognized PDF bank statement and passes non-statement, oversized, or errored PDFs to invoice extraction (#10904)', async () => {
+    const PDF = 'application/pdf';
+    const pdfBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n');
+    const vcbText = [
+      'NGAN HANG TMCP NGOAI THUONG VIET NAM - VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      `So tai khoan: ${STATEMENT_ACCOUNT}`,
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien khach hang',
+      'So du cuoi ky: 12.000.000',
+    ].join('\n');
+
+    // 1. Recognized VCB PDF stages cleanly without auto-posting.
+    const okPdf = harness(pdfBytes, PDF, staged, {
+      extract: { extract: async () => ({ ok: true, kind: 'pdf_text', text: vcbText, pages: 1 }) as never },
+    });
+    expect(await okPdf.run()).toEqual({ handled: true });
+    expect(okPdf.stages).toHaveLength(1);
+    expect(okPdf.calls.map((c) => c.name)).toEqual(['kernel.extraction.record']);
+    expect(okPdf.calls[0]?.input).toMatchObject({ status: 'done', statement: true, proposal: null });
+
+    // 2. Non-statement VAT invoice PDF returns handled: false so extractAndPropose handles it.
+    const invoicePdf = harness(pdfBytes, PDF, staged, {
+      extract: {
+        extract: async () =>
+          ({
+            ok: true,
+            kind: 'pdf_text',
+            text: 'HOA DON GIA TRI GIA TANG\nMau so: 1/001\nKy hieu: C26TAA\nTong cong: 5.500.000 VND',
+            pages: 1,
+          }) as never,
+      },
+    });
+    expect(await invoicePdf.run()).toEqual({ handled: false });
+    expect(invoicePdf.calls).toEqual([]);
+
+    // 3. Truncated PDF text refuses staging rather than importing a partial statement.
+    const truncatedPdf = harness(pdfBytes, PDF, staged, {
+      extract: {
+        extract: async () =>
+          ({ ok: true, kind: 'pdf_text', text: `${vcbText}\n${' '.repeat(EXTRACT_LIMITS.maxTextChars)}`, pages: 10 }) as never,
+      },
+    });
+    expect(await truncatedPdf.run()).toEqual({ handled: true });
+    expect(truncatedPdf.calls[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(truncatedPdf.calls[0]?.input['error'])).toContain('bị cắt bớt');
+
+    // 4. PDF over the 5,000-row limit records TOO_MANY failure.
+    const manyRows = Array.from({ length: EXTRACT_LIMITS.maxStatementRows + 2 }, (_, idx) => {
+      const day = String((idx % 28) + 1).padStart(2, '0');
+      return `${day}/09/2026 | R${idx} | 0 | 1000 | ${10_000_000 + (idx + 1) * 1000} | Row ${idx}`;
+    });
+    const tooManyPdf = harness(pdfBytes, PDF, staged, {
+      extract: {
+        extract: async () =>
+          ({
+            ok: true,
+            kind: 'pdf_text',
+            text: `VIETCOMBANK\nSAO KE TAI KHOAN\nSo tai khoan: ${STATEMENT_ACCOUNT}\nNgay GD | So CT | Ghi no | Ghi co | So du | Noi dung\n${manyRows.join('\n')}`,
+            pages: 20,
+          }) as never,
+      },
+    });
+    expect(await tooManyPdf.run()).toEqual({ handled: true });
+    expect(tooManyPdf.calls[0]?.input).toMatchObject({ status: 'failed' });
+
+    // 4b. PDF with a malformed dated transaction row fails closed rather than staging with missing transactions.
+    const malformedRowPdf = harness(pdfBytes, PDF, staged, {
+      extract: {
+        extract: async () =>
+          ({
+            ok: true,
+            kind: 'pdf_text',
+            text: `${vcbText}\n02/09/2026 | 5201.00002 | 500.000 | 500.000 | 12.000.000 | Dong loi ca no va co`,
+            pages: 1,
+          }) as never,
+      },
+    });
+    expect(await malformedRowPdf.run()).toEqual({ handled: true });
+    expect(malformedRowPdf.stages).toEqual([]);
+    expect(malformedRowPdf.calls[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(malformedRowPdf.calls[0]?.input['error'])).toContain('1 dòng giao dịch không đọc được');
+
+    // 5. Already-read PDF (hasExtraction) and non-due re-read (due: false) return handled: true without calling extract.
+    const neverExtract: ExtractClient = { extract: async () => Promise.reject(new Error('not called')) };
+    const seenPdf = harness(pdfBytes, PDF, staged, { hasExtraction: true, extract: neverExtract });
+    expect(await seenPdf.run()).toEqual({ handled: true });
+    expect(seenPdf.calls).toEqual([]);
+    const notDuePdf = harness(pdfBytes, PDF, staged, { version: 2, due: false, extract: neverExtract });
+    expect(await notDuePdf.run(0, 2)).toEqual({ handled: true });
+    expect(notDuePdf.calls).toEqual([]);
+
+    // 6. Oversized PDF (> 10 MB) and transient ExtractServiceError / sandbox failure return handled: false for invoice path.
+    const bigPdf = new Uint8Array(EXTRACT_LIMITS.maxStatementBytes + 1);
+    bigPdf.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
+    expect(await harness(bigPdf, PDF, staged, { extract: neverExtract }).run()).toEqual({ handled: false });
+    const serviceErr = harness(pdfBytes, PDF, staged, {
+      extract: { extract: async () => Promise.reject(new ExtractServiceError('unavailable', 'sandbox busy')) },
+    });
+    expect(await serviceErr.run()).toEqual({ handled: false });
+    const limitErr = harness(pdfBytes, PDF, staged, {
+      extract: { extract: async () => ({ ok: false, code: 'timeout', message: 'timeout' }) as never },
+    });
+    expect(await limitErr.run(0)).toEqual({ handled: false });
   });
 });
 

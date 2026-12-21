@@ -15,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import { journalIsBalanced, money, sum } from '@ludy/l10n-vn';
 import { buildVoucherJournal, buildVoucherJournalEntries, voucherEntryDescription, voucherProblems, voucherTitle, voucherTotal } from '../src/domain/cash-voucher.ts';
+import { assertBookAmount } from '../src/book-currency.ts';
 import { cashLineCreditAccount, cashLineDebitAccount, cashRows } from '../src/misa.ts';
 import { cashAmisVouchers } from '../src/misa-amis-vouchers.ts';
 
@@ -52,9 +53,15 @@ describe('voucher types', () => {
 });
 
 describe('voucher amounts', () => {
-  it('takes whole VND above zero only', () => {
-    for (const ok of ['1', '1500000', '000100', '999999999999999']) expect(zVoucherAmount.safeParse(ok).success, ok).toBe(true);
-    for (const bad of ['0', '000', '-5', '1.5', '1,000', '1e6', '', ' 1', '1000000000000000']) expect(zVoucherAmount.safeParse(bad).success, bad).toBe(false);
+  it('accepts positive book-currency decimals up to 4 places and rejects fractional VND at book-currency check', () => {
+    for (const ok of ['1', '1500000', '000100', '999999999999999', '1.5', '12.34', '0.001', '999999999999999.9999']) {
+      expect(zVoucherAmount.safeParse(ok).success, ok).toBe(true);
+    }
+    for (const bad of ['0', '000', '0.00', '-5', '1.12345', '1,000', '1e6', '', ' 1', '1000000000000000']) {
+      expect(zVoucherAmount.safeParse(bad).success, bad).toBe(false);
+    }
+    expect(() => assertBookAmount('1.5', 'VND')).toThrowError(/sổ ghi bằng VND không có số lẻ/);
+    expect(assertBookAmount('1.5', 'USD')).toBe('1.5');
   });
 
   it('refuses a request without lines or with more than 20', () => {

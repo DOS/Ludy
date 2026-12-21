@@ -8,8 +8,9 @@
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
-import { useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, WRITTEN_CONSENT_METHODS, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
@@ -36,6 +37,30 @@ import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { formatTime } from '../lib/format.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  formatQuickMeetingTitle,
+  MAX_UPCOMING_QUICK_PICK,
+  QUICK_TITLE_MAX_CHARS,
+  resolveQuickTitleLocale,
+  selectUpcomingQuickPickEvents,
+  type QuickPickAgendaEvent,
+  type QuickTitleLocale,
+} from '../lib/meeting-quick-title.ts';
+import {
+  SCRATCHPAD_QUICK_TAGS,
+  countCodePoints,
+  formatRecordUpcomingCountdown,
+  getRecordingStartBlocker,
+  insertScratchpadQuickTag,
+  isConsentMethodNotAllowed,
+  sanitizeRecordingTitle,
+  sanitizeScratchpadForCopy,
+  type ScratchpadQuickTag,
+} from '../lib/meeting-record-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -55,6 +80,8 @@ import {
 // A recording whose meta was touched this recently is still being written, by another tab.
 const LIVE_WITHIN_MS = 15_000;
 const SCRATCHPAD_DEBOUNCE_MS = 1_500;
+const COPY_RESET_MS = 2_000;
+const COUNTDOWN_TICK_MS = 30_000;
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
 export interface TimestampInsertResult {
@@ -94,6 +121,11 @@ export function insertTimestampAtCursor(
 }
 
 type RecordPrefill = { title?: string; projectId?: string; partyId?: string; dealId?: string; calendarEventId?: string; agendaId?: string };
+
+function safeEventTime(iso: string, locale: QuickTitleLocale): string {
+  if (!iso || Number.isNaN(Date.parse(iso))) return '';
+  return formatTime(iso, locale);
+}
 
 function RecordPrepContext({
   slug,
@@ -166,6 +198,8 @@ function LiveScratchpad({
   flushRef: MutableRefObject<(() => void) | null>;
 }) {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
+  const capacityId = useId();
   const notes = useQuery({
     ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }),
     ...READ_ONCE,
@@ -173,12 +207,41 @@ function LiveScratchpad({
   const [draft, setDraft] = useState<NotesDraft | null>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [flushTick, setFlushTick] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingCursorRef = useRef<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightPromiseRef = useRef<Promise<{ updatedAt: string | null } | null> | null>(null);
+  const copyMountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The autosave in flight and the body it sends, so the Stop flush does not send the same body a second time.
+  const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
+  const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  }, [meetingId]);
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    mountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const saved = notes.data?.body ?? '';
   const text = draft?.text ?? saved;
@@ -192,11 +255,12 @@ function LiveScratchpad({
         (done) => ({ updatedAt: done.updatedAt }),
         () => null,
       );
-      inFlightPromiseRef.current = tracked;
+      const entry = { body: payload.body, promise: tracked };
+      inFlightPromiseRef.current = entry;
       try {
         return await req;
       } finally {
-        if (inFlightPromiseRef.current === tracked) inFlightPromiseRef.current = null;
+        if (inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
       }
     },
     onSuccess: (done, payload) => {
@@ -289,6 +353,15 @@ function LiveScratchpad({
               orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
               { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
             );
+            // Still on screen (Stop flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
+            // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
+            if (mountedRef.current) {
+              setDraft((d) => {
+                if (d === null) return null;
+                if (d.text !== cur.text || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
+                return null;
+              });
+            }
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
           })
@@ -296,8 +369,14 @@ function LiveScratchpad({
             if (flushedKeyRef.current === dedupeKey) flushedKeyRef.current = null;
           });
 
-      if (pending) {
-        void pending.then((prev) => {
+      if (pending && pending.body === bodyToSave) {
+        // The autosave already sends this exact body: wait for it and only retry when it failed.
+        void pending.promise.then((prev) => {
+          if (prev === null) return runSave(cur.basedOn);
+          return undefined;
+        });
+      } else if (pending) {
+        void pending.promise.then((prev) => {
           if (prev !== null) return runSave(prev.updatedAt);
           return runSave(cur.basedOn);
         });
@@ -335,7 +414,62 @@ function LiveScratchpad({
     el?.focus?.();
   };
 
+  const handleInsertQuickTag = (tag: ScratchpadQuickTag) => {
+    const el = areaRef.current;
+    const res = insertScratchpadQuickTag(text, {
+      elapsedMs: recorderElapsedMs(),
+      tag,
+      locale,
+      selectionStart: el?.selectionStart,
+      selectionEnd: el?.selectionEnd,
+      maxCodePoints: NOTES_BODY_MAX,
+    });
+    if (!res.ok) {
+      setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+      el?.focus?.();
+      return;
+    }
+    setLimitError(null);
+    setSavedNotice(false);
+    pendingCursorRef.current = res.cursor;
+    setDraft((d) => editNotes(d, res.value, notes.data?.updatedAt ?? null));
+    el?.focus?.();
+  };
+
+  const copyableNotes = useMemo(() => sanitizeScratchpadForCopy(text), [text]);
+  const handleCopyNotes = () => {
+    if (copyableNotes === '') return;
+    const seq = ++copySeqRef.current;
+    void (async () => {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      const ok = await copyPlainText(copyableNotes, clipboard);
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopyState('copied');
+        copyTimerRef.current = setTimeout(() => {
+          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          setCopyState('idle');
+          copyTimerRef.current = null;
+        }, COPY_RESET_MS);
+      } else {
+        setCopyState('failed');
+      }
+    })();
+  };
+
   const stampLabel = formatElapsedTimestamp(elapsedMs);
+  const codePointCount = useMemo(() => countCodePoints(text), [text]);
+  const nearLimit = codePointCount >= Math.floor(NOTES_BODY_MAX * 0.9);
+  const copyAnnouncement =
+    copyState === 'copied'
+      ? t('record.scratchpad.copiedStatus')
+      : copyState === 'failed'
+        ? t('record.scratchpad.copyFailed')
+        : '';
 
   return (
     <Card data-testid="record-scratchpad">
@@ -352,6 +486,8 @@ function LiveScratchpad({
         <Textarea
           ref={areaRef}
           aria-label={t('record.scratchpad.title')}
+          aria-describedby={capacityId}
+          aria-keyshortcuts="Alt+T"
           placeholder={t('record.scratchpad.placeholder')}
           value={text}
           maxLength={NOTES_BODY_MAX * 2}
@@ -365,9 +501,26 @@ function LiveScratchpad({
             setSavedNotice(false);
             setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null));
           }}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT')) {
+              e.preventDefault();
+              handleInsertTimestamp();
+            }
+          }}
           onBlur={() => triggerSave()}
           data-testid="scratchpad-textarea"
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">{t('record.scratchpad.insertTimestampShortcut')}</span>
+          <span
+            id={capacityId}
+            className={`tabular-nums ${codePointCount >= NOTES_BODY_MAX ? 'font-medium text-destructive' : nearLimit ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+            data-testid="scratchpad-capacity"
+          >
+            {t('record.scratchpad.capacity', { count: String(codePointCount), max: String(NOTES_BODY_MAX) })}
+          </span>
+        </div>
         {limitError && <ErrorText>{limitError}</ErrorText>}
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {stale && (
@@ -387,30 +540,74 @@ function LiveScratchpad({
             {t('notes.reloadLatest')}
           </Button>
         )}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('record.scratchpad.quickTagsLabel')}
+          data-testid="scratchpad-quick-tags"
+        >
           <Button
             type="button"
             size="sm"
             variant="outline"
             className="min-h-11 font-mono"
             aria-label={t('record.scratchpad.insertTimestampLabel', { time: stampLabel })}
+            aria-keyshortcuts="Alt+T"
             onClick={handleInsertTimestamp}
             data-testid="scratchpad-insert-timestamp"
           >
             {t('record.scratchpad.insertTimestamp', { time: stampLabel })}
           </Button>
+          {SCRATCHPAD_QUICK_TAGS.map((tag) => {
+            const tagLabel = t(`record.scratchpad.tags.${tag}`);
+            return (
+              <Button
+                key={tag}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                aria-label={t('record.scratchpad.insertTagLabel', { tag: tagLabel, time: stampLabel })}
+                onClick={() => handleInsertQuickTag(tag)}
+                data-testid={`scratchpad-tag-${tag}`}
+              >
+                {tagLabel}
+              </Button>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             size="sm"
             variant="outline"
             className="min-h-11"
             loading={save.isPending}
-            disabled={!dirty}
+            disabled={!dirty || stale}
             onClick={() => triggerSave()}
             data-testid="scratchpad-save"
           >
             {save.isPending ? t('record.scratchpad.saving') : t('record.scratchpad.save')}
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            disabled={copyableNotes === ''}
+            onClick={handleCopyNotes}
+            data-testid="scratchpad-copy"
+          >
+            {copyState === 'copied' ? t('record.scratchpad.copied') : t('record.scratchpad.copy')}
+          </Button>
+          <span
+            role="status"
+            aria-live="polite"
+            className={copyState === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
+            data-testid="scratchpad-copy-status"
+          >
+            {copyAnnouncement}
+          </span>
           {savedNotice && !dirty && !save.isPending && !save.error && (
             <span role="status" className="text-xs text-muted-foreground" data-testid="scratchpad-saved">
               {t('record.scratchpad.saved')}
@@ -422,8 +619,9 @@ function LiveScratchpad({
   );
 }
 
-export function MeetingRecordPage() {
+export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { userId } = useMe();
@@ -434,8 +632,12 @@ export function MeetingRecordPage() {
   const phase = recorder.phase;
   // A booking opens this screen with its title, contact and calendar event (L1, #2587); project, customer, and deal pages can also prefill context targets (#8913).
   const prefill = useSearch({ strict: false }) as RecordPrefill;
+  const urlAgendaId = prefill.agendaId?.trim() || undefined;
+  const hasUrlAgenda = urlAgendaId !== undefined;
   const [mode, setMode] = useState<'live' | 'upload'>('live');
   const [title, setTitle] = useState(prefill.title ?? '');
+  const [selectedAgenda, setSelectedAgenda] = useState<{ id: string; title: string } | null>(null);
+  const activeAgendaId = urlAgendaId ?? selectedAgenda?.id;
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable later on the meeting's page.
@@ -452,15 +654,27 @@ export function MeetingRecordPage() {
   // Off at every visit and never remembered: ticked for one recording only.
   const [liveNotes, setLiveNotes] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
-  // A strict org accepts only a written method (A2, #3160): the unwritten one is not offered, and a choice made before the policy loaded is dropped.
-  const consentPolicy = useConsentPolicy();
-  useEffect(() => {
-    if (consentPolicy === 'strict' && consentMethod === 'told_at_start') setConsentMethod('');
-  }, [consentPolicy, consentMethod]);
   const [consentAgreed, setConsentAgreed] = useState(false);
+  // Default standard orgs start in 1 click without a consent box (#9908); strict orgs require an explicit written method and confirmation (#3160).
+  const consentPolicy = useConsentPolicy();
+  const strictConsent = consentPolicy !== 'standard';
+  const prevStrictRef = useRef(strictConsent);
+  useEffect(() => {
+    const enteringStrict = !prevStrictRef.current && strictConsent;
+    prevStrictRef.current = strictConsent;
+    if (strictConsent && (enteringStrict || consentMethod === 'told_at_start')) {
+      setConsentMethod('');
+      if (enteringStrict) setConsentAgreed(false);
+    }
+  }, [strictConsent, consentMethod]);
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
   const [uploadVideoFile, setUploadVideoFile] = useState<File | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  // Synchronous lock (a double click lands before React re-renders) and a sequence that retires an upload when the org changes.
+  const uploadingFileRef = useRef(false);
+  const uploadSeqRef = useRef(0);
+  const slugRef = useRef(slug);
+  slugRef.current = slug;
   const uploadedMeetingIdRef = useRef<string | null>(null);
   const uploadedKindsRef = useRef<Set<'audio' | 'video'>>(new Set());
   const [uploadMeetingCreated, setUploadMeetingCreated] = useState(false);
@@ -468,6 +682,117 @@ export function MeetingRecordPage() {
   // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
   const [formError, setFormError] = useState<string | null>(null);
   const error = formError ?? recorder.error;
+  // Another org: the meeting a failed upload created and the files picked belong to the org left, never to this one.
+  const prevUploadSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevUploadSlugRef.current === slug) return;
+    prevUploadSlugRef.current = slug;
+    uploadSeqRef.current += 1;
+    uploadingFileRef.current = false;
+    uploadedMeetingIdRef.current = null;
+    uploadedKindsRef.current = new Set();
+    setUploadingFile(false);
+    setUploadMeetingCreated(false);
+    setUploadedKinds([]);
+    setUploadAudioFile(null);
+    setUploadVideoFile(null);
+    setFormError(null);
+    // Project, customer and deal ids picked in the org left do not exist in this one.
+    setContext({
+      projectId: normalizePrefillId(prefill.projectId),
+      partyId: normalizePrefillId(prefill.partyId),
+      dealId: normalizePrefillId(prefill.dealId),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+  const titleLocked = phase !== 'idle' || uploadingFile || uploadMeetingCreated;
+  const isIdleForm = !titleLocked;
+  const modulesVersion = useModulesVersion();
+  const meetingsEnabled = useMemo(() => {
+    void modulesVersion;
+    try {
+      return installedModules().includes('meetings');
+    } catch {
+      return false;
+    }
+  }, [modulesVersion]);
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    ...READ_ONCE,
+    retry: false,
+  });
+  const canReadAgenda = orgQuery.data !== undefined && orgQuery.data.role !== 'viewer';
+  const quickPickQueryEnabled = isIdleForm && !hasUrlAgenda && meetingsEnabled && canReadAgenda;
+  const upcomingAgendaQuery = useQuery({
+    ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
+    enabled: quickPickQueryEnabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const upcomingEvents = useMemo(
+    () =>
+      quickPickQueryEnabled && upcomingAgendaQuery.data?.enabled === true && !upcomingAgendaQuery.error
+        ? selectUpcomingQuickPickEvents(upcomingAgendaQuery.data.events, MAX_UPCOMING_QUICK_PICK)
+        : [],
+    [quickPickQueryEnabled, upcomingAgendaQuery.data, upcomingAgendaQuery.error],
+  );
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMs ?? Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined || upcomingEvents.length === 0) return;
+    setLiveNowMs(Date.now());
+    const timer = setInterval(() => setLiveNowMs(Date.now()), COUNTDOWN_TICK_MS);
+    return () => clearInterval(timer);
+  }, [nowMs, upcomingEvents.length]);
+  const effectiveNowMs = nowMs ?? liveNowMs;
+  const navKey = `${slug ?? ''}\0${urlAgendaId ?? ''}\0${prefill.title ?? ''}`;
+  const prevNavKeyRef = useRef(navKey);
+  useEffect(() => {
+    if (prevNavKeyRef.current === navKey) return;
+    prevNavKeyRef.current = navKey;
+    setSelectedAgenda(null);
+    if (phase === 'idle' && !uploadingFile && !uploadMeetingCreated) {
+      setTitle(prefill.title ?? '');
+      setConsentMethod('');
+      setConsentAgreed(false);
+    }
+  }, [navKey, phase, uploadingFile, uploadMeetingCreated, prefill.title]);
+
+  const handleTitleChange = (next: string) => {
+    if (titleLocked) return;
+    setTitle(next);
+    if (selectedAgenda !== null && next.trim() === '') {
+      setSelectedAgenda(null);
+    }
+  };
+
+  const handleQuickTitle = () => {
+    if (titleLocked) return;
+    setFormError(null);
+    setSelectedAgenda(null);
+    setTitle(formatQuickMeetingTitle(locale));
+  };
+
+  const handlePickAgenda = (event: QuickPickAgendaEvent) => {
+    if (titleLocked) return;
+    setFormError(null);
+    if (selectedAgenda?.id === event.id) {
+      const prevTitle = selectedAgenda.title;
+      setSelectedAgenda(null);
+      setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
+      return;
+    }
+    const pickedTitle = event.title !== '' ? event.title : t('agenda.untitled');
+    setSelectedAgenda({ id: event.id, title: pickedTitle });
+    setTitle(pickedTitle);
+  };
+
+  const handleClearAgenda = () => {
+    if (titleLocked || selectedAgenda === null) return;
+    const prevTitle = selectedAgenda.title;
+    setSelectedAgenda(null);
+    setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
+  };
   const [elapsed, setElapsed] = useState(0);
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
@@ -491,13 +816,25 @@ export function MeetingRecordPage() {
     };
   }, []);
 
+  // Only the latest read for the current member and org may fill the list: a slower read for the org just left is dropped.
+  const recoverSeqRef = useRef(0);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const refreshRecoverable = async () => {
-    if (!store || !scope) return;
-    const metas = await store.list(scope).catch(() => []);
-    if (!unmounted.current) setRecoverable(metas.filter((m) => isOwnRecording(m.id) || Date.now() - m.updatedAt > LIVE_WITHIN_MS));
+    const seq = ++recoverSeqRef.current;
+    // The scope at call time, not the one a caller closed over before an await.
+    const requestedScope = scopeRef.current;
+    if (!store || !requestedScope) {
+      if (!unmounted.current) setRecoverable([]);
+      return;
+    }
+    const metas = await store.list(requestedScope).catch(() => []);
+    if (unmounted.current || recoverSeqRef.current !== seq || scopeRef.current !== requestedScope) return;
+    setRecoverable(metas.filter((m) => isOwnRecording(m.id) || Date.now() - m.updatedAt > LIVE_WITHIN_MS));
   };
 
   useEffect(() => {
+    setRecoverable([]);
     void refreshRecoverable();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, scope]);
@@ -526,7 +863,14 @@ export function MeetingRecordPage() {
     return () => clearInterval(timer);
   }, [phase]);
 
-  const blocker = startBlocker({ title, consentMethod, consentAgreed });
+  const cleanedTitle = sanitizeRecordingTitle(title);
+  const effectiveConsentMethod: LiveConsentMethod | '' = strictConsent
+    ? (WRITTEN_CONSENT_METHODS as readonly string[]).includes(consentMethod)
+      ? consentMethod
+      : ''
+    : 'told_at_start';
+  const effectiveConsentAgreed = strictConsent ? consentAgreed : true;
+  const blocker = startBlocker({ title: cleanedTitle, consentMethod: effectiveConsentMethod, consentAgreed: effectiveConsentAgreed });
   const unsupported = typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia || !store;
 
   const start = async () => {
@@ -542,26 +886,27 @@ export function MeetingRecordPage() {
       return;
     }
     const selectedContext = meetingContextPayload(context, contextData);
+    const startPrefill: RecordPrefill = activeAgendaId !== undefined ? { ...prefill, agendaId: activeAgendaId } : prefill;
     await startRecording({
       store,
       scope,
       slug,
-      title,
+      title: cleanedTitle,
       language,
       visibility,
       summaryTemplate,
       withVideo,
       liveNotes,
-      consentMethod: consentMethod as LiveConsentMethod,
+      consentMethod: effectiveConsentMethod as LiveConsentMethod,
       projectId: selectedContext.projectId ?? '',
       partyId: selectedContext.partyId ?? '',
       dealId: selectedContext.dealId ?? '',
-      prefill,
+      prefill: startPrefill,
     });
   };
 
   const handleUpload = async () => {
-    if (uploadingFile) return;
+    if (uploadingFileRef.current) return;
     setFormError(null);
     clearRecorderError();
     if (blocker !== null) {
@@ -572,49 +917,67 @@ export function MeetingRecordPage() {
       setFormError(t('record.uploadFileRequired'));
       return;
     }
+    const seq = ++uploadSeqRef.current;
+    const startSlug = slug;
+    // Same org and still the latest upload: may touch the shared upload state. Mounted too: may repaint or navigate.
+    const current = () => slugRef.current === startSlug && uploadSeqRef.current === seq;
+    const live = () => !unmounted.current && current();
+    uploadingFileRef.current = true;
+    const audioFile = uploadAudioFile;
+    const videoFile = uploadVideoFile;
     try {
       setUploadingFile(true);
       const selectedContext = meetingContextPayload(context, contextData);
       if (!uploadedMeetingIdRef.current) {
         const made = await orpc.meetings.create.call({
-          title: title.trim(),
+          title: cleanedTitle,
           language,
           visibility,
           keepVideo: withVideo,
           summaryTemplate,
-          consentMethod: consentMethod as LiveConsentMethod,
+          consentMethod: effectiveConsentMethod as LiveConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
+        if (!current()) return;
         uploadedMeetingIdRef.current = made.meetingId;
-        setUploadMeetingCreated(true);
+        if (live()) setUploadMeetingCreated(true);
         const extraLinks = [
           ...(prefill.calendarEventId ? [orpc.meetings.links.add.call({ meetingId: made.meetingId, kind: 'calendar_event' as const, targetId: prefill.calendarEventId })] : []),
-          ...(prefill.agendaId ? [orpc.meetings.agenda.link.call({ agendaId: prefill.agendaId, meetingId: made.meetingId })] : []),
+          ...(activeAgendaId ? [orpc.meetings.agenda.link.call({ agendaId: activeAgendaId, meetingId: made.meetingId })] : []),
         ];
         if (extraLinks.length > 0) {
           const results = await Promise.allSettled(extraLinks);
-          if (results.some((r) => r.status === 'rejected')) toast(t('links.prefillFailed'), 'error');
+          if (results.some((r) => r.status === 'rejected') && live()) toast(t('links.prefillFailed'), 'error');
         }
+        if (!current()) return;
       }
       const meetingId = uploadedMeetingIdRef.current;
       if (!uploadedKindsRef.current.has('audio')) {
-        await uploadMeetingMedia(meetingId, 'audio', uploadAudioFile);
+        await uploadMeetingMedia(meetingId, 'audio', audioFile);
+        if (!current()) return;
         uploadedKindsRef.current.add('audio');
-        setUploadedKinds([...uploadedKindsRef.current]);
+        if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
-      if (withVideo && uploadVideoFile && !uploadedKindsRef.current.has('video')) {
-        await uploadMeetingMedia(meetingId, 'video', uploadVideoFile);
+      if (withVideo && videoFile && !uploadedKindsRef.current.has('video')) {
+        await uploadMeetingMedia(meetingId, 'video', videoFile);
+        if (!current()) return;
         uploadedKindsRef.current.add('video');
-        setUploadedKinds([...uploadedKindsRef.current]);
+        if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      if (!live()) return;
       toast(t('created'), 'success');
-      void navigate({ to: '/$slug/meetings/$id', params: { slug, id: meetingId } });
+      void navigate({ to: '/$slug/meetings/$id', params: { slug: startSlug, id: meetingId } });
     } catch (err) {
+      if (!live()) return;
+      if (isConsentMethodNotAllowed(err)) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+      }
       setFormError(errorMessage(err));
     } finally {
-      setUploadingFile(false);
+      if (uploadSeqRef.current === seq) uploadingFileRef.current = false;
+      if (live()) setUploadingFile(false);
     }
   };
 
@@ -632,10 +995,22 @@ export function MeetingRecordPage() {
     if (!unmounted.current) void refreshRecoverable();
   };
 
+  const [discardingId, setDiscardingId] = useState<string | null>(null);
+  const discardingRef = useRef<string | null>(null);
   const discard = async (meta: RecordingMeta) => {
-    if (!store) return;
-    await store.remove(meta.id);
-    await refreshRecoverable();
+    if (!store || discardingRef.current !== null) return;
+    discardingRef.current = meta.id;
+    setDiscardingId(meta.id);
+    setFormError(null);
+    try {
+      await store.remove(meta.id);
+      await refreshRecoverable();
+    } catch (err) {
+      if (!unmounted.current) setFormError(errorMessage(err));
+    } finally {
+      discardingRef.current = null;
+      if (!unmounted.current) setDiscardingId(null);
+    }
   };
 
   const recording = phase === 'recording' || phase === 'paused';
@@ -651,13 +1026,28 @@ export function MeetingRecordPage() {
     if (wasIdle.current && (document.activeElement === null || document.activeElement === document.body)) statusRef.current?.focus();
     wasIdle.current = false;
   }, [phase]);
-  const startDisabled = blocker !== null || unsupported || phase !== 'idle';
-  const uploadDisabled = blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const readinessBlocker = getRecordingStartBlocker({
+    mode,
+    title,
+    consentPolicy,
+    consentMethod,
+    consentAgreed,
+    unsupported,
+    hasUploadAudioFile: uploadAudioFile !== null,
+    uploadingFile,
+    phase,
+  });
+  const startDisabled = mode === 'live' ? readinessBlocker !== null : blocker !== null || unsupported || phase !== 'idle';
+  const uploadDisabled = mode === 'upload' ? readinessBlocker !== null : blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const readinessMessage =
+    readinessBlocker === null || readinessBlocker === 'busy'
+      ? null
+      : t(`record.readiness.${readinessBlocker}`);
   const selectedContext = meetingContextPayload(displayedContext, contextData);
   const effectivePrefill: RecordPrefill = {
     ...(prefill.title !== undefined ? { title: prefill.title } : {}),
     ...(prefill.calendarEventId !== undefined ? { calendarEventId: prefill.calendarEventId } : {}),
-    ...(prefill.agendaId !== undefined ? { agendaId: prefill.agendaId } : {}),
+    ...(activeAgendaId !== undefined ? { agendaId: activeAgendaId } : {}),
     ...selectedContext,
   };
 
@@ -693,11 +1083,11 @@ export function MeetingRecordPage() {
                   <div className="text-xs text-muted-foreground">{t('record.recoverLength', { length: formatClock(meta.elapsedMs) })}</div>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null} loading={busyId === meta.id}>
+                  <Button size="sm" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null || discardingId !== null} loading={busyId === meta.id}>
                     {t('record.recoverUpload')}
                   </Button>
                   <ConfirmDialog
-                    render={<Button size="sm" variant="outline" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null} />}
+                    render={<Button size="sm" variant="outline" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null || discardingId !== null} loading={discardingId === meta.id} data-testid={`record-recover-discard-${meta.id}`} />}
                     title={t('record.discardTitle')}
                     description={t('record.discardBody')}
                     confirm={t('record.discardConfirm')}
@@ -796,8 +1186,112 @@ export function MeetingRecordPage() {
             {uploadMeetingCreated && <p className="text-xs text-muted-foreground">{t('form.lockedHint')}</p>}
             <div className="space-y-1">
               <Label htmlFor="record-title">{t('form.title')}</Label>
-              <Input id="record-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('form.titlePlaceholder')} disabled={uploadMeetingCreated} />
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                <Input
+                  id="record-title"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  placeholder={t('form.titlePlaceholder')}
+                  disabled={titleLocked}
+                  maxLength={QUICK_TITLE_MAX_CHARS}
+                  className="min-w-0 flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  disabled={titleLocked}
+                  aria-label={t('form.quickTitleAria')}
+                  onClick={handleQuickTitle}
+                  data-testid="record-quick-title"
+                >
+                  {t('form.quickTitle')}
+                </Button>
+              </div>
             </div>
+            {isIdleForm && !hasUrlAgenda && (upcomingEvents.length > 0 || selectedAgenda !== null) && (
+              <section
+                className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+                aria-labelledby="record-upcoming-heading"
+                data-testid="record-upcoming-strip"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="record-upcoming-heading" className="text-xs font-semibold text-foreground">
+                    {t('record.quickPick.title')}
+                  </h2>
+                  {selectedAgenda !== null && (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="record-agenda-selected">
+                      <Badge variant="secondary" className="min-w-0 max-w-full">
+                        <span className="truncate">{t('record.quickPick.linked', { title: selectedAgenda.title })}</span>
+                      </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-auto px-2 py-1 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                        aria-label={t('record.quickPick.clearAria')}
+                        onClick={handleClearAgenda}
+                        data-testid="record-agenda-clear"
+                      >
+                        {t('record.quickPick.clear')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                {upcomingEvents.length > 0 && (
+                  <div className="flex flex-wrap gap-2" role="group" aria-labelledby="record-upcoming-heading">
+                    {upcomingEvents.map((event) => {
+                      const displayTitle = event.title !== '' ? event.title : t('agenda.untitled');
+                      const isSelected = selectedAgenda?.id === event.id;
+                      const startText = safeEventTime(event.startsAt, locale);
+                      const endText = safeEventTime(event.endsAt, locale);
+                      const timeRange = startText && endText ? `${startText} - ${endText}` : startText || endText;
+                      const countdown = formatRecordUpcomingCountdown(event.startsAt, event.endsAt, effectiveNowMs);
+                      const countdownText =
+                        countdown === 'in_progress'
+                          ? t('record.countdown.inProgress')
+                          : countdown === 'starting_soon'
+                            ? t('record.countdown.startingSoon')
+                            : countdown !== null
+                              ? t('record.countdown.inMinutes', { minutes: String(countdown.minutes) })
+                              : null;
+                      const baseChipAria = timeRange
+                        ? t('record.quickPick.chipAria', { title: displayTitle, time: timeRange })
+                        : displayTitle;
+                      const chipAria = countdownText !== null ? `${baseChipAria} (${countdownText})` : baseChipAria;
+                      return (
+                        <Button
+                          key={event.id}
+                          type="button"
+                          variant={isSelected ? 'default' : 'outline'}
+                          size="sm"
+                          aria-pressed={isSelected}
+                          aria-label={chipAria}
+                          className="h-auto max-w-full justify-start gap-2 py-1.5 text-left max-md:min-h-11 pointer-coarse:min-h-11"
+                          onClick={() => handlePickAgenda(event)}
+                          data-testid={`record-agenda-chip-${event.id}`}
+                        >
+                          {startText !== '' && (
+                            <span className="shrink-0 font-mono text-xs tabular-nums opacity-80">{startText}</span>
+                          )}
+                          <span className="truncate">{displayTitle}</span>
+                          {countdownText !== null && (
+                            <Badge
+                              variant={countdown === 'in_progress' && !isSelected ? 'default' : 'secondary'}
+                              className="shrink-0 text-xs"
+                              data-testid={`record-agenda-countdown-${event.id}`}
+                            >
+                              {countdownText}
+                            </Badge>
+                          )}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="min-w-0 space-y-1">
                 <Label htmlFor="record-lang">{t('form.language')}</Label>
@@ -850,6 +1344,7 @@ export function MeetingRecordPage() {
                 <div className="space-y-1">
                   <Label htmlFor="record-upload-audio">{t('record.uploadAudioFile')}</Label>
                   <Input
+                    key={`audio-${slug}`}
                     id="record-upload-audio"
                     type="file"
                     accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
@@ -869,6 +1364,7 @@ export function MeetingRecordPage() {
                     <div className="space-y-1 pl-6">
                       <Label htmlFor="record-upload-video">{t('form.videoFile')}</Label>
                       <Input
+                        key={`video-${slug}`}
                         id="record-upload-video"
                         type="file"
                         accept="video/*,.mp4,.mov,.webm,.m4v"
@@ -880,31 +1376,45 @@ export function MeetingRecordPage() {
                 </div>
               </>
             )}
-            <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
-              <div className="text-sm font-semibold">{t('form.consentSectionTitle')}</div>
-              <p className="text-xs text-muted-foreground">{t('form.consentNotice')}</p>
-              <RecordingNotice meetingLanguage={language} />
-              <div className="space-y-1">
-                <Label htmlFor="record-consent-method" className="text-xs">{t('form.consentMethod')}</Label>
-                <NativeSelect id="record-consent-method" className="w-full min-w-0" value={consentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required disabled={uploadMeetingCreated}>
-                  <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
-                  {consentPolicy === 'standard' && <NativeSelectOption value="told_at_start">{t('form.toldAtStart')}</NativeSelectOption>}
-                  <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
-                  <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
-                  <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
-                </NativeSelect>
-                {consentPolicy === 'strict' && <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>}
+            {strictConsent && (
+              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+                <div className="text-sm font-semibold">{t('form.consentSectionTitle')}</div>
+                <p className="text-xs text-muted-foreground">{t('form.consentNotice')}</p>
+                <RecordingNotice meetingLanguage={language} />
+                <div className="space-y-1">
+                  <Label htmlFor="record-consent-method" className="text-xs">{t('form.consentMethod')}</Label>
+                  <NativeSelect id="record-consent-method" className="w-full min-w-0 max-md:min-h-11" value={effectiveConsentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required disabled={uploadMeetingCreated}>
+                    <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
+                    <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
+                    <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
+                    <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
+                  </NativeSelect>
+                  <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>
+                </div>
+                <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
+                  <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} disabled={uploadMeetingCreated} />
+                  <Label htmlFor="record-consent-agreed" className="cursor-pointer text-xs font-medium leading-snug max-md:min-h-11">{t('form.consentConfirmCheckbox')}</Label>
+                </div>
               </div>
-              <div className="flex items-start gap-2 pt-1">
-                <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} disabled={uploadMeetingCreated} />
-                <Label htmlFor="record-consent-agreed" className="cursor-pointer text-xs font-medium leading-snug">{t('form.consentConfirmCheckbox')}</Label>
-              </div>
-            </div>
+            )}
             {mode === 'live' ? (
               <>
-                <Button onClick={() => void start()} disabled={startDisabled} aria-describedby="record-hint">
+                <Button
+                  onClick={() => void start()}
+                  disabled={startDisabled}
+                  aria-describedby={readinessMessage ? 'record-readiness-hint record-hint' : 'record-hint'}
+                >
                   {t('record.start')}
                 </Button>
+                <p
+                  id="record-readiness-hint"
+                  role="status"
+                  aria-live="polite"
+                  className={readinessMessage ? 'text-xs text-muted-foreground' : 'sr-only'}
+                  data-testid="record-readiness-hint"
+                >
+                  {readinessMessage ?? ''}
+                </p>
                 <div className="flex items-center gap-1">
                   <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
                   <InfoPopover label={t('record.title')} side="top" align="start">
@@ -919,11 +1429,20 @@ export function MeetingRecordPage() {
                   onClick={() => void handleUpload()}
                   disabled={uploadDisabled}
                   loading={uploadingFile}
-                  aria-describedby="record-upload-hint"
+                  aria-describedby={readinessMessage ? 'record-readiness-hint record-upload-hint' : 'record-upload-hint'}
                   data-testid="record-upload-submit"
                 >
                   {uploadingFile ? t('record.uploadSubmitting') : t('record.uploadSubmit')}
                 </Button>
+                <p
+                  id="record-readiness-hint"
+                  role="status"
+                  aria-live="polite"
+                  className={readinessMessage ? 'text-xs text-muted-foreground' : 'sr-only'}
+                  data-testid="record-readiness-hint"
+                >
+                  {readinessMessage ?? ''}
+                </p>
                 <p id="record-upload-hint" className="text-xs text-muted-foreground">{t('record.uploadHint')}</p>
               </>
             )}
@@ -932,7 +1451,7 @@ export function MeetingRecordPage() {
       )}
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
-          <LiveScratchpad meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          <LiveScratchpad key={activeMeetingId} meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
           <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={effectivePrefill} />
         </div>
       )}

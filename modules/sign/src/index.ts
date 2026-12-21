@@ -33,6 +33,15 @@ export {
   type SigningEventHashInput,
   type VerifyEventChainResult,
 } from './events.ts';
+export {
+  SIGN_MESSAGING_EXCLUDED_SOURCE_KINDS,
+  SIGN_MESSAGING_SMS_QUEUED_EVENT,
+  SIGN_MESSAGING_ZNS_QUEUED_EVENT,
+  signMessagingCommands,
+  signMessagingMonthKey,
+  signMessagingQueries,
+  type SignMessagingDeliveryReadResult,
+} from './messaging.ts';
 export { signManifest } from './manifest.ts';
 export {
   applyEnvelopeVisibilityFilter,
@@ -55,8 +64,10 @@ export {
   crc32 as pngCrc32,
   expectedPngIdatByteLength,
   validPngColorAndDepth,
+  validatePngBase64,
   validatePngScanlines,
   validateSignaturePngBase64,
+  type PngValidationOptions,
   type ValidatedSignaturePng,
 } from './png.ts';
 export { signDirectPublicCommands } from './direct-public.ts';
@@ -329,6 +340,15 @@ export {
   type SignDocxConvertPendingJob,
   type SignDocxConvertStatus,
 } from './docx-convert.ts';
+export {
+  signDriveImportBlobKey,
+  signDriveImportCommands,
+  signDriveImportQueries,
+  zSignDriveImportCompleteInput,
+  zSignDriveImportRequestInput,
+  zSignDriveImportStatusQueryInput,
+  type SignDriveImportStatus,
+} from './drive-import.ts';
 export {
   signApiKeyCommands,
   signApiKeyQueries,

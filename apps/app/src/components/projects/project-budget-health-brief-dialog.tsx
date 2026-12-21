@@ -10,6 +10,7 @@ import {
   type ProjectBudgetHealthAiState,
   type ProjectBudgetHealthRiskStatus,
   type ProjectBudgetScopeCreepReason,
+  type ProjectMarginStatus,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { useEffect, useId, useState } from 'react';
@@ -31,9 +32,25 @@ import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { buildSalesInvoiceTimeHandoffSearch } from '../../lib/project-acceptance-pdf.ts';
-import { formatDecimalMoney } from '../../lib/projects-time.ts';
+import { formatDecimalMoney, formatSignedDecimalMoney } from '../../lib/projects-time.ts';
+import { cn } from '@ludy/ui/lib/utils';
 
 const ZERO = new Decimal(0);
+
+function marginBadgeVariant(status: ProjectMarginStatus): 'success' | 'warning' | 'destructive' | 'outline' {
+  if (status === 'negative') return 'destructive';
+  if (status === 'thin') return 'warning';
+  if (status === 'healthy') return 'success';
+  return 'outline';
+}
+
+function marginLabelKey(
+  status: ProjectMarginStatus,
+): 'marginStatusHealthy' | 'marginStatusThin' | 'marginStatusNegative' {
+  if (status === 'negative') return 'marginStatusNegative';
+  if (status === 'thin') return 'marginStatusThin';
+  return 'marginStatusHealthy';
+}
 
 function riskBadgeVariant(status: ProjectBudgetHealthRiskStatus): 'success' | 'warning' | 'destructive' {
   if (status === 'over_budget') return 'destructive';
@@ -119,7 +136,7 @@ export function ProjectBudgetHealthBriefDialog({
     if (!open) return;
     setSuggestionDraft(null);
     setCopyStatus('idle');
-  }, [open, projectId]);
+  }, [open, projectId, slug]);
 
   const brief = briefQuery.data;
   const suggestionText = suggestionDraft ?? brief?.draftSuggestion ?? '';
@@ -233,6 +250,88 @@ export function ProjectBudgetHealthBriefDialog({
                 </dd>
               </div>
             </dl>
+
+            {brief.metrics.totalActualCostAmount !== undefined && (
+              <div className="space-y-2 rounded-lg border border-border/60 bg-muted/10 p-3" data-testid="vy-budget-margin-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-foreground">{t('marginSectionTitle')}</h3>
+                  {brief.metrics.marginStatus && brief.metrics.marginStatus !== 'none' && (
+                    <Badge
+                      variant={marginBadgeVariant(brief.metrics.marginStatus)}
+                      className="text-xs"
+                      data-testid="vy-budget-margin-status-badge"
+                    >
+                      {t(marginLabelKey(brief.metrics.marginStatus))}
+                    </Badge>
+                  )}
+                </div>
+                <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" data-testid="vy-budget-margin-grid">
+                  <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{t('vyMetricLaborCost')}</dt>
+                    <dd className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="vy-brief-labor-cost">
+                      {formatDecimalMoney(brief.metrics.laborCostAmount ?? '0', locale)} {brief.metrics.currency}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{t('vyMetricExpenses')}</dt>
+                    <dd className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="vy-brief-expenses">
+                      {formatDecimalMoney(brief.metrics.expenseTotalAmount ?? '0', locale)} {brief.metrics.currency}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{t('vyMetricGrossMargin')}</dt>
+                    <dd
+                      className={cn(
+                        'mt-0.5 text-sm font-semibold tabular-nums',
+                        brief.metrics.marginStatus === 'negative'
+                          ? 'text-destructive'
+                          : brief.metrics.marginStatus === 'thin'
+                            ? 'text-warning'
+                            : 'text-foreground',
+                      )}
+                      data-testid="vy-brief-gross-margin"
+                    >
+                      {brief.metrics.grossMarginAmount !== null && brief.metrics.grossMarginAmount !== undefined
+                        ? `${formatSignedDecimalMoney(brief.metrics.grossMarginAmount, locale)} ${brief.metrics.currency}`
+                        : t('vyMetricUnset')}
+                    </dd>
+                    {brief.metrics.grossMarginPct !== null && brief.metrics.grossMarginPct !== undefined && (
+                      <dd
+                        className={cn(
+                          'mt-0.5 text-xs tabular-nums',
+                          brief.metrics.marginStatus === 'negative'
+                            ? 'text-destructive'
+                            : brief.metrics.marginStatus === 'thin'
+                              ? 'text-warning'
+                              : 'text-muted-foreground',
+                        )}
+                        data-testid="vy-brief-gross-margin-pct"
+                      >
+                        {formatSignedDecimalMoney(brief.metrics.grossMarginPct, locale, false)}%
+                      </dd>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{t('vyMetricRunway')}</dt>
+                    <dd className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="vy-brief-runway">
+                      {brief.metrics.estimatedRunwayWeeks !== null && brief.metrics.estimatedRunwayWeeks !== undefined
+                        ? t('runwayWeeksValue', {
+                            weeks: formatDecimalMoney(brief.metrics.estimatedRunwayWeeks, locale, false),
+                          })
+                        : t('runwayNotAvailable')}
+                    </dd>
+                    {brief.metrics.weeklyBurnRateAmount !== undefined && (
+                      <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums" data-testid="vy-brief-weekly-burn">
+                        {t('vyWeeklyBurnValue', {
+                          amount: formatDecimalMoney(brief.metrics.weeklyBurnRateAmount, locale),
+                          currency: brief.metrics.currency,
+                        })}
+                      </dd>
+                    )}
+                  </div>
+                </dl>
+              </div>
+            )}
 
             {brief.metrics.scopeCreepSignal && brief.metrics.scopeCreepReasons.length > 0 && (
               <Alert className="border-warning/40 bg-warning/10" data-testid="vy-budget-scope-creep-alert">

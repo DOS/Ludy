@@ -9,7 +9,12 @@ import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import type { NavMessage, ShellVisibility } from '../src/lib/apps.ts';
 import { filterPalette, findSubmenuEntry, resolvePaletteResults, type PaletteEntry } from '../src/lib/palette.ts';
-import { buildQuickActionEntries, buildRecentPaletteEntries } from '../src/lib/palette-entries.ts';
+import {
+  buildEmployeePaletteEntries,
+  buildQuickActionEntries,
+  buildRecentPaletteEntries,
+  type HrQuickActionRole,
+} from '../src/lib/palette-entries.ts';
 
 class MemoryStorage {
   readonly values = new Map<string, string>();
@@ -60,12 +65,12 @@ function stringsFor(locale: 'vi' | 'en') {
       newTask: tp.newTask,
       quickCapturePalette: tmw.quickCapturePalette,
       tasksLabel: tn.tasks,
+      hr: tp.hr,
       switchThemeAction: tp.switchThemeAction,
       switchOrgAction: tp.switchOrgAction,
       currentChoice: tp.currentChoice,
       switchOrg: (name: string) => tp.switchOrg.replace('{name}', name),
       switchLocale: (name: string) => tp.switchLocale.replace('{name}', name),
-      allClients: tn.allClients,
       addOrg: tn.addOrg,
       themeName: (th: 'light' | 'dark' | 'system') => tc.themes[th],
       signOut: tc.signOut,
@@ -154,7 +159,6 @@ describe('buildQuickActionEntries', () => {
       onQuickCapture: () => calls.push('quickCapture'),
       onNewTeamTask: () => calls.push('teamTask'),
       onSwitchOrg: (orgSlug) => calls.push(`switchOrg:${orgSlug}`),
-      onOpenClients: () => calls.push('clients'),
       onAddOrg: () => calls.push('addOrg'),
       onSetLocale: (next) => calls.push(`locale:${next}`),
       onSetTheme: (next) => calls.push(`theme:${next}`),
@@ -192,12 +196,11 @@ describe('buildQuickActionEntries', () => {
     expect(viewer.entries.find((e) => e.id === 'action:new-task')).toBeUndefined();
   });
 
-  it('handles Switch organization cleanly for both multi-org and single-org users', () => {
+  it('handles Switch organization cleanly for both multi-org and single-org users without the retired /clients entry (#11001)', () => {
     const multi = makeEntries('vi', { orgs: twoOrgs });
     const multiMenu = findSubmenuEntry(multi.entries, 'action:switch-org');
     expect(multiMenu?.children?.map((c) => c.id)).toEqual([
       'switch-org:huong-duong',
-      'switch-org:clients',
       'switch-org:add',
     ]);
     const multiItems = resolvePaletteResults(multi.entries, 'huong', [], multiMenu);
@@ -207,10 +210,10 @@ describe('buildQuickActionEntries', () => {
 
     const single = makeEntries('vi', { orgs: oneOrg });
     const singleMenu = findSubmenuEntry(single.entries, 'action:switch-org');
-    expect(singleMenu?.children?.map((c) => c.id)).toEqual(['switch-org:add', 'switch-org:clients']);
+    expect(singleMenu?.children?.map((c) => c.id)).toEqual(['switch-org:add']);
     singleMenu?.children?.[0]?.run();
-    singleMenu?.children?.[1]?.run();
-    expect(single.calls).toEqual(['addOrg', 'clients']);
+    singleMenu?.run();
+    expect(single.calls).toEqual(['addOrg', 'addOrg']);
   });
 
   it('synchronizes Switch theme live with theme-runtime and ThemeSwitcher in AccountPopover', async () => {
@@ -246,7 +249,6 @@ describe('buildQuickActionEntries', () => {
         onQuickCapture: () => undefined,
         onNewTeamTask: () => undefined,
         onSwitchOrg: () => undefined,
-        onOpenClients: () => undefined,
         onAddOrg: () => undefined,
         onSetLocale: () => undefined,
         onSetTheme: runtime.setThemeSetting,
@@ -268,5 +270,70 @@ describe('buildQuickActionEntries', () => {
     } finally {
       stop();
     }
+  });
+
+  it('gates HR quick actions strictly by role (manager vs member vs none/viewer)', () => {
+    const calls: string[] = [];
+    const runRole = (hrRole: HrQuickActionRole) =>
+      makeEntries('vi', {
+        hrRole,
+        hrHandlers: {
+          onNewEmployee: () => calls.push(`${hrRole}:newEmployee`),
+          onPayroll: () => calls.push(`${hrRole}:payroll`),
+          onAttendance: () => calls.push(`${hrRole}:attendance`),
+          onDeclarations: () => calls.push(`${hrRole}:declarations`),
+          onBankTemplates: () => calls.push(`${hrRole}:bankTemplates`),
+          onRecruiting: () => calls.push(`${hrRole}:recruiting`),
+          onMyHr: () => calls.push(`${hrRole}:myHr`),
+          onMyAttendance: () => calls.push(`${hrRole}:myAttendance`),
+          onMyPay: () => calls.push(`${hrRole}:myPay`),
+        },
+      }).entries.filter((e) => e.id.startsWith('action:hr-'));
+
+    const managerHr = runRole('manager');
+    expect(managerHr.map((e) => e.id)).toEqual([
+      'action:hr-new-employee',
+      'action:hr-payroll',
+      'action:hr-attendance',
+      'action:hr-declarations',
+      'action:hr-bank-templates',
+      'action:hr-recruiting',
+      'action:hr-my',
+    ]);
+    managerHr[0]?.run();
+    expect(calls).toEqual(['manager:newEmployee']);
+
+    const memberHr = runRole('member');
+    expect(memberHr.map((e) => e.id)).toEqual(['action:hr-my-attendance', 'action:hr-my-pay']);
+    memberHr.forEach((entry) => entry.run());
+    expect(calls).toEqual(['manager:newEmployee', 'member:myAttendance', 'member:myPay']);
+
+    expect(runRole('none')).toEqual([]);
+  });
+
+  it('builds salary-safe employee directory entries capped at 8 rows', () => {
+    const members = Array.from({ length: 10 }, (_, idx) => ({
+      id: `00000000-0000-7000-8000-00000000010${idx}`,
+      legalEntityId: '00000000-0000-7000-8000-000000000001',
+      displayName: `Nhân viên ${idx}`,
+      jobTitle: 'Kỹ sư',
+      departmentId: null,
+      departmentName: 'Kỹ thuật',
+      workEmail: `staff${idx}@example.test`,
+      startedOn: '2025-01-01',
+      tenureBucket: '1_to_3y' as const,
+      isManager: false,
+    }));
+    const selected: string[] = [];
+    const entries = buildEmployeePaletteEntries(members, (m) => selected.push(m.id));
+    expect(entries).toHaveLength(8);
+    expect(entries[0]).toMatchObject({
+      id: 'employee:00000000-0000-7000-8000-000000000100',
+      group: 'employees',
+      label: 'Nhân viên 0',
+      detail: 'Kỹ sư · Kỹ thuật · staff0@example.test',
+    });
+    entries[0]?.run();
+    expect(selected).toEqual(['00000000-0000-7000-8000-000000000100']);
   });
 });

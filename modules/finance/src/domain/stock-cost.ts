@@ -545,17 +545,24 @@ function foldMonthFifo(
   };
 }
 
-// The figures and remaining FIFO layers of `month` (YYYY-MM), carried from the first move's month (or from `options.opening` / `options.openingLayers`).
-// Null when there is no move on or before `month` and no balance carried in.
-export function monthFiguresWithLayers(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFiguresResult | null {
-  const scale = options.scale ?? 4;
-  const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
-  const carried = options.opening ?? null;
+export interface FoldOpenMonthsOptions extends FoldOptions {
+  /**
+   * When false, skips serializing intermediate FIFO layer arrays in the returned Map
+   * (useful when callers only read `figures` and `unpricedMove` across unclosed months).
+   * Defaults to true.
+   */
+  includeLayers?: boolean | undefined;
+}
+
+function prepareMonthlyBuckets(
+  moves: readonly CostMove[],
+  upToMonth: string,
+): Map<string, CostMove[]> {
   const byMonth = new Map<string, CostMove[]>();
   const transfersByMonth = new Map<string, CostMove[]>();
   for (const move of moves) {
     const key = monthOf(move.date);
-    if (key > month) continue;
+    if (key > upToMonth) continue;
     if (move.sourceType === 'transfer') {
       const tb = transfersByMonth.get(key);
       if (tb) tb.push(move);
@@ -575,32 +582,109 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
       else byMonth.set(key, [...transfers]);
     }
   }
-  if (byMonth.size === 0 && carried === null) return null;
-  let balance: Balance = carried ? { quantity: money(carried.quantity), value: money(carried.value) } : { quantity: money(0), value: money(0) };
-  let layers: InternalLayer[] = [];
-  if (method === 'fifo') {
-    if (options.openingLayers && options.openingLayers.length > 0) {
-      layers = options.openingLayers
-        .filter((l) => money(l.remainingQuantity).greaterThan(0))
-        .map((l) => ({
-          sourceDate: l.sourceDate,
-          sourceMoveId: l.sourceMoveId,
-          qty: money(l.remainingQuantity),
-          unitCost: money(l.unitCost),
-          val: money(l.remainingValue),
-        }));
-    } else if (balance.quantity.greaterThan(0)) {
-      layers = [
-        {
-          sourceDate: `${month}-01`,
-          sourceMoveId: null,
-          qty: balance.quantity,
-          unitCost: balance.value.dividedBy(balance.quantity),
-          val: balance.value,
-        },
-      ];
-    }
+  return byMonth;
+}
+
+function initOpeningLayers(
+  method: StockCostingMethod,
+  balance: Balance,
+  openingLayers: readonly FifoLayer[] | undefined,
+  syntheticMonth: string,
+): InternalLayer[] {
+  if (method !== 'fifo') return [];
+  if (openingLayers && openingLayers.length > 0) {
+    return openingLayers
+      .filter((l) => money(l.remainingQuantity).greaterThan(0))
+      .map((l) => ({
+        sourceDate: l.sourceDate,
+        sourceMoveId: l.sourceMoveId,
+        qty: money(l.remainingQuantity),
+        unitCost: money(l.unitCost),
+        val: money(l.remainingValue),
+      }));
   }
+  if (balance.quantity.greaterThan(0)) {
+    return [
+      {
+        sourceDate: `${syntheticMonth}-01`,
+        sourceMoveId: null,
+        qty: balance.quantity,
+        unitCost: balance.value.dividedBy(balance.quantity),
+        val: balance.value,
+      },
+    ];
+  }
+  return [];
+}
+
+// Folds all open move months up to `upToMonth` (inclusive) in a single ascending pass,
+// returning a Map keyed by YYYY-MM with bit-for-bit identical MonthFiguresResult values to
+// invoking monthFiguresWithLayers(moves, m, options) per month (plus `upToMonth`).
+// Empty Map when there is no move on or before `upToMonth` and no balance carried in.
+export function foldOpenMonthsWithLayers(
+  moves: readonly CostMove[],
+  upToMonth: string,
+  options: FoldOpenMonthsOptions = {},
+): Map<string, MonthFiguresResult> {
+  const scale = options.scale ?? 4;
+  const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
+  const includeLayers = options.includeLayers !== false;
+  const carried = options.opening ?? null;
+  const byMonth = prepareMonthlyBuckets(moves, upToMonth);
+  const results = new Map<string, MonthFiguresResult>();
+  if (byMonth.size === 0 && carried === null) return results;
+
+  const sortedMonths = [...byMonth.keys()].sort();
+  let balance: Balance = carried
+    ? { quantity: money(carried.quantity), value: money(carried.value) }
+    : { quantity: money(0), value: money(0) };
+  let layers = initOpeningLayers(method, balance, options.openingLayers, sortedMonths[0] ?? upToMonth);
+  const moveUnitCosts = new Map<string, Dec>();
+  const foldOne = (m: string, list: readonly CostMove[]) => {
+    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts);
+    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts);
+    return foldMonthWeightedAverage(balance, m, list, scale);
+  };
+
+  for (const key of sortedMonths) {
+    const step = foldOne(key, byMonth.get(key) as CostMove[]);
+    balance = step.closing;
+    layers = step.layers;
+    results.set(key, {
+      figures: step.figures,
+      layers: method === 'fifo' && includeLayers ? serializeLayers(step.layers) : [],
+      unpricedMove: step.unpricedMove,
+    });
+  }
+  if (!results.has(upToMonth)) {
+    const finalStep = foldOne(upToMonth, []);
+    results.set(upToMonth, {
+      figures: finalStep.figures,
+      layers: method === 'fifo' && includeLayers ? serializeLayers(finalStep.layers) : [],
+      unpricedMove: finalStep.unpricedMove,
+    });
+  }
+  return results;
+}
+
+// The figures and remaining FIFO layers of `month` (YYYY-MM), carried from the first move's month (or from `options.opening` / `options.openingLayers`).
+// Null when there is no move on or before `month` and no balance carried in.
+// Keeps O(remaining layers) peak memory by serializing FIFO layers only for the final requested `month`.
+export function monthFiguresWithLayers(
+  moves: readonly CostMove[],
+  month: string,
+  options: FoldOptions = {},
+): MonthFiguresResult | null {
+  const scale = options.scale ?? 4;
+  const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
+  const carried = options.opening ?? null;
+  const byMonth = prepareMonthlyBuckets(moves, month);
+  if (byMonth.size === 0 && carried === null) return null;
+
+  let balance: Balance = carried
+    ? { quantity: money(carried.quantity), value: money(carried.value) }
+    : { quantity: money(0), value: money(0) };
+  let layers = initOpeningLayers(method, balance, options.openingLayers, month);
   const moveUnitCosts = new Map<string, Dec>();
   let last: { figures: MonthFigures; layers: InternalLayer[]; unpricedMove: boolean } | null = null;
   const foldOne = (m: string, list: readonly CostMove[]) => {
@@ -616,10 +700,18 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
     last = step;
   }
   if (last !== null && last.figures.month === month) {
-    return { figures: last.figures, layers: method === 'fifo' ? serializeLayers(last.layers) : [], unpricedMove: last.unpricedMove };
+    return {
+      figures: last.figures,
+      layers: method === 'fifo' ? serializeLayers(last.layers) : [],
+      unpricedMove: last.unpricedMove,
+    };
   }
   const finalStep = foldOne(month, []);
-  return { figures: finalStep.figures, layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [], unpricedMove: finalStep.unpricedMove };
+  return {
+    figures: finalStep.figures,
+    layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [],
+    unpricedMove: finalStep.unpricedMove,
+  };
 }
 
 // Backwards-compatible wrapper returning MonthFigures | null.

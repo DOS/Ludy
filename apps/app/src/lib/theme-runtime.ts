@@ -50,12 +50,17 @@ function apply(): void {
     return;
   }
   applying = true;
+  root.classList?.toggle?.('ludy-theme-switching', true);
   try {
     root.classList?.toggle?.('dark', dark);
     if (root.style) root.style.colorScheme = nextScheme;
     if (meta) meta.content = nextMetaContent;
-    activeObserver?.takeRecords?.();
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      void window.getComputedStyle(root).opacity;
+    }
   } finally {
+    root.classList?.toggle?.('ludy-theme-switching', false);
+    activeObserver?.takeRecords?.();
     applying = false;
   }
 }

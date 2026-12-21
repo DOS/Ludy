@@ -7,6 +7,7 @@ import { financeContractParts } from './contract-finance.ts';
 import { adsContract, emailContract, projectsContract } from './contract-ads-projects-sign.ts';
 import { signContract } from './contract-sign.ts';
 import { analyticsContract } from './contract-analytics.ts';
+import { messengerContract } from './contract-messenger.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
@@ -17,6 +18,8 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 
 // The org for org-scoped procedures comes from the `x-ludy-org` header (slug), never from input.
 export type ContractRouter = {
+  financeDocumentRequests: typeof financeContractParts.documentRequests;
+  financeBalanceConfirmations: typeof financeContractParts.balanceConfirmations;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
@@ -44,6 +47,8 @@ export type ContractRouter = {
   savedViews: typeof inboxContractParts.savedViews;
   conversations: typeof inboxContractParts.conversations;
   search: typeof inboxContractParts.search;
+  adInvoicePosting: typeof financeContractParts.adInvoicePosting;
+  journalVoucher: typeof financeContractParts.journalVoucher;
   journal: typeof financeContractParts.journal;
   vouchers: typeof financeContractParts.vouchers;
   openingBalance: typeof financeContractParts.openingBalance;
@@ -55,6 +60,7 @@ export type ContractRouter = {
   household: typeof financeContractParts.household;
   supplierBank: typeof financeContractParts.supplierBank;
   supplierPayment: typeof financeContractParts.supplierPayment;
+  paymentCollection: typeof financeContractParts.paymentCollection;
   paymentReminders: typeof financeContractParts.paymentReminders;
   einvoice: typeof financeContractParts.einvoice;
   originals: typeof financeContractParts.originals;
@@ -69,15 +75,20 @@ export type ContractRouter = {
   cashCount: typeof financeContractParts.cashCount;
   financeCashForecast: typeof financeContractParts.financeCashForecast;
   financeAskBooks: typeof financeContractParts.financeAskBooks;
+  financeBooksHealth: typeof financeContractParts.financeBooksHealth;
   financeOverview: typeof financeContractParts.financeOverview;
   financeWorkbench: typeof financeContractParts.financeWorkbench;
   financeRiskControl: typeof financeContractParts.financeRiskControl;
   financeRecovery: typeof financeContractParts.financeRecovery;
+  advanceRequests: typeof financeContractParts.advanceRequests;
+  expenseClaims: typeof financeContractParts.expenseClaims;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeCosting: typeof financeContractParts.financeCosting;
+  financeWorkingCapital: typeof financeContractParts.financeWorkingCapital;
+  financeInventoryHealth: typeof financeContractParts.financeInventoryHealth;
   financeYearEnd: typeof financeContractParts.financeYearEnd;
   financeBadDebtProvision: typeof financeContractParts.financeBadDebtProvision;
   financeFxRevaluation: typeof financeContractParts.financeFxRevaluation;
@@ -116,6 +127,7 @@ export type ContractRouter = {
   projects: typeof projectsContract;
   sign: typeof signContract;
   analytics: typeof analyticsContract;
+  messenger: typeof messengerContract;
 };
 
 export const contract: ContractRouter = {
@@ -146,6 +158,10 @@ export const contract: ContractRouter = {
   savedViews: inboxContractParts.savedViews,
   conversations: inboxContractParts.conversations,
   search: inboxContractParts.search,
+  financeDocumentRequests: financeContractParts.documentRequests,
+  financeBalanceConfirmations: financeContractParts.balanceConfirmations,
+  adInvoicePosting: financeContractParts.adInvoicePosting,
+  journalVoucher: financeContractParts.journalVoucher,
   journal: financeContractParts.journal,
   vouchers: financeContractParts.vouchers,
   openingBalance: financeContractParts.openingBalance,
@@ -157,6 +173,7 @@ export const contract: ContractRouter = {
   household: financeContractParts.household,
   supplierBank: financeContractParts.supplierBank,
   supplierPayment: financeContractParts.supplierPayment,
+  paymentCollection: financeContractParts.paymentCollection,
   paymentReminders: financeContractParts.paymentReminders,
   einvoice: financeContractParts.einvoice,
   originals: financeContractParts.originals,
@@ -171,15 +188,20 @@ export const contract: ContractRouter = {
   cashCount: financeContractParts.cashCount,
   financeCashForecast: financeContractParts.financeCashForecast,
   financeAskBooks: financeContractParts.financeAskBooks,
+  financeBooksHealth: financeContractParts.financeBooksHealth,
   financeOverview: financeContractParts.financeOverview,
   financeWorkbench: financeContractParts.financeWorkbench,
   financeRiskControl: financeContractParts.financeRiskControl,
   financeRecovery: financeContractParts.financeRecovery,
+  advanceRequests: financeContractParts.advanceRequests,
+  expenseClaims: financeContractParts.expenseClaims,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
   financeCosting: financeContractParts.financeCosting,
+  financeWorkingCapital: financeContractParts.financeWorkingCapital,
+  financeInventoryHealth: financeContractParts.financeInventoryHealth,
   financeYearEnd: financeContractParts.financeYearEnd,
   financeBadDebtProvision: financeContractParts.financeBadDebtProvision,
   financeFxRevaluation: financeContractParts.financeFxRevaluation,
@@ -218,6 +240,7 @@ export const contract: ContractRouter = {
   projects: projectsContract,
   sign: signContract,
   analytics: analyticsContract,
+  messenger: messengerContract,
 };
 
 export type Contract = typeof contract;

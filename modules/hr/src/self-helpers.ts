@@ -68,6 +68,7 @@ export async function assertNotSelfApprover(
 export async function isActiveOperationalDelegateForDelegator(
   trx: QueryContext['trx'],
   orgId: string,
+  legalEntityId: string,
   delegatorUserId: string,
   delegateUserId: string,
   todayVn: string,
@@ -76,6 +77,7 @@ export async function isActiveOperationalDelegateForDelegator(
     .selectFrom('ludy_hr.approval_delegation')
     .select('id')
     .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
     .where('delegator_user_id', '=', delegatorUserId)
     .where('delegate_user_id', '=', delegateUserId)
     .where('status', '=', 'active')
@@ -113,7 +115,7 @@ export async function resolveOperationalL1Authority(
   }
   const dept = await trx
     .selectFrom('ludy_hr.department')
-    .select(['manager_user_id', 'archived_at'])
+    .select(['legal_entity_id', 'manager_user_id', 'archived_at'])
     .where('org_id', '=', orgId)
     .where('id', '=', req.department_id)
     .executeTakeFirst();
@@ -127,6 +129,7 @@ export async function resolveOperationalL1Authority(
   const delegated = await isActiveOperationalDelegateForDelegator(
     trx,
     orgId,
+    dept.legal_entity_id,
     dept.manager_user_id,
     callerUserId,
     todayVn,

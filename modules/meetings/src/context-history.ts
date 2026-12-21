@@ -6,8 +6,9 @@
 // Security and tenancy:
 // - Caller must be able to read `input.meetingId` (`openMeeting`, enforcing meeting RLS and text retention).
 // - Every linked project, party and deal is authorized for the caller BEFORE querying other meetings:
-//   private projects the caller cannot open (`projects.project.titles`), unreadable deals (`crm.deal.get`),
-//   and parties hidden by RLS are excluded so no existence or meeting overlap can leak.
+//   private projects the caller cannot open (`projects.project.titles`), unreadable deals (`crm.deal.titles`),
+//   and parties hidden by RLS or merged as duplicates (`duplicate_of IS NOT NULL`) are excluded so no
+//   existence or meeting overlap can leak.
 // - Candidate meetings and their links/results/action items are queried under caller RLS (attendees-only meetings
 //   the caller cannot read never appear; draft results and draft action items never appear).
 // - Pure deterministic read: no model calls, no writes.
@@ -15,6 +16,7 @@ import { sql } from 'kysely';
 import {
   CONTEXT_HISTORY_DECISIONS_MAX,
   CONTEXT_HISTORY_MEETINGS_MAX,
+  SERIES_TASK_STATUSES,
   zMeetingContextHistory,
   zMeetingContextHistoryInput,
   type ContextHistoryScopeKind,
@@ -22,7 +24,8 @@ import {
   type MeetingContextHistoryMeeting,
   type MeetingContextHistoryScope,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { resolveDealTitlesBatch, resolvePartyNamesBatch, resolveProjectTitlesBatch } from './open-action-items.ts';
 import { vnDay } from './retention.ts';
 import { seriesCardItemsOfBatch } from './series.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
@@ -56,58 +59,38 @@ function emptyHistory(meetingId: string, scopes: MeetingContextHistoryScope[] = 
 }
 
 // Authorize and label each scope the current meeting is linked to, keeping only scopes the caller may open.
-async function resolveAuthorizedScopes(
+export async function resolveAuthorizedScopes(
   ctx: QueryContext,
   projectIds: readonly string[],
   dealIds: readonly string[],
   partyIds: readonly string[],
 ): Promise<MeetingContextHistoryScope[]> {
   const scopes: MeetingContextHistoryScope[] = [];
+  const uniqueProjectIds = uniqueIds(projectIds);
+  const uniqueDealIds = uniqueIds(dealIds);
+  const uniquePartyIds = uniqueIds(partyIds);
 
-  if (projectIds.length > 0) {
-    try {
-      const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [...projectIds] });
-      if (answer.status === 'ok') {
-        const byId = new Map(answer.value.map((p) => [p.id, p.name] as const));
-        for (const id of projectIds) {
-          if (byId.has(id)) {
-            scopes.push({ kind: 'project', targetId: id, label: byId.get(id) ?? null });
-          }
-        }
-      }
-    } catch (error: unknown) {
-      if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) {
-        throw error;
-      }
+  const projectTitles = await resolveProjectTitlesBatch(ctx, uniqueProjectIds);
+  for (const id of uniqueProjectIds) {
+    const name = projectTitles.get(id);
+    if (name !== undefined) {
+      scopes.push({ kind: 'project', targetId: id, label: name });
     }
   }
 
-  for (const dealId of dealIds) {
-    try {
-      const answer = await ctx.query<{ id: string; title: string }>('crm.deal.get', { dealId });
-      if (answer.status === 'ok') {
-        scopes.push({ kind: 'deal', targetId: dealId, label: answer.value.title });
-      }
-    } catch (error: unknown) {
-      if (error instanceof DomainError && (error.code === 'DEAL_NOT_FOUND' || error.code === 'FORBIDDEN')) {
-        continue;
-      }
-      throw error;
+  const dealTitles = await resolveDealTitlesBatch(ctx, uniqueDealIds);
+  for (const id of uniqueDealIds) {
+    const deal = dealTitles.get(id);
+    if (deal !== undefined) {
+      scopes.push({ kind: 'deal', targetId: id, label: deal.title });
     }
   }
 
-  if (partyIds.length > 0) {
-    const parties = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', 'name'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', [...partyIds])
-      .execute();
-    const byId = new Map(parties.map((p) => [p.id, p.name] as const));
-    for (const id of partyIds) {
-      if (byId.has(id)) {
-        scopes.push({ kind: 'party', targetId: id, label: byId.get(id) ?? null });
-      }
+  const partyNames = await resolvePartyNamesBatch(ctx, uniquePartyIds);
+  for (const id of uniquePartyIds) {
+    const name = partyNames.get(id);
+    if (name !== undefined) {
+      scopes.push({ kind: 'party', targetId: id, label: name });
     }
   }
 
@@ -175,6 +158,29 @@ export const meetingContextHistory = defineQuery({
       .where('m.id', '<>', input.meetingId)
       .where(sql<boolean>`coalesce(m.started_at, m.created_at) < ${current.at}`)
       .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`)
+      .where(
+        sql<boolean>`(
+          EXISTS (
+            SELECT 1
+            FROM ludy_meetings.meeting_result r
+            WHERE r.org_id = m.org_id
+              AND r.meeting_id = m.id
+              AND r.stage = 'published'
+              AND pg_catalog.jsonb_typeof(r.decisions) = 'array'
+              AND pg_catalog.jsonb_array_length(r.decisions) > 0
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_meetings.action_item a
+            LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
+            WHERE a.org_id = m.org_id
+              AND a.meeting_id = m.id
+              AND a.stage = 'published'
+              AND a.status <> 'dismissed'
+              AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
+          )
+        )`,
+      )
       .groupBy(['m.id', 'm.title', 'm.started_at', 'm.created_at'])
       .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
       .orderBy('m.id', 'desc')

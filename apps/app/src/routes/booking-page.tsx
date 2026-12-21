@@ -389,6 +389,10 @@ export function dealIdOf(search: string): string | null {
   return id !== null && DEAL_ID.test(id) ? id.toLowerCase() : null;
 }
 
+export function isPublicBookingZnsConsentVisible(page: Pick<Page, 'znsAvailable'> | null | undefined, phone: string): boolean {
+  return page?.znsAvailable !== false && phone.trim().length > 0;
+}
+
 function Book({ path, zone }: { path: string; zone: string }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
@@ -437,7 +441,9 @@ function Book({ path, zone }: { path: string; zone: string }) {
       note: form.note.trim() || null,
       timeZone: zone,
       ...(dealToken ? { dealToken } : dealId ? { dealId } : {}),
-      ...(form.phone.trim() && form.znsConsent ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION } : {}),
+      ...(isPublicBookingZnsConsentVisible(page.data, form.phone) && form.znsConsent
+        ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION }
+        : {}),
       ...(siteKey && check ? { turnstile: check } : {}),
     });
   };
@@ -464,6 +470,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
     );
   }
   const { eventType, orgName } = page.data;
+  const showZnsConsent = isPublicBookingZnsConsentVisible(page.data, form.phone);
   return (
     <main className="mx-auto max-w-2xl space-y-4 p-4 sm:p-6">
       <header>
@@ -517,7 +524,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
               <Label htmlFor="booking-phone">{t('phone')}</Label>
               <Input id="booking-phone" type="tel" maxLength={30} autoComplete="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
             </div>
-            {form.phone.trim().length > 0 ? (
+            {showZnsConsent ? (
               <label htmlFor="booking-zns-consent" className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm text-muted-foreground">
                 <Checkbox
                   id="booking-zns-consent"

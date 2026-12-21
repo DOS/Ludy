@@ -34,15 +34,16 @@ const SIDEBAR_TAB_TESTID: Record<string, string> = {
   'Mẫu ngân hàng': 'sidebar-hr-payroll-bank-templates',
 };
 
+
 // A menu item of the first group, by the name the menu gives it.
 export async function openMenu(page: Page, name: string): Promise<void> {
-  await page.getByRole('navigation').getByRole('link', { name, exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
 }
 
 // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
 // If the current app has no "Thêm" fold (e.g. Engage grouped sections), opens the link directly.
 export async function openMoreItem(page: Page, name: string): Promise<void> {
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
   if ((await toggle.count()) > 0) {
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
@@ -53,7 +54,7 @@ export async function openMoreItem(page: Page, name: string): Promise<void> {
 
 // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
 export async function openTab(page: Page, name: string): Promise<void> {
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const testId = SIDEBAR_TAB_TESTID[name];
   if (testId) {
     const link = nav.getByTestId(testId);
@@ -78,6 +79,6 @@ export async function openLedger(page: Page): Promise<void> {
 
 // Phiếu thu chi: submenu item under Chứng từ (lean nav F3, #4793; Wave 5 #7972).
 export async function openVouchers(page: Page): Promise<void> {
-  await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await openTab(page, 'Phiếu thu chi');
 }

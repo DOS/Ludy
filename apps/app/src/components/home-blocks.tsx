@@ -13,6 +13,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { useDeferredHomeSection } from '../lib/home-bootstrap.ts';
 import type { Role } from '../lib/members.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { MyOnboardingSopCard, countPendingOnboardingSopItems } from './notes/my-onboarding-sop-card.tsx';
 import { TodayWeekly } from './today-weekly.tsx';
 import { CardSkeleton, ErrorText } from './ui.tsx';
 
@@ -178,6 +179,16 @@ export function TeamworkMyWorkBlock({
 }) {
   const t = useTranslations('overview.blocks.teamwork_my_work');
 
+  const onboardingQuery = useQuery({
+    ...orpc.notes.onboardingPacks.myPending.queryOptions({ input: {} }),
+    enabled: notesOn && role !== undefined && role !== 'viewer',
+  });
+  const onboardingPacks = onboardingQuery.data?.packs ?? [];
+  const pendingOnboardingSopCount =
+    notesOn && role !== 'viewer'
+      ? countPendingOnboardingSopItems(onboardingPacks).totalCount
+      : 0;
+
   if (role === 'viewer') {
     if (!notesOn) return null;
     return (
@@ -215,7 +226,12 @@ export function TeamworkMyWorkBlock({
     );
   }
 
-  const collapsed = !tasksPending && !tasksError && openTaskCount === 0 && (!showWeekly || !hasWeeklySummary);
+  const collapsed =
+    !tasksPending &&
+    !tasksError &&
+    openTaskCount === 0 &&
+    pendingOnboardingSopCount === 0 &&
+    (!showWeekly || !hasWeeklySummary);
   if (collapsed) {
     return (
       <CollapsedHomeBlock
@@ -251,6 +267,14 @@ export function TeamworkMyWorkBlock({
           </div>
         </Card>
       ) : null}
+      {pendingOnboardingSopCount > 0 && (
+        <MyOnboardingSopCard
+          slug={slug}
+          role={role}
+          variant="compact"
+          packsOverride={onboardingPacks}
+        />
+      )}
       {showWeekly && <TodayWeekly slug={slug} />}
     </section>
   );

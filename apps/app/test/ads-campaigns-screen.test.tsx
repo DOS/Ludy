@@ -380,14 +380,15 @@ describe('a draft that is frozen', () => {
 
   // When Ludy last asked the platform (#3419): one line under the objects, said as a failure (with the last known state) when that read did not work, and nothing for a launch never read.
   it('says when Ludy last asked the platform about the objects, and that the state shown is the last known one after a failed read', () => {
+    // dateStyle short writes the year as 2026 in V8 and as 26 in JavaScriptCore (Bun, #2872), so either is accepted.
     const objects = [{ slot: 'ad_1', level: 'ad' as const, externalId: 'ad_404', name: 'x [ludy:0123456789]', effectiveStatus: 'PENDING_REVIEW', reviewReason: 'in_review' }];
     const live = (over: Partial<NonNullable<AdsCampaignDraftView['launch']>>) => launch({ state: 'live', step: 'live', objects, ...over });
     const read = render(builder({ draft: draft({ status: 'approved', launch: live({ statesReadAt: '2026-11-15T03:04:00.000Z', statesReadOk: true }) }) }));
     expect(read).toContain('data-testid="campaign-launch-read"');
-    expect(read).toMatch(/Asked Meta at [^<]*2026/);
+    expect(read).toMatch(/Asked Meta at [^<]*\b(?:20)?26\b/);
     expect(read).not.toContain('last known state');
     const failed = render(builder({ draft: draft({ status: 'approved', launch: live({ statesReadAt: '2026-11-15T03:04:00.000Z', statesReadOk: false }) }) }));
-    expect(failed).toMatch(/Could not ask Meta at [^<]*2026[^<]*; showing the last known state/);
+    expect(failed).toMatch(/Could not ask Meta at [^<]*\b(?:20)?26\b[^<]*; showing the last known state/);
     const vi = render(builder({ draft: draft({ status: 'approved', launch: live({ statesReadAt: '2026-11-15T03:04:00.000Z', statesReadOk: false }) }) }), 'vi');
     expect(vi).toContain('Không hỏi được Meta lúc');
     expect(vi).toContain('đang hiện trạng thái đã biết gần nhất');

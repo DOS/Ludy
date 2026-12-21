@@ -46,6 +46,7 @@ export function openAssetMonths(
   year: number,
   today: string,
   fiscalYearEndMonth = 12,
+  bookCurrency = 'VND',
 ): number {
   let open = 0;
   for (const ym of fiscalYearMonths(year, fiscalYearEndMonth)) {
@@ -55,7 +56,7 @@ export function openAssetMonths(
     const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
     if (next > today) break;
     for (const asset of assets) {
-      if (money(monthAmount(asset, month)).isZero() || posted.has(`${asset.id}|${month}`)) continue;
+      if (money(monthAmount(asset, month, bookCurrency)).isZero() || posted.has(`${asset.id}|${month}`)) continue;
       open += 1;
     }
   }
