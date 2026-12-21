@@ -354,7 +354,9 @@ export function NotesMeetingsHub({
   const createPrepNote = useMutation({
     mutationFn: async ({ event, originSlug, originEpoch, requestId }: CreatePrepNoteVars) => {
       const cleanEventTitle = sanitizeHubDisplayText(event.title);
-      const existing = findExistingMeetingPrepNote(existingNotes, cleanEventTitle);
+      const existing =
+        findExistingMeetingPrepNote(existingNotes, cleanEventTitle) ??
+        (cleanEventTitle !== event.title ? findExistingMeetingPrepNote(existingNotes, event.title) : null);
       if (existing) {
         return {
           noteId: existing.id,
@@ -737,7 +739,9 @@ export function NotesMeetingsHub({
                 {upcomingEvents.map((ev) => {
                   const safeTitle = sanitizeHubDisplayText(ev.title);
                   const dateTimeLabel = formatSafeHubTimestamp(ev.startsAt, f.dateTime);
-                  const existing = findExistingMeetingPrepNote(existingNotes, safeTitle);
+                  const existing =
+                    findExistingMeetingPrepNote(existingNotes, safeTitle) ??
+                    (safeTitle !== ev.title ? findExistingMeetingPrepNote(existingNotes, ev.title) : null);
                   const isCreating = creatingEventId === ev.id;
                   return (
                     <li

@@ -20,6 +20,7 @@ import {
   type AgendaEvent,
   type AgendaList,
   type MeetingListItem,
+  type NoteSummary,
   type NotebookSummary,
   type SeriesOpenItem,
 } from '@ludy/kernel-contract';
@@ -342,6 +343,15 @@ async function flushMicrotasks() {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+async function waitForCondition(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={state.client}>
@@ -404,6 +414,7 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
     const render = async (nextElement: ReactNode) => {
+      // Flush mount and passive effects first so TanStack Query observers start fetching before we await retry timers.
       await act(async () => {
         root.render(
           <QueryClientProvider client={state.client}>
@@ -412,6 +423,8 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
             </IntlProvider>
           </QueryClientProvider>,
         );
+      });
+      await act(async () => {
         await flushMicrotasks();
       });
     };
@@ -677,6 +690,12 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
       />,
     );
 
+    await waitForCondition(
+      () =>
+        container.querySelector('[data-testid="notes-meetings-hub-unsaved-error"]') !== null &&
+        container.querySelector('[data-testid="notes-meetings-hub-upcoming-error"]') !== null,
+    );
+
     const unsavedErr = container.querySelector('[data-testid="notes-meetings-hub-unsaved-error"]');
     const upcomingErr = container.querySelector('[data-testid="notes-meetings-hub-upcoming-error"]');
     expect(unsavedErr).not.toBeNull();
@@ -699,8 +718,14 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
     await act(async () => {
       clickNode(unsavedRetry);
       clickNode(upcomingRetry);
-      await flushMicrotasks();
     });
+    await waitForCondition(
+      () =>
+        container.querySelector('[data-testid="notes-meetings-hub-unsaved-error"]') === null &&
+        container.querySelector('[data-testid="notes-meetings-hub-upcoming-error"]') === null &&
+        container.querySelector(`[data-testid="notes-hub-meeting-${MEETING_1_ID}"]`) !== null &&
+        container.querySelector(`[data-testid="notes-hub-upcoming-${EVENT_1_ID}"]`) !== null,
+    );
 
     expect(container.querySelector('[data-testid="notes-meetings-hub-unsaved-error"]')).toBeNull();
     expect(container.querySelector('[data-testid="notes-meetings-hub-upcoming-error"]')).toBeNull();
@@ -710,6 +735,55 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
     expect(container.querySelector(`[data-testid="notes-hub-upcoming-${EVENT_1_ID}"]`)?.textContent).toContain(
       'Lịch họp đã khôi phục',
     );
+  });
+
+  it('still recognizes legacy prep notes whose titles retained ZWJ emoji sequences instead of creating duplicates', async () => {
+    const zwjTitle = 'Họp kỹ thuật \u{1F468}\u200D\u{1F4BB}';
+    const legacyPrepNote: NoteSummary = {
+      id: NOTE_1_ID,
+      title: `Chuẩn bị họp: ${zwjTitle}`,
+      authorUserId: USER_1_ID,
+      mine: true,
+      notebookId: null,
+      sourceMeetingId: null,
+      sourceKind: null,
+      visibility: 'private',
+      tags: ['hop'],
+      pinned: false,
+      tainted: false,
+      revision: 1,
+      createdAt: '2026-12-09T01:00:00.000Z',
+      updatedAt: '2026-12-09T01:00:00.000Z',
+      archivedAt: null,
+      deletedAt: null,
+    };
+    state.meetingsListImpl = async () => [];
+    state.agendaListImpl = async () => ({
+      enabled: true,
+      events: [makeEvent({ id: EVENT_1_ID, title: zwjTitle })],
+    });
+
+    const onOpenNote = vi.fn();
+    const { container } = await mountNode(
+      'vi',
+      <NotesMeetingsHub
+        slug="org-a"
+        writer={true}
+        existingNotes={[legacyPrepNote]}
+        onOpenNote={onOpenNote}
+      />,
+    );
+
+    const prepBtn = container.querySelector(`[data-testid="notes-hub-prep-event-${EVENT_1_ID}"]`);
+    expect(prepBtn?.textContent).toContain(viMessages.notes.meetingsHub.openPrepNote);
+
+    await act(async () => {
+      clickNode(prepBtn);
+      await flushMicrotasks();
+    });
+
+    expect(state.notesCreateCalls).toHaveLength(0);
+    expect(onOpenNote).toHaveBeenCalledWith(NOTE_1_ID, { visibility: 'private', notebookId: null });
   });
 
   it('hides strips quietly on MODULE_OFF and disables queries on org mismatch or blank slug', async () => {
