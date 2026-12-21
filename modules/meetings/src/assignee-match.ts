@@ -67,17 +67,22 @@ function nameWords(said: string): Word[] {
   }
   return rest.slice(0, end);
 }
+// Connectors written with marks. A word with marks must be one of them: Bền, Bến and Thước are names, though they fold to "ben" and "thuoc".
+const CONNECTORS_MARKED = new Set(['bên', 'của', 'nhóm', 'thuộc']);
+// Connectors that may be a name when typed with no marks.
+const CONNECTORS_OR_NAMES = new Set(['ben', 'thuoc']);
+// Whether word `i` starts a description of the person. A "ben" or "thuoc" with no marks and nothing after it is the given name ("Nguyen Van Ben").
 function isConnector(words: readonly Word[], i: number): boolean {
-  const w = words[i]?.plain ?? '';
-  return CONNECTOR_SET.has(w) || (w === 'bo' && words[i + 1]?.plain === 'phan');
+  const w = words[i];
+  const next = words[i + 1];
+  if (w === undefined) return false;
+  if (w.plain === 'bo') return (w.exact === 'bộ' || !w.marked) && next?.plain === 'phan';
+  if (w.marked) return CONNECTORS_MARKED.has(w.exact);
+  return CONNECTOR_SET.has(w.plain) && (next !== undefined || !CONNECTORS_OR_NAMES.has(w.plain));
 }
-// Whether the word right after the honorifics starts a description ("chị bên kho"). A last word is a name ("anh Ben"). A word written with marks must be the connector itself: Bền and Thước are names. With no
-// marks, "ben" and "thuoc" may be a name too ("anh Ben Nguyen"), so they are kept as one.
-const DESCRIPTION_STARTS = new Set(['bên', 'của', 'cua', 'nhóm', 'nhom', 'team', 'thuộc']);
+// The same for the word right after the honorifics ("chị bên kho"), where a last word ("anh Team") and a "ben" or "thuoc" with no marks ("anh Ben Nguyen") are the name.
 function startsDescription(words: readonly Word[], i: number): boolean {
-  const word = words[i]?.exact ?? '';
-  const next = words[i + 1]?.exact;
-  return next !== undefined && (DESCRIPTION_STARTS.has(word) || (word === 'bộ' && next === 'phận') || (word === 'bo' && next === 'phan'));
+  return i < words.length - 1 && isConnector(words, i) && !CONNECTORS_OR_NAMES.has(words[i]?.exact ?? '');
 }
 // The name in a run of nothing but honorifics: the last word when it is a given name that only looks like one ("chị Chi", "anh Ba", "anh Anh"), else none. A last word that is the honorific itself, marks and all
 // ("anh chị", "ông bà"), "em" ("anh em", "chị em") and the plural pronouns typed with no marks name no one.

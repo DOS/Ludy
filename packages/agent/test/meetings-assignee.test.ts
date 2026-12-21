@@ -12,6 +12,9 @@ describe('looksLike', () => {
     expect(looksLike('anh Thuỷ', 'Lê Thị Thủy')).toBe(true);
     expect(looksLike('chị Thuy', 'Lê Thị Thủy')).toBe(true);
     expect(looksLike('Quan', 'Nguyễn Minh Quân')).toBe(true);
+    expect(looksLike('chị Lam', '[Sales] Lê Thị Lam')).toBe(true);
+    expect(looksLike('anh Hưng', '(Kế toán) Phạm Hoàng Hùng')).toBe(true);
+    expect(looksLike('Sales', '[Sales] Lê Thị Lam')).toBe(false);
     expect(looksLike('anh Hưng', 'Phạm Hoàng Hùng')).toBe(true);
     expect(looksLike('Minh Quang', 'Nguyễn Minh Quân')).toBe(true);
     expect(looksLike('anh Tí', 'Trần Văn Nam')).toBe(false);
