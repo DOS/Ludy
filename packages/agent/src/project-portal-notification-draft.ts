@@ -187,7 +187,7 @@ const POSTFIX_MONEY_RE =
   /(?:([+-])\s*)?(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong|đ)(?![\p{L}\p{N}]))/giu;
 const PREFIX_MONEY_RE = /(?:([+-])\s*)?[€$£¥₫]\s*(?:([+-])\s*)?(\d+(?:[.,]\d+)*)/gu;
 const SCALED_MONEY_UNIT_RE =
-  /(?<![\p{L}\p{N}])(?:\d+(?:[.,]\d+)*\s*(?:tỷ|ty|tỉ|ti|triệu|trieu|nghìn|ngàn|nghin|ngan|million|billion|thousand|tr|mn|bn|k)|(?:triệu|trieu|tỷ|ty|tỉ|nghìn|ngàn|nghin|ngan)\s+(?:đồng|dong|vnd)|(?:million|billion|thousand)\s+(?:dong|vnd|usd|eur|dollars?|euros?))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:\d+(?:[.,]\d+)*\s*(?:tỷ|ty|tỉ|ti|triệu|trieu|nghìn|ngàn|nghin|ngan|million|billion|thousand|tr|mn|bn|k)|(?:một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|trăm|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|tram)\s+(?:tỷ|ty|tỉ|triệu|trieu|nghìn|ngàn|nghin|ngan)|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+(?:thousand|million|billion)|(?:triệu|trieu|tỷ|ty|tỉ|nghìn|ngàn|nghin|ngan)\s+(?:đồng|dong|vnd)|(?:million|billion|thousand)\s+(?:dong|vnd|usd|eur|dollars?|euros?))(?![\p{L}\p{N}])/iu;
 
 function foldDiacritics(text: string): string {
   return stripStealthControls(text)
@@ -524,7 +524,9 @@ function containsUnsafeCommonText(
     return true;
   }
   if (UUID_LEAK_RE.test(text) || NON_ASCII_DIGIT_RE.test(text)) return true;
-  if (SCALED_MONEY_UNIT_RE.test(text) || hasUngroundedMoneyOrScaleWords(text)) return true;
+  if (SCALED_MONEY_UNIT_RE.test(nfc) || SCALED_MONEY_UNIT_RE.test(folded) || hasUngroundedMoneyOrScaleWords(nfc)) {
+    return true;
+  }
   if (ASSISTANT_WORD_RE.test(nfc) || ASSISTANT_WORD_RE.test(folded)) return true;
   if (hasInternalLeak(text)) return true;
 
