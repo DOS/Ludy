@@ -56320,7 +56320,7 @@ export const en = {
     },
     templateCatalog: {
       title: 'External template catalog (Open API)',
-      description: 'Opt-in adapter to connect an HTTPS open-standard contract template catalog (such as luat.app) and import blank templates with {{variable}} schemas. Disabled by default ($0 self-host parity).',
+      description: 'Opt-in adapter to connect an HTTPS open-standard contract template catalog (such as luat.app) and import blank templates with template variable schemas. Disabled by default ($0 self-host parity).',
       statusEnabled: 'Enabled',
       statusDisabled: 'Disabled',
       privacyNotice: 'Only search queries and blank template IDs leave Ludy. 100% of customer and contract data stays inside Ludy.',

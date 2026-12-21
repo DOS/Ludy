@@ -12,6 +12,7 @@
 //   - Pure PDF renderer renderExternalCatalogTemplatePdf() using modules/sign/src/pdf/writer.ts
 //     so imported blank templates + {{variable}} schemas render cleanly with Vietnamese diacritics.
 import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   SIGN_DOCX_VAR_KEY_PATTERN,
@@ -53,6 +54,7 @@ import {
   assertUserQuery,
   formatSignMicroNorm,
   requireSignSourceFile,
+  toSignMicroNorm,
   userIdOf,
   type SignCommandList,
   type SignQueryList,
@@ -320,10 +322,21 @@ class CatalogPdfCursor {
     this.y = PAGE_TOP;
   }
 
+  addPageChecked(): void {
+    if (this.doc.pages.length >= SIGN_MAX_PAGES) {
+      throw new DomainError(
+        'SIGN_CATALOG_TEMPLATE_TOO_LONG',
+        422,
+        `Mẫu hợp đồng ngoài vượt quá giới hạn ${SIGN_MAX_PAGES} trang PDF`,
+      );
+    }
+    this.page = this.doc.addPage();
+    this.y = PAGE_TOP;
+  }
+
   ensureSpace(requiredPt: number): void {
     if (this.y - requiredPt < PAGE_BOTTOM) {
-      this.page = this.doc.addPage();
-      this.y = PAGE_TOP;
+      this.addPageChecked();
     }
   }
 
@@ -403,20 +416,33 @@ function extractVariableKeys(detail: SignTemplateCatalogRemoteItemDetail): strin
   return out;
 }
 
+function sanitizeCatalogBodyLine(raw: string): string {
+  return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/(?![\t\n\r])\p{Cc}/gu, ' ')
+    .replace(/[\u2013\u2014]/g, '-')
+    .trim();
+}
+
 function resolvePreplacedFields(
   defaultFields: readonly SignTemplateCatalogRemoteDefaultField[],
   pageCount: number,
   fallbackFields: readonly ExternalCatalogPreplacedField[],
 ): readonly ExternalCatalogPreplacedField[] {
   if (defaultFields.length === 0) return fallbackFields;
+  const fallbackByRoleType = new Map<string, ExternalCatalogPreplacedField>();
+  for (const fb of fallbackFields) {
+    fallbackByRoleType.set(`${fb.roleKey}:${fb.fieldType}`, fb);
+  }
   const resolved: ExternalCatalogPreplacedField[] = [];
   for (let i = 0; i < Math.min(defaultFields.length, SIGN_TEMPLATE_CATALOG_MAX_FIELDS); i++) {
     const f = defaultFields[i]!;
-    const pageNumber = Math.max(1, Math.min(pageCount, f.pageNumber ?? pageCount));
-    const defaultX = f.roleKey === 'r2' || f.roleKey === 'r4' ? 0.54 : 0.09;
-    const defaultY = Math.min(0.86, 0.72 + (i % 3) * 0.06);
-    const defaultW = f.fieldType === 'checkbox' ? 0.04 : f.fieldType === 'date' ? 0.24 : 0.34;
-    const defaultH = f.fieldType === 'signature' ? 0.07 : f.fieldType === 'checkbox' ? 0.03 : 0.035;
+    const matched = fallbackByRoleType.get(`${f.roleKey}:${f.fieldType}`);
+    const pageNumber = Math.max(1, Math.min(pageCount, f.pageNumber ?? matched?.pageNumber ?? pageCount));
+    const defaultX = matched?.xNorm ?? (f.roleKey === 'r2' || f.roleKey === 'r4' ? 0.54 : 0.09);
+    const defaultY = matched?.yNorm ?? Math.min(0.86, 0.72 + (i % 3) * 0.06);
+    const defaultW = matched?.wNorm ?? (f.fieldType === 'checkbox' ? 0.04 : f.fieldType === 'date' ? 0.24 : 0.34);
+    const defaultH = matched?.hNorm ?? (f.fieldType === 'signature' ? 0.07 : f.fieldType === 'checkbox' ? 0.03 : 0.035);
     const xNorm = roundNorm(clampNorm(f.xNorm ?? defaultX, 0, 0.95));
     const yNorm = roundNorm(clampNorm(f.yNorm ?? defaultY, 0, 0.95));
     const wNorm = roundNorm(clampNorm(f.wNorm ?? defaultW, 0.02, Math.max(0.02, 1 - xNorm)));
@@ -485,12 +511,11 @@ export function renderExternalCatalogTemplatePdf(
 
   const rawLines = detail.bodyText.replace(/\r\n/g, '\n').split('\n');
   for (const rawLine of rawLines) {
-    const cleanLine = neutralizeContractInputText(rawLine);
+    const cleanLine = sanitizeCatalogBodyLine(rawLine);
     if (!cleanLine) {
       cursor.y -= 6;
       if (cursor.y < PAGE_BOTTOM) {
-        cursor.page = cursor.doc.addPage();
-        cursor.y = PAGE_TOP;
+        cursor.addPageChecked();
       }
       continue;
     }
@@ -645,12 +670,10 @@ const zCatalogUpsertCommandInput = z.strictObject({
 const catalogUpsertCommand = defineCommand({
   name: 'sign.template_catalog.upsert',
   input: zCatalogUpsertCommandInput,
+  risk: 'R2',
+  sideEffect: 'external',
   access: OWNER_ADMIN,
   writes: [TEMPLATE_CATALOG_SOURCE_WRITE],
-  target: (input) => ({
-    type: 'sign.template_catalog_source',
-    id: input.sourceId ?? 'new',
-  }),
   handler: async (ctx, input): Promise<SignTemplateCatalogSourceView> => {
     assertUser(ctx);
     const userId = userIdOf(ctx);
@@ -667,7 +690,7 @@ const catalogUpsertCommand = defineCommand({
     if (input.sourceId) {
       const existing = await ctx.trx
         .selectFrom('ludy_sign.template_catalog_source')
-        .select(['id', 'credential_key_id', 'credential_ciphertext', 'credential_hint'])
+        .select(['id', 'base_url', 'credential_key_id', 'credential_ciphertext', 'credential_hint'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.sourceId)
         .forUpdate()
@@ -676,19 +699,23 @@ const catalogUpsertCommand = defineCommand({
         throw new DomainError('SIGN_CATALOG_SOURCE_NOT_FOUND', 404, 'Không tìm thấy nguồn mẫu hợp đồng ngoài');
       }
 
+      // If baseUrl changed without supplying a new API key, clear the previous provider's credential so
+      // it can never be replayed to a different host.
+      const urlChanged = normalizedUrl !== existing.base_url;
+      const clearCred = Boolean(input.clearApiKey) || urlChanged;
       const nextKeyId = hasSealedPatch
         ? input.credentialKeyId!
-        : input.clearApiKey
+        : clearCred
           ? null
           : existing.credential_key_id;
       const nextCiphertext = hasSealedPatch
         ? Buffer.from(input.credentialEnvelopeBase64!, 'base64')
-        : input.clearApiKey
+        : clearCred
           ? null
           : existing.credential_ciphertext;
       const nextHint = hasSealedPatch
         ? (input.credentialHint ?? null)
-        : input.clearApiKey
+        : clearCred
           ? null
           : existing.credential_hint;
 
@@ -720,6 +747,8 @@ const catalogUpsertCommand = defineCommand({
 
       return toSourceView(updated);
     }
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.template_catalog.upsert:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_sign.template_catalog_source')
@@ -768,6 +797,8 @@ const catalogUpsertCommand = defineCommand({
 const catalogDeleteCommand = defineCommand({
   name: 'sign.template_catalog.delete',
   input: zSignTemplateCatalogDeleteInput,
+  risk: 'R2',
+  sideEffect: 'external',
   access: OWNER_ADMIN,
   writes: [TEMPLATE_CATALOG_SOURCE_WRITE],
   target: (input) => ({ type: 'sign.template_catalog_source', id: input.sourceId }),
@@ -827,6 +858,8 @@ const ROLE_LABELS: Record<'r1' | 'r2' | 'r3' | 'r4', string> = {
 const catalogImportItemCommand = defineCommand({
   name: 'sign.template_catalog.import_item',
   input: zCatalogImportCommandInput,
+  risk: 'R1',
+  sideEffect: 'none',
   access: SIGN_WRITERS,
   writes: IMPORT_TEMPLATE_WRITES,
   target: (input) => ({ type: 'sign.template_catalog_source', id: input.sourceId }),
@@ -848,15 +881,23 @@ const catalogImportItemCommand = defineCommand({
     }
 
     const file = await requireSignSourceFile(ctx, input.sourceFileId);
-    const mergeVarsJson = JSON.stringify(input.variableKeys);
-    const pageDimsJson = JSON.stringify(input.pageDimensions);
+    const varsSummary =
+      input.variableKeys.length > 0
+        ? `Biến mẫu: ${input.variableKeys.map((k) => `{{${k}}}`).join(', ')}`
+        : '';
+    const baseDescription = input.description ?? `Nhập từ nguồn ngoài: ${source.name}`;
+    const fullDescription = varsSummary
+      ? `${baseDescription}\n${varsSummary}`.slice(0, 2000)
+      : baseDescription.slice(0, 2000);
 
+    // Follow ludy_sign.template_guard(): user-created templates enter inspect_status = 'pending'
+    // with null page_count/page_dimensions_json and keep merge_variables_json = '[]' (no source DOCX).
     const tpl = await ctx.trx
       .insertInto('ludy_sign.template')
       .values({
         org_id: ctx.orgId,
         title: input.title,
-        description: input.description ?? `Nhập từ nguồn ngoài: ${source.name}`,
+        description: fullDescription,
         routing_mode: 'parallel',
         approval_mode: 'sequential',
         allow_delegation: false,
@@ -871,11 +912,11 @@ const catalogImportItemCommand = defineCommand({
         source_docx_storage_key: null,
         source_docx_generation: null,
         source_docx_sha256: null,
-        merge_variables_json: mergeVarsJson,
-        inspect_status: 'passed',
-        page_count: input.pageCount,
-        page_dimensions_json: pageDimsJson,
-        detected_tags_json: '[]',
+        merge_variables_json: '[]',
+        inspect_status: 'pending',
+        page_count: null,
+        page_dimensions_json: null,
+        detected_tags_json: null,
         share_summary_with_signers: false,
         shared_summary_json: null,
         status: 'draft',
@@ -901,21 +942,20 @@ const catalogImportItemCommand = defineCommand({
         source_docx_storage_key: null,
         source_docx_generation: null,
         source_docx_sha256: null,
-        merge_variables_json: mergeVarsJson,
-        inspect_status: 'passed',
+        merge_variables_json: '[]',
+        inspect_status: 'pending',
         inspect_error: null,
-        page_count: input.pageCount,
-        page_dimensions_json: pageDimsJson,
-        detected_tags_json: '[]',
+        page_count: null,
+        page_dimensions_json: null,
+        detected_tags_json: null,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
       .execute();
 
-    const neededRoleKeys = new Set<'r1' | 'r2' | 'r3' | 'r4'>(['r1', 'r2']);
-    for (const field of input.fields) {
-      neededRoleKeys.add(field.roleKey);
-    }
+    const neededRoleKeys = new Set<'r1' | 'r2' | 'r3' | 'r4'>(
+      input.fields.length > 0 ? input.fields.map((f) => f.roleKey) : ['r1', 'r2'],
+    );
     const orderedRoleKeys = (['r1', 'r2', 'r3', 'r4'] as const).filter((rk) => neededRoleKeys.has(rk));
     const insertedRoles = await ctx.trx
       .insertInto('ludy_sign.template_role')
@@ -955,10 +995,10 @@ const catalogImportItemCommand = defineCommand({
               doc_index: 1,
               field_type: f.fieldType,
               page_number: Math.min(input.pageCount, Math.max(1, f.pageNumber)),
-              x_norm: formatSignMicroNorm(f.xNorm),
-              y_norm: formatSignMicroNorm(f.yNorm),
-              w_norm: formatSignMicroNorm(f.wNorm),
-              h_norm: formatSignMicroNorm(f.hNorm),
+              x_norm: formatSignMicroNorm(toSignMicroNorm(f.xNorm)),
+              y_norm: formatSignMicroNorm(toSignMicroNorm(f.yNorm)),
+              w_norm: formatSignMicroNorm(toSignMicroNorm(f.wNorm)),
+              h_norm: formatSignMicroNorm(toSignMicroNorm(f.hNorm)),
               label: f.label,
               required: f.required,
               font_size_pt: f.fontSizePt ?? 10,

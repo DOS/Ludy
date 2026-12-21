@@ -49,6 +49,7 @@ export interface SealedCatalogApiKey {
 export function sealSignTemplateCatalogApiKey(
   broker: CredentialBroker,
   orgId: string,
+  baseUrl: string,
   plaintextApiKey: string,
 ): SealedCatalogApiKey {
   if (broker.id === 'none') {
@@ -58,6 +59,7 @@ export function sealSignTemplateCatalogApiKey(
       'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
     );
   }
+  const normalizedUrl = normalizeCatalogBaseUrl(baseUrl);
   const trimmed = plaintextApiKey.trim();
   if (!trimmed) {
     throw new DomainError('SIGN_CATALOG_API_KEY_EMPTY', 422, 'API key nguồn mẫu không được để trống');
@@ -65,7 +67,7 @@ export function sealSignTemplateCatalogApiKey(
   const sealed = broker.seal(trimmed, {
     orgId,
     provider: SIGN_TEMPLATE_CATALOG_PROVIDER,
-    externalAccountId: orgId,
+    externalAccountId: `${orgId}:${normalizedUrl}`,
   });
   const suffix = trimmed.length >= 6 ? trimmed.slice(-4) : '****';
   return {
@@ -78,6 +80,7 @@ export function sealSignTemplateCatalogApiKey(
 export function openSignTemplateCatalogApiKey(
   broker: CredentialBroker,
   orgId: string,
+  baseUrl: string,
   sealed: { keyId: string; envelopeBase64: string },
 ): string {
   if (broker.id === 'none') {
@@ -87,6 +90,7 @@ export function openSignTemplateCatalogApiKey(
       'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
     );
   }
+  const normalizedUrl = normalizeCatalogBaseUrl(baseUrl);
   return broker.open(
     {
       keyId: sealed.keyId,
@@ -95,7 +99,7 @@ export function openSignTemplateCatalogApiKey(
     {
       orgId,
       provider: SIGN_TEMPLATE_CATALOG_PROVIDER,
-      externalAccountId: orgId,
+      externalAccountId: `${orgId}:${normalizedUrl}`,
     },
   );
 }
@@ -103,7 +107,7 @@ export function openSignTemplateCatalogApiKey(
 function mapEgressError(error: unknown): never {
   if (error instanceof DomainError) throw error;
   if (error instanceof EgressError) {
-    if (error.code === 'blocked' || error.code === 'invalid_url' || error.code === 'too_many_redirects') {
+    if (error.code === 'blocked' || error.code === 'invalid_url' || error.code === 'redirects') {
       throw new DomainError(
         'SIGN_CATALOG_SSRF_BLOCKED',
         422,
@@ -178,6 +182,13 @@ export async function fetchExternalCatalogList(params: {
     mapEgressError(error);
   }
 
+  if (res.status >= 300 && res.status < 400) {
+    throw new DomainError(
+      'SIGN_CATALOG_SSRF_BLOCKED',
+      422,
+      'Nguồn mẫu hợp đồng ngoài không được phép chuyển hướng (HTTP 3xx)',
+    );
+  }
   if (res.status === 401 || res.status === 403) {
     throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 502, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
   }
@@ -226,8 +237,22 @@ export async function fetchExternalCatalogItem(params: {
     mapEgressError(error);
   }
 
+  if (res.status >= 300 && res.status < 400) {
+    throw new DomainError(
+      'SIGN_CATALOG_SSRF_BLOCKED',
+      422,
+      'Nguồn mẫu hợp đồng ngoài không được phép chuyển hướng (HTTP 3xx)',
+    );
+  }
   if (res.status === 404) {
     throw new DomainError('SIGN_CATALOG_ITEM_NOT_FOUND', 404, 'Không tìm thấy mẫu hợp đồng này trên nguồn ngoài');
+  }
+  if (res.status >= 300 && res.status < 400) {
+    throw new DomainError(
+      'SIGN_CATALOG_SSRF_BLOCKED',
+      422,
+      'Nguồn mẫu hợp đồng ngoài không được phép chuyển hướng (HTTP 3xx)',
+    );
   }
   if (res.status === 401 || res.status === 403) {
     throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 502, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
@@ -249,6 +274,13 @@ export async function fetchExternalCatalogItem(params: {
       'SIGN_CATALOG_INVALID_SCHEMA',
       502,
       'Chi tiết mẫu từ nguồn ngoài không đúng chuẩn Open API',
+    );
+  }
+  if (parsed.data.id !== params.itemId) {
+    throw new DomainError(
+      'SIGN_CATALOG_ITEM_ID_MISMATCH',
+      502,
+      'Mã mẫu do nguồn ngoài trả về không khớp với mẫu đã chọn',
     );
   }
   return parsed.data;
@@ -281,7 +313,7 @@ async function resolveEnabledCatalogSource(params: {
         'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
       );
     }
-    apiKey = openSignTemplateCatalogApiKey(params.broker, params.orgId, {
+    apiKey = openSignTemplateCatalogApiKey(params.broker, params.orgId, source.baseUrl, {
       keyId: source.credentialKeyId,
       envelopeBase64: source.credentialEnvelopeBase64,
     });

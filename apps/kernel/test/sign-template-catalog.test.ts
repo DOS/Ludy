@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for eSign Wave 37A-2 External Template Catalog adapter (#11284):
 //   - URL normalization & strict HTTPS/no-userinfo/no-query/port-443 validation
-//   - CredentialBroker API key encryption round-trip, tenant binding, and masked hint
-//   - SSRF rejection (HTTP, private/loopback/metadata IPs, path traversal itemId)
-//   - Deterministic Vietnamese PDF rendering with {{variable}} schema preservation
+//   - CredentialBroker API key encryption round-trip, tenant+baseUrl binding, and masked hint
+//   - SSRF rejection (HTTP, private/loopback/metadata IPs, path traversal itemId including . and ..)
+//   - Deterministic Vietnamese PDF rendering with {{variable}} schema preservation & SIGN_MAX_PAGES cap
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -39,31 +39,42 @@ describe('eSign Wave 37A-2 External Template Catalog unit tests (#11284)', () =>
     expect(() => normalizeCatalogBaseUrl('not-a-url')).toThrow(DomainError);
   });
 
-  it('seals and opens optional bearer API keys bound to orgId and masks hints', () => {
+  it('seals and opens optional bearer API keys bound to orgId and baseUrl and masks hints', () => {
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const orgA = randomUUID();
     const orgB = randomUUID();
+    const urlA = 'https://luat.app/api/ludy-catalog';
+    const urlB = 'https://other.example.test/api';
     const plaintext = 'test-catalog-key-aaaa1111';
 
-    const sealed = sealSignTemplateCatalogApiKey(broker, orgA, plaintext);
+    const sealed = sealSignTemplateCatalogApiKey(broker, orgA, urlA, plaintext);
     expect(sealed.keyId).toBeTruthy();
     expect(sealed.envelopeBase64).not.toContain(plaintext);
     expect(sealed.hint).toBe('cat_****1111');
 
-    const opened = openSignTemplateCatalogApiKey(broker, orgA, {
+    const opened = openSignTemplateCatalogApiKey(broker, orgA, urlA, {
       keyId: sealed.keyId,
       envelopeBase64: sealed.envelopeBase64,
     });
     expect(opened).toBe(plaintext);
 
+    // Wrong org fails to open
     expect(() =>
-      openSignTemplateCatalogApiKey(broker, orgB, {
+      openSignTemplateCatalogApiKey(broker, orgB, urlA, {
         keyId: sealed.keyId,
         envelopeBase64: sealed.envelopeBase64,
       }),
     ).toThrow();
 
-    expect(() => sealSignTemplateCatalogApiKey(noCredentialBroker, orgA, plaintext)).toThrow(DomainError);
+    // Different baseUrl fails to open (prevents cross-provider key replay)
+    expect(() =>
+      openSignTemplateCatalogApiKey(broker, orgA, urlB, {
+        keyId: sealed.keyId,
+        envelopeBase64: sealed.envelopeBase64,
+      }),
+    ).toThrow();
+
+    expect(() => sealSignTemplateCatalogApiKey(noCredentialBroker, orgA, urlA, plaintext)).toThrow(DomainError);
   });
 
   it('blocks SSRF targets (HTTP, loopback, private IP, metadata IP) and path traversal itemIds', async () => {
@@ -101,12 +112,14 @@ describe('eSign Wave 37A-2 External Template Catalog unit tests (#11284)', () =>
       }),
     ).rejects.toMatchObject({ code: 'SIGN_CATALOG_SSRF_BLOCKED' });
 
-    await expect(
-      fetchExternalCatalogItem({
-        baseUrl: 'https://luat.app/api/ludy-catalog',
-        itemId: '../secret',
-      }),
-    ).rejects.toMatchObject({ code: 'SIGN_CATALOG_INVALID_ITEM_ID' });
+    for (const badId of ['../secret', '.', '..']) {
+      await expect(
+        fetchExternalCatalogItem({
+          baseUrl: 'https://luat.app/api/ludy-catalog',
+          itemId: badId,
+        }),
+      ).rejects.toMatchObject({ code: 'SIGN_CATALOG_INVALID_ITEM_ID' });
+    }
   });
 
   it('renders a valid Vietnamese PDF preserving {{variable}} keys and preplaced fields', () => {
@@ -135,7 +148,6 @@ describe('eSign Wave 37A-2 External Template Catalog unit tests (#11284)', () =>
       'contract_value',
       'effective_date',
     ]);
-    // Default two-column signature + date fields for r1 and r2
     expect(rendered.preplacedFields).toHaveLength(4);
     expect(rendered.preplacedFields.map((f) => `${f.roleKey}:${f.fieldType}`)).toEqual([
       'r1:signature',
@@ -145,7 +157,7 @@ describe('eSign Wave 37A-2 External Template Catalog unit tests (#11284)', () =>
     ]);
   });
 
-  it('clamps custom defaultFields cleanly to rendered PDF page bounds', () => {
+  it('clamps custom defaultFields and rejects templates exceeding SIGN_MAX_PAGES', () => {
     const rendered = renderExternalCatalogTemplatePdf({
       id: 'vn-nda-custom',
       title: 'Thỏa thuận bảo mật (NDA)',
@@ -169,5 +181,15 @@ describe('eSign Wave 37A-2 External Template Catalog unit tests (#11284)', () =>
     expect(rendered.preplacedFields).toHaveLength(1);
     expect(rendered.preplacedFields[0]?.pageNumber).toBe(rendered.pageCount);
     expect(rendered.preplacedFields[0]?.label).toBe('Ký Bên A');
+
+    expect(() =>
+      renderExternalCatalogTemplatePdf({
+        id: 'vn-too-long',
+        title: 'Quá dài',
+        bodyText: 'a\n'.repeat(12_000),
+        variables: [],
+        defaultFields: [],
+      }),
+    ).toThrow(DomainError);
   });
 });

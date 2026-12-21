@@ -33,6 +33,7 @@ import {
   buildDeterministicStarterVariables,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
+  normalizeCatalogBaseUrl,
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
@@ -17050,7 +17051,8 @@ export function createRpcHandler(
               context,
               'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được nguồn mẫu hợp đồng ngoài',
             );
-            await assertWakeHostPublic(input.baseUrl, channels?.wakeResolve);
+            const normalizedUrl = normalizeCatalogBaseUrl(input.baseUrl);
+            await assertWakeHostPublic(normalizedUrl, channels?.wakeResolve);
             const { apiKey, idempotencyKey, ...rest } = input;
             let sealedPatch: {
               credentialKeyId?: string;
@@ -17066,7 +17068,7 @@ export function createRpcHandler(
                   'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
                 );
               }
-              const sealed = sealSignTemplateCatalogApiKey(broker, orgId, apiKey);
+              const sealed = sealSignTemplateCatalogApiKey(broker, orgId, normalizedUrl, apiKey);
               sealedPatch = {
                 credentialKeyId: sealed.keyId,
                 credentialEnvelopeBase64: sealed.envelopeBase64,
@@ -17077,6 +17079,7 @@ export function createRpcHandler(
               'sign.template_catalog.upsert',
               {
                 ...rest,
+                baseUrl: normalizedUrl,
                 ...sealedPatch,
               },
               { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
@@ -17111,8 +17114,19 @@ export function createRpcHandler(
           ),
         ),
         import_item: os.sign.templateCatalog.import_item.handler(({ context, input }) =>
-          inSign(context, (orgId, actor) =>
-            importExternalCatalogItem({
+          inSign(context, async (orgId, actor) => {
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+            }
+            const orgInfo = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+            if (orgInfo.role !== 'owner' && orgInfo.role !== 'admin' && orgInfo.role !== 'member') {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Chỉ chủ sở hữu, quản trị viên hoặc thành viên mới được nhập mẫu hợp đồng',
+              );
+            }
+            return importExternalCatalogItem({
               runtime,
               store,
               broker: channels?.broker,
@@ -17122,8 +17136,8 @@ export function createRpcHandler(
               itemId: input.itemId,
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
-            }),
-          ),
+            });
+          }),
         ),
       },
     },

@@ -30,7 +30,7 @@ import { toast } from '../../lib/toast.ts';
 import { ErrorText, ListSkeleton } from '../ui.tsx';
 
 export interface SignExternalCatalogImportDialogProps {
-  slug: string;
+  slug?: string | undefined;
   onImported: (result: SignTemplateCatalogImportItemResult) => void | Promise<void>;
 }
 
@@ -43,7 +43,8 @@ export function SignExternalCatalogImportDialog({
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
+  const [categoryInput, setCategoryInput] = useState('');
+  const [submittedCategory, setSubmittedCategory] = useState('');
 
   const importingItemRef = useRef<string | null>(null);
   const [importingItemId, setImportingItemId] = useState<string | null>(null);
@@ -66,7 +67,7 @@ export function SignExternalCatalogImportDialog({
     input: {
       sourceId: activeSourceId,
       ...(submittedQuery.trim() ? { q: submittedQuery.trim() } : {}),
-      ...(categoryFilter.trim() ? { category: categoryFilter.trim() } : {}),
+      ...(submittedCategory.trim() ? { category: submittedCategory.trim() } : {}),
     },
   });
   const searchQuery = useQuery({
@@ -103,6 +104,7 @@ export function SignExternalCatalogImportDialog({
   const handleSearch = (event: FormEvent) => {
     event.preventDefault();
     setSubmittedQuery(searchInput);
+    setSubmittedCategory(categoryInput);
   };
 
   const handleImport = (itemId: string) => {
@@ -145,14 +147,16 @@ export function SignExternalCatalogImportDialog({
             {!sourcesQuery.isPending && !sourcesQuery.isError && enabledSources.length === 0 ? (
               <div className="space-y-3 rounded-lg border border-border p-4 text-sm text-muted-foreground">
                 <p>{t('noEnabledSourceHint')}</p>
-                <Link
-                  to="/$slug/sign/settings"
-                  params={{ slug }}
-                  className="inline-flex min-h-11 items-center font-medium text-primary underline"
-                  onClick={() => setOpen(false)}
-                >
-                  {t('openSettingsLink')}
-                </Link>
+                {slug ? (
+                  <Link
+                    to="/$slug/sign/settings"
+                    params={{ slug }}
+                    className="inline-flex min-h-11 items-center font-medium text-primary underline"
+                    onClick={() => setOpen(false)}
+                  >
+                    {t('openSettingsLink')}
+                  </Link>
+                ) : null}
               </div>
             ) : null}
 
@@ -165,7 +169,13 @@ export function SignExternalCatalogImportDialog({
                       id="sign-ext-catalog-source"
                       className="min-h-11 w-full"
                       value={activeSourceId}
-                      onChange={(e) => setSelectedSourceId(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedSourceId(e.target.value);
+                        setSearchInput('');
+                        setSubmittedQuery('');
+                        setCategoryInput('');
+                        setSubmittedCategory('');
+                      }}
                     >
                       {enabledSources.map((src) => (
                         <NativeSelectOption key={src.id} value={src.id}>
@@ -193,8 +203,8 @@ export function SignExternalCatalogImportDialog({
                       <Input
                         id="sign-ext-catalog-category"
                         className="min-h-11"
-                        value={categoryFilter}
-                        onChange={(e) => setCategoryFilter(e.target.value)}
+                        value={categoryInput}
+                        onChange={(e) => setCategoryInput(e.target.value)}
                         placeholder={t('categoryPlaceholder')}
                         maxLength={80}
                       />

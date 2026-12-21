@@ -56344,7 +56344,7 @@ export const vi = {
     },
     templateCatalog: {
       title: 'Nguồn mẫu hợp đồng ngoài (Open API)',
-      description: 'Tùy chọn kết nối kho mẫu hợp đồng HTTPS chuẩn mở (như luat.app) để nhập mẫu trống kèm biến {{variable}} vào thư viện Ludy. Mặc định tắt ($0 tự vận hành).',
+      description: 'Tùy chọn kết nối kho mẫu hợp đồng HTTPS chuẩn mở (như luat.app) để nhập mẫu trống kèm danh sách biến điền mẫu vào thư viện Ludy. Mặc định tắt ($0 tự vận hành).',
       statusEnabled: 'Đang bật',
       statusDisabled: 'Đang tắt',
       privacyNotice: 'Chỉ gửi từ khóa tìm kiếm hoặc mã mẫu trống ra ngoài. 100% dữ liệu khách hàng và hợp đồng ở lại trong Ludy.',

@@ -62,11 +62,11 @@ Return either a JSON object `{ "items": [...] }` (recommended) or a top-level JS
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `id` | `string` | Yes | Matches `^[A-Za-z0-9_.-]{1,128}$` |
+| `id` | `string` | Yes | Matches `^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$` (`.` and `..` rejected) |
 | `title` | `string` | Yes | 1..300 chars |
 | `category` | `string \| null` | No | Max 120 chars |
 | `description` | `string \| null` | No | Max 2000 chars |
-| `variableCount` | `integer` | No | 0..50 |
+| `variableCount` | `integer` | No | 0..40 |
 | `updatedAt` | `string \| null` | No | ISO-8601 timestamp (max 64 chars) |
 
 ---
@@ -83,7 +83,7 @@ Authorization: Bearer <optional-api-key>
 
 | Parameter | Type | Constraints |
 | --- | --- | --- |
-| `id` | `string` | Matches `^[A-Za-z0-9_.-]{1,128}$` (URL-encoded) |
+| `id` | `string` | Matches `^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$` (URL-encoded; `.` and `..` rejected) |
 
 ### Response (`200 OK`, `application/json`)
 
@@ -122,19 +122,19 @@ Authorization: Bearer <optional-api-key>
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `id` | `string` | Yes | Matches `^[A-Za-z0-9_.-]{1,128}$` |
+| `id` | `string` | Yes | Matches `^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$` (`.` and `..` rejected) |
 | `title` | `string` | Yes | 1..300 chars |
 | `category` | `string \| null` | No | Max 120 chars |
 | `description` | `string \| null` | No | Max 2000 chars |
 | `bodyText` | `string` | Yes | Plain UTF-8 text (newlines `\n` separate paragraphs), 1..100,000 chars. May embed `{{variable_key}}` placeholders. |
-| `variables` | `Variable[]` | No | Max 50 items. Each item: `{ key, label, type, required }`. |
+| `variables` | `Variable[]` | No | Max 40 items. Each item: `{ key, label, type, required }`. |
 | `defaultFields` | `DefaultField[]` | No | Max 100 items. When omitted or empty, Ludy automatically places two-column signature and date fields for `r1` (Bên A) and `r2` (Bên B) on the final page. |
 
 #### `Variable` Object
 
 | Field | Type | Constraints |
 | --- | --- | --- |
-| `key` | `string` | Matches `^[A-Za-z][A-Za-z0-9_.-]{0,63}$` |
+| `key` | `string` | Matches `^[a-z][a-z0-9_]{0,63}(\.[a-z0-9_]{1,32})?$` (lowercase snake_case, optional dot segment) |
 | `label` | `string` | 1..120 chars |
 | `type` | `enum` | `text` \| `date` \| `number` \| `money` \| `email` \| `phone` \| `textarea` (default `text`) |
 | `required` | `boolean` | Default `false` |

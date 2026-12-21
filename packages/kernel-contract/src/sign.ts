@@ -9085,9 +9085,9 @@ export type SignTemplateInstallStarterCommandResult = z.infer<typeof zSignTempla
 // Wave 37A-2 (Slice 103 Part 2, #11284): Opt-in open-standard External Template Catalog adapter (ready for luat.app).
 export const SIGN_TEMPLATE_CATALOG_MAX_SOURCES = 20;
 export const SIGN_TEMPLATE_CATALOG_MAX_ITEMS = 50;
-export const SIGN_TEMPLATE_CATALOG_MAX_VARIABLES = 50;
+export const SIGN_TEMPLATE_CATALOG_MAX_VARIABLES = SIGN_DOCX_MAX_MERGE_VARS;
 export const SIGN_TEMPLATE_CATALOG_MAX_FIELDS = 100;
-export const SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+export const SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$/;
 export const SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES = [
   'text',
   'date',
@@ -9144,7 +9144,7 @@ export const zSignTemplateCatalogDeleteResult = z.strictObject({
 });
 export type SignTemplateCatalogDeleteResult = z.infer<typeof zSignTemplateCatalogDeleteResult>;
 
-export const zSignTemplateCatalogRemoteVariable = z.strictObject({
+export const zSignTemplateCatalogRemoteVariable = z.object({
   key: z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN, 'Invalid template variable key'),
   label: z.string().trim().min(1).max(120),
   type: z.enum(SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES).default('text'),
@@ -9152,7 +9152,7 @@ export const zSignTemplateCatalogRemoteVariable = z.strictObject({
 });
 export type SignTemplateCatalogRemoteVariable = z.infer<typeof zSignTemplateCatalogRemoteVariable>;
 
-export const zSignTemplateCatalogRemoteDefaultField = z.strictObject({
+export const zSignTemplateCatalogRemoteDefaultField = z.object({
   roleKey: z.enum(['r1', 'r2', 'r3', 'r4']).default('r1'),
   fieldType: z.enum(['signature', 'initials', 'date', 'text', 'checkbox']).default('signature'),
   pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES).optional(),
@@ -9165,7 +9165,7 @@ export const zSignTemplateCatalogRemoteDefaultField = z.strictObject({
 });
 export type SignTemplateCatalogRemoteDefaultField = z.infer<typeof zSignTemplateCatalogRemoteDefaultField>;
 
-export const zSignTemplateCatalogRemoteItemSummary = z.strictObject({
+export const zSignTemplateCatalogRemoteItemSummary = z.object({
   id: z.string().regex(SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN, 'Invalid catalog item ID'),
   title: z.string().trim().min(1).max(300),
   category: z.string().trim().max(120).nullable().optional(),
@@ -9175,7 +9175,7 @@ export const zSignTemplateCatalogRemoteItemSummary = z.strictObject({
 });
 export type SignTemplateCatalogRemoteItemSummary = z.infer<typeof zSignTemplateCatalogRemoteItemSummary>;
 
-export const zSignTemplateCatalogRemoteItemDetail = z.strictObject({
+export const zSignTemplateCatalogRemoteItemDetail = z.object({
   id: z.string().regex(SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN, 'Invalid catalog item ID'),
   title: z.string().trim().min(1).max(300),
   category: z.string().trim().max(120).nullable().optional(),
