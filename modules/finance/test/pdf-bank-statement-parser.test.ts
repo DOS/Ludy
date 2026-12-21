@@ -346,7 +346,8 @@ describe('pdf-bank-statement-parser', () => {
     expect(res.accountNumber).toBe('0011000002');
     expect(res.openingBalance).toBe('10000000');
     expect(res.closingBalance).toBe('12000000');
-    expect(res.balanceVerified).toBe(true);
+    // A skipped malformed dated row must invalidate balanceVerified.
+    expect(res.balanceVerified).toBe(false);
     expect(res.rows).toHaveLength(1);
     expect(res.skippedRowCount).toBe(1);
     expect(res.rows[0]?.description).not.toContain('Dong loi ca no va co');
@@ -401,6 +402,296 @@ describe('pdf-bank-statement-parser', () => {
         reference: '5201.12345',
       });
     }
+  });
+
+  it('keeps dated transactions containing header words and supports non-leading delimited dateCol (#11043)', () => {
+    const headerWordsInDesc = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'So CT | Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      'FT260001 | 01/09/2026 | 0 | 500.000 | 10.500.000 | Ngay doi soat so tien va so du tai khoan',
+      'FT260002 | 02/09/2026 | 100.000 | 0 | 10.400.000 | Chuyen so du cuoi ky ve quy',
+      'So du cuoi ky: 10.400.000',
+    ].join('\n');
+
+    const res = parseBankStatementText(headerWordsInDesc);
+    expect(res.recognized).toBe(true);
+    expect(res.rows).toHaveLength(2);
+    expect(res.skippedRowCount).toBe(0);
+    expect(res.balanceVerified).toBe(true);
+    expect(res.rows[0]?.description).toContain('Ngay doi soat so tien va so du');
+    expect(res.rows[1]?.description).toContain('Chuyen so du cuoi ky');
+
+    // A malformed row whose date is in a non-leading delimited dateCol must be skipped (not merged into prior description).
+    const malformedNonLeading = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'So CT | Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      'FT260001 | 01/09/2026 | 0 | 500.000 | 10.500.000 | Giao dich hop le',
+      'FT260002 | 02/09/2026 | 100.000 | 100.000 | 10.500.000 | Dong loi khong duoc ghep vao mo ta truoc',
+    ].join('\n');
+    const malRes = parseBankStatementText(malformedNonLeading);
+    expect(malRes.rows).toHaveLength(1);
+    expect(malRes.skippedRowCount).toBe(1);
+    expect(malRes.balanceVerified).toBe(false);
+    expect(malRes.rows[0]?.description).not.toContain('Dong loi');
+  });
+
+  it('accepts 1-2 digit positive VND interest amounts and small labeled balances (#11043)', () => {
+    const trailingInterest = [
+      'TECHCOMBANK',
+      'ACCOUNT STATEMENT',
+      'Account Number: 19011122233300',
+      'Opening Balance: 10,000,000',
+      'Transaction Date  Details  Ref No  Debit  Credit  Balance',
+      '30/09/2026 TRA LAI TIEN GUI KHONG KY HAN FT26273000001 0 45 10,000,045',
+      '30/09/2026 TRA LAI BO SUNG FT26273000002 0 8 10,000,053',
+      'Closing Balance: 10,000,053',
+    ].join('\n');
+    const trailingRes = parseBankStatementText(trailingInterest);
+    expect(trailingRes.recognized).toBe(true);
+    expect(trailingRes.rows).toHaveLength(2);
+    expect(trailingRes.rows[0]).toMatchObject({ credit: '45', debit: '', balance: '10000045' });
+    expect(trailingRes.rows[1]).toMatchObject({ credit: '8', debit: '', balance: '10000053' });
+    expect(trailingRes.balanceVerified).toBe(true);
+
+    const leadingSmallAccount = [
+      'MB BANK',
+      'BANG KE GIAO DICH TAI KHOAN',
+      'STK: 00001112223334',
+      'So du dau ky: 50 VND',
+      'STT Ngay GD So but toan Ghi no Ghi co So du Noi dung',
+      '1 30/09/2026 09:00:00 FT2627300001 - 35 85 TRA LAI TIEN GUI',
+      'So du cuoi ky: 85 VND',
+    ].join('\n');
+    const leadingRes = parseBankStatementText(leadingSmallAccount);
+    expect(leadingRes.recognized).toBe(true);
+    expect(leadingRes.openingBalance).toBe('50');
+    expect(leadingRes.closingBalance).toBe('85');
+    expect(leadingRes.rows).toHaveLength(1);
+    expect(leadingRes.rows[0]).toMatchObject({ credit: '35', debit: '', balance: '85' });
+    expect(leadingRes.balanceVerified).toBe(true);
+
+    // Dated opening-balance header above the table must still be extracted so first-row mismatches are caught.
+    const datedOpeningMismatch = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      '01/09/2026 Opening Balance: 10,000',
+      'Date | Description | Debit | Credit | Balance',
+      '02/09/2026 | Deposit | 0 | 500 | 12,000',
+      '03/09/2026 | Deposit 2 | 0 | 500 | 12,500',
+    ].join('\n');
+    const datedOpenRes = parseBankStatementText(datedOpeningMismatch);
+    expect(datedOpenRes.openingBalance).toBe('10000');
+    expect(datedOpenRes.balanceVerified).toBe(false);
+    expect(datedOpenRes.balanceMismatchCount).toBe(1);
+
+    // Single-Amount column with detached minus sign ("- 45") must parse as DEBIT 45, never reversed as credit 45.
+    const singleAmountDetached = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Amount  Balance',
+      '01/09/2026 Fee - 45 955',
+      'Closing Balance: 955',
+    ].join('\n');
+    const singleDetRes = parseBankStatementText(singleAmountDetached);
+    expect(singleDetRes.rows).toHaveLength(1);
+    expect(singleDetRes.rows[0]).toMatchObject({ debit: '45', credit: '', balance: '955' });
+    expect(singleDetRes.balanceVerified).toBe(true);
+
+    // Newest-first small-balance statement (< 100 VND) must keep both rows and verify chronologically.
+    const newestFirstSmall = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 50',
+      'Date  Details  Debit  Credit  Balance',
+      '02/09/2026 Interest 2 0 10 95',
+      '01/09/2026 Interest 1 0 35 85',
+      'Closing Balance: 95',
+    ].join('\n');
+    const smallRevRes = parseBankStatementText(newestFirstSmall);
+    expect(smallRevRes.rows).toHaveLength(2);
+    expect(smallRevRes.skippedRowCount).toBe(0);
+    expect(smallRevRes.balanceVerified).toBe(true);
+
+    // Balance header mentioning a day ("ngay 01 thang 09") with no amount must not extract "1" as balance.
+    const dayPhraseHeader = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky ngay 01 thang 09',
+      'Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 0 | 500.000 | 1.500.000 | Thu tien',
+      '02/09/2026 | 200.000 | 0 | 1.300.000 | Chi tien',
+    ].join('\n');
+    expect(parseBankStatementText(dayPhraseHeader).openingBalance).toBeNull();
+
+    // Newest-first leading-amount layout with detached '-' must keep the minus sign on every row.
+    const newestFirstLeadingDetached = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Amount  Balance  Details',
+      '02/09/2026 - 100 800 Fee 2',
+      '01/09/2026 - 100 900 Fee 1',
+      'Closing Balance: 800',
+    ].join('\n');
+    const leadRevRes = parseBankStatementText(newestFirstLeadingDetached);
+    expect(leadRevRes.rows).toHaveLength(2);
+    expect(leadRevRes.skippedRowCount).toBe(0);
+    expect(leadRevRes.rows[0]).toMatchObject({ date: '2026-09-02', debit: '100', balance: '800' });
+    expect(leadRevRes.rows[1]).toMatchObject({ date: '2026-09-01', debit: '100', balance: '900' });
+    expect(leadRevRes.balanceVerified).toBe(true);
+
+    // Dated balance summary row with non-leading delimited dateCol must be skipped without incrementing skippedRowCount.
+    const delimitedDatedSummary = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Reference | Date | Debit | Credit | Balance | Details',
+      'Opening balance | 01/09/2026 | - | - | 1,000 |',
+      'FT260001 | 02/09/2026 | 0 | 500 | 1,500 | Customer payment',
+      'Closing balance | 02/09/2026 | - | - | 1,500 |',
+    ].join('\n');
+    const delimSumRes = parseBankStatementText(delimitedDatedSummary);
+    expect(delimSumRes.openingBalance).toBe('1000');
+    expect(delimSumRes.closingBalance).toBe('1500');
+    expect(delimSumRes.rows).toHaveLength(1);
+    expect(delimSumRes.skippedRowCount).toBe(0);
+    expect(delimSumRes.balanceVerified).toBe(true);
+
+    // Malformed dated row whose description starts with "Opening balance" AND has non-zero flows must NOT be silently dropped.
+    const malformedDelimitedOpeningDesc = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date | Details | Debit | Credit | Balance',
+      '01/09/2026 | Customer payment | 0 | 500 | 1,500',
+      '02/09/2026 | Opening balance adjustment | 100 | 100 | 1,500',
+      'Closing Balance: 1,500',
+    ].join('\n');
+    const malOpenDelimRes = parseBankStatementText(malformedDelimitedOpeningDesc);
+    expect(malOpenDelimRes.rows).toHaveLength(1);
+    expect(malOpenDelimRes.skippedRowCount).toBe(1);
+    expect(malOpenDelimRes.balanceVerified).toBe(false);
+
+    const malformedSpaceOpeningDesc = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Debit  Credit  Balance',
+      '01/09/2026 Customer payment 0 500 1,500',
+      '02/09/2026 Opening balance adjustment 100 100 1,500',
+      'Closing Balance: 1,500',
+    ].join('\n');
+    const malOpenSpaceRes = parseBankStatementText(malformedSpaceOpeningDesc);
+    expect(malOpenSpaceRes.rows).toHaveLength(1);
+    expect(malOpenSpaceRes.skippedRowCount).toBe(1);
+    expect(malOpenSpaceRes.balanceVerified).toBe(false);
+
+    // Two-column space-separated headers using "Withdrawal Amount / Deposit Amount" or "So tien no / So tien co" must stay 3-amount layouts.
+    const withdrawalDepositHeader = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Withdrawal Amount  Deposit Amount  Balance',
+      '01/09/2026 Transfer 100 0 900',
+      '02/09/2026 Refund 0 50 950',
+      'Closing Balance: 950',
+    ].join('\n');
+    const wdRes = parseBankStatementText(withdrawalDepositHeader);
+    expect(wdRes.rows).toHaveLength(2);
+    expect(wdRes.rows[0]).toMatchObject({ debit: '100', credit: '', balance: '900' });
+    expect(wdRes.rows[1]).toMatchObject({ debit: '', credit: '50', balance: '950' });
+    expect(wdRes.balanceVerified).toBe(true);
+
+    const vnTwoAmountColsHeader = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky: 1.000',
+      'Ngày GD  Nội dung  Số tiền nợ  Số tiền có  Số dư',
+      '01/09/2026 Chuyen khoan 100 0 900',
+      'So du cuoi ky: 900',
+    ].join('\n');
+    const vnTwoRes = parseBankStatementText(vnTwoAmountColsHeader);
+    expect(vnTwoRes.rows).toHaveLength(1);
+    expect(vnTwoRes.rows[0]).toMatchObject({ debit: '100', credit: '', balance: '900' });
+    expect(vnTwoRes.balanceVerified).toBe(true);
+
+    // Newest-first trailing single-amount statements with detached '-' (< 100 VND and no-opening-balance) must keep all rows.
+    const newestFirstTrailingSmall = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Amount  Balance',
+      '02/09/2026 Fee 2 - 45 910',
+      '01/09/2026 Fee 1 - 45 955',
+      'Closing Balance: 910',
+    ].join('\n');
+    const trailSmallRes = parseBankStatementText(newestFirstTrailingSmall);
+    expect(trailSmallRes.rows).toHaveLength(2);
+    expect(trailSmallRes.skippedRowCount).toBe(0);
+    expect(trailSmallRes.rows[0]).toMatchObject({ debit: '45', balance: '910' });
+    expect(trailSmallRes.rows[1]).toMatchObject({ debit: '45', balance: '955' });
+    expect(trailSmallRes.balanceVerified).toBe(true);
+
+    const newestFirstTrailingNoOpening = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Date  Details  Amount  Balance',
+      '02/09/2026 Transfer - 100 800',
+      '01/09/2026 Transfer - 100 900',
+    ].join('\n');
+    const trailNoOpenRes = parseBankStatementText(newestFirstTrailingNoOpening);
+    expect(trailNoOpenRes.rows).toHaveLength(2);
+    expect(trailNoOpenRes.skippedRowCount).toBe(0);
+    expect(trailNoOpenRes.rows[0]).toMatchObject({ debit: '100', balance: '800' });
+    expect(trailNoOpenRes.rows[1]).toMatchObject({ debit: '100', balance: '900' });
+    expect(trailNoOpenRes.balanceVerified).toBe(true);
+  });
+
+  it('gates balanceVerified strictly on non-truncated, zero skipped rows, non-null balances, and full transition coverage (#11043)', () => {
+    // 1. Single row without openingBalance cannot verify debit/credit even if closingBalance matches row balance.
+    const singleNoOpening = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien',
+      'So du cuoi ky: 12.000.000',
+    ].join('\n');
+    const singleRes = parseBankStatementText(singleNoOpening);
+    expect(singleRes.recognized).toBe(true);
+    expect(singleRes.rows).toHaveLength(1);
+    expect(singleRes.balanceMismatchCount).toBe(0);
+    expect(singleRes.balanceVerified).toBe(false);
+
+    // 2. Missing balance on any row invalidates balanceVerified even when other transitions match.
+    const missingBalRow = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien 1',
+      '02/09/2026 | 5201.00002 | 0 | 1.000.000 | - | Thu tien thieu so du',
+      '03/09/2026 | 5201.00003 | 0 | 500.000 | 13.500.000 | Thu tien 3',
+      'So du cuoi ky: 13.500.000',
+    ].join('\n');
+    const missingBalRes = parseBankStatementText(missingBalRow);
+    expect(missingBalRes.rows).toHaveLength(3);
+    expect(missingBalRes.rows[1]?.balance).toBeNull();
+    expect(missingBalRes.balanceVerified).toBe(false);
+
+    // 3. Truncated input invalidates balanceVerified even when parsed prefix transitions balance.
+    const truncatedStmt = `${VCB_STATEMENT_TEXT}\n${' '.repeat(PDF_BANK_STATEMENT_MAX_TEXT_CHARS + 50)}`;
+    const truncRes = parseBankStatementText(truncatedStmt);
+    expect(truncRes.recognized).toBe(true);
+    expect(truncRes.truncated).toBe(true);
+    expect(truncRes.balanceVerified).toBe(false);
   });
 });
 

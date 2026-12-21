@@ -76,6 +76,8 @@ export type CapGuardClassifyResult =
         | 'FORMAT'
         | 'LINK'
         | 'HTML'
+        | 'CURRENCY'
+        | 'UUID'
         | 'PROMISE'
         | 'UNHEDGED'
         | 'UNGROUNDED_NUMBER';
@@ -86,8 +88,20 @@ const CONFIDENCE_SET = new Set<string>(CAP_GUARD_CONFIDENCE_LEVELS);
 const TSCD_BANDS = new Set<CapGuardAmountBand>(['30m_to_100m', '100m_to_500m', 'over_500m']);
 
 const PLACEHOLDER_RE = /\[(?:PARTY|TAX|PHONE|EMAIL|BANK)_\d+\]/g;
+const CAP_RECLASS_TAG_RE = /\[cap-reclass:[^\]]*\]/gi;
+const UUID_STRIP_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const COMPANY_FRAGMENT_RE =
   /(?<![\p{L}\p{N}])(?:công\s+ty\s+(?:tnhh|cổ\s+phần|cp|mtv|tư\s+nhân|hợp\s+danh)|cong\s+ty\s+(?:tnhh|co\s+phan|cp|mtv|tu\s+nhan|hop\s+danh)|cty\s+(?:tnhh|cp)|ctcp|doanh\s+nghiệp\s+tư\s+nhân|doanh\s+nghiep\s+tu\s+nhan|dntn|hộ\s+kinh\s+doanh|ho\s+kinh\s+doanh|hkd)\b[^,;|\n-]*/giu;
+const ENGLISH_COMPANY_START_RE =
+  /^\s*[^,;|\n():/-]{1,80}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])\s*[,;|\n):/-]/iu;
+const ENGLISH_COMPANY_PREP_RE =
+  /(?<![\p{L}\p{N}])(?:from|by|vendor|supplier|ncc|từ|tu|của|cua)\s+[^,;|\n():/-]{1,80}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])/giu;
+const ENGLISH_COMPANY_SEGMENT_RE =
+  /[,;|\n(:-]\s*[^\s,;|\n():/-][^,;|\n():/-]{0,79}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])\s*\)?/giu;
+const ENGLISH_COMPANY_TITLE_RE =
+  /(?<![\p{L}\p{N}])(?:[\p{Lu}][\p{L}\p{N}&.'-]{0,30}(?:,\s*|\s+)){1,4}(?:[Cc][Oo]\.?\s*,?\s*[Ll][Tt][Dd]\.?|[Ll][Tt][Dd]\.?|[Ll]\.?[Ll]\.?[Cc]\.?|[Jj]\.?[Ss]\.?[Cc]\.?|[Cc][Oo][Rr][Pp]\.?|[Ii][Nn][Cc]\.?)(?![\p{L}\p{N}])/gu;
+const ENGLISH_COMPANY_SUFFIX_RE =
+  /(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])/giu;
 const INVOICE_REF_RE =
   /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv|số\s+hđ|so\s+hd)\s*(?:số|so|no\.?|#|:)?\s*[a-z0-9/-]{3,24}\b/giu;
 const TAX_LABEL_RE = /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|tax\s*code)\s*[:#.-]?\s*/giu;
@@ -102,9 +116,14 @@ const LONG_DIGIT_RUN_RE = /(?<![\p{L}\p{N}])\d{7,20}(?![\p{L}\p{N}])/gu;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
 const FOREIGN_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
-const HIDDEN = /\p{Mn}|\p{Default_Ignorable_Code_Point}|[ɐ-ʯᴀ-ᶿ]/u;
+const HIDDEN = /\p{Cf}|\p{Default_Ignorable_Code_Point}|[\u200B-\u200F\u202A-\u202E\u2060-\u2069]|[ɐ-ʯᴀ-ᶿ]/u;
+const COMBINING_MARK = /\p{Mn}/u;
+const NON_ASCII_DIGIT = /(?![0-9])\p{Nd}/u;
 const HTML_TAG = /<\/?[a-z][a-z0-9-]*(\s[^>]*)?>/i;
 const MARKDOWN_FORMAT = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|```|>)|\*\*|__|\[[^\]]+\]\([^)]+\)/m;
+const OBFUSCATED_CONTACT = /(?:@[\p{L}\p{N}_-]{2,}|\(\s*at\s*\)|\(\s*dot\s*\)|\[\.\]|hxxps?:\/\/)/iu;
+const FOREIGN_CURRENCY = /[$€£¥]|(?<![\p{L}])(?:usd|eur|gbp|jpy)(?![\p{L}])/iu;
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const PROMISE_WORDS = [
   /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+kết\s+chuyển|đã\s+ghi\s+sổ|đã\s+khấu\s+hao|tự\s+động\s+ghi|cam\s+kết|đảm\s+bảo)(?![\p{L}])/iu,
   /(?<![\p{L}])(?:already\s+posted|auto-?posted|reclassified\s+automatically|will\s+post|guaranteed|promise)(?![\p{L}])/iu,
@@ -173,12 +192,19 @@ export function sanitizeCapitalizationDescription(
   const masked = shield.maskText(rawDescription);
   const cleaned = masked
     .replace(CONTROL_CHAR_RE, ' ')
+    .replace(CAP_RECLASS_TAG_RE, ' ')
+    .replace(UUID_STRIP_RE, ' ')
     .replace(PLACEHOLDER_RE, ' ')
-    .replace(COMPANY_FRAGMENT_RE, ' ')
     .replace(INVOICE_REF_RE, ' ')
     .replace(TAX_LABEL_RE, ' ')
     .replace(BANK_LABEL_RE, ' ')
     .replace(ID_DOC_RE, ' ')
+    .replace(COMPANY_FRAGMENT_RE, ' ')
+    .replace(ENGLISH_COMPANY_PREP_RE, ' ')
+    .replace(ENGLISH_COMPANY_START_RE, ' ')
+    .replace(ENGLISH_COMPANY_SEGMENT_RE, ' ')
+    .replace(ENGLISH_COMPANY_TITLE_RE, ' ')
+    .replace(ENGLISH_COMPANY_SUFFIX_RE, ' ')
     .replace(FORMATTED_MONEY_RE, ' ')
     .replace(CURRENCY_AMOUNT_RE, ' ')
     .replace(LONG_DIGIT_RUN_RE, ' ')
@@ -267,17 +293,34 @@ function validateReason(
   language: 'vi' | 'en',
   usefulLifeMonths: number | null,
 ): Exclude<CapGuardClassifyResult, { kind: 'suggestions' }>['code'] | null {
+  if (HIDDEN.test(reason) || NON_ASCII_DIGIT.test(reason)) return 'FORMAT';
+  if (MARKDOWN_FORMAT.test(reason)) return 'FORMAT';
   const trimmed = reason.trim();
   if (!trimmed) return 'EMPTY';
   if (trimmed.length > CAP_GUARD_REASON_MAX) return 'TOO_LONG';
-  if (HIDDEN.test(trimmed.normalize('NFC')) || FOREIGN_SCRIPT.test(trimmed)) return 'FORMAT';
-  if (HTML_TAG.test(trimmed)) return 'HTML';
-  if (MARKDOWN_FORMAT.test(trimmed)) return 'FORMAT';
-  if (draftLinksOutside(trimmed, []).length > 0) return 'LINK';
-  if (PROMISE_WORDS.some((re) => re.test(trimmed))) return 'PROMISE';
-  if (hasDisallowedReasonNumber(trimmed, usefulLifeMonths)) return 'UNGROUNDED_NUMBER';
+  const normalized = trimmed.normalize('NFKC');
+  if (
+    HIDDEN.test(normalized) ||
+    COMBINING_MARK.test(trimmed.normalize('NFC')) ||
+    FOREIGN_SCRIPT.test(trimmed) ||
+    MARKDOWN_FORMAT.test(normalized)
+  ) {
+    return 'FORMAT';
+  }
+  if (HTML_TAG.test(trimmed) || HTML_TAG.test(normalized)) return 'HTML';
+  if (
+    OBFUSCATED_CONTACT.test(normalized) ||
+    draftLinksOutside(trimmed, []).length > 0 ||
+    draftLinksOutside(normalized, []).length > 0
+  ) {
+    return 'LINK';
+  }
+  if (UUID_RE.test(normalized)) return 'UUID';
+  if (FOREIGN_CURRENCY.test(normalized)) return 'CURRENCY';
+  if (PROMISE_WORDS.some((re) => re.test(normalized))) return 'PROMISE';
+  if (hasDisallowedReasonNumber(normalized, usefulLifeMonths)) return 'UNGROUNDED_NUMBER';
   const hedgeRe = language === 'en' ? EN_HEDGE : VI_HEDGE;
-  if (!hedgeRe.test(trimmed)) return 'UNHEDGED';
+  if (!hedgeRe.test(normalized)) return 'UNHEDGED';
   return null;
 }
 

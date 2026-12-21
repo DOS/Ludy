@@ -8952,7 +8952,26 @@ export function createRpcHandler(
             { actor, orgId },
           );
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierRiskSummaryAi);
-          return explainSupplierRiskSummary(ai, orgId, actor.userId, month, scan, lang ?? 'vi');
+          let resolvedLegalEntityId = legalEntityId?.toLowerCase();
+          if (!resolvedLegalEntityId && ai.reader) {
+            const entities = await runtime.query<Array<{ id: string; isDefault: boolean }>>(
+              'finance.legal_entities.list',
+              {},
+              { actor, orgId },
+            );
+            const picked =
+              entities.find((e) => e.isDefault) ?? (entities.length === 1 ? entities[0] : undefined);
+            resolvedLegalEntityId = picked?.id.toLowerCase();
+          }
+          return explainSupplierRiskSummary(
+            ai,
+            orgId,
+            resolvedLegalEntityId ?? 'default',
+            actor.userId,
+            month,
+            scan,
+            lang ?? 'vi',
+          );
         }),
       ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
