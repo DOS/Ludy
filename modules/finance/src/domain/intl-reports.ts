@@ -1,0 +1,1591 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure deterministic domain builders for International Financial Statements (Refs #11394, #11253):
+// - Balance Sheet / Statement of Financial Position (US GAAP, UK GAAP, IFRS for SMEs)
+// - Income Statement / Profit and Loss Account / Statement of Comprehensive Income
+// - Direct Cash Flow Statement
+// All monetary arithmetic uses decimal.js via @ludy/l10n-vn; Vietnam TT133/TT99 builders remain untouched.
+import {
+  type InternationalAccountingRegime,
+} from '@ludy/kernel-contract';
+import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import {
+  accountFor,
+  internationalChartSeed,
+  isInternationalRegime,
+  type AccountRole,
+} from './account-map.ts';
+import type { CashFlowEntry } from './b03-cash-flow.ts';
+import { canonical, minorUnits, parseDecimal } from './money.ts';
+import type { ReportEntry, UnmappedBalance } from './tt133-reports.ts';
+
+export interface BilingualLabel {
+  readonly en: string;
+  readonly vi: string;
+}
+
+export interface IntlStatementLabels {
+  readonly balanceSheet: {
+    readonly title: BilingualLabel;
+    readonly currentAssets: BilingualLabel;
+    readonly nonCurrentAssets: BilingualLabel;
+    readonly totalAssets: BilingualLabel;
+    readonly currentLiabilities: BilingualLabel;
+    readonly nonCurrentLiabilities: BilingualLabel;
+    readonly totalLiabilities: BilingualLabel;
+    readonly equity: BilingualLabel;
+    readonly totalEquity: BilingualLabel;
+    readonly totalLiabilitiesAndEquity: BilingualLabel;
+    readonly lines: {
+      readonly cash_and_equivalents: BilingualLabel;
+      readonly short_term_investments: BilingualLabel;
+      readonly accounts_receivable: BilingualLabel;
+      readonly allowance_doubtful_accounts: BilingualLabel;
+      readonly other_receivables: BilingualLabel;
+      readonly vat_input: BilingualLabel;
+      readonly inventory: BilingualLabel;
+      readonly inventory_provision: BilingualLabel;
+      readonly prepaid_and_deposits: BilingualLabel;
+      readonly other_current_assets: BilingualLabel;
+      readonly fixed_assets: BilingualLabel;
+      readonly accumulated_depreciation: BilingualLabel;
+      readonly intangible_assets: BilingualLabel;
+      readonly accumulated_amortization: BilingualLabel;
+      readonly construction_in_progress: BilingualLabel;
+      readonly other_non_current_assets: BilingualLabel;
+      readonly accounts_payable: BilingualLabel;
+      readonly accrued_expenses: BilingualLabel;
+      readonly payroll_and_benefits_payable: BilingualLabel;
+      readonly tax_payable: BilingualLabel;
+      readonly unearned_revenue: BilingualLabel;
+      readonly customer_deposits: BilingualLabel;
+      readonly other_current_liabilities: BilingualLabel;
+      readonly short_term_loans: BilingualLabel;
+      readonly long_term_loans: BilingualLabel;
+      readonly other_non_current_liabilities: BilingualLabel;
+      readonly share_capital: BilingualLabel;
+      readonly additional_paid_in_capital: BilingualLabel;
+      readonly retained_earnings: BilingualLabel;
+      readonly current_period_net_income: BilingualLabel;
+      readonly reserves_and_drawings: BilingualLabel;
+    };
+  };
+  readonly incomeStatement: {
+    readonly title: BilingualLabel;
+    readonly lines: {
+      readonly revenue: BilingualLabel;
+      readonly sales_deductions: BilingualLabel;
+      readonly net_revenue: BilingualLabel;
+      readonly cost_of_goods_sold: BilingualLabel;
+      readonly gross_profit: BilingualLabel;
+      readonly selling_expense: BilingualLabel;
+      readonly admin_expense: BilingualLabel;
+      readonly other_operating_expense: BilingualLabel;
+      readonly total_operating_expenses: BilingualLabel;
+      readonly operating_income: BilingualLabel;
+      readonly finance_income: BilingualLabel;
+      readonly fx_gain: BilingualLabel;
+      readonly finance_expense: BilingualLabel;
+      readonly fx_loss: BilingualLabel;
+      readonly net_finance_and_fx: BilingualLabel;
+      readonly other_income: BilingualLabel;
+      readonly other_expense: BilingualLabel;
+      readonly net_other_income: BilingualLabel;
+      readonly profit_before_tax: BilingualLabel;
+      readonly income_tax_expense: BilingualLabel;
+      readonly net_income: BilingualLabel;
+    };
+  };
+  readonly cashFlowDirect: {
+    readonly title: BilingualLabel;
+    readonly operating: BilingualLabel;
+    readonly investing: BilingualLabel;
+    readonly financing: BilingualLabel;
+    readonly lines: {
+      readonly op_receipts_customers: BilingualLabel;
+      readonly op_payments_suppliers: BilingualLabel;
+      readonly op_payments_employees: BilingualLabel;
+      readonly op_interest_paid: BilingualLabel;
+      readonly op_income_tax_paid: BilingualLabel;
+      readonly op_other_receipts: BilingualLabel;
+      readonly op_other_payments: BilingualLabel;
+      readonly inv_purchase_ppe_intangibles: BilingualLabel;
+      readonly inv_proceeds_ppe_intangibles: BilingualLabel;
+      readonly inv_purchase_investments: BilingualLabel;
+      readonly inv_proceeds_investments: BilingualLabel;
+      readonly inv_interest_dividends_received: BilingualLabel;
+      readonly fin_proceeds_equity: BilingualLabel;
+      readonly fin_repayment_equity: BilingualLabel;
+      readonly fin_proceeds_borrowings: BilingualLabel;
+      readonly fin_repayment_borrowings: BilingualLabel;
+      readonly fin_dividends_paid: BilingualLabel;
+      readonly fx_effect_on_cash: BilingualLabel;
+      readonly net_change_in_cash: BilingualLabel;
+      readonly opening_cash: BilingualLabel;
+      readonly closing_cash: BilingualLabel;
+    };
+  };
+}
+
+export const INTL_STATEMENT_LABELS: Readonly<Record<InternationalAccountingRegime, IntlStatementLabels>> = {
+  us_gaap: {
+    balanceSheet: {
+      title: { en: 'Balance Sheet', vi: 'Bảng cân đối kế toán (US GAAP)' },
+      currentAssets: { en: 'Current Assets', vi: 'Tài sản ngắn hạn' },
+      nonCurrentAssets: { en: 'Non-Current Assets', vi: 'Tài sản dài hạn' },
+      totalAssets: { en: 'Total Assets', vi: 'Tổng tài sản' },
+      currentLiabilities: { en: 'Current Liabilities', vi: 'Nợ ngắn hạn' },
+      nonCurrentLiabilities: { en: 'Non-Current Liabilities', vi: 'Nợ dài hạn' },
+      totalLiabilities: { en: 'Total Liabilities', vi: 'Tổng nợ phải trả' },
+      equity: { en: "Stockholders' Equity", vi: 'Vốn chủ sở hữu' },
+      totalEquity: { en: "Total Stockholders' Equity", vi: 'Tổng vốn chủ sở hữu' },
+      totalLiabilitiesAndEquity: {
+        en: "Total Liabilities and Stockholders' Equity",
+        vi: 'Tổng nợ phải trả và vốn chủ sở hữu',
+      },
+      lines: {
+        cash_and_equivalents: { en: 'Cash and Cash Equivalents', vi: 'Tiền và các khoản tương đương tiền' },
+        short_term_investments: { en: 'Short-Term Investments', vi: 'Đầu tư tài chính ngắn hạn' },
+        accounts_receivable: { en: 'Accounts Receivable', vi: 'Phải thu khách hàng' },
+        allowance_doubtful_accounts: { en: 'Allowance for Credit Losses', vi: 'Dự phòng phải thu khó đòi' },
+        other_receivables: { en: 'Other Receivables and Advances', vi: 'Phải thu khác và tạm ứng' },
+        vat_input: { en: 'Input Sales Tax / VAT Receivable', vi: 'Thuế GTGT / bán hàng đầu vào được khấu trừ' },
+        inventory: { en: 'Inventory', vi: 'Hàng tồn kho' },
+        inventory_provision: { en: 'Inventory Valuation Allowance', vi: 'Dự phòng giảm giá hàng tồn kho' },
+        prepaid_and_deposits: { en: 'Prepaid Expenses and Deposits', vi: 'Chi phí trả trước và ký quỹ' },
+        other_current_assets: { en: 'Other Current Assets', vi: 'Tài sản ngắn hạn khác' },
+        fixed_assets: { en: 'Property, Plant and Equipment', vi: 'Tài sản cố định hữu hình' },
+        accumulated_depreciation: { en: 'Accumulated Depreciation', vi: 'Khấu hao lũy kế' },
+        intangible_assets: { en: 'Intangible Assets', vi: 'Tài sản cố định vô hình' },
+        accumulated_amortization: { en: 'Accumulated Amortization', vi: 'Hao mòn lũy kế tài sản vô hình' },
+        construction_in_progress: { en: 'Construction in Progress', vi: 'Xây dựng cơ bản dở dang' },
+        other_non_current_assets: { en: 'Other Non-Current Assets', vi: 'Tài sản dài hạn khác' },
+        accounts_payable: { en: 'Accounts Payable', vi: 'Phải trả người bán' },
+        accrued_expenses: { en: 'Accrued Expenses', vi: 'Chi phí phải trả' },
+        payroll_and_benefits_payable: { en: 'Salaries, Payroll Taxes and Benefits Payable', vi: 'Phải trả người lao động và bảo hiểm' },
+        tax_payable: { en: 'Taxes Payable', vi: 'Thuế và các khoản phải nộp' },
+        unearned_revenue: { en: 'Deferred Revenue', vi: 'Doanh thu chưa thực hiện' },
+        customer_deposits: { en: 'Customer Deposits Held', vi: 'Nhận ký quỹ, ký cược của khách hàng' },
+        other_current_liabilities: { en: 'Other Current Liabilities', vi: 'Nợ ngắn hạn khác' },
+        short_term_loans: { en: 'Short-Term Debt and Notes Payable', vi: 'Vay và nợ ngắn hạn' },
+        long_term_loans: { en: 'Long-Term Debt', vi: 'Vay và nợ dài hạn' },
+        other_non_current_liabilities: { en: 'Other Non-Current Liabilities', vi: 'Nợ dài hạn khác' },
+        share_capital: { en: 'Common Stock', vi: 'Vốn cổ phần / Vốn góp chủ sở hữu' },
+        additional_paid_in_capital: { en: 'Additional Paid-In Capital', vi: 'Thặng dư vốn cổ phần' },
+        retained_earnings: { en: 'Retained Earnings', vi: 'Lợi nhuận giữ lại' },
+        current_period_net_income: { en: 'Current Period Net Income', vi: 'Lợi nhuận sau thuế kỳ hiện tại' },
+        reserves_and_drawings: { en: 'Reserves, OCI and Drawings', vi: 'Các quỹ dự trữ, OCI và rút vốn' },
+      },
+    },
+    incomeStatement: {
+      title: { en: 'Income Statement', vi: 'Báo cáo kết quả hoạt động kinh doanh (US GAAP)' },
+      lines: {
+        revenue: { en: 'Operating Revenue', vi: 'Doanh thu bán hàng và cung cấp dịch vụ' },
+        sales_deductions: { en: 'Sales Returns and Allowances', vi: 'Các khoản giảm trừ doanh thu' },
+        net_revenue: { en: 'Net Revenue', vi: 'Doanh thu thuần' },
+        cost_of_goods_sold: { en: 'Cost of Goods Sold', vi: 'Giá vốn hàng bán' },
+        gross_profit: { en: 'Gross Profit', vi: 'Lợi nhuận gộp' },
+        selling_expense: { en: 'Selling and Marketing Expenses', vi: 'Chi phí bán hàng' },
+        admin_expense: { en: 'General and Administrative Expenses', vi: 'Chi phí quản lý doanh nghiệp' },
+        other_operating_expense: { en: 'Other Operating Expenses', vi: 'Chi phí hoạt động khác' },
+        total_operating_expenses: { en: 'Total Operating Expenses', vi: 'Tổng chi phí hoạt động' },
+        operating_income: { en: 'Operating Income', vi: 'Lợi nhuận từ hoạt động kinh doanh' },
+        finance_income: { en: 'Interest and Finance Income', vi: 'Doanh thu tài chính' },
+        fx_gain: { en: 'Foreign Exchange Gain', vi: 'Lãi chênh lệch tỷ giá' },
+        finance_expense: { en: 'Interest and Finance Expense', vi: 'Chi phí tài chính' },
+        fx_loss: { en: 'Foreign Exchange Loss', vi: 'Lỗ chênh lệch tỷ giá' },
+        net_finance_and_fx: { en: 'Net Finance Income (Expense) and FX', vi: 'Thu nhập (Chi phí) tài chính và tỷ giá thuần' },
+        other_income: { en: 'Other Income', vi: 'Thu nhập khác' },
+        other_expense: { en: 'Other Non-Operating Expenses', vi: 'Chi phí khác' },
+        net_other_income: { en: 'Net Other Income (Expense)', vi: 'Thu nhập (Chi phí) khác thuần' },
+        profit_before_tax: { en: 'Income Before Income Taxes', vi: 'Lợi nhuận trước thuế' },
+        income_tax_expense: { en: 'Income Tax Expense', vi: 'Chi phí thuế thu nhập doanh nghiệp' },
+        net_income: { en: 'Net Income', vi: 'Lợi nhuận sau thuế' },
+      },
+    },
+    cashFlowDirect: {
+      title: { en: 'Statement of Cash Flows (Direct Method)', vi: 'Báo cáo lưu chuyển tiền tệ - Phương pháp trực tiếp (US GAAP)' },
+      operating: { en: 'Cash Flows from Operating Activities', vi: 'Lưu chuyển tiền từ hoạt động kinh doanh' },
+      investing: { en: 'Cash Flows from Investing Activities', vi: 'Lưu chuyển tiền từ hoạt động đầu tư' },
+      financing: { en: 'Cash Flows from Financing Activities', vi: 'Lưu chuyển tiền từ hoạt động tài chính' },
+      lines: {
+        op_receipts_customers: { en: 'Cash Received from Customers', vi: 'Tiền thu từ khách hàng' },
+        op_payments_suppliers: { en: 'Cash Paid to Suppliers and Operating Vendors', vi: 'Tiền chi trả nhà cung cấp và chi phí hoạt động' },
+        op_payments_employees: { en: 'Cash Paid to Employees', vi: 'Tiền chi trả cho người lao động' },
+        op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_income_tax_paid: { en: 'Income Taxes Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
+        op_other_receipts: { en: 'Other Operating Cash Receipts', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
+        op_other_payments: { en: 'Other Operating Cash Payments', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
+        inv_purchase_ppe_intangibles: { en: 'Purchases of Property, Plant, Equipment and Intangibles', vi: 'Chi mua sắm tài sản cố định và vô hình' },
+        inv_proceeds_ppe_intangibles: { en: 'Proceeds from Sale of Property, Plant, Equipment and Intangibles', vi: 'Thu từ thanh lý tài sản cố định và vô hình' },
+        inv_purchase_investments: { en: 'Purchases of Short-Term Investments', vi: 'Chi đầu tư tài chính' },
+        inv_proceeds_investments: { en: 'Proceeds from Sale or Maturity of Investments', vi: 'Thu hồi đầu tư tài chính' },
+        inv_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
+        fin_proceeds_equity: { en: 'Proceeds from Issuance of Stock / Capital Contributions', vi: 'Tiền thu từ phát hành cổ phiếu, nhận vốn góp' },
+        fin_repayment_equity: { en: 'Repurchase of Stock / Owner Drawings', vi: 'Tiền trả lại vốn góp, mua lại cổ phiếu, rút vốn' },
+        fin_proceeds_borrowings: { en: 'Proceeds from Borrowings', vi: 'Tiền thu từ đi vay' },
+        fin_repayment_borrowings: { en: 'Repayments of Borrowings', vi: 'Tiền trả nợ gốc vay' },
+        fin_dividends_paid: { en: 'Dividends Paid', vi: 'Cổ tức, lợi nhuận đã trả chủ sở hữu' },
+        fx_effect_on_cash: { en: 'Effect of Exchange Rate Changes on Cash', vi: 'Ảnh hưởng của thay đổi tỷ giá hối đoái lên tiền' },
+        net_change_in_cash: { en: 'Net Increase (Decrease) in Cash and Cash Equivalents', vi: 'Lưu chuyển tiền thuần trong kỳ' },
+        opening_cash: { en: 'Cash and Cash Equivalents at Beginning of Period', vi: 'Tiền và tương đương tiền đầu kỳ' },
+        closing_cash: { en: 'Cash and Cash Equivalents at End of Period', vi: 'Tiền và tương đương tiền cuối kỳ' },
+      },
+    },
+  },
+  uk_gaap: {
+    balanceSheet: {
+      title: { en: 'Balance Sheet', vi: 'Bảng cân đối kế toán (UK GAAP)' },
+      currentAssets: { en: 'Current Assets', vi: 'Tài sản ngắn hạn' },
+      nonCurrentAssets: { en: 'Fixed Assets', vi: 'Tài sản cố định và dài hạn' },
+      totalAssets: { en: 'Total Assets', vi: 'Tổng tài sản' },
+      currentLiabilities: { en: 'Creditors: Amounts Falling Due Within One Year', vi: 'Nợ phải trả ngắn hạn' },
+      nonCurrentLiabilities: { en: 'Creditors: Amounts Falling Due After More Than One Year', vi: 'Nợ phải trả dài hạn' },
+      totalLiabilities: { en: 'Total Liabilities', vi: 'Tổng nợ phải trả' },
+      equity: { en: 'Capital and Reserves', vi: 'Vốn và các quỹ dự trữ' },
+      totalEquity: { en: 'Total Capital and Reserves', vi: 'Tổng vốn và các quỹ dự trữ' },
+      totalLiabilitiesAndEquity: {
+        en: 'Total Liabilities and Capital and Reserves',
+        vi: 'Tổng nguồn vốn',
+      },
+      lines: {
+        cash_and_equivalents: { en: 'Cash at Bank and in Hand', vi: 'Tiền mặt và tiền gửi ngân hàng' },
+        short_term_investments: { en: 'Current Asset Investments', vi: 'Đầu tư tài sản ngắn hạn' },
+        accounts_receivable: { en: 'Trade Debtors', vi: 'Phải thu khách hàng' },
+        allowance_doubtful_accounts: { en: 'Provision for Doubtful Debts', vi: 'Dự phòng nợ phải thu khó đòi' },
+        other_receivables: { en: 'Other Debtors and Staff Advances', vi: 'Phải thu khác và tạm ứng nhân viên' },
+        vat_input: { en: 'Input VAT', vi: 'Thuế GTGT đầu vào' },
+        inventory: { en: 'Stocks', vi: 'Hàng tồn kho' },
+        inventory_provision: { en: 'Provision for Obsolete Stock', vi: 'Dự phòng giảm giá hàng tồn kho' },
+        prepaid_and_deposits: { en: 'Prepayments and Deposits Paid', vi: 'Chi phí trả trước và đặt cọc' },
+        other_current_assets: { en: 'Other Current Assets', vi: 'Tài sản ngắn hạn khác' },
+        fixed_assets: { en: 'Tangible Fixed Assets', vi: 'Tài sản cố định hữu hình' },
+        accumulated_depreciation: { en: 'Accumulated Depreciation', vi: 'Khấu hao lũy kế' },
+        intangible_assets: { en: 'Intangible Fixed Assets', vi: 'Tài sản cố định vô hình' },
+        accumulated_amortization: { en: 'Accumulated Amortisation', vi: 'Hao mòn lũy kế tài sản vô hình' },
+        construction_in_progress: { en: 'Assets Under Construction', vi: 'Tài sản đang xây dựng dở dang' },
+        other_non_current_assets: { en: 'Other Fixed Assets', vi: 'Tài sản dài hạn khác' },
+        accounts_payable: { en: 'Trade Creditors', vi: 'Phải trả người bán' },
+        accrued_expenses: { en: 'Accruals', vi: 'Chi phí trích trước' },
+        payroll_and_benefits_payable: { en: 'Wages, National Insurance and Pension Payable', vi: 'Lương, bảo hiểm và phúc lợi phải trả' },
+        tax_payable: { en: 'Taxation and Social Security', vi: 'Thuế phải nộp' },
+        unearned_revenue: { en: 'Deferred Income', vi: 'Doanh thu chưa thực hiện' },
+        customer_deposits: { en: 'Deposits Received', vi: 'Tiền đặt cọc nhận giữ' },
+        other_current_liabilities: { en: 'Other Creditors', vi: 'Phải trả ngắn hạn khác' },
+        short_term_loans: { en: 'Short-Term Borrowings', vi: 'Vay ngắn hạn' },
+        long_term_loans: { en: 'Long-Term Borrowings', vi: 'Vay dài hạn' },
+        other_non_current_liabilities: { en: 'Other Long-Term Creditors', vi: 'Nợ dài hạn khác' },
+        share_capital: { en: 'Called Up Share Capital', vi: 'Vốn điều lệ đã gọi góp' },
+        additional_paid_in_capital: { en: 'Share Premium Account', vi: 'Thặng dư vốn cổ phần' },
+        retained_earnings: { en: 'Profit and Loss Reserve', vi: 'Lợi nhuận giữ lại' },
+        current_period_net_income: { en: 'Current Year Profit or Loss', vi: 'Lợi nhuận sau thuế kỳ hiện tại' },
+        reserves_and_drawings: { en: 'Other Reserves and Drawings', vi: 'Các quỹ dự trữ và rút vốn' },
+      },
+    },
+    incomeStatement: {
+      title: { en: 'Profit and Loss Account', vi: 'Báo cáo lãi lỗ (UK GAAP)' },
+      lines: {
+        revenue: { en: 'Turnover', vi: 'Doanh thu bán hàng và cung cấp dịch vụ' },
+        sales_deductions: { en: 'Sales Discounts and Returns', vi: 'Chiết khấu và hàng bán trả lại' },
+        net_revenue: { en: 'Net Turnover', vi: 'Doanh thu thuần' },
+        cost_of_goods_sold: { en: 'Cost of Sales', vi: 'Giá vốn hàng bán' },
+        gross_profit: { en: 'Gross Profit', vi: 'Lợi nhuận gộp' },
+        selling_expense: { en: 'Distribution Costs', vi: 'Chi phí phân phối và bán hàng' },
+        admin_expense: { en: 'Administrative Expenses', vi: 'Chi phí quản lý doanh nghiệp' },
+        other_operating_expense: { en: 'Other Operating Charges', vi: 'Chi phí hoạt động khác' },
+        total_operating_expenses: { en: 'Total Operating Expenses', vi: 'Tổng chi phí hoạt động' },
+        operating_income: { en: 'Operating Profit', vi: 'Lợi nhuận hoạt động' },
+        finance_income: { en: 'Interest Receivable and Similar Income', vi: 'Thu nhập lãi và tài chính' },
+        fx_gain: { en: 'Foreign Exchange Gain', vi: 'Lãi chênh lệch tỷ giá' },
+        finance_expense: { en: 'Interest Payable and Similar Expenses', vi: 'Chi phí lãi vay và tài chính' },
+        fx_loss: { en: 'Foreign Exchange Loss', vi: 'Lỗ chênh lệch tỷ giá' },
+        net_finance_and_fx: { en: 'Net Interest and Foreign Exchange', vi: 'Lãi (Lỗ) tài chính và tỷ giá thuần' },
+        other_income: { en: 'Other Operating Income', vi: 'Thu nhập khác' },
+        other_expense: { en: 'Other Expenses', vi: 'Chi phí khác' },
+        net_other_income: { en: 'Net Other Income (Expense)', vi: 'Thu nhập (Chi phí) khác thuần' },
+        profit_before_tax: { en: 'Profit Before Taxation', vi: 'Lợi nhuận trước thuế' },
+        income_tax_expense: { en: 'Tax on Profit', vi: 'Thuế thu nhập doanh nghiệp' },
+        net_income: { en: 'Profit for the Financial Year', vi: 'Lợi nhuận sau thuế' },
+      },
+    },
+    cashFlowDirect: {
+      title: { en: 'Statement of Cash Flows (Direct Method)', vi: 'Báo cáo lưu chuyển tiền tệ - Phương pháp trực tiếp (UK GAAP)' },
+      operating: { en: 'Cash Flows from Operating Activities', vi: 'Lưu chuyển tiền từ hoạt động kinh doanh' },
+      investing: { en: 'Cash Flows from Investing Activities', vi: 'Lưu chuyển tiền từ hoạt động đầu tư' },
+      financing: { en: 'Cash Flows from Financing Activities', vi: 'Lưu chuyển tiền từ hoạt động tài chính' },
+      lines: {
+        op_receipts_customers: { en: 'Receipts from Customers', vi: 'Tiền thu từ khách hàng' },
+        op_payments_suppliers: { en: 'Payments to Suppliers', vi: 'Tiền chi trả nhà cung cấp' },
+        op_payments_employees: { en: 'Payments to and on Behalf of Employees', vi: 'Tiền chi trả người lao động' },
+        op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_income_tax_paid: { en: 'Corporation Tax Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
+        op_other_receipts: { en: 'Other Operating Cash Receipts', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
+        op_other_payments: { en: 'Other Operating Cash Payments', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
+        inv_purchase_ppe_intangibles: { en: 'Purchase of Tangible and Intangible Fixed Assets', vi: 'Chi mua sắm tài sản cố định hữu hình và vô hình' },
+        inv_proceeds_ppe_intangibles: { en: 'Proceeds from Disposal of Fixed Assets', vi: 'Thu từ thanh lý tài sản cố định' },
+        inv_purchase_investments: { en: 'Purchase of Current Asset Investments', vi: 'Chi đầu tư tài chính' },
+        inv_proceeds_investments: { en: 'Proceeds from Disposal of Investments', vi: 'Thu hồi đầu tư tài chính' },
+        inv_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
+        fin_proceeds_equity: { en: 'Issue of Ordinary Share Capital', vi: 'Tiền thu từ phát hành cổ phần' },
+        fin_repayment_equity: { en: 'Purchase of Own Shares / Drawings', vi: 'Tiền mua lại cổ phần, rút vốn' },
+        fin_proceeds_borrowings: { en: 'New Loans and Borrowings', vi: 'Tiền thu từ đi vay' },
+        fin_repayment_borrowings: { en: 'Repayment of Borrowings', vi: 'Tiền trả nợ gốc vay' },
+        fin_dividends_paid: { en: 'Equity Dividends Paid', vi: 'Cổ tức đã trả cho cổ đông' },
+        fx_effect_on_cash: { en: 'Effect of Foreign Exchange Rate Changes', vi: 'Ảnh hưởng của thay đổi tỷ giá hối đoái' },
+        net_change_in_cash: { en: 'Net Increase (Decrease) in Cash and Cash Equivalents', vi: 'Lưu chuyển tiền thuần trong kỳ' },
+        opening_cash: { en: 'Cash and Cash Equivalents at Start of Period', vi: 'Tiền và tương đương tiền đầu kỳ' },
+        closing_cash: { en: 'Cash and Cash Equivalents at End of Period', vi: 'Tiền và tương đương tiền cuối kỳ' },
+      },
+    },
+  },
+  ifrs_sme: {
+    balanceSheet: {
+      title: { en: 'Statement of Financial Position', vi: 'Báo cáo tình hình tài chính (IFRS for SMEs)' },
+      currentAssets: { en: 'Current Assets', vi: 'Tài sản ngắn hạn' },
+      nonCurrentAssets: { en: 'Non-Current Assets', vi: 'Tài sản dài hạn' },
+      totalAssets: { en: 'Total Assets', vi: 'Tổng tài sản' },
+      currentLiabilities: { en: 'Current Liabilities', vi: 'Nợ ngắn hạn' },
+      nonCurrentLiabilities: { en: 'Non-Current Liabilities', vi: 'Nợ dài hạn' },
+      totalLiabilities: { en: 'Total Liabilities', vi: 'Tổng nợ phải trả' },
+      equity: { en: 'Equity', vi: 'Vốn chủ sở hữu' },
+      totalEquity: { en: 'Total Equity', vi: 'Tổng vốn chủ sở hữu' },
+      totalLiabilitiesAndEquity: {
+        en: 'Total Equity and Liabilities',
+        vi: 'Tổng nợ phải trả và vốn chủ sở hữu',
+      },
+      lines: {
+        cash_and_equivalents: { en: 'Cash and Cash Equivalents', vi: 'Tiền và các khoản tương đương tiền' },
+        short_term_investments: { en: 'Short-Term Financial Assets', vi: 'Tài sản tài chính ngắn hạn' },
+        accounts_receivable: { en: 'Trade Receivables', vi: 'Phải thu thương mại' },
+        allowance_doubtful_accounts: { en: 'Allowance for Impairment of Receivables', vi: 'Dự phòng suy giảm giá trị phải thu' },
+        other_receivables: { en: 'Other Receivables and Advances', vi: 'Phải thu khác và tạm ứng' },
+        vat_input: { en: 'Input VAT / GST Receivable', vi: 'Thuế GTGT / GST đầu vào' },
+        inventory: { en: 'Inventories', vi: 'Hàng tồn kho' },
+        inventory_provision: { en: 'Allowance for Inventory Write-Down', vi: 'Dự phòng giảm giá hàng tồn kho' },
+        prepaid_and_deposits: { en: 'Prepaid Expenses and Refundable Deposits', vi: 'Chi phí trả trước và đặt cọc hoàn lại' },
+        other_current_assets: { en: 'Other Current Assets', vi: 'Tài sản ngắn hạn khác' },
+        fixed_assets: { en: 'Property, Plant and Equipment', vi: 'Bất động sản, nhà xưởng và thiết bị' },
+        accumulated_depreciation: { en: 'Accumulated Depreciation', vi: 'Khấu hao lũy kế' },
+        intangible_assets: { en: 'Intangible Assets', vi: 'Tài sản vô hình' },
+        accumulated_amortization: { en: 'Accumulated Amortisation', vi: 'Hao mòn lũy kế tài sản vô hình' },
+        construction_in_progress: { en: 'Assets Under Construction', vi: 'Tài sản đang xây dựng dở dang' },
+        other_non_current_assets: { en: 'Other Non-Current Assets', vi: 'Tài sản dài hạn khác' },
+        accounts_payable: { en: 'Trade Payables', vi: 'Phải trả thương mại' },
+        accrued_expenses: { en: 'Accrued Liabilities', vi: 'Nợ phải trả dồn tích' },
+        payroll_and_benefits_payable: { en: 'Employee Benefits and Social Security Payable', vi: 'Phúc lợi nhân viên và bảo hiểm phải trả' },
+        tax_payable: { en: 'Current Tax and VAT / GST Liabilities', vi: 'Nghĩa vụ thuế hiện hành và GTGT' },
+        unearned_revenue: { en: 'Contract Liabilities (Deferred Revenue)', vi: 'Nghĩa vụ hợp đồng (Doanh thu chưa thực hiện)' },
+        customer_deposits: { en: 'Refundable Deposits Received', vi: 'Tiền đặt cọc nhận giữ hoàn lại' },
+        other_current_liabilities: { en: 'Other Current Payables', vi: 'Phải trả ngắn hạn khác' },
+        short_term_loans: { en: 'Current Borrowings', vi: 'Vay ngắn hạn' },
+        long_term_loans: { en: 'Non-Current Borrowings', vi: 'Vay dài hạn' },
+        other_non_current_liabilities: { en: 'Other Non-Current Liabilities', vi: 'Nợ dài hạn khác' },
+        share_capital: { en: 'Issued Capital', vi: 'Vốn phát hành' },
+        additional_paid_in_capital: { en: 'Share Premium', vi: 'Thặng dư vốn cổ phần' },
+        retained_earnings: { en: 'Retained Earnings', vi: 'Lợi nhuận giữ lại' },
+        current_period_net_income: { en: 'Current Period Profit or Loss', vi: 'Lợi nhuận sau thuế kỳ hiện tại' },
+        reserves_and_drawings: { en: 'Reserves and Equity Adjustments', vi: 'Các quỹ dự trữ và điều chỉnh vốn' },
+      },
+    },
+    incomeStatement: {
+      title: { en: 'Statement of Comprehensive Income', vi: 'Báo cáo thu nhập toàn diện (IFRS for SMEs)' },
+      lines: {
+        revenue: { en: 'Revenue', vi: 'Doanh thu' },
+        sales_deductions: { en: 'Sales Returns and Discounts', vi: 'Hàng bán trả lại và chiết khấu' },
+        net_revenue: { en: 'Net Revenue', vi: 'Doanh thu thuần' },
+        cost_of_goods_sold: { en: 'Cost of Sales', vi: 'Giá vốn hàng bán' },
+        gross_profit: { en: 'Gross Profit', vi: 'Lợi nhuận gộp' },
+        selling_expense: { en: 'Distribution and Selling Expenses', vi: 'Chi phí bán hàng và phân phối' },
+        admin_expense: { en: 'Administrative Expenses', vi: 'Chi phí quản lý' },
+        other_operating_expense: { en: 'Other Operating Expenses', vi: 'Chi phí hoạt động khác' },
+        total_operating_expenses: { en: 'Total Operating Expenses', vi: 'Tổng chi phí hoạt động' },
+        operating_income: { en: 'Operating Profit', vi: 'Lợi nhuận từ hoạt động kinh doanh' },
+        finance_income: { en: 'Finance Income', vi: 'Thu nhập tài chính' },
+        fx_gain: { en: 'Foreign Exchange Gain', vi: 'Lãi chênh lệch tỷ giá' },
+        finance_expense: { en: 'Finance Costs', vi: 'Chi phí tài chính' },
+        fx_loss: { en: 'Foreign Exchange Loss', vi: 'Lỗ chênh lệch tỷ giá' },
+        net_finance_and_fx: { en: 'Net Finance Income (Costs) and FX', vi: 'Thu nhập (Chi phí) tài chính và tỷ giá thuần' },
+        other_income: { en: 'Other Income', vi: 'Thu nhập khác' },
+        other_expense: { en: 'Other Expenses', vi: 'Chi phí khác' },
+        net_other_income: { en: 'Net Other Income (Expense)', vi: 'Thu nhập (Chi phí) khác thuần' },
+        profit_before_tax: { en: 'Profit Before Tax', vi: 'Lợi nhuận trước thuế' },
+        income_tax_expense: { en: 'Income Tax Expense', vi: 'Chi phí thuế thu nhập doanh nghiệp' },
+        net_income: { en: 'Profit for the Period', vi: 'Lợi nhuận sau thuế' },
+      },
+    },
+    cashFlowDirect: {
+      title: { en: 'Statement of Cash Flows (Direct Method)', vi: 'Báo cáo lưu chuyển tiền tệ - Phương pháp trực tiếp (IFRS for SMEs)' },
+      operating: { en: 'Cash Flows from Operating Activities', vi: 'Lưu chuyển tiền từ hoạt động kinh doanh' },
+      investing: { en: 'Cash Flows from Investing Activities', vi: 'Lưu chuyển tiền từ hoạt động đầu tư' },
+      financing: { en: 'Cash Flows from Financing Activities', vi: 'Lưu chuyển tiền từ hoạt động tài chính' },
+      lines: {
+        op_receipts_customers: { en: 'Cash Receipts from Customers', vi: 'Tiền thu từ khách hàng' },
+        op_payments_suppliers: { en: 'Cash Paid to Suppliers', vi: 'Tiền chi trả nhà cung cấp' },
+        op_payments_employees: { en: 'Cash Paid to and on Behalf of Employees', vi: 'Tiền chi trả cho người lao động' },
+        op_interest_paid: { en: 'Interest Paid', vi: 'Tiền lãi vay đã trả' },
+        op_income_tax_paid: { en: 'Income Taxes Paid', vi: 'Thuế thu nhập doanh nghiệp đã nộp' },
+        op_other_receipts: { en: 'Other Cash Receipts from Operating Activities', vi: 'Tiền thu khác từ hoạt động kinh doanh' },
+        op_other_payments: { en: 'Other Cash Payments for Operating Activities', vi: 'Tiền chi khác cho hoạt động kinh doanh' },
+        inv_purchase_ppe_intangibles: { en: 'Acquisition of Property, Plant, Equipment and Intangibles', vi: 'Chi mua sắm tài sản cố định và vô hình' },
+        inv_proceeds_ppe_intangibles: { en: 'Proceeds from Sale of Property, Plant, Equipment and Intangibles', vi: 'Thu từ thanh lý tài sản cố định và vô hình' },
+        inv_purchase_investments: { en: 'Acquisition of Financial Assets', vi: 'Chi mua tài sản tài chính' },
+        inv_proceeds_investments: { en: 'Proceeds from Disposal of Financial Assets', vi: 'Thu từ thanh lý tài sản tài chính' },
+        inv_interest_dividends_received: { en: 'Interest and Dividends Received', vi: 'Tiền thu lãi và cổ tức' },
+        fin_proceeds_equity: { en: 'Proceeds from Issuing Shares / Capital Contributions', vi: 'Tiền thu từ phát hành cổ phiếu, nhận vốn góp' },
+        fin_repayment_equity: { en: 'Payments to Owners to Acquire or Redeem Shares', vi: 'Tiền trả lại vốn góp, mua lại cổ phiếu' },
+        fin_proceeds_borrowings: { en: 'Proceeds from Borrowings', vi: 'Tiền thu từ đi vay' },
+        fin_repayment_borrowings: { en: 'Repayment of Borrowings', vi: 'Tiền trả nợ gốc vay' },
+        fin_dividends_paid: { en: 'Dividends Paid', vi: 'Cổ tức đã chi trả' },
+        fx_effect_on_cash: { en: 'Effect of Exchange Rate Changes on Cash and Cash Equivalents', vi: 'Ảnh hưởng của thay đổi tỷ giá hối đoái lên tiền' },
+        net_change_in_cash: { en: 'Net Increase (Decrease) in Cash and Cash Equivalents', vi: 'Lưu chuyển tiền thuần trong kỳ' },
+        opening_cash: { en: 'Cash and Cash Equivalents at Beginning of Period', vi: 'Tiền và tương đương tiền đầu kỳ' },
+        closing_cash: { en: 'Cash and Cash Equivalents at End of Period', vi: 'Tiền và tương đương tiền cuối kỳ' },
+      },
+    },
+  },
+};
+
+export interface IntlAccountBalance {
+  readonly accountCode: string;
+  readonly debit: Money;
+  readonly credit: Money;
+}
+
+export interface IntlReportLine {
+  readonly key: string;
+  readonly labelEn: string;
+  readonly labelVi: string;
+  readonly amount: Money;
+  readonly contra?: boolean;
+  readonly total?: boolean;
+  readonly accountCodes?: readonly string[];
+}
+
+export interface IntlReportSection {
+  readonly key: string;
+  readonly labelEn: string;
+  readonly labelVi: string;
+  readonly lines: IntlReportLine[];
+  readonly total: Money;
+}
+
+export interface InternationalBalanceSheet {
+  readonly regime: InternationalAccountingRegime;
+  readonly titleEn: string;
+  readonly titleVi: string;
+  readonly currency: string;
+  readonly currentAssets: IntlReportSection;
+  readonly nonCurrentAssets: IntlReportSection;
+  readonly totalAssets: Money;
+  readonly currentLiabilities: IntlReportSection;
+  readonly nonCurrentLiabilities: IntlReportSection;
+  readonly totalLiabilities: Money;
+  readonly equity: IntlReportSection;
+  readonly totalEquity: Money;
+  readonly totalLiabilitiesAndEquity: Money;
+  readonly balanced: boolean;
+  readonly diff: Money;
+  readonly unmapped: UnmappedBalance[];
+  readonly totalLabels: {
+    readonly totalAssets: BilingualLabel;
+    readonly totalLiabilities: BilingualLabel;
+    readonly totalEquity: BilingualLabel;
+    readonly totalLiabilitiesAndEquity: BilingualLabel;
+  };
+}
+
+export interface InternationalIncomeStatement {
+  readonly regime: InternationalAccountingRegime;
+  readonly titleEn: string;
+  readonly titleVi: string;
+  readonly currency: string;
+  readonly lines: IntlReportLine[];
+  readonly revenue: Money;
+  readonly salesDeductions: Money;
+  readonly netRevenue: Money;
+  readonly costOfGoodsSold: Money;
+  readonly grossProfit: Money;
+  readonly sellingExpense: Money;
+  readonly adminExpense: Money;
+  readonly otherOperatingExpense: Money;
+  readonly totalOperatingExpenses: Money;
+  readonly operatingIncome: Money;
+  readonly financeIncome: Money;
+  readonly fxGain: Money;
+  readonly financeExpense: Money;
+  readonly fxLoss: Money;
+  readonly netFinanceAndFx: Money;
+  readonly otherIncome: Money;
+  readonly otherExpense: Money;
+  readonly netOtherIncome: Money;
+  readonly profitBeforeTax: Money;
+  readonly incomeTaxExpense: Money;
+  readonly netIncome: Money;
+  readonly unmapped: UnmappedBalance[];
+}
+
+export interface InternationalCashFlowDirect {
+  readonly regime: InternationalAccountingRegime;
+  readonly method: 'direct';
+  readonly titleEn: string;
+  readonly titleVi: string;
+  readonly currency: string;
+  readonly operating: IntlReportSection;
+  readonly investing: IntlReportSection;
+  readonly financing: IntlReportSection;
+  readonly fxEffectOnCash: Money;
+  readonly netChangeBeforeFx: Money;
+  readonly netChangeInCash: Money;
+  readonly openingCash: Money;
+  readonly closingCash: Money;
+  readonly actualClosingCash: Money;
+  readonly balanced: boolean;
+  readonly diff: Money;
+  readonly summaryLines: IntlReportLine[];
+}
+
+export interface TrialBalanceFromEntriesOptions {
+  readonly legalEntityId?: string;
+  readonly asOf?: string;
+  readonly from?: string;
+  readonly to?: string;
+  readonly bookCurrency?: string;
+  readonly excludeAccountPrefixes?: readonly string[];
+}
+
+export interface BuildIntlStatementOptions {
+  readonly currency?: string;
+}
+
+export interface BuildIntlCashFlowOptions {
+  readonly currency?: string;
+  readonly actualClosingCash?: Money;
+}
+
+function assertInternationalRegime(regime: InternationalAccountingRegime): void {
+  if (!isInternationalRegime(regime)) {
+    throw new Error(`expected an international accounting regime (us_gaap, uk_gaap, ifrs_sme), got ${String(regime)}`);
+  }
+}
+
+export function intlStatementLabels(regime: InternationalAccountingRegime): IntlStatementLabels {
+  assertInternationalRegime(regime);
+  return INTL_STATEMENT_LABELS[regime];
+}
+
+interface AggregatedBalance {
+  readonly accountCode: string;
+  readonly debit: DecimalValue;
+  readonly credit: DecimalValue;
+  readonly netDebit: DecimalValue;
+  readonly netCredit: DecimalValue;
+}
+
+function aggregateBalances(rows: ReadonlyArray<IntlAccountBalance>): AggregatedBalance[] {
+  const byCode = new Map<string, { debit: DecimalValue; credit: DecimalValue }>();
+  for (const row of rows) {
+    const code = row.accountCode.trim();
+    const debit = parseDecimal(row.debit);
+    const credit = parseDecimal(row.credit);
+    const existing = byCode.get(code);
+    if (existing) {
+      existing.debit = existing.debit.plus(debit);
+      existing.credit = existing.credit.plus(credit);
+    } else {
+      byCode.set(code, { debit, credit });
+    }
+  }
+  return [...byCode.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([accountCode, { debit, credit }]) => ({
+      accountCode,
+      debit,
+      credit,
+      netDebit: debit.minus(credit),
+      netCredit: credit.minus(debit),
+    }));
+}
+
+/**
+ * Converts posted ledger ReportEntry rows into aggregated IntlAccountBalance trial balance rows,
+ * handling reversals, optional legal-entity/date filters, currency checks, and closing-entry exclusions.
+ */
+export function trialBalanceFromEntries(
+  entries: ReadonlyArray<ReportEntry>,
+  options: TrialBalanceFromEntriesOptions = {},
+): IntlAccountBalance[] {
+  const filtered = entries.filter((entry) => {
+    if (options.legalEntityId !== undefined && entry.legalEntityId !== options.legalEntityId) return false;
+    if (options.asOf !== undefined && entry.entryDate > options.asOf) return false;
+    if (options.from !== undefined && entry.entryDate < options.from) return false;
+    if (options.to !== undefined && entry.entryDate > options.to) return false;
+    if (
+      options.excludeAccountPrefixes !== undefined &&
+      options.excludeAccountPrefixes.length > 0 &&
+      entry.lines.some((line) => options.excludeAccountPrefixes!.some((prefix) => line.accountCode.startsWith(prefix)))
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  if (options.bookCurrency !== undefined) {
+    const expected = options.bookCurrency.trim().toUpperCase();
+    const mismatch = filtered.find((e) => e.currency.trim().toUpperCase() !== expected);
+    if (mismatch) {
+      throw new Error(
+        `international reports require book currency ${expected}; found entry dated ${mismatch.entryDate} in ${mismatch.currency}`,
+      );
+    }
+  }
+
+  const byCode = new Map<string, { debit: DecimalValue; credit: DecimalValue }>();
+  for (const entry of filtered) {
+    for (const line of entry.lines) {
+      const code = line.accountCode.trim();
+      const debit = parseDecimal(line.debit);
+      const credit = parseDecimal(line.credit);
+      const existing = byCode.get(code) ?? { debit: money(0), credit: money(0) };
+      if (entry.reversal) {
+        existing.debit = existing.debit.minus(credit);
+        existing.credit = existing.credit.minus(debit);
+      } else {
+        existing.debit = existing.debit.plus(debit);
+        existing.credit = existing.credit.plus(credit);
+      }
+      byCode.set(code, existing);
+    }
+  }
+
+  return [...byCode.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([accountCode, { debit, credit }]) => ({
+      accountCode,
+      debit: canonical(debit),
+      credit: canonical(credit),
+    }));
+}
+
+function roleCodes(regime: InternationalAccountingRegime, roles: readonly AccountRole[]): string[] {
+  return roles.map((role) => accountFor(regime, role));
+}
+
+function matchesAnyPrefix(code: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => code.startsWith(prefix));
+}
+
+function normalizeCurrency(currency?: string): string {
+  const normalized = (currency ?? 'USD').trim().toUpperCase();
+  minorUnits(normalized);
+  return normalized;
+}
+
+function seedNameMap(regime: InternationalAccountingRegime): Map<AccountRole, string> {
+  return new Map(internationalChartSeed(regime).map((entry) => [entry.role, entry.name]));
+}
+
+interface BalanceSheetLineSpec {
+  readonly key: keyof IntlStatementLabels['balanceSheet']['lines'];
+  readonly match: (code: string) => boolean;
+  readonly side: 'netDebit' | 'netCredit';
+  readonly contra?: boolean;
+  readonly accountCodes?: readonly string[];
+  readonly seedRoleForEnLabel?: AccountRole;
+}
+
+function evaluateSection(
+  sectionKey: string,
+  sectionLabel: BilingualLabel,
+  specs: readonly BalanceSheetLineSpec[],
+  balances: readonly AggregatedBalance[],
+  labels: IntlStatementLabels['balanceSheet']['lines'],
+  seedNames: ReadonlyMap<AccountRole, string>,
+  consumed: Set<string>,
+): { section: IntlReportSection; total: DecimalValue } {
+  const lines: IntlReportLine[] = [];
+  let sectionTotal = money(0);
+
+  for (const spec of specs) {
+    let lineSum = money(0);
+    for (const balance of balances) {
+      if (consumed.has(balance.accountCode)) continue;
+      if (!spec.match(balance.accountCode)) continue;
+      consumed.add(balance.accountCode);
+      lineSum = lineSum.plus(spec.side === 'netDebit' ? balance.netDebit : balance.netCredit);
+    }
+    sectionTotal = sectionTotal.plus(lineSum);
+    const label = labels[spec.key];
+    const enLabel = spec.seedRoleForEnLabel ? (seedNames.get(spec.seedRoleForEnLabel) ?? label.en) : label.en;
+    lines.push({
+      key: spec.key,
+      labelEn: enLabel,
+      labelVi: label.vi,
+      amount: canonical(lineSum),
+      ...(spec.contra ? { contra: true } : {}),
+      ...(spec.accountCodes ? { accountCodes: spec.accountCodes } : {}),
+    });
+  }
+
+  return {
+    section: {
+      key: sectionKey,
+      labelEn: sectionLabel.en,
+      labelVi: sectionLabel.vi,
+      lines,
+      total: canonical(sectionTotal),
+    },
+    total: sectionTotal,
+  };
+}
+
+/**
+ * Builds an International Balance Sheet / Statement of Financial Position for US GAAP, UK GAAP, or IFRS for SMEs.
+ *
+ * Sign conventions:
+ * - Asset lines use netDebit (debit - credit), so contra-assets (accumulated depreciation, accumulated amortization,
+ *   allowance for doubtful accounts, inventory provision) carry negative amounts and directly reduce their section.
+ * - Liability and Equity lines use netCredit (credit - debit), so drawings / treasury stock carry negative amounts
+ *   and directly reduce Total Equity.
+ * - Unclosed P&L accounts (4xxx..8xxx, including 8900 pnl_summary) roll into Current Period Net Income so pre-close
+ *   and post-close trial balances both satisfy Assets = Liabilities + Equity.
+ * - `diff = totalAssets - totalLiabilitiesAndEquity`, and `balanced = diff === "0"`.
+ */
+export function buildInternationalBalanceSheet(
+  regime: InternationalAccountingRegime,
+  balances: ReadonlyArray<IntlAccountBalance>,
+  options: BuildIntlStatementOptions = {},
+): InternationalBalanceSheet {
+  assertInternationalRegime(regime);
+  const currency = normalizeCurrency(options.currency);
+  const labels = INTL_STATEMENT_LABELS[regime].balanceSheet;
+  const seedNames = seedNameMap(regime);
+  const aggregated = aggregateBalances(balances);
+  const consumed = new Set<string>();
+
+  const cashCodes = roleCodes(regime, ['cash_on_hand', 'bank_account', 'cash_in_transit']);
+  const shortTermInvCodes = roleCodes(regime, ['short_term_investments']);
+  const arCodes = roleCodes(regime, ['accounts_receivable']);
+  const allowanceArCodes = roleCodes(regime, ['allowance_doubtful_accounts']);
+  const otherReceivablesCodes = roleCodes(regime, ['other_receivables', 'employee_advances']);
+  const vatInputCodes = roleCodes(regime, ['vat_input']);
+  const inventoryCodes = roleCodes(regime, [
+    'inventory_merchandise',
+    'inventory_raw_materials',
+    'inventory_wip',
+    'inventory_finished_goods',
+  ]);
+  const inventoryProvCodes = roleCodes(regime, ['inventory_provision']);
+  const prepaidDepositCodes = roleCodes(regime, ['prepaid_expenses', 'security_deposits_paid']);
+
+  const fixedAssetCodes = roleCodes(regime, ['fixed_assets']);
+  const accumDepCodes = roleCodes(regime, ['accumulated_depreciation']);
+  const intangibleCodes = roleCodes(regime, ['intangible_assets']);
+  const accumAmortCodes = roleCodes(regime, ['accumulated_amortization']);
+  const cipCodes = roleCodes(regime, ['construction_in_progress']);
+
+  const apCodes = roleCodes(regime, ['accounts_payable']);
+  const accruedCodes = roleCodes(regime, ['accrued_expenses']);
+  const payrollCodes = roleCodes(regime, ['payroll_payable', 'social_insurance_payable']);
+  const taxPayableCodes = roleCodes(regime, ['vat_output', 'income_tax_payable', 'withholding_tax_payable']);
+  const unearnedCodes = roleCodes(regime, ['unearned_revenue']);
+  const custDepositCodes = roleCodes(regime, ['security_deposits_received']);
+  const otherPayableCodes = roleCodes(regime, ['other_payables']);
+  const stLoanCodes = roleCodes(regime, ['short_term_loans']);
+  const ltLoanCodes = roleCodes(regime, ['long_term_loans']);
+
+  const shareCapitalCodes = roleCodes(regime, ['owner_equity']);
+  const retainedEarningsCodes = roleCodes(regime, ['retained_earnings']);
+  const currentYearEarningsCodes = roleCodes(regime, ['current_year_earnings']);
+  const fxReserveCodes = roleCodes(regime, ['fx_translation_reserve']);
+
+  const currentAssetSpecs: BalanceSheetLineSpec[] = [
+    { key: 'cash_and_equivalents', match: (c) => matchesAnyPrefix(c, cashCodes), side: 'netDebit', accountCodes: cashCodes },
+    {
+      key: 'short_term_investments',
+      match: (c) => matchesAnyPrefix(c, shortTermInvCodes),
+      side: 'netDebit',
+      accountCodes: shortTermInvCodes,
+      seedRoleForEnLabel: 'short_term_investments',
+    },
+    {
+      key: 'accounts_receivable',
+      match: (c) => matchesAnyPrefix(c, arCodes),
+      side: 'netDebit',
+      accountCodes: arCodes,
+      seedRoleForEnLabel: 'accounts_receivable',
+    },
+    {
+      key: 'allowance_doubtful_accounts',
+      match: (c) => matchesAnyPrefix(c, allowanceArCodes),
+      side: 'netDebit',
+      contra: true,
+      accountCodes: allowanceArCodes,
+      seedRoleForEnLabel: 'allowance_doubtful_accounts',
+    },
+    { key: 'other_receivables', match: (c) => matchesAnyPrefix(c, otherReceivablesCodes), side: 'netDebit', accountCodes: otherReceivablesCodes },
+    {
+      key: 'vat_input',
+      match: (c) => matchesAnyPrefix(c, vatInputCodes),
+      side: 'netDebit',
+      accountCodes: vatInputCodes,
+      seedRoleForEnLabel: 'vat_input',
+    },
+    { key: 'inventory', match: (c) => matchesAnyPrefix(c, inventoryCodes), side: 'netDebit', accountCodes: inventoryCodes },
+    {
+      key: 'inventory_provision',
+      match: (c) => matchesAnyPrefix(c, inventoryProvCodes),
+      side: 'netDebit',
+      contra: true,
+      accountCodes: inventoryProvCodes,
+      seedRoleForEnLabel: 'inventory_provision',
+    },
+    { key: 'prepaid_and_deposits', match: (c) => matchesAnyPrefix(c, prepaidDepositCodes), side: 'netDebit', accountCodes: prepaidDepositCodes },
+    { key: 'other_current_assets', match: (c) => /^1[0-4]/.test(c), side: 'netDebit' },
+  ];
+
+  const nonCurrentAssetSpecs: BalanceSheetLineSpec[] = [
+    {
+      key: 'fixed_assets',
+      match: (c) => matchesAnyPrefix(c, fixedAssetCodes),
+      side: 'netDebit',
+      accountCodes: fixedAssetCodes,
+      seedRoleForEnLabel: 'fixed_assets',
+    },
+    {
+      key: 'accumulated_depreciation',
+      match: (c) => matchesAnyPrefix(c, accumDepCodes),
+      side: 'netDebit',
+      contra: true,
+      accountCodes: accumDepCodes,
+      seedRoleForEnLabel: 'accumulated_depreciation',
+    },
+    {
+      key: 'intangible_assets',
+      match: (c) => matchesAnyPrefix(c, intangibleCodes),
+      side: 'netDebit',
+      accountCodes: intangibleCodes,
+      seedRoleForEnLabel: 'intangible_assets',
+    },
+    {
+      key: 'accumulated_amortization',
+      match: (c) => matchesAnyPrefix(c, accumAmortCodes),
+      side: 'netDebit',
+      contra: true,
+      accountCodes: accumAmortCodes,
+      seedRoleForEnLabel: 'accumulated_amortization',
+    },
+    {
+      key: 'construction_in_progress',
+      match: (c) => matchesAnyPrefix(c, cipCodes),
+      side: 'netDebit',
+      accountCodes: cipCodes,
+      seedRoleForEnLabel: 'construction_in_progress',
+    },
+    { key: 'other_non_current_assets', match: (c) => /^1[5-9]/.test(c), side: 'netDebit' },
+  ];
+
+  const currentLiabilitySpecs: BalanceSheetLineSpec[] = [
+    {
+      key: 'accounts_payable',
+      match: (c) => matchesAnyPrefix(c, apCodes),
+      side: 'netCredit',
+      accountCodes: apCodes,
+      seedRoleForEnLabel: 'accounts_payable',
+    },
+    {
+      key: 'accrued_expenses',
+      match: (c) => matchesAnyPrefix(c, accruedCodes),
+      side: 'netCredit',
+      accountCodes: accruedCodes,
+      seedRoleForEnLabel: 'accrued_expenses',
+    },
+    { key: 'payroll_and_benefits_payable', match: (c) => matchesAnyPrefix(c, payrollCodes), side: 'netCredit', accountCodes: payrollCodes },
+    { key: 'tax_payable', match: (c) => matchesAnyPrefix(c, taxPayableCodes), side: 'netCredit', accountCodes: taxPayableCodes },
+    {
+      key: 'unearned_revenue',
+      match: (c) => matchesAnyPrefix(c, unearnedCodes),
+      side: 'netCredit',
+      accountCodes: unearnedCodes,
+      seedRoleForEnLabel: 'unearned_revenue',
+    },
+    {
+      key: 'customer_deposits',
+      match: (c) => matchesAnyPrefix(c, custDepositCodes),
+      side: 'netCredit',
+      accountCodes: custDepositCodes,
+      seedRoleForEnLabel: 'security_deposits_received',
+    },
+    {
+      key: 'short_term_loans',
+      match: (c) => matchesAnyPrefix(c, stLoanCodes),
+      side: 'netCredit',
+      accountCodes: stLoanCodes,
+      seedRoleForEnLabel: 'short_term_loans',
+    },
+    {
+      key: 'other_current_liabilities',
+      match: (c) => matchesAnyPrefix(c, otherPayableCodes) || /^2[0-4]/.test(c),
+      side: 'netCredit',
+      accountCodes: otherPayableCodes,
+    },
+  ];
+
+  const nonCurrentLiabilitySpecs: BalanceSheetLineSpec[] = [
+    {
+      key: 'long_term_loans',
+      match: (c) => matchesAnyPrefix(c, ltLoanCodes),
+      side: 'netCredit',
+      accountCodes: ltLoanCodes,
+      seedRoleForEnLabel: 'long_term_loans',
+    },
+    { key: 'other_non_current_liabilities', match: (c) => /^2[5-9]/.test(c), side: 'netCredit' },
+  ];
+
+  const equitySpecs: BalanceSheetLineSpec[] = [
+    {
+      key: 'share_capital',
+      match: (c) => matchesAnyPrefix(c, shareCapitalCodes),
+      side: 'netCredit',
+      accountCodes: shareCapitalCodes,
+    },
+    {
+      key: 'additional_paid_in_capital',
+      match: (c) => /^30[1-9]/.test(c),
+      side: 'netCredit',
+    },
+    {
+      key: 'retained_earnings',
+      match: (c) => matchesAnyPrefix(c, retainedEarningsCodes),
+      side: 'netCredit',
+      accountCodes: retainedEarningsCodes,
+      seedRoleForEnLabel: 'retained_earnings',
+    },
+    {
+      key: 'current_period_net_income',
+      match: (c) => matchesAnyPrefix(c, currentYearEarningsCodes) || /^[4-8]/.test(c),
+      side: 'netCredit',
+      accountCodes: currentYearEarningsCodes,
+    },
+    {
+      key: 'reserves_and_drawings',
+      match: (c) => matchesAnyPrefix(c, fxReserveCodes) || /^3[3-9]/.test(c),
+      side: 'netCredit',
+      accountCodes: fxReserveCodes,
+    },
+  ];
+
+  const currentAssetsEval = evaluateSection(
+    'current_assets',
+    labels.currentAssets,
+    currentAssetSpecs,
+    aggregated,
+    labels.lines,
+    seedNames,
+    consumed,
+  );
+  const nonCurrentAssetsEval = evaluateSection(
+    'non_current_assets',
+    labels.nonCurrentAssets,
+    nonCurrentAssetSpecs,
+    aggregated,
+    labels.lines,
+    seedNames,
+    consumed,
+  );
+  const currentLiabilitiesEval = evaluateSection(
+    'current_liabilities',
+    labels.currentLiabilities,
+    currentLiabilitySpecs,
+    aggregated,
+    labels.lines,
+    seedNames,
+    consumed,
+  );
+  const nonCurrentLiabilitiesEval = evaluateSection(
+    'non_current_liabilities',
+    labels.nonCurrentLiabilities,
+    nonCurrentLiabilitySpecs,
+    aggregated,
+    labels.lines,
+    seedNames,
+    consumed,
+  );
+  const equityEval = evaluateSection(
+    'equity',
+    labels.equity,
+    equitySpecs,
+    aggregated,
+    labels.lines,
+    seedNames,
+    consumed,
+  );
+
+  const totalAssets = currentAssetsEval.total.plus(nonCurrentAssetsEval.total);
+  const totalLiabilities = currentLiabilitiesEval.total.plus(nonCurrentLiabilitiesEval.total);
+  const totalEquity = equityEval.total;
+  const totalLiabilitiesAndEquity = totalLiabilities.plus(totalEquity);
+  const diff = totalAssets.minus(totalLiabilitiesAndEquity);
+
+  const unmapped: UnmappedBalance[] = [];
+  for (const balance of aggregated) {
+    if (consumed.has(balance.accountCode) || balance.netDebit.isZero()) continue;
+    unmapped.push({
+      accountCode: balance.accountCode,
+      partyId: null,
+      amount: canonical(balance.netDebit),
+    });
+  }
+
+  return {
+    regime,
+    titleEn: labels.title.en,
+    titleVi: labels.title.vi,
+    currency,
+    currentAssets: currentAssetsEval.section,
+    nonCurrentAssets: nonCurrentAssetsEval.section,
+    totalAssets: canonical(totalAssets),
+    currentLiabilities: currentLiabilitiesEval.section,
+    nonCurrentLiabilities: nonCurrentLiabilitiesEval.section,
+    totalLiabilities: canonical(totalLiabilities),
+    equity: equityEval.section,
+    totalEquity: canonical(totalEquity),
+    totalLiabilitiesAndEquity: canonical(totalLiabilitiesAndEquity),
+    balanced: diff.isZero(),
+    diff: canonical(diff),
+    unmapped,
+    totalLabels: {
+      totalAssets: labels.totalAssets,
+      totalLiabilities: labels.totalLiabilities,
+      totalEquity: labels.totalEquity,
+      totalLiabilitiesAndEquity: labels.totalLiabilitiesAndEquity,
+    },
+  };
+}
+
+/**
+ * Builds an International Income Statement / P&L / Statement of Comprehensive Income for US GAAP, UK GAAP, or IFRS for SMEs.
+ *
+ * Sign conventions:
+ * - Revenue, Finance Income, FX Gain, and Other Income use netCredit (positive when credit > debit).
+ * - Sales Deductions (contra-revenue) use netCredit so debit balances are negative and reduce Net Revenue directly:
+ *   `netRevenue = revenue + salesDeductions`.
+ * - Expense lines (COGS, Selling, Admin, Other Operating, Finance Expense, FX Loss, Other Expense, Income Tax)
+ *   use netDebit (positive when debit > credit), so:
+ *   `grossProfit = netRevenue - costOfGoodsSold`,
+ *   `operatingIncome = grossProfit - totalOperatingExpenses`,
+ *   `profitBeforeTax = operatingIncome + netFinanceAndFx + netOtherIncome`,
+ *   `netIncome = profitBeforeTax - incomeTaxExpense`.
+ */
+export function buildInternationalIncomeStatement(
+  regime: InternationalAccountingRegime,
+  balances: ReadonlyArray<IntlAccountBalance>,
+  options: BuildIntlStatementOptions = {},
+): InternationalIncomeStatement {
+  assertInternationalRegime(regime);
+  const currency = normalizeCurrency(options.currency);
+  const labels = INTL_STATEMENT_LABELS[regime].incomeStatement;
+  const aggregated = aggregateBalances(balances);
+  const consumed = new Set<string>();
+
+  const pnlSummaryCode = accountFor(regime, 'pnl_summary');
+
+  const sumRole = (role: AccountRole, side: 'netCredit' | 'netDebit'): DecimalValue => {
+    const prefix = accountFor(regime, role);
+    let total = money(0);
+    for (const b of aggregated) {
+      if (consumed.has(b.accountCode)) continue;
+      if (!b.accountCode.startsWith(prefix)) continue;
+      consumed.add(b.accountCode);
+      total = total.plus(side === 'netCredit' ? b.netCredit : b.netDebit);
+    }
+    return total;
+  };
+
+  const revenue = sumRole('operating_revenue', 'netCredit');
+  const salesDeductions = sumRole('sales_deductions', 'netCredit');
+  const netRevenue = revenue.plus(salesDeductions);
+
+  const costOfGoodsSold = sumRole('cost_of_goods_sold', 'netDebit');
+  const grossProfit = netRevenue.minus(costOfGoodsSold);
+
+  const sellingExpense = sumRole('selling_expense', 'netDebit');
+  const adminExpense = sumRole('admin_expense', 'netDebit');
+  const otherOperatingExpense = sumRole('operating_expense', 'netDebit');
+  const totalOperatingExpenses = sellingExpense.plus(adminExpense).plus(otherOperatingExpense);
+  const operatingIncome = grossProfit.minus(totalOperatingExpenses);
+
+  const financeIncome = sumRole('finance_income', 'netCredit');
+  const fxGain = sumRole('fx_gain', 'netCredit');
+  const financeExpense = sumRole('finance_expense', 'netDebit');
+  const fxLoss = sumRole('fx_loss', 'netDebit');
+  const netFinanceAndFx = financeIncome.plus(fxGain).minus(financeExpense).minus(fxLoss);
+
+  const otherIncome = sumRole('other_income', 'netCredit');
+  const otherExpense = sumRole('other_expense', 'netDebit');
+  const netOtherIncome = otherIncome.minus(otherExpense);
+
+  const profitBeforeTax = operatingIncome.plus(netFinanceAndFx).plus(netOtherIncome);
+  const incomeTaxExpense = sumRole('income_tax_expense', 'netDebit');
+  const netIncome = profitBeforeTax.minus(incomeTaxExpense);
+
+  const unmapped: UnmappedBalance[] = [];
+  for (const b of aggregated) {
+    if (consumed.has(b.accountCode)) continue;
+    if (b.accountCode.startsWith(pnlSummaryCode)) continue;
+    if (!/^[4-8]/.test(b.accountCode)) continue;
+    if (b.netDebit.isZero()) continue;
+    unmapped.push({
+      accountCode: b.accountCode,
+      partyId: null,
+      amount: canonical(b.netDebit),
+    });
+  }
+
+  const line = (
+    key: keyof IntlStatementLabels['incomeStatement']['lines'],
+    value: DecimalValue,
+    extra?: { contra?: boolean; total?: boolean; accountCodes?: readonly string[] },
+  ): IntlReportLine => ({
+    key,
+    labelEn: labels.lines[key].en,
+    labelVi: labels.lines[key].vi,
+    amount: canonical(value),
+    ...(extra?.contra ? { contra: true } : {}),
+    ...(extra?.total ? { total: true } : {}),
+    ...(extra?.accountCodes ? { accountCodes: extra.accountCodes } : {}),
+  });
+
+  const lines: IntlReportLine[] = [
+    line('revenue', revenue, { accountCodes: [accountFor(regime, 'operating_revenue')] }),
+    line('sales_deductions', salesDeductions, { contra: true, accountCodes: [accountFor(regime, 'sales_deductions')] }),
+    line('net_revenue', netRevenue, { total: true }),
+    line('cost_of_goods_sold', costOfGoodsSold, { accountCodes: [accountFor(regime, 'cost_of_goods_sold')] }),
+    line('gross_profit', grossProfit, { total: true }),
+    line('selling_expense', sellingExpense, { accountCodes: [accountFor(regime, 'selling_expense')] }),
+    line('admin_expense', adminExpense, { accountCodes: [accountFor(regime, 'admin_expense')] }),
+    line('other_operating_expense', otherOperatingExpense, { accountCodes: [accountFor(regime, 'operating_expense')] }),
+    line('total_operating_expenses', totalOperatingExpenses, { total: true }),
+    line('operating_income', operatingIncome, { total: true }),
+    line('finance_income', financeIncome, { accountCodes: [accountFor(regime, 'finance_income')] }),
+    line('fx_gain', fxGain, { accountCodes: [accountFor(regime, 'fx_gain')] }),
+    line('finance_expense', financeExpense, { accountCodes: [accountFor(regime, 'finance_expense')] }),
+    line('fx_loss', fxLoss, { accountCodes: [accountFor(regime, 'fx_loss')] }),
+    line('net_finance_and_fx', netFinanceAndFx, { total: true }),
+    line('other_income', otherIncome, { accountCodes: [accountFor(regime, 'other_income')] }),
+    line('other_expense', otherExpense, { accountCodes: [accountFor(regime, 'other_expense')] }),
+    line('net_other_income', netOtherIncome, { total: true }),
+    line('profit_before_tax', profitBeforeTax, { total: true }),
+    line('income_tax_expense', incomeTaxExpense, { accountCodes: [accountFor(regime, 'income_tax_expense')] }),
+    line('net_income', netIncome, { total: true }),
+  ];
+
+  return {
+    regime,
+    titleEn: labels.title.en,
+    titleVi: labels.title.vi,
+    currency,
+    lines,
+    revenue: canonical(revenue),
+    salesDeductions: canonical(salesDeductions),
+    netRevenue: canonical(netRevenue),
+    costOfGoodsSold: canonical(costOfGoodsSold),
+    grossProfit: canonical(grossProfit),
+    sellingExpense: canonical(sellingExpense),
+    adminExpense: canonical(adminExpense),
+    otherOperatingExpense: canonical(otherOperatingExpense),
+    totalOperatingExpenses: canonical(totalOperatingExpenses),
+    operatingIncome: canonical(operatingIncome),
+    financeIncome: canonical(financeIncome),
+    fxGain: canonical(fxGain),
+    financeExpense: canonical(financeExpense),
+    fxLoss: canonical(fxLoss),
+    netFinanceAndFx: canonical(netFinanceAndFx),
+    otherIncome: canonical(otherIncome),
+    otherExpense: canonical(otherExpense),
+    netOtherIncome: canonical(netOtherIncome),
+    profitBeforeTax: canonical(profitBeforeTax),
+    incomeTaxExpense: canonical(incomeTaxExpense),
+    netIncome: canonical(netIncome),
+    unmapped,
+  };
+}
+
+type CashFlowBucketKey =
+  | 'op_receipts_customers'
+  | 'op_payments_suppliers'
+  | 'op_payments_employees'
+  | 'op_interest_paid'
+  | 'op_income_tax_paid'
+  | 'op_other_receipts'
+  | 'op_other_payments'
+  | 'inv_purchase_ppe_intangibles'
+  | 'inv_proceeds_ppe_intangibles'
+  | 'inv_purchase_investments'
+  | 'inv_proceeds_investments'
+  | 'inv_interest_dividends_received'
+  | 'fin_proceeds_equity'
+  | 'fin_repayment_equity'
+  | 'fin_proceeds_borrowings'
+  | 'fin_repayment_borrowings'
+  | 'fin_dividends_paid'
+  | 'fx_effect_on_cash';
+
+const OPERATING_CF_KEYS: readonly CashFlowBucketKey[] = [
+  'op_receipts_customers',
+  'op_payments_suppliers',
+  'op_payments_employees',
+  'op_interest_paid',
+  'op_income_tax_paid',
+  'op_other_receipts',
+  'op_other_payments',
+];
+
+const INVESTING_CF_KEYS: readonly CashFlowBucketKey[] = [
+  'inv_purchase_ppe_intangibles',
+  'inv_proceeds_ppe_intangibles',
+  'inv_purchase_investments',
+  'inv_proceeds_investments',
+  'inv_interest_dividends_received',
+];
+
+const FINANCING_CF_KEYS: readonly CashFlowBucketKey[] = [
+  'fin_proceeds_equity',
+  'fin_repayment_equity',
+  'fin_proceeds_borrowings',
+  'fin_repayment_borrowings',
+  'fin_dividends_paid',
+];
+
+function hasPrefixInSet(accounts: ReadonlySet<string>, prefix: string): boolean {
+  for (const code of accounts) {
+    if (code.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function allocateCashWeights(
+  weights: ReadonlyMap<CashFlowBucketKey, DecimalValue>,
+  signedAmount: DecimalValue,
+  fallbackKey: CashFlowBucketKey,
+  totalWeight: DecimalValue,
+  scale: number,
+): Map<CashFlowBucketKey, DecimalValue> {
+  const result = new Map<CashFlowBucketKey, DecimalValue>();
+  if (signedAmount.isZero()) return result;
+  if (weights.size === 0 || totalWeight.isZero()) {
+    result.set(fallbackKey, signedAmount);
+    return result;
+  }
+  if (weights.size === 1) {
+    const singleKey = weights.keys().next().value as CashFlowBucketKey;
+    result.set(singleKey, signedAmount);
+    return result;
+  }
+  if (totalWeight.equals(signedAmount.abs())) {
+    const sign = signedAmount.greaterThan(0) ? 1 : -1;
+    for (const [key, weight] of weights) {
+      result.set(key, weight.times(sign));
+    }
+    return result;
+  }
+
+  const sorted = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
+  let allocated = money(0);
+  for (let i = 0; i < sorted.length; i++) {
+    const pair = sorted[i];
+    if (!pair) continue;
+    const [key, weight] = pair;
+    if (i === sorted.length - 1) {
+      result.set(key, signedAmount.minus(allocated));
+    } else {
+      const share = signedAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+      allocated = allocated.plus(share);
+      result.set(key, share);
+    }
+  }
+  return result;
+}
+
+function createCashClassifier(regime: InternationalAccountingRegime) {
+  const cashPrefixes = roleCodes(regime, ['cash_on_hand', 'bank_account', 'cash_in_transit']);
+  const ppePrefixes = roleCodes(regime, ['fixed_assets', 'intangible_assets', 'construction_in_progress']);
+  const investmentPrefixes = roleCodes(regime, ['short_term_investments']);
+  const borrowingPrefixes = roleCodes(regime, ['short_term_loans', 'long_term_loans']);
+  const customerPrefixes = roleCodes(regime, ['accounts_receivable', 'operating_revenue', 'sales_deductions', 'unearned_revenue']);
+  const supplierPrefixes = roleCodes(regime, [
+    'accounts_payable',
+    'accrued_expenses',
+    'inventory_merchandise',
+    'inventory_raw_materials',
+    'inventory_wip',
+    'inventory_finished_goods',
+    'prepaid_expenses',
+    'cost_of_goods_sold',
+    'selling_expense',
+    'admin_expense',
+    'operating_expense',
+  ]);
+  const employeePrefixes = roleCodes(regime, ['payroll_payable', 'social_insurance_payable', 'employee_advances']);
+  const incomeTaxPrefixes = roleCodes(regime, ['income_tax_payable', 'income_tax_expense']);
+
+  const arCode = accountFor(regime, 'accounts_receivable');
+  const apCode = accountFor(regime, 'accounts_payable');
+  const revenueCode = accountFor(regime, 'operating_revenue');
+  const salesDedCode = accountFor(regime, 'sales_deductions');
+  const vatInputCode = accountFor(regime, 'vat_input');
+  const vatOutputCode = accountFor(regime, 'vat_output');
+  const otherIncomeCode = accountFor(regime, 'other_income');
+  const financeIncomeCode = accountFor(regime, 'finance_income');
+  const financeExpenseCode = accountFor(regime, 'finance_expense');
+  const fxGainCode = accountFor(regime, 'fx_gain');
+  const fxLossCode = accountFor(regime, 'fx_loss');
+  const fxReserveCode = accountFor(regime, 'fx_translation_reserve');
+  const ownerEquityCode = accountFor(regime, 'owner_equity');
+  const retainedEarningsCode = accountFor(regime, 'retained_earnings');
+  const currentYearEarningsCode = accountFor(regime, 'current_year_earnings');
+
+  const isCashAccount = (code: string): boolean => matchesAnyPrefix(code, cashPrefixes);
+
+  const classify = (accountCode: string, isInflow: boolean, entryAccounts: ReadonlySet<string>): CashFlowBucketKey => {
+    const hasPpe = ppePrefixes.some((p) => hasPrefixInSet(entryAccounts, p));
+    const hasSales =
+      hasPrefixInSet(entryAccounts, arCode) ||
+      hasPrefixInSet(entryAccounts, revenueCode) ||
+      hasPrefixInSet(entryAccounts, salesDedCode);
+    const hasAp = hasPrefixInSet(entryAccounts, apCode);
+
+    // FX translation reserve or standalone FX revaluation of cash balances
+    if (accountCode.startsWith(fxReserveCode)) return 'fx_effect_on_cash';
+    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && !hasSales && !hasAp) {
+      return 'fx_effect_on_cash';
+    }
+
+    // Investing and financing rules come first so tax/disposal lines paired with fixed assets stay in investing.
+    if (isInflow) {
+      if (accountCode.startsWith(ownerEquityCode) || /^30[1-9]/.test(accountCode)) return 'fin_proceeds_equity';
+      if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_proceeds_borrowings';
+      if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_proceeds_ppe_intangibles';
+      if ((accountCode.startsWith(otherIncomeCode) || accountCode.startsWith(vatOutputCode)) && hasPpe) {
+        return 'inv_proceeds_ppe_intangibles';
+      }
+      if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_proceeds_investments';
+    } else {
+      if (accountCode.startsWith(ownerEquityCode) || /^30[1-9]/.test(accountCode) || accountCode.startsWith('34')) {
+        return 'fin_repayment_equity';
+      }
+      if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_repayment_borrowings';
+      if (accountCode.startsWith(retainedEarningsCode) || accountCode.startsWith(currentYearEarningsCode)) {
+        return 'fin_dividends_paid';
+      }
+      if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_purchase_ppe_intangibles';
+      if (accountCode.startsWith(vatInputCode) && hasPpe) return 'inv_purchase_ppe_intangibles';
+      if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_purchase_investments';
+    }
+
+    // Operating classifications
+    if (matchesAnyPrefix(accountCode, customerPrefixes)) return 'op_receipts_customers';
+    if (accountCode.startsWith(vatOutputCode) && hasSales) return 'op_receipts_customers';
+    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && hasSales) return 'op_receipts_customers';
+
+    if (matchesAnyPrefix(accountCode, supplierPrefixes)) return 'op_payments_suppliers';
+    if (accountCode.startsWith(vatInputCode) && !isInflow) return 'op_payments_suppliers';
+    if ((accountCode.startsWith(fxGainCode) || accountCode.startsWith(fxLossCode)) && hasAp) return 'op_payments_suppliers';
+
+    if (matchesAnyPrefix(accountCode, employeePrefixes)) return 'op_payments_employees';
+    if (accountCode.startsWith(financeExpenseCode)) return 'op_interest_paid';
+    if (accountCode.startsWith(financeIncomeCode)) return isInflow ? 'inv_interest_dividends_received' : 'op_other_payments';
+    if (matchesAnyPrefix(accountCode, incomeTaxPrefixes)) return 'op_income_tax_paid';
+
+    return isInflow ? 'op_other_receipts' : 'op_other_payments';
+  };
+
+  return { isCashAccount, classify };
+}
+
+/**
+ * Builds an International Direct Cash Flow Statement for US GAAP, UK GAAP, or IFRS for SMEs.
+ *
+ * Outflows are signed negative so every section subtotal and `netChangeInCash` add linearly:
+ * - `netChangeBeforeFx = operating.total + investing.total + financing.total`
+ * - `netChangeInCash = netChangeBeforeFx + fxEffectOnCash`
+ * - `closingCash = openingCash + netChangeInCash`
+ * - `diff = actualClosingCash - closingCash` and `balanced = diff === "0"`.
+ */
+export function buildInternationalCashFlowDirect(
+  regime: InternationalAccountingRegime,
+  openingCash: Money,
+  entries: ReadonlyArray<CashFlowEntry>,
+  options: BuildIntlCashFlowOptions = {},
+): InternationalCashFlowDirect {
+  assertInternationalRegime(regime);
+  const currency = normalizeCurrency(options.currency);
+  const scale = minorUnits(currency);
+  const labels = INTL_STATEMENT_LABELS[regime].cashFlowDirect;
+  const { isCashAccount, classify } = createCashClassifier(regime);
+
+  const buckets = new Map<CashFlowBucketKey, DecimalValue>();
+  const addBucket = (key: CashFlowBucketKey, delta: DecimalValue): void => {
+    buckets.set(key, (buckets.get(key) ?? money(0)).plus(delta));
+  };
+
+  const opening = parseDecimal(openingCash);
+  let rawCashDelta = money(0);
+
+  for (const entry of entries) {
+    let origCashInflow = money(0);
+    let origCashOutflow = money(0);
+    const nonCash: Array<{ accountCode: string; origDebit: DecimalValue; origCredit: DecimalValue }> = [];
+    const entryAccounts = new Set<string>();
+
+    for (const line of entry.lines) {
+      const code = line.accountCode.trim();
+      const debit = parseDecimal(line.debit);
+      const credit = parseDecimal(line.credit);
+      const origDebit = entry.reversal ? credit : debit;
+      const origCredit = entry.reversal ? debit : credit;
+      if (isCashAccount(code)) {
+        origCashInflow = origCashInflow.plus(origDebit);
+        origCashOutflow = origCashOutflow.plus(origCredit);
+        rawCashDelta = rawCashDelta.plus(debit).minus(credit);
+      } else {
+        entryAccounts.add(code);
+        nonCash.push({ accountCode: code, origDebit, origCredit });
+      }
+    }
+
+    if (entryAccounts.size === 0) continue;
+
+    const creditWeights = new Map<CashFlowBucketKey, DecimalValue>();
+    const debitWeights = new Map<CashFlowBucketKey, DecimalValue>();
+    let totalNonCashCredit = money(0);
+    let totalNonCashDebit = money(0);
+
+    for (const line of nonCash) {
+      const netCredit = line.origCredit.minus(line.origDebit);
+      if (netCredit.greaterThan(0)) {
+        const key = classify(line.accountCode, true, entryAccounts);
+        creditWeights.set(key, (creditWeights.get(key) ?? money(0)).plus(netCredit));
+        totalNonCashCredit = totalNonCashCredit.plus(netCredit);
+      } else if (netCredit.lessThan(0)) {
+        const netDebit = netCredit.negated();
+        const key = classify(line.accountCode, false, entryAccounts);
+        debitWeights.set(key, (debitWeights.get(key) ?? money(0)).plus(netDebit));
+        totalNonCashDebit = totalNonCashDebit.plus(netDebit);
+      }
+    }
+
+    // Separate inflows and outflows so internal transfers between 1000/1010/1020 cancel cleanly
+    // while gross receipts and payments remain distinct.
+    const inflowAmount = Decimal.min(origCashInflow, totalNonCashCredit);
+    const outflowAmount = Decimal.min(origCashOutflow, totalNonCashDebit);
+    const revSign = entry.reversal ? -1 : 1;
+
+    for (const [key, amt] of allocateCashWeights(
+      creditWeights,
+      inflowAmount.times(revSign),
+      'op_other_receipts',
+      totalNonCashCredit,
+      scale,
+    )) {
+      addBucket(key, amt);
+    }
+    for (const [key, amt] of allocateCashWeights(
+      debitWeights,
+      outflowAmount.times(-revSign),
+      'op_other_payments',
+      totalNonCashDebit,
+      scale,
+    )) {
+      addBucket(key, amt);
+    }
+  }
+
+  const buildCfSection = (
+    sectionKey: string,
+    sectionLabel: BilingualLabel,
+    keys: readonly CashFlowBucketKey[],
+  ): { section: IntlReportSection; total: DecimalValue } => {
+    const lines: IntlReportLine[] = [];
+    let total = money(0);
+    for (const key of keys) {
+      const val = buckets.get(key) ?? money(0);
+      total = total.plus(val);
+      lines.push({
+        key,
+        labelEn: labels.lines[key].en,
+        labelVi: labels.lines[key].vi,
+        amount: canonical(val),
+      });
+    }
+    return {
+      section: {
+        key: sectionKey,
+        labelEn: sectionLabel.en,
+        labelVi: sectionLabel.vi,
+        lines,
+        total: canonical(total),
+      },
+      total,
+    };
+  };
+
+  const operatingEval = buildCfSection('operating', labels.operating, OPERATING_CF_KEYS);
+  const investingEval = buildCfSection('investing', labels.investing, INVESTING_CF_KEYS);
+  const financingEval = buildCfSection('financing', labels.financing, FINANCING_CF_KEYS);
+
+  const fxEffect = buckets.get('fx_effect_on_cash') ?? money(0);
+  const netChangeBeforeFx = operatingEval.total.plus(investingEval.total).plus(financingEval.total);
+  const netChangeInCash = netChangeBeforeFx.plus(fxEffect);
+  const closing = opening.plus(netChangeInCash);
+  const actualClosing =
+    options.actualClosingCash !== undefined ? parseDecimal(options.actualClosingCash) : opening.plus(rawCashDelta);
+  const diff = actualClosing.minus(closing);
+
+  const summaryLines: IntlReportLine[] = [
+    {
+      key: 'fx_effect_on_cash',
+      labelEn: labels.lines.fx_effect_on_cash.en,
+      labelVi: labels.lines.fx_effect_on_cash.vi,
+      amount: canonical(fxEffect),
+    },
+    {
+      key: 'net_change_in_cash',
+      labelEn: labels.lines.net_change_in_cash.en,
+      labelVi: labels.lines.net_change_in_cash.vi,
+      amount: canonical(netChangeInCash),
+      total: true,
+    },
+    {
+      key: 'opening_cash',
+      labelEn: labels.lines.opening_cash.en,
+      labelVi: labels.lines.opening_cash.vi,
+      amount: canonical(opening),
+    },
+    {
+      key: 'closing_cash',
+      labelEn: labels.lines.closing_cash.en,
+      labelVi: labels.lines.closing_cash.vi,
+      amount: canonical(closing),
+      total: true,
+    },
+  ];
+
+  return {
+    regime,
+    method: 'direct',
+    titleEn: labels.title.en,
+    titleVi: labels.title.vi,
+    currency,
+    operating: operatingEval.section,
+    investing: investingEval.section,
+    financing: financingEval.section,
+    fxEffectOnCash: canonical(fxEffect),
+    netChangeBeforeFx: canonical(netChangeBeforeFx),
+    netChangeInCash: canonical(netChangeInCash),
+    openingCash: canonical(opening),
+    closingCash: canonical(closing),
+    actualClosingCash: canonical(actualClosing),
+    balanced: diff.isZero(),
+    diff: canonical(diff),
+    summaryLines,
+  };
+}
