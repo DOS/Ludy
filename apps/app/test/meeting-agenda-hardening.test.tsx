@@ -245,9 +245,11 @@ describe('MeetingAgenda pure hardening helpers (#11022)', () => {
     expect(sliced).toBe(`${'a'.repeat(199)}🚀`);
     expect(/\p{Cs}/u.test(sliced)).toBe(false);
 
-    // Lone surrogates are stripped.
+    // Lone surrogates are stripped; ZWJ emoji sequences are preserved; joiner-only strings fall back to empty.
     expect(sanitizeRecordTitleParam(`Hello\uD800World\uDC00`)).toBe('HelloWorld');
+    expect(sanitizeRecordTitleParam('Team 👨‍👩‍👧‍👦 sync')).toBe('Team 👨‍👩‍👧‍👦 sync');
     expect(sanitizeRecordTitleParam('   \u200B\u202E  ')).toBe('');
+    expect(sanitizeRecordTitleParam('\u200D\u200C  ')).toBe('');
     expect(sanitizeRecordTitleParam('hello', 0)).toBe('');
     expect(sanitizeRecordTitleParam('hello', Number.NaN)).toBe('');
   });
@@ -465,12 +467,13 @@ describe('AgendaAttach race lock, org/epoch fencing, and ARIA wiring (#11022)', 
     });
     expect(state.linkCalls).toHaveLength(4);
 
-    // m1 settles late: must NOT clear m2's active in-flight lock or invalidate cache.
+    // m1 settles late in the same org: refreshes org-c agenda cache without leaking UI feedback or clearing m2's active in-flight lock.
     await act(async () => {
       m1Pending.resolve({ agendaId: 'a1', meetingId: 'm1' });
       await flushMicrotasks();
     });
-    expect(state.client.getQueryState(agendaKey)?.isInvalidated).toBe(false);
+    expect(state.client.getQueryState(agendaKey)?.isInvalidated).toBe(true);
+    expect(container.querySelector('[data-testid="meeting-agenda-attach-status"]')?.textContent).toBe('');
 
     // Extra click on m2 while m2 is still pending must stay blocked!
     await act(async () => {
@@ -479,7 +482,8 @@ describe('AgendaAttach race lock, org/epoch fencing, and ARIA wiring (#11022)', 
     });
     expect(state.linkCalls).toHaveLength(4);
 
-    // Once m2 resolves in matching org & seq, cache invalidates and status announces.
+    // Re-seed cache; once m2 resolves in matching org & seq, cache invalidates and status announces.
+    state.client.setQueryData(agendaKey, { seeded: 'org-c-fresh' });
     await act(async () => {
       m2Pending.resolve({ agendaId: 'a2', meetingId: 'm2' });
       await flushMicrotasks();
@@ -490,9 +494,9 @@ describe('AgendaAttach race lock, org/epoch fencing, and ARIA wiring (#11022)', 
     );
   });
 
-  it('fences mountedRef so unmounting while a link mutation is in flight skips cache invalidation', async () => {
-    const pending = deferred<unknown>();
-    state.linkImpl = () => pending.promise;
+  it('refreshes same-org cache on unmount settle while skipping local state updates, and skips invalidation if org changed', async () => {
+    const pendingSameOrg = deferred<unknown>();
+    state.linkImpl = () => pendingSameOrg.promise;
 
     const agendaKey = ['meetings', 'agenda'];
     state.client.setQueryData(agendaKey, { seeded: 'org-a' });
@@ -519,7 +523,33 @@ describe('AgendaAttach race lock, org/epoch fencing, and ARIA wiring (#11022)', 
     domHarness.setMountedRoot(null);
 
     await act(async () => {
-      pending.resolve({ agendaId: 'a-unmount', meetingId: 'm-unmount' });
+      pendingSameOrg.resolve({ agendaId: 'a-unmount', meetingId: 'm-unmount' });
+      await flushMicrotasks();
+    });
+    expect(state.client.getQueryState(agendaKey)?.isInvalidated).toBe(true);
+
+    // If org also switched before unmount settle, cache invalidation is blocked.
+    const pendingCrossOrg = deferred<unknown>();
+    state.linkImpl = () => pendingCrossOrg.promise;
+    state.client.setQueryData(agendaKey, { seeded: 'org-a-2' });
+
+    const second = mount(<AgendaAttach meetingId="m-unmount" />, 'vi');
+    await second.render();
+    await act(async () => {
+      second.container
+        .querySelector('[data-testid="meeting-agenda-attach"]')
+        ?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      second.root.unmount();
+    });
+    domHarness.setMountedRoot(null);
+    state.currentOrg = 'org-b';
+    state.client.setQueryData(agendaKey, { seeded: 'org-b' });
+
+    await act(async () => {
+      pendingCrossOrg.resolve({ agendaId: 'a-unmount', meetingId: 'm-unmount' });
       await flushMicrotasks();
     });
     expect(state.client.getQueryState(agendaKey)?.isInvalidated).toBe(false);

@@ -57,6 +57,8 @@ const LIVE_STATUS_TICK_MS = 30_000;
 const RECORD_TITLE_MAX_CODE_POINTS = 200;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz ]|$)/;
+// Strip control chars, bidi overrides/isolates, and invisible format separators while preserving ZWJ/ZWNJ for emoji/script shaping.
+const BIDI_AND_INVISIBLE_CONTROL_RE = /[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]+/gu;
 const EMPTY_MEMBERS: readonly OpenActionMemberLike[] = [];
 const EMPTY_TODAY_ITEMS: readonly MeetingsTodayItem[] = [];
 const EMPTY_UPCOMING_EVENTS: readonly AgendaEvent[] = [];
@@ -81,13 +83,15 @@ function clampNonNegativeInt(value: number): number {
 
 function cleanTitleText(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const cleaned = raw
     .replace(/\p{Cs}+/gu, '')
     .normalize('NFC')
     .replace(/[\r\n\t\v\f\p{Zl}\p{Zp}]+/gu, ' ')
-    .replace(/[\p{Cc}\p{Cf}]+/gu, '')
+    .replace(/[\p{Cc}]+/gu, '')
+    .replace(BIDI_AND_INVISIBLE_CONTROL_RE, '')
     .replace(/\s+/gu, ' ')
     .trim();
+  return cleaned.replace(/[\u200C\u200D]+/gu, '') === '' ? '' : cleaned;
 }
 
 /** Strips lone surrogates, control/bidi chars, normalizes NFC, and treats whitespace-only titles as untitled. */
@@ -1090,8 +1094,8 @@ export function AgendaAttach({ meetingId }: { meetingId: string }) {
       setLinkErrorState(null);
     },
     onSuccess: (_result, vars) => {
-      if (!isCurrentLinkMutation(vars)) return;
       refreshAgenda(vars.orgSlug);
+      if (!isCurrentLinkMutation(vars)) return;
       setDismissedFor(null);
       setLinkErrorState(null);
       setAttachFeedback({
