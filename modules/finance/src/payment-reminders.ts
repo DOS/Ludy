@@ -40,6 +40,7 @@ import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext }
 import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
+import { orgBookCurrency, orgLocale } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   REMINDER_REPEAT_DAYS,
@@ -427,8 +428,7 @@ async function lastReminders(ctx: QueryContext, entity: string, partyIds: readon
 
 // The currency every amount of the books is in.
 export async function bookCurrency(ctx: QueryContext): Promise<string> {
-  const row = await ctx.trx.selectFrom('ludy_kernel.tenant').select('base_currency').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-  return row.base_currency;
+  return orgBookCurrency(ctx);
 }
 
 const STAGE_RANK: Record<ReminderStage, number> = { overdue: 0, due: 1, pre_due_3d: 2 };
@@ -440,6 +440,7 @@ function summary(
   currency: string,
   last: LastReminderInfo | undefined,
   zalo: ZaloAvailability,
+  localizationPack = 'vn',
 ): PaymentReminderCustomer {
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
@@ -453,7 +454,7 @@ function summary(
     level,
     stage,
     noticeLevel: trueNoticeLevel,
-    lang: reminderLang(invoices),
+    lang: reminderLang(invoices, localizationPack),
     invoiceCount: invoices.length,
     daysOverdue: Math.max(...invoices.map((i) => i.daysOverdue)),
     total: totalOf(invoices),
@@ -491,13 +492,13 @@ export const paymentRemindersList = defineQuery({
         a.partyId.localeCompare(b.partyId),
     );
     const shown = filtered.slice(0, PAYMENT_REMINDER_CUSTOMERS_MAX);
-    const currency = await bookCurrency(ctx);
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
     const book = currency.trim().toUpperCase();
     const shownIds = shown.map((c) => c.partyId);
     const [last, zalo] = await Promise.all([lastReminders(ctx, entity, shownIds), zaloAvailability(ctx, shownIds)]);
     return zPaymentReminderList.parse({
       currency,
-      customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo)),
+      customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack)),
       more: filtered.length > shown.length,
       termsDays: orgSetting.termsDays,
       preDueDays: orgSetting.preDueDays,
@@ -591,14 +592,15 @@ export const paymentReminderDraft = defineQuery({
     const stageInvoices = customer && stage ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || !stage || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
-    const [currency, org, lastMap, zalo, payToList] = await Promise.all([
-      bookCurrency(ctx),
+    const [locale, org, lastMap, zalo, payToList] = await Promise.all([
+      orgLocale(ctx),
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
       zaloAvailability(ctx, [customer.partyId]),
       payToOptions(ctx, entity),
     ]);
-    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo);
+    const currency = locale.baseCurrency;
+    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
     const inVnd = currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
@@ -734,7 +736,8 @@ export const paymentReminderSend = defineCommand({
         throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
       }
     }
-    const lang = reminderLang(stageInvoices);
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const lang = reminderLang(stageInvoices, localizationPack);
     const org = await orgName(ctx, entity);
     const customerName = oneLine(customer.name);
     const trustedGreetingCustomer = isSafeReminderDisplayName(customerName) ? [customerName] : [];
@@ -834,7 +837,6 @@ export const paymentReminderSend = defineCommand({
       chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
       memoCode = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level, day: today });
     }
-    const currency = await bookCurrency(ctx);
     const book = currency.trim().toUpperCase();
     const sentBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
 

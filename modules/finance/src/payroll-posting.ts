@@ -18,6 +18,7 @@ import { assertUsableAccounts } from './accounts.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { booksOn, lockBooks } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherProblems, journalVoucherTotal } from './domain/journal-voucher.ts';
+import { canonical } from './domain/money.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
@@ -187,7 +188,7 @@ export const recordPayrollPosting = defineCommand({
     if (payload.chartVersion !== undefined && expected.chartVersion !== payload.chartVersion) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Hệ thống tài khoản của pháp nhân đã đổi phiên bản từ khi lập bút toán; hãy lập lại đề xuất', { what: 'chartVersion' });
     }
-    const key = (l: { account: string; debit: string; credit: string }) => `${l.account}|${money(l.debit).toFixed(0)}|${money(l.credit).toFixed(0)}`;
+    const key = (l: { account: string; debit: string; credit: string }) => `${l.account}|${canonical(money(l.debit))}|${canonical(money(l.credit))}`;
     const stored = payload.lines.map(key).sort();
     const rebuilt = expected.lines.map(key).sort();
     if (expected.month !== payload.month || expected.date !== payload.date || expected.regime !== payload.regime || stored.length !== rebuilt.length || stored.some((k, i) => k !== rebuilt[i])) {

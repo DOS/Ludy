@@ -19,6 +19,8 @@ import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankLineStates, findBankLines } from './bank-match.ts';
+import { assertBookAmount, minorUnits, orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
 import {
@@ -48,6 +50,8 @@ export const bankMultiMatchCandidates = defineQuery({
   input: zBankMultiMatchInput,
   access: STAFF,
   handler: async (ctx, input): Promise<BankMultiMatch> => {
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
     const ids = [...new Set(input.bankLineIds.map((id) => id.toLowerCase()))];
     const stored = await findBankLines(ctx, ids);
     if (stored.length !== ids.length) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
@@ -61,12 +65,19 @@ export const bankMultiMatchCandidates = defineQuery({
     for (const line of lines) {
       const amount = new Decimal(line.amount);
       if (amount.isZero() || amount.greaterThan(0) !== inflow) problems.push('MIXED_DIRECTION');
-      if (!amount.isInteger() || amount.abs().greaterThanOrEqualTo('1e15')) problems.push('NOT_WHOLE_DONG');
+      if (amount.decimalPlaces() > scale || amount.abs().greaterThanOrEqualTo('1e15')) problems.push('NOT_WHOLE_DONG');
       if (line.legalEntityId !== first.legalEntityId) problems.push('MIXED_ENTITY');
       if (line.bankAccount !== first.bankAccount) problems.push('MIXED_ACCOUNT');
     }
     if (problems.length > 0) {
-      throw new DomainError('BANK_MULTI_MATCH_LINES', 422, 'Các dòng sao kê phải cùng tài khoản, cùng pháp nhân, cùng chiều tiền và là số đồng chẵn', { problems: [...new Set(problems)] });
+      throw new DomainError(
+        'BANK_MULTI_MATCH_LINES',
+        422,
+        bookCurrency === 'VND'
+          ? 'Các dòng sao kê phải cùng tài khoản, cùng pháp nhân, cùng chiều tiền và là số đồng chẵn'
+          : `Các dòng sao kê phải cùng tài khoản, cùng pháp nhân, cùng chiều tiền và đúng độ chính xác của ${bookCurrency}`,
+        { problems: [...new Set(problems)] },
+      );
     }
     const legalEntityId = await resolveLegalEntity(ctx, first.legalEntityId);
     const states = await bankLineStates(ctx, lines.map((l) => l.id));
@@ -106,7 +117,7 @@ export const bankMultiMatchCandidates = defineQuery({
     let remainingBalance = Decimal.max(new Decimal(balance), 0).toFixed();
     let exhausted = new Decimal(remainingBalance).lessThanOrEqualTo(0);
     let cursor: { date: string; id: string } | null = null;
-    const vnd = new Set<string>();
+    const bookCurrencyDocs = new Set<string>();
     const effectiveDateById = new Map<string, string>();
     const pages: MultiMatchOpenInvoice[][] = [];
     for (let page = 0; page < INVOICE_PAGES_MAX && !exhausted && new Decimal(remainingBalance).greaterThan(0); page++) {
@@ -152,7 +163,7 @@ export const bankMultiMatchCandidates = defineQuery({
       const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : await namedPaymentsByDocument(ctx, documentIds, asOf);
       const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => {
         const key = r.id.toLowerCase();
-        if (r.currency.trim().toUpperCase() === 'VND') vnd.add(key);
+        if (r.currency.trim().toUpperCase() === bookCurrency) bookCurrencyDocs.add(key);
         const effectiveDate = r.entry_date && r.entry_date > r.invoice_date ? r.entry_date : r.invoice_date;
         effectiveDateById.set(key, effectiveDate);
         const settled = new Decimal(0).plus(fxSettled.get(r.id)?.settledBookVnd ?? fxSettled.get(key)?.settledBookVnd ?? 0).plus(named.get(key) ?? 0);
@@ -165,23 +176,30 @@ export const bankMultiMatchCandidates = defineQuery({
     const laid = pages.reverse().flat();
     // Every open invoice was seen only if no rows remain in the DB or the party's balance was fully laid.
     const readAll = exhausted || new Decimal(remainingBalance).lessThanOrEqualTo(0);
-    const allOpen = laid.filter((i) => vnd.has(i.id.toLowerCase())).map((i) => ({ id: i.id, series: i.series, number: i.number, date: i.date, total: i.total, open: i.open }));
+    const allOpen = laid.filter((i) => bookCurrencyDocs.has(i.id.toLowerCase())).map((i) => ({ id: i.id, series: i.series, number: i.number, date: i.date, total: i.total, open: i.open }));
     const invoices = allOpen.slice(0, BANK_MULTI_MATCH_INVOICES_MAX);
     const truncated = !readAll || allOpen.length > BANK_MULTI_MATCH_INVOICES_MAX;
 
-    const matchLines: MultiMatchLine[] = lines.map((l) => ({ id: l.id, amount: new Decimal(l.amount).abs().toFixed(0) }));
+    const matchLines: MultiMatchLine[] = lines.map((l) => ({ id: l.id, amount: canonical(new Decimal(l.amount).abs()) }));
     const mode = matchLines.length === 1 ? 'one_to_many' : 'many_to_one';
     let fit: BankMultiMatch['fit'];
     let allocations: BankMultiMatch['allocations'];
     if (input.allocations) {
+      for (const a of input.allocations) {
+        assertBookAmount(a.amount, bookCurrency);
+      }
       const refused = allocationProblems(matchLines, invoices, input.allocations);
       if (refused.length > 0) {
         throw new DomainError('BANK_MULTI_MATCH_INVALID', 422, 'Số phân bổ vượt quá số tiền của dòng sao kê hoặc phần còn nợ của hóa đơn; hãy sửa lại', { problems: refused });
       }
-      allocations = input.allocations.map((a) => ({ bankLineId: byId.get(a.bankLineId.toLowerCase())!.id, invoiceId: a.invoiceId, amount: a.amount }));
+      allocations = input.allocations.map((a) => ({
+        bankLineId: byId.get(a.bankLineId.toLowerCase())!.id,
+        invoiceId: a.invoiceId,
+        amount: canonical(new Decimal(a.amount)),
+      }));
       fit = fitOf(matchLines, invoices, allocations);
     } else {
-      const suggestion = mode === 'one_to_many' && matchLines[0] ? suggestOneToMany(matchLines[0], invoices) : suggestManyToOne(matchLines, invoices);
+      const suggestion = mode === 'one_to_many' && matchLines[0] ? suggestOneToMany(matchLines[0], invoices, bookCurrency) : suggestManyToOne(matchLines, invoices);
       allocations = suggestion.allocations;
       fit = fitOf(matchLines, invoices, allocations);
     }
@@ -196,7 +214,7 @@ export const bankMultiMatchCandidates = defineQuery({
                   a.bankLineId.toLowerCase() === line.id.toLowerCase() &&
                   (effectiveDateById.get(a.invoiceId.toLowerCase()) ?? '') <= line.date,
               )
-              .map((a) => ({ documentId: a.invoiceId, amount: new Decimal(a.amount).toFixed(0) }));
+              .map((a) => ({ documentId: a.invoiceId, amount: canonical(new Decimal(a.amount)) }));
             const request: CashVoucherRequest = {
               type: inflow ? 'bank_credit' : 'bank_debit',
               date: line.date,

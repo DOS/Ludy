@@ -3,10 +3,11 @@
 // Handles calendar-clamped schedule dates, cadence billing-period keys, and decimal line computation
 // reusing einvoice-draft computeDraft(). Zero DB or network calls.
 import type { RecurringSalesInvoiceCadence, RecurringSalesLineInput } from '@ludy/kernel-contract';
-import { isCalendarDate, money, normalizeVatRate } from '@ludy/l10n-vn';
-import { computeDraft, type ComputedDraft, type DraftLineInput } from './einvoice-draft.ts';
+import { Decimal, isCalendarDate, money, normalizeVatRate, ratePercent } from '@ludy/l10n-vn';
+import type { ComputedDraft, ComputedLine } from './einvoice-draft.ts';
+import { canonical, minorUnits } from './money.ts';
 
-const MAX_TOTAL_DIGITS = 15;
+const MAX_TOTAL_EXCLUSIVE = new Decimal('1e15');
 
 /** Number of calendar days in a given Gregorian (year, month 1..12). */
 export function daysInMonthOf(year: number, month: number): number {
@@ -121,8 +122,11 @@ export function advanceRunDate(
   return next;
 }
 
-/** Normalizes lines for storage and computes deterministic VND totals via einvoice-draft computeDraft(). */
-export function computeRecurringSalesLines(lines: readonly RecurringSalesLineInput[]): {
+/** Normalizes lines for storage and computes deterministic book-currency totals rounded to the currency's minor units. */
+export function computeRecurringSalesLines(
+  lines: readonly RecurringSalesLineInput[],
+  currency = 'VND',
+): {
   normalized: RecurringSalesLineInput[];
   computed: ComputedDraft;
   error: 'EMPTY' | 'QUANTITY_INVALID' | 'PRICE_INVALID' | 'VAT_RATE_INVALID' | 'TOTAL_TOO_LARGE' | null;
@@ -130,8 +134,11 @@ export function computeRecurringSalesLines(lines: readonly RecurringSalesLineInp
   if (lines.length === 0) {
     return { normalized: [], computed: { lines: [], subtotal: '0', vatAmount: '0', total: '0' }, error: 'EMPTY' };
   }
+  const scale = minorUnits(currency);
   const normalized: RecurringSalesLineInput[] = [];
-  const draftLines: DraftLineInput[] = [];
+  const computedLines: ComputedLine[] = [];
+  let subtotal = money(0);
+  let vatTotal = money(0);
   for (const line of lines) {
     const qty = money(line.quantity);
     if (!qty.isFinite() || qty.lte(0)) {
@@ -153,17 +160,30 @@ export function computeRecurringSalesLines(lines: readonly RecurringSalesLineInp
       unitPrice: price.toFixed(),
       vatRate,
     };
+    const amount = qty.times(price).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    const vatAmount = amount.times(ratePercent(vatRate)).dividedBy(100).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    subtotal = subtotal.plus(amount);
+    vatTotal = vatTotal.plus(vatAmount);
     normalized.push(item);
-    draftLines.push(item);
+    computedLines.push({
+      ...item,
+      amount: canonical(amount),
+      vatAmount: canonical(vatAmount),
+    });
   }
-  const computed = computeDraft(draftLines);
+  const computed: ComputedDraft = {
+    lines: computedLines,
+    subtotal: canonical(subtotal),
+    vatAmount: canonical(vatTotal),
+    total: canonical(subtotal.plus(vatTotal)),
+  };
   const allAmounts = [
     computed.subtotal,
     computed.vatAmount,
     computed.total,
     ...computed.lines.flatMap((l) => [l.amount, l.vatAmount]),
   ];
-  if (allAmounts.some((v) => money(v).abs().toFixed(0).length > MAX_TOTAL_DIGITS)) {
+  if (allAmounts.some((v) => money(v).abs().greaterThanOrEqualTo(MAX_TOTAL_EXCLUSIVE))) {
     return { normalized, computed, error: 'TOTAL_TOO_LARGE' };
   }
   return { normalized, computed, error: null };

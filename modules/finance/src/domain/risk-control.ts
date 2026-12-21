@@ -20,7 +20,7 @@ import {
   type RiskControlStatus,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
-import { BOOK_CURRENCY, checkRate, toDong } from './foreign-currency.ts';
+import { BOOK_CURRENCY, checkRate, toBookAmount } from './foreign-currency.ts';
 import { MoneyError, canonical, parseDecimal } from './money.ts';
 import { nonCashThreshold } from './non-cash-payment.ts';
 
@@ -61,6 +61,8 @@ export interface EvaluateRiskControlInput {
   readonly highValueThresholdVnd?: string | undefined;
   readonly totalPurchaseInvoices?: number | undefined;
   readonly totalStaleProposals?: number | undefined;
+  readonly bookCurrency?: string | undefined;
+  readonly localizationPack?: string | undefined;
 }
 
 export interface RiskControlThresholdRule {
@@ -102,16 +104,20 @@ export function resolveRiskControlThreshold(
   };
 }
 
-export function resolveRiskControlDocVnd(doc: RiskControlPurchaseDocInput): ResolvedRiskControlDocVnd {
+export function resolveRiskControlDocVnd(
+  doc: RiskControlPurchaseDocInput,
+  bookCurrency: string = BOOK_CURRENCY,
+): ResolvedRiskControlDocVnd {
+  const book = bookCurrency.trim().toUpperCase();
   const currency = doc.currency.trim().toUpperCase();
   const docTotal = canonical(money(doc.total));
 
-  if (currency === BOOK_CURRENCY) {
+  if (currency === book) {
     const rawVnd = doc.totalVnd?.trim();
     if (rawVnd) {
       try {
         return {
-          currency: BOOK_CURRENCY,
+          currency: book,
           total: docTotal,
           totalVnd: canonical(parseDecimal(rawVnd)),
           exchangeRate: null,
@@ -122,7 +128,7 @@ export function resolveRiskControlDocVnd(doc: RiskControlPurchaseDocInput): Reso
       }
     }
     return {
-      currency: BOOK_CURRENCY,
+      currency: book,
       total: docTotal,
       totalVnd: docTotal,
       exchangeRate: null,
@@ -146,11 +152,11 @@ export function resolveRiskControlDocVnd(doc: RiskControlPurchaseDocInput): Reso
           missingExchangeRate: false,
         };
       }
-      const convertedVnd = toDong(docTotal, rate);
+      const convertedBook = toBookAmount(docTotal, rate, book);
       return {
         currency,
         total: docTotal,
-        totalVnd: canonical(convertedVnd),
+        totalVnd: canonical(convertedBook),
         exchangeRate: canonical(rate),
         missingExchangeRate: false,
       };
@@ -192,6 +198,7 @@ export function resolveRiskControlDocVnd(doc: RiskControlPurchaseDocInput): Reso
 
 export function findDuplicateSupplierInvoices(
   docs: readonly RiskControlPurchaseDocInput[],
+  bookCurrency: string = BOOK_CURRENCY,
 ): RiskControlDuplicateInvoiceGroup[] {
   const buckets = new Map<
     string,
@@ -212,7 +219,7 @@ export function findDuplicateSupplierInvoices(
     const normalized = normalizeRiskInvoiceNumber(doc.invoiceNumber);
     if (normalized === '') continue;
     const key = `${doc.partyId}::${normalized}`;
-    const resolved = resolveRiskControlDocVnd(doc);
+    const resolved = resolveRiskControlDocVnd(doc, bookCurrency);
     const amountVnd = resolved.totalVnd !== null ? money(resolved.totalVnd) : money(0);
     const existing = buckets.get(key);
     if (existing) {
@@ -269,7 +276,14 @@ export function findDuplicateSupplierInvoices(
 export function findHighValueMissingTaxCode(
   docs: readonly RiskControlPurchaseDocInput[],
   thresholdVnd?: string | undefined,
+  options?: { bookCurrency?: string | undefined; localizationPack?: string | undefined },
 ): RiskControlHighValueMissingTaxCodeItem[] {
+  const localizationPack = options?.localizationPack ?? 'vn';
+  // Vietnam statutory 5M/20M VND missing-MST non-cash gate applies strictly to VN orgs unless an explicit custom override is given.
+  if (localizationPack !== 'vn' && thresholdVnd === undefined) {
+    return [];
+  }
+  const book = (options?.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
   const flagged: RiskControlHighValueMissingTaxCodeItem[] = [];
   const sameDayTotals = new Map<string, ReturnType<typeof money>>();
   const candidates: Array<{
@@ -287,11 +301,11 @@ export function findHighValueMissingTaxCode(
     if (hasTaxCode) continue;
 
     const thresholdRule = resolveRiskControlThreshold(doc.invoiceDate, thresholdVnd);
-    const resolved = resolveRiskControlDocVnd(doc);
+    const resolved = resolveRiskControlDocVnd(doc, book);
 
     if (resolved.missingExchangeRate || resolved.totalVnd === null) {
-      // Never compare a raw foreign-currency amount to a VND threshold. Flag any positive
-      // non-VND purchase missing both supplier tax code and exchange rate for manual review.
+      // Never compare a raw foreign-currency amount to a book-currency threshold. Flag any positive
+      // non-book purchase missing both supplier tax code and exchange rate for manual review.
       const faceAmount = money(resolved.total);
       if (faceAmount.lessThanOrEqualTo(0)) continue;
       flagged.push({
@@ -301,7 +315,7 @@ export function findHighValueMissingTaxCode(
         invoiceNumber: doc.invoiceNumber.trim(),
         invoiceDate: doc.invoiceDate,
         total: resolved.total,
-        foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
+        foreignTotal: resolved.currency === book ? null : resolved.total,
         currency: resolved.currency,
         totalVnd: null,
         exchangeRate: null,
@@ -339,7 +353,7 @@ export function findHighValueMissingTaxCode(
       // Keep `total` in VND so older open tabs never misdisplay foreign face values as VND;
       // new UI renders `foreignTotal` in `currency` alongside `totalVnd`.
       total: totalVndText,
-      foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
+      foreignTotal: resolved.currency === book ? null : resolved.total,
       currency: resolved.currency,
       totalVnd: totalVndText,
       exchangeRate: resolved.exchangeRate,
@@ -397,9 +411,14 @@ export function findStalePendingProposals(
 
 export function evaluateRiskControlSummary(input: EvaluateRiskControlInput): FinanceRiskControlSummary {
   const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
+  const bookCurrency = (input.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
+  const localizationPack = input.localizationPack ?? 'vn';
   const periodThreshold = resolveRiskControlThreshold(input.month, input.highValueThresholdVnd);
-  const duplicateInvoices = findDuplicateSupplierInvoices(input.purchaseDocs);
-  const highValueMissingTaxCode = findHighValueMissingTaxCode(input.purchaseDocs, input.highValueThresholdVnd);
+  const duplicateInvoices = findDuplicateSupplierInvoices(input.purchaseDocs, bookCurrency);
+  const highValueMissingTaxCode = findHighValueMissingTaxCode(input.purchaseDocs, input.highValueThresholdVnd, {
+    bookCurrency,
+    localizationPack,
+  });
   const stalePendingProposals = findStalePendingProposals(input.pendingProposals, input.asOfIso, staleDays);
 
   const severityCounts: RiskControlSeverityCounts = { high: 0, medium: 0, low: 0 };

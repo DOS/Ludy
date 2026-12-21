@@ -33,12 +33,14 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts, chartAccounts } from './accounts.ts';
 import { BANK_LINE_PENDING_COMMANDS, bankLineStates, findBankLine, lockBankLines } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import {
   DEFAULT_BANK_FEE_ACCOUNT,
   DEFAULT_BANK_FEE_ACCOUNT_TT133,
-  DEFAULT_BANK_FEE_TOLERANCE_MIN_VND,
   LEARNABLE_BANK_FEE_ACCOUNTS,
   buildBankFeeSettlementPlan,
+  defaultBankFeeToleranceMin,
   detectBankFeeGatewayHint,
   isAllowedBankFeeAccount,
   scoreFeeSettlementCandidate,
@@ -569,10 +571,12 @@ export async function validateVoucherFeeSettlement(
     );
   }
 
+  const bookCurrency = await orgBookCurrency(ctx);
   const lockedThrough = await periodLockedThrough(ctx, params.legalEntityId);
   const built = buildBankFeeSettlementPlan({
     direction,
     currency: doc.currency,
+    bookCurrency,
     bankLineDate: params.date,
     lockedThrough,
     bankLineAmount: bankLine.amount,
@@ -698,11 +702,13 @@ async function validateSettlement(
     }),
   );
 
+  const bookCurrency = await orgBookCurrency(ctx);
   const { account: feeAccount, source: feeAccountSource } = await resolveFeeAccount(ctx, legalEntityId, line.date, input.feeAccount);
 
   const built = buildBankFeeSettlementPlan({
     direction: doc.direction,
     currency: doc.currency,
+    bookCurrency,
     bankLineDate: line.date,
     lockedThrough,
     bankLineAmount: line.amount,
@@ -847,6 +853,8 @@ export const bankFeeSettlementCandidates = defineQuery({
   input: zBankFeeSettlementCandidatesInput,
   access: STAFF,
   handler: async (ctx, input): Promise<BankFeeSettlementCandidates> => {
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const limit = input.limit ?? BANK_FEE_SETTLEMENT_CANDIDATES_MAX;
 
@@ -879,7 +887,7 @@ export const bankFeeSettlementCandidates = defineQuery({
     const rawLines = truncatedLines ? fetchedLines.slice(0, limit) : fetchedLines;
     const validLines = rawLines.filter((l) => {
       const d = new Decimal(l.amount);
-      return !d.isZero() && d.isInteger();
+      return !d.isZero() && d.decimalPlaces() <= scale;
     });
 
     if (validLines.length === 0) {
@@ -1032,7 +1040,7 @@ export const bankFeeSettlementCandidates = defineQuery({
       );
       for (const inv of laid.invoices) {
         const meta = metaById.get(inv.id.toLowerCase());
-        if (!meta || meta.currency.trim().toUpperCase() !== 'VND') continue;
+        if (!meta || meta.currency.trim().toUpperCase() !== bookCurrency) continue;
         const item: OpenDoc = {
           id: meta.id,
           partyId: meta.party_id,
@@ -1080,12 +1088,13 @@ export const bankFeeSettlementCandidates = defineQuery({
       const pool = isSale ? openSales : openPurchases;
       const lineMatches: Array<{ doc: OpenDoc; plan: BankFeeSettlementPlan }> = [];
 
-      // Exact Decimal amount-range pre-filter with 1-dong outer rounding margin before calling buildBankFeeSettlementPlan.
+      const minFloor = defaultBankFeeToleranceMin(bookCurrency);
+      // Exact Decimal amount-range pre-filter with outer rounding margin before calling buildBankFeeSettlementPlan.
       const minOpen = isSale
         ? lineAbs
-        : Decimal.min(lineAbs.minus(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND), lineAbs.div('1.02')).floor();
+        : Decimal.min(lineAbs.minus(minFloor), lineAbs.div('1.02')).floor();
       const maxOpen = isSale
-        ? Decimal.max(lineAbs.plus(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND), lineAbs.div('0.98')).ceil()
+        ? Decimal.max(lineAbs.plus(minFloor), lineAbs.div('0.98')).ceil()
         : lineAbs;
 
       for (let i = lowerBound(pool, minOpen); i < pool.length; i++) {
@@ -1095,10 +1104,11 @@ export const bankFeeSettlementCandidates = defineQuery({
         if (doc.date > line.value_date) continue;
         const built = buildBankFeeSettlementPlan({
           direction: doc.direction,
-          currency: 'VND',
+          currency: bookCurrency,
+          bookCurrency,
           bankLineDate: line.value_date,
           lockedThrough,
-          bankLineAmount: signed.toFixed(0),
+          bankLineAmount: canonical(signed),
           invoiceOpenAmount: doc.openAmount,
           cashAccount: line.bank_account,
           feeAccount: resolvedFee.account,

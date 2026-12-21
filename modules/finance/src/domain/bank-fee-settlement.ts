@@ -10,13 +10,23 @@ import {
   type BankFeeSettlementJournalLine,
   type VoucherType,
 } from '@ludy/kernel-contract';
-import { Decimal, journalIsBalanced, money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal, journalIsBalanced, money, type DecimalValue } from '@ludy/l10n-vn';
+import { canonical, minorUnits } from './money.ts';
 
 export const DEFAULT_BANK_FEE_TOLERANCE_MIN_VND = '50000';
 export const DEFAULT_BANK_FEE_TOLERANCE_RATE = '0.02';
 export const DEFAULT_BANK_FEE_ACCOUNT = '6425';
 export const DEFAULT_BANK_FEE_ACCOUNT_TT133 = '6422';
 export const LEARNABLE_BANK_FEE_ACCOUNTS: readonly string[] = ['6425', '6422', '6427', '6428', '635'];
+
+/** Zero-setup default fee tolerance floor per book currency (50,000 VND; equivalent ~$2 for other currencies). */
+export function defaultBankFeeToleranceMin(bookCurrency = 'VND'): string {
+  const code = bookCurrency.trim().toUpperCase();
+  if (code === 'VND') return DEFAULT_BANK_FEE_TOLERANCE_MIN_VND;
+  if (code === 'JPY') return '300';
+  if (code === 'KRW') return '3000';
+  return '2';
+}
 
 export type BankFeeGatewayHint = 'vnpay' | 'momo' | 'zalopay' | 'napas' | 'vietqr' | 'card' | 'wire' | 'other';
 
@@ -40,6 +50,7 @@ export type BankFeeSettlementProblem =
 export interface BankFeeSettlementInput {
   direction: 'sale' | 'purchase';
   currency: string;
+  bookCurrency?: string | undefined;
   bankLineDate: string;
   lockedThrough: string | null;
   // Signed bank statement amount: positive for AR inflow, negative for AP outflow.
@@ -83,30 +94,31 @@ function parseDecimalSafe(raw: string): DecimalValue | null {
 }
 
 /**
- * Zero-setup default fee tolerance: max(50,000 VND, 2% of invoiceOpenAmount).
+ * Zero-setup default fee tolerance: max(currency floor, 2% of invoiceOpenAmount).
  * Returned as exact Decimal for boundary comparison (never JS floats).
  */
-export function defaultBankFeeToleranceDecimal(invoiceOpenAmount: string): DecimalValue {
+export function defaultBankFeeToleranceDecimal(invoiceOpenAmount: string, bookCurrency = 'VND'): DecimalValue {
   const open = money(invoiceOpenAmount);
-  const minFloor = money(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND);
+  const minFloor = money(defaultBankFeeToleranceMin(bookCurrency));
   const pct = open.times(DEFAULT_BANK_FEE_TOLERANCE_RATE);
   return Decimal.max(minFloor, pct);
 }
 
-/** Whole-dong tolerance cap formatted as a canonical decimal string. */
-export function defaultBankFeeTolerance(invoiceOpenAmount: string): string {
-  return defaultBankFeeToleranceDecimal(invoiceOpenAmount).toDecimalPlaces(0, Decimal.ROUND_FLOOR).toFixed(0);
+/** Book-currency tolerance cap floored to minor units and formatted as a canonical decimal string. */
+export function defaultBankFeeTolerance(invoiceOpenAmount: string, bookCurrency = 'VND'): string {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
+  return canonical(defaultBankFeeToleranceDecimal(invoiceOpenAmount, bookCurrency).toDecimalPlaces(scale, Decimal.ROUND_FLOOR));
 }
 
 export function isDateInLockedPeriod(date: string, lockedThrough: string | null): boolean {
   return lockedThrough !== null && date <= lockedThrough;
 }
 
-export function isWithinDefaultFeeTolerance(invoiceOpenAmount: string, feeAmount: string): boolean {
+export function isWithinDefaultFeeTolerance(invoiceOpenAmount: string, feeAmount: string, bookCurrency = 'VND'): boolean {
   const open = parseDecimalSafe(invoiceOpenAmount);
   const fee = parseDecimalSafe(feeAmount);
   if (!open || !fee || open.lessThanOrEqualTo(0) || fee.lessThanOrEqualTo(0)) return false;
-  return fee.lessThanOrEqualTo(defaultBankFeeToleranceDecimal(open.toFixed()));
+  return fee.lessThanOrEqualTo(defaultBankFeeToleranceDecimal(open.toFixed(), bookCurrency));
 }
 
 /**
@@ -119,11 +131,13 @@ export function computeBankFeeDelta(
   direction: 'sale' | 'purchase',
   bankLineAmount: string,
   invoiceOpenAmount: string,
+  bookCurrency = 'VND',
 ): { bankAbs: DecimalValue; open: DecimalValue; delta: DecimalValue } | null {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const signed = parseDecimalSafe(bankLineAmount);
   const open = parseDecimalSafe(invoiceOpenAmount);
   if (!signed || !open) return null;
-  if (!signed.isInteger() || !open.isInteger()) return null;
+  if (signed.decimalPlaces() > scale || open.decimalPlaces() > scale) return null;
   if (open.lessThanOrEqualTo(0) || signed.isZero()) return null;
   if (direction === 'sale' && !signed.isPositive()) return null;
   if (direction === 'purchase' && !signed.isNegative()) return null;
@@ -139,11 +153,13 @@ export function computeBankFeeDelta(
  */
 export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankFeeSettlementBuildResult {
   const problems: BankFeeSettlementProblem[] = [];
+  const bookCurrency = (input.bookCurrency ?? 'VND').trim().toUpperCase();
+  const scale = minorUnits(bookCurrency);
 
   if (isDateInLockedPeriod(input.bankLineDate, input.lockedThrough)) {
     problems.push('PERIOD_LOCKED');
   }
-  if (input.currency.trim().toUpperCase() !== 'VND') {
+  if (input.currency.trim().toUpperCase() !== bookCurrency) {
     problems.push('NON_VND_CURRENCY');
   }
 
@@ -170,8 +186,8 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
   if (
     !signed ||
     !open ||
-    !signed.isInteger() ||
-    !open.isInteger() ||
+    signed.decimalPlaces() > scale ||
+    open.decimalPlaces() > scale ||
     open.lessThanOrEqualTo(0) ||
     signed.isZero() ||
     signed.abs().greaterThan(MAX_VND_AMOUNT) ||
@@ -188,8 +204,8 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
 
   const bankAbs = signed.abs();
   const delta = input.direction === 'sale' ? open.minus(bankAbs) : bankAbs.minus(open);
-  const toleranceDec = defaultBankFeeToleranceDecimal(open.toFixed(0));
-  const toleranceMax = toleranceDec.toDecimalPlaces(0, Decimal.ROUND_FLOOR).toFixed(0);
+  const toleranceDec = defaultBankFeeToleranceDecimal(canonical(open), bookCurrency);
+  const toleranceMax = canonical(toleranceDec.toDecimalPlaces(scale, Decimal.ROUND_FLOOR));
 
   if (delta.lessThanOrEqualTo(0)) {
     problems.push('NEGATIVE_OR_ZERO_FEE');
@@ -198,19 +214,20 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
   }
 
   if (problems.length > 0) {
-    return { ok: false, problems, toleranceMax, feeAmount: delta.toFixed(0) };
+    return { ok: false, problems, toleranceMax, feeAmount: canonical(delta) };
   }
 
-  const bankAmount = toMoney(bankAbs);
-  const invoiceOpenAmount = toMoney(open);
-  const feeAmount = toMoney(delta);
+  const bankAmount = canonical(bankAbs);
+  const invoiceOpenAmount = canonical(open);
+  const feeAmount = canonical(delta);
   const feeRatePct = delta.dividedBy(open).times(100).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
 
   const invoiceRef = `${input.invoiceSeries}/${input.invoiceNumber}`.replace(/^\/|\/$/g, '');
   const isSale = input.direction === 'sale';
+  const unit = bookCurrency === 'VND' ? 'đ' : bookCurrency;
   const defaultDesc = isSale
-    ? `Thu tiền HĐ ${invoiceRef} (trừ phí ngân hàng ${feeAmount} đ)`
-    : `Chi thanh toán HĐ ${invoiceRef} (kèm phí ngân hàng ${feeAmount} đ)`;
+    ? `Thu tiền HĐ ${invoiceRef} (trừ phí ngân hàng ${feeAmount} ${unit})`
+    : `Chi thanh toán HĐ ${invoiceRef} (kèm phí ngân hàng ${feeAmount} ${unit})`;
   const description = (input.description?.trim() || defaultDesc).slice(0, 300);
   const feeMemo = `Phí ngân hàng / cổng thanh toán HĐ ${invoiceRef}`.slice(0, 300);
   const invoiceMemo = (isSale ? `Tất toán công nợ phải thu HĐ ${invoiceRef}` : `Tất toán công nợ phải trả HĐ ${invoiceRef}`).slice(0, 300);

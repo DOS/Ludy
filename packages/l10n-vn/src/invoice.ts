@@ -358,7 +358,8 @@ export function checkInvoice(
   const checks: InvoiceCheck[] = [];
   const book = baseCurrency.trim().toUpperCase();
   if (invoice.currency.trim().toUpperCase() !== book) {
-    const rate = invoiceExchangeRate(invoice);
+    // Vietnamese XML `<TGia>` is an exchange rate into VND only; non-VND book currencies never treat it as a conversion rate into `book`.
+    const rate = book === 'VND' ? invoiceExchangeRate(invoice) : null;
     if (rate) {
       // Booked in the base currency at the invoice's own rate (#918): a warning, so the approver sees the conversion.
       const currency = invoice.currency.trim().toUpperCase();

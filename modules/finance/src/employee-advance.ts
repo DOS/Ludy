@@ -51,6 +51,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { journalIsBalanced, money } from '@ludy/l10n-vn';
 import { assertUsableAccounts } from './accounts.ts';
+import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { lockBooks } from './books.ts';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { recordVoucherPayload } from './cash-voucher.ts';
@@ -78,12 +79,6 @@ import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts'
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EXPENSE_CLAIM_SOURCE = 'finance.expense_claim';
-
-function assertVndIntegerAmount(value: string, fieldLabel: string): void {
-  if (!money(value).isInteger()) {
-    throw new DomainError('AMOUNT_SCALE', 422, `${fieldLabel} bằng VND phải là số nguyên (không có phần thập phân)`);
-  }
-}
 
 function collectClaimAccounts(
   kind: ExpenseClaimKindContract,
@@ -211,7 +206,7 @@ function toAdvanceView(
     amount,
     settledAmount,
     remainingAmount: canonical(remaining.lessThan(0) ? money(0) : remaining),
-    currency: 'VND',
+    currency: (row.currency || 'VND').trim().toUpperCase(),
     payoutAccount: row.payout_account,
     purpose: row.purpose,
     status,
@@ -416,6 +411,7 @@ export const advanceRequestCreate = defineCommand({
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: async (ctx, input): Promise<EmployeeAdvanceView> => {
+    const bookCurrency = await orgBookCurrency(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     if (!isCashOrBankAccount(input.payoutAccount)) {
       throw new DomainError('ADVANCE_INVALID', 422, 'Tài khoản chi tạm ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)');
@@ -428,7 +424,7 @@ export const advanceRequestCreate = defineCommand({
     if (!money(amount).greaterThan(0)) {
       throw new DomainError('ADVANCE_INVALID', 422, 'Số tiền tạm ứng phải lớn hơn 0');
     }
-    assertVndIntegerAmount(amount, 'Số tiền tạm ứng');
+    assertBookAmount(amount, bookCurrency);
 
     const party = await resolveCanonicalParty(ctx, input.partyId);
     await assertUsableAccounts(ctx, [input.payoutAccount, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: input.advanceDate });
@@ -443,7 +439,7 @@ export const advanceRequestCreate = defineCommand({
         due_date: dueDate,
         amount,
         settled_amount: '0',
-        currency: 'VND',
+        currency: bookCurrency,
         payout_account: input.payoutAccount,
         purpose: input.purpose.trim(),
         status: 'draft',
@@ -507,6 +503,8 @@ export const advanceRequestPrepare = defineCommand({
     await assertPeriodOpen(ctx, legalEntityId, row.advance_date);
     await assertUsableAccounts(ctx, [row.payout_account, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: row.advance_date });
 
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = (row.currency || bookCurrency).trim().toUpperCase();
     const amount = canonical(money(row.amount));
     const built: AdvanceRequestProposalPayload = zAdvanceRequestProposalPayload.parse({
       advanceId: row.id,
@@ -517,7 +515,7 @@ export const advanceRequestPrepare = defineCommand({
       dueDate: row.due_date,
       amount,
       total: amount,
-      currency: 'VND',
+      currency,
       payoutAccount: row.payout_account,
       purpose: row.purpose,
     });
@@ -526,7 +524,7 @@ export const advanceRequestPrepare = defineCommand({
     return {
       kind: ADVANCE_REQUEST_KIND,
       command: ADVANCE_REQUEST_COMMAND,
-      title: `Duyệt chi tạm ứng ${amount} VND`.slice(0, 300),
+      title: `Duyệt chi tạm ứng ${amount} ${currency}`.slice(0, 300),
       payload: stamped,
       legalEntityId,
     };
@@ -568,11 +566,13 @@ export const advanceRequestApprove = defineCommand({
 
     // "Approve what you saw": refuse if the stored advance drifted after prepare.
     const storedAmount = canonical(money(locked.amount));
+    const storedCurrency = (locked.currency || 'VND').trim().toUpperCase();
     if (
       locked.legal_entity_id !== payload.legalEntityId.toLowerCase() ||
       locked.party_id !== payload.partyId.toLowerCase() ||
       locked.advance_date !== payload.date ||
       !money(storedAmount).equals(money(payload.amount)) ||
+      storedCurrency !== payload.currency.trim().toUpperCase() ||
       locked.payout_account !== payload.payoutAccount
     ) {
       throw new DomainError('ADVANCE_CHANGED', 409, 'Thông tin đề nghị tạm ứng đã thay đổi từ lúc trình duyệt; hãy lập đề xuất mới');
@@ -799,6 +799,7 @@ async function resolvePurchaseDocsForClaim(
     }
   }
 
+  const bookCurrency = await orgBookCurrency(ctx);
   const excludeSql = options.excludeClaimId ? sql`AND ec.id <> ${options.excludeClaimId.toLowerCase()}::uuid` : sql``;
   const activeVoucherGuardSql = options.claimDate
     ? sql`(
@@ -829,7 +830,7 @@ async function resolvePurchaseDocsForClaim(
     .where('d.legal_entity_id', '=', legalEntityId)
     .where('d.id', 'in', uniqueIds)
     .where('d.direction', '=', 'purchase')
-    .where(sql<string>`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', 'VND')
+    .where(sql<string>`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', bookCurrency)
     .where(sql<boolean>`NOT EXISTS (
       SELECT 1 FROM ludy_finance.purchase_document_void v
       WHERE v.org_id = d.org_id AND v.document_id = d.id
@@ -1000,6 +1001,7 @@ export const expenseClaimCreate = defineCommand({
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: async (ctx, input): Promise<ExpenseClaimDetailView> => {
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const party = await resolveCanonicalParty(ctx, input.partyId);
 
@@ -1054,8 +1056,8 @@ export const expenseClaimCreate = defineCommand({
     }
 
     const rawLines = input.lines.map((l, idx) => {
-      assertVndIntegerAmount(l.amountNet, `Tiền trước thuế dòng ${idx + 1}`);
-      assertVndIntegerAmount(l.vatAmount, `Tiền thuế GTGT dòng ${idx + 1}`);
+      assertBookAmount(l.amountNet, bookCurrency, { lineNo: idx + 1 });
+      assertBookAmount(l.vatAmount, bookCurrency, { lineNo: idx + 1 });
       const lineTotal = money(l.amountNet).plus(money(l.vatAmount));
       if (!lineTotal.greaterThan(0)) {
         throw new DomainError('EXPENSE_CLAIM_INVALID', 422, `Dòng ${idx + 1} phải có tổng tiền lớn hơn 0`);
@@ -1086,7 +1088,7 @@ export const expenseClaimCreate = defineCommand({
       };
     });
 
-    const evaluated = evaluateExpenseClaimLines(rawLines);
+    const evaluated = evaluateExpenseClaimLines(rawLines, { localizationPack });
     assertPurchaseDocLineBounds(evaluated.lines, docMap);
     const deltaRes = resolveClaimDelta({
       kind: input.kind,
@@ -1264,7 +1266,8 @@ export const expenseClaimPrepare = defineCommand({
       openAdvanceRemaining = canonical(money(advance.amount).minus(money(advance.settled_amount)));
     }
 
-    const evaluated = evaluateExpenseClaimLines(detail.lines);
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    const evaluated = evaluateExpenseClaimLines(detail.lines, { localizationPack });
     if (evaluated.blockingNonCashVatLineNos.length > 0 && !input.acknowledgeNonCashVatRisk) {
       throw new DomainError(
         'NON_CASH_VAT_GATE_BLOCKED',
@@ -1343,7 +1346,7 @@ export const expenseClaimPrepare = defineCommand({
     return {
       kind: EXPENSE_CLAIM_KIND,
       command: EXPENSE_CLAIM_COMMAND,
-      title: `Duyệt ${label} ${evaluated.totalAmount} VND`.slice(0, 300),
+      title: `Duyệt ${label} ${evaluated.totalAmount} ${bookCurrency}`.slice(0, 300),
       payload: stamped,
       legalEntityId,
     };
@@ -1420,8 +1423,9 @@ export const expenseClaimApprove = defineCommand({
       openAdvanceRemaining = canonical(money(lockedAdvance.amount).minus(money(lockedAdvance.settled_amount)));
     }
 
+    const { localizationPack } = await orgLocale(ctx);
     const mappedLines = lineRows.map(toClaimLineView);
-    const evaluated = evaluateExpenseClaimLines(mappedLines);
+    const evaluated = evaluateExpenseClaimLines(mappedLines, { localizationPack });
     if (evaluated.blockingNonCashVatLineNos.length > 0 && !payload.acknowledgeNonCashVatRisk) {
       throw new DomainError(
         'NON_CASH_VAT_GATE_BLOCKED',

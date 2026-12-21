@@ -27,6 +27,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { minorUnitStep, orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
@@ -40,7 +41,7 @@ const DEFAULT_LINK_EXPIRY_DAYS = 30;
 const MAX_TRIAGE_CANDIDATES = 25;
 const TRIAGE_BANK_LINE_LOOKBACK_DAYS = 90;
 type DecimalValue = InstanceType<typeof Decimal>;
-const DELTA_TOLERANCE_VND = new Decimal('1');
+const DEFAULT_DELTA_TOLERANCE = new Decimal('1');
 
 function shiftIsoDate(isoDate: string, deltaDays: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -198,11 +199,15 @@ function normalizePartyTokens(partyName: string): string[] {
     .slice(0, 6);
 }
 
-function amountMatchesDelta(candidate: string | null | undefined, absDelta: DecimalValue | null): boolean {
+function amountMatchesDelta(
+  candidate: string | null | undefined,
+  absDelta: DecimalValue | null,
+  tolerance: DecimalValue = DEFAULT_DELTA_TOLERANCE,
+): boolean {
   if (!candidate || !absDelta || absDelta.isZero()) return false;
   try {
     const d = new Decimal(candidate).abs();
-    return d.minus(absDelta).abs().lessThanOrEqualTo(DELTA_TOLERANCE_VND);
+    return d.minus(absDelta).abs().lessThanOrEqualTo(tolerance);
   } catch {
     return false;
   }
@@ -573,6 +578,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
         'party_id',
         'direction',
         'from_date',
+        'currency',
         'party_name',
         'closing_balance',
         'open_invoices',
@@ -595,6 +601,8 @@ export const balanceConfirmationTriageDispute = defineCommand({
       );
     }
 
+    const bookCurrency = req.currency?.trim() ? req.currency.trim().toUpperCase() : await orgBookCurrency(ctx);
+    const deltaTolerance = new Decimal(minorUnitStep(bookCurrency));
     const bookClosing = canonicalStr(req.closing_balance);
     const claimed = req.dispute_claimed_amount !== null ? canonicalStr(req.dispute_claimed_amount) : null;
     const deltaDec = claimed !== null ? new Decimal(claimed).minus(bookClosing) : null;
@@ -624,7 +632,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
     for (const line of bankLines) {
       if (matches.length >= MAX_TRIAGE_CANDIDATES) break;
       let matchReason: BalanceConfirmationTriageMatch['matchReason'] | null = null;
-      if (amountMatchesDelta(line.amount, absDelta)) {
+      if (amountMatchesDelta(line.amount, absDelta, deltaTolerance)) {
         matchReason = 'exact_delta';
       } else if (textMatchesAny(line.description, invoiceTokens)) {
         matchReason = 'invoice_number';
@@ -658,7 +666,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
       if (matches.length >= MAX_TRIAGE_CANDIDATES) break;
       const previewStr = item.extracted_preview ? JSON.stringify(item.extracted_preview) : '';
       const amounts = extractNumericAmountsFromJson(item.extracted_preview);
-      const matchedAmt = amounts.find((a) => amountMatchesDelta(a, absDelta)) ?? null;
+      const matchedAmt = amounts.find((a) => amountMatchesDelta(a, absDelta, deltaTolerance)) ?? null;
       let matchReason: BalanceConfirmationTriageMatch['matchReason'] | null = null;
       if (matchedAmt) {
         matchReason = 'exact_delta';
@@ -695,7 +703,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
       if (matches.length >= MAX_TRIAGE_CANDIDATES) break;
       const payloadStr = prop.payload ? JSON.stringify(prop.payload) : '';
       const amounts = extractNumericAmountsFromJson(prop.payload);
-      const matchedAmt = amounts.find((a) => amountMatchesDelta(a, absDelta)) ?? null;
+      const matchedAmt = amounts.find((a) => amountMatchesDelta(a, absDelta, deltaTolerance)) ?? null;
       let matchReason: BalanceConfirmationTriageMatch['matchReason'] | null = null;
       if (matchedAmt) {
         matchReason = 'exact_delta';
