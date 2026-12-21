@@ -71,6 +71,10 @@ export interface MeetingsPersonalSettingsModalProps {
 
 type QueryReasonError = Error & { reason?: MeetingActionFailureReason };
 
+function isStaleQueryError(error: QueryReasonError | null | undefined): boolean {
+  return error?.message === 'stale-session' && error.reason === undefined;
+}
+
 interface FeedbackNotice {
   tone: 'info' | 'danger';
   text: string;
@@ -370,7 +374,6 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         !options?.signal?.aborted &&
         mountedRef.current &&
         scopeRef.current === activeScope &&
-        meetingsCache.epoch() === startEpoch &&
         isSameOnlineTenantEpoch(startEpoch) &&
         (options?.isSeqCurrent ? options.isSeqCurrent() : true)
       ) {
@@ -622,7 +625,20 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   }
 
   async function handleOpenCalendarWeb() {
-    if (!mountedRef.current || !hasValidTenantIds || openingWebRef.current) return;
+    if (!mountedRef.current || !canUseSettings || !hasValidTenantIds || openingWebRef.current) {
+      return;
+    }
+    const cur = session.state();
+    const bound = session.boundUserId();
+    if (
+      cur.status !== 'active' ||
+      cur.serverUrl !== serverUrl ||
+      cur.orgSlug !== orgSlug ||
+      bound === null ||
+      bound !== userId
+    ) {
+      return;
+    }
     openingWebRef.current = true;
     const seq = ++webActionSeqRef.current;
     const activeScope = scopeRef.current;
@@ -1029,9 +1045,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   }
 
   const morningControlsDisabled =
-    isReadOnly || !hasValidTenantIds || savingMorning || morningQuery.isPending;
+    isReadOnly || !hasValidTenantIds || !isSessionBound || savingMorning || morningQuery.isPending;
   const weeklyControlsDisabled =
-    isReadOnly || !hasValidTenantIds || savingWeekly || weeklyQuery.isPending;
+    isReadOnly || !hasValidTenantIds || !isSessionBound || savingWeekly || weeklyQuery.isPending;
   const connections = calendarQuery.data ?? [];
 
   return (
@@ -1118,7 +1134,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                   </View>
                 ) : null}
 
-                {calendarQuery.isPending && !isReadOnly ? (
+                {calendarQuery.isPending && queriesEnabled ? (
                   <View
                     accessibilityLiveRegion="polite"
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
@@ -1128,7 +1144,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     />
                     <Body tone="muted">{t('meetings.settings.calendar.loading')}</Body>
                   </View>
-                ) : calendarQuery.isError ? (
+                ) : calendarQuery.isError && !isStaleQueryError(calendarQuery.error) ? (
                   <View style={{ gap: 8 }}>
                     <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                       <Banner tone="danger">
@@ -1139,7 +1155,12 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || !hasValidTenantIds || calendarQuery.isFetching}
+                      disabled={
+                        isReadOnly ||
+                        !hasValidTenantIds ||
+                        !isSessionBound ||
+                        calendarQuery.isFetching
+                      }
                       onPress={() => void handleRetryCalendar()}
                     />
                   </View>
@@ -1195,7 +1216,12 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                             <CheckboxRow
                               label={t('meetings.settings.calendar.readEventsToggle')}
                               checked={conn.readEvents}
-                              disabled={isReadOnly || togglingConnectionId !== null}
+                              disabled={
+                                isReadOnly ||
+                                !hasValidTenantIds ||
+                                !isSessionBound ||
+                                togglingConnectionId !== null
+                              }
                               onToggle={() => void handleToggleReadEvents(conn, !conn.readEvents)}
                             />
                           ) : (
@@ -1231,7 +1257,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                 <SectionHeading>{t('meetings.settings.morning.heading')}</SectionHeading>
                 <Body tone="muted">{t('meetings.settings.morning.hint')}</Body>
 
-                {morningQuery.isPending && !isReadOnly ? (
+                {morningQuery.isPending && queriesEnabled ? (
                   <View
                     accessibilityLiveRegion="polite"
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
@@ -1239,7 +1265,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     <ActivityIndicator accessibilityLabel={t('home.loading')} />
                     <Body tone="muted">{t('home.loading')}</Body>
                   </View>
-                ) : morningQuery.isError ? (
+                ) : morningQuery.isError && !isStaleQueryError(morningQuery.error) ? (
                   <View style={{ gap: 8 }}>
                     <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                       <Banner tone="danger">
@@ -1250,7 +1276,12 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || !hasValidTenantIds || morningQuery.isFetching}
+                      disabled={
+                        isReadOnly ||
+                        !hasValidTenantIds ||
+                        !isSessionBound ||
+                        morningQuery.isFetching
+                      }
                       onPress={() => void handleRetryMorning()}
                     />
                   </View>
@@ -1460,7 +1491,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                 <SectionHeading>{t('meetings.settings.weekly.heading')}</SectionHeading>
                 <Body tone="muted">{t('meetings.settings.weekly.hint')}</Body>
 
-                {weeklyQuery.isPending && !isReadOnly ? (
+                {weeklyQuery.isPending && queriesEnabled ? (
                   <View
                     accessibilityLiveRegion="polite"
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
@@ -1468,7 +1499,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     <ActivityIndicator accessibilityLabel={t('home.loading')} />
                     <Body tone="muted">{t('home.loading')}</Body>
                   </View>
-                ) : weeklyQuery.isError ? (
+                ) : weeklyQuery.isError && !isStaleQueryError(weeklyQuery.error) ? (
                   <View style={{ gap: 8 }}>
                     <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                       <Banner tone="danger">
@@ -1479,7 +1510,12 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                     </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || !hasValidTenantIds || weeklyQuery.isFetching}
+                      disabled={
+                        isReadOnly ||
+                        !hasValidTenantIds ||
+                        !isSessionBound ||
+                        weeklyQuery.isFetching
+                      }
                       onPress={() => void handleRetryWeekly()}
                     />
                   </View>

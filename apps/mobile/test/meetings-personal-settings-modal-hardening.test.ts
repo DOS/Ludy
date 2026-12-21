@@ -505,6 +505,17 @@ function runRegisteredQuery(kind: QueryKind, signal?: AbortSignal): Promise<unkn
 }
 
 function createModalDriver() {
+  hookDriver.states = [];
+  hookDriver.stateCursor = 0;
+  hookDriver.refs = [];
+  hookDriver.refCursor = 0;
+  hookDriver.memos = [];
+  hookDriver.memoCursor = 0;
+  hookDriver.effects = [];
+  hookDriver.effectCursor = 0;
+  hookDriver.pendingEffects = [];
+  hookDriver.dirty = false;
+
   let latestProps: ModalProps | null = null;
   let latestTree: ReactElement<Record<string, unknown>> | null = null;
 
@@ -827,8 +838,9 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
 
         // 1. Active session forwards onKernelError
         const activeErr = Object.assign(new Error('401 active'), { status: 401 });
-        def.mockImplementationOnce(
+        def.mock.mockImplementationOnce(
           async (ctx: { onKernelError?: (err: unknown) => void }) => {
+            expect(ctx.onKernelError).toBeDefined();
             ctx.onKernelError?.(activeErr);
             return { ok: true, value: def.value };
           },
@@ -841,11 +853,12 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
         const ac = new AbortController();
         const deferredAbort = createDeferred<{ ok: true; value: unknown }>();
         let capturedAbortCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           capturedAbortCb = ctx.onKernelError;
           return deferredAbort.promise;
         });
         const pAbort = runRegisteredQuery(def.kind, ac.signal);
+        expect(capturedAbortCb).toBeDefined();
         ac.abort();
         capturedAbortCb?.(new Error('late after abort'));
         deferredAbort.resolve({ ok: true, value: def.value });
@@ -855,25 +868,43 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
         // 3. Epoch change suppresses onKernelError
         const deferredEpoch = createDeferred<{ ok: true; value: unknown }>();
         let capturedEpochCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           capturedEpochCb = ctx.onKernelError;
           return deferredEpoch.promise;
         });
         const pEpoch = runRegisteredQuery(def.kind);
+        expect(capturedEpochCb).toBeDefined();
         runtimeHarness.epoch += 1;
         capturedEpochCb?.(new Error('late after epoch'));
         deferredEpoch.resolve({ ok: true, value: def.value });
         await Promise.allSettled([pEpoch]);
         expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
 
-        // 4. Scope switch suppresses onKernelError
+        // 4. Unbound user (boundUserId -> null) suppresses onKernelError
+        const deferredUnbound = createDeferred<{ ok: true; value: unknown }>();
+        let capturedUnboundCb: ((err: unknown) => void) | undefined;
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+          capturedUnboundCb = ctx.onKernelError;
+          return deferredUnbound.promise;
+        });
+        const pUnbound = runRegisteredQuery(def.kind);
+        expect(capturedUnboundCb).toBeDefined();
+        runtimeHarness.boundUserId = null;
+        capturedUnboundCb?.(new Error('late after unbind'));
+        deferredUnbound.resolve({ ok: true, value: def.value });
+        await Promise.allSettled([pUnbound]);
+        expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
+        runtimeHarness.boundUserId = USER_1;
+
+        // 5. Scope switch suppresses onKernelError
         const deferredScope = createDeferred<{ ok: true; value: unknown }>();
         let capturedScopeCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           capturedScopeCb = ctx.onKernelError;
           return deferredScope.promise;
         });
         const pScope = runRegisteredQuery(def.kind);
+        expect(capturedScopeCb).toBeDefined();
         runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
         driver.render({ ...baseProps, orgSlug: ORG_B });
         capturedScopeCb?.(new Error('late after org switch'));
@@ -881,14 +912,15 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
         await Promise.allSettled([pScope]);
         expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
 
-        // 5. Unmount suppresses onKernelError
+        // 6. Unmount suppresses onKernelError
         const deferredUnmount = createDeferred<{ ok: true; value: unknown }>();
         let capturedUnmountCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           capturedUnmountCb = ctx.onKernelError;
           return deferredUnmount.promise;
         });
         const pUnmount = runRegisteredQuery(def.kind);
+        expect(capturedUnmountCb).toBeDefined();
         driver.unmount();
         activeDriver = null;
         capturedUnmountCb?.(new Error('late after unmount'));
@@ -930,8 +962,9 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
 
         // 1. Active mutation forwards onKernelError
         const activeErr = Object.assign(new Error('401 mutation'), { status: 401 });
-        def.mockImplementationOnce(
+        def.mock.mockImplementationOnce(
           async (ctx: { onKernelError?: (err: unknown) => void }) => {
+            expect(ctx.onKernelError).toBeDefined();
             ctx.onKernelError?.(activeErr);
             return { ok: true, value: def.okValue };
           },
@@ -945,27 +978,46 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
         // 2. Epoch bump fences late onKernelError
         const dEpoch = createDeferred<{ ok: true; value: unknown }>();
         let epochCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           epochCb = ctx.onKernelError;
           return dEpoch.promise;
         });
         const cb2 = requireByLabel(tree, stubComponents.CheckboxRow, def.label);
         (cb2.props['onToggle'] as () => void)();
+        expect(epochCb).toBeDefined();
         runtimeHarness.epoch += 1;
         epochCb?.(new Error('stale epoch mutation error'));
         dEpoch.resolve({ ok: true, value: def.okValue });
         tree = await driver.settle();
         expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
 
-        // 3. Scope switch fences late onKernelError
+        // 3. Unbound user (boundUserId -> null) fences late onKernelError
+        const dUnbound = createDeferred<{ ok: true; value: unknown }>();
+        let unboundCb: ((err: unknown) => void) | undefined;
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+          unboundCb = ctx.onKernelError;
+          return dUnbound.promise;
+        });
+        const cbUnbound = requireByLabel(tree, stubComponents.CheckboxRow, def.label);
+        (cbUnbound.props['onToggle'] as () => void)();
+        expect(unboundCb).toBeDefined();
+        runtimeHarness.boundUserId = null;
+        unboundCb?.(new Error('stale unbound mutation error'));
+        dUnbound.resolve({ ok: true, value: def.okValue });
+        tree = await driver.settle();
+        expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
+        runtimeHarness.boundUserId = USER_1;
+
+        // 4. Scope switch fences late onKernelError
         const dScope = createDeferred<{ ok: true; value: unknown }>();
         let scopeCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           scopeCb = ctx.onKernelError;
           return dScope.promise;
         });
         const cb3 = requireByLabel(tree, stubComponents.CheckboxRow, def.label);
         (cb3.props['onToggle'] as () => void)();
+        expect(scopeCb).toBeDefined();
         runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
         tree = driver.render({ ...baseProps, orgSlug: ORG_B });
         scopeCb?.(new Error('stale scope mutation error'));
@@ -973,15 +1025,16 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
         tree = await driver.settle();
         expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
 
-        // 4. Unmount fences late onKernelError
+        // 5. Unmount fences late onKernelError
         const dUnmount = createDeferred<{ ok: true; value: unknown }>();
         let unmountCb: ((err: unknown) => void) | undefined;
-        def.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
+        def.mock.mockImplementationOnce((ctx: { onKernelError?: (err: unknown) => void }) => {
           unmountCb = ctx.onKernelError;
           return dUnmount.promise;
         });
         const cb4 = requireByLabel(tree, stubComponents.CheckboxRow, def.label);
         (cb4.props['onToggle'] as () => void)();
+        expect(unmountCb).toBeDefined();
         driver.unmount();
         activeDriver = null;
         unmountCb?.(new Error('stale unmount mutation error'));
@@ -1137,33 +1190,6 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
           timeZone: 'America/Los_Angeles',
         } as Intl.ResolvedDateTimeFormatOptions);
 
-      // Seed tenant caches and another tenant's cache
-      const calKey = ['meetings', 'calendar-connections', SERVER, ORG_A, USER_1] as const;
-      const morningKey = ['meetings', 'morning-notice', SERVER, ORG_A, USER_1] as const;
-      const otherOrgKey = ['meetings', 'morning-notice', SERVER, ORG_B, USER_1] as const;
-      const otherServerKey = ['meetings', 'morning-notice', OTHER_SERVER, ORG_A, USER_1] as const;
-      queryHarness.qc.setQueryData(calKey, [makeConnection()]);
-      queryHarness.qc.setQueryData(morningKey, makeMorningState());
-      queryHarness.qc.setQueryData(otherOrgKey, makeMorningState());
-      queryHarness.qc.setQueryData(otherServerKey, makeMorningState());
-
-      // Sequence of saves:
-      // 1) fails with time-zone-not-served (uses America/Los_Angeles)
-      // 2) retry with Asia/Ho_Chi_Minh succeeds -> sets useFallbackTimeZone = true
-      // 3) next save proves useFallbackTimeZone = true (sends Asia/Ho_Chi_Minh) & fails with time-zone-not-served to populate retry draft
-      // 4) after handleRequestClose, next save proves useFallbackTimeZone reset to false (sends America/Los_Angeles) & fails with auth revocation
-      actionsMock.setMorningNotice
-        .mockResolvedValueOnce({ ok: false, reason: 'time-zone-not-served' })
-        .mockResolvedValueOnce({
-          ok: true,
-          value: makeMorningState({ enabled: true, timeZone: DEFAULT_NOTICE_TIME_ZONE }),
-        })
-        .mockResolvedValueOnce({ ok: false, reason: 'time-zone-not-served' })
-        .mockResolvedValueOnce({ ok: false, reason: 'auth' });
-
-      // Simulate clearScope rejecting to prove it never causes unhandledRejection
-      runtimeHarness.clearScope.mockRejectedValueOnce(new Error('disk locked'));
-
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => {
         unhandled.push(reason);
@@ -1171,6 +1197,32 @@ describe('MeetingsPersonalSettingsModal hardening (#10917)', () => {
       process.on('unhandledRejection', onUnhandled);
 
       try {
+        // Seed tenant caches and another tenant's cache
+        const calKey = ['meetings', 'calendar-connections', SERVER, ORG_A, USER_1] as const;
+        const morningKey = ['meetings', 'morning-notice', SERVER, ORG_A, USER_1] as const;
+        const otherOrgKey = ['meetings', 'morning-notice', SERVER, ORG_B, USER_1] as const;
+        const otherServerKey = ['meetings', 'morning-notice', OTHER_SERVER, ORG_A, USER_1] as const;
+        queryHarness.qc.setQueryData(calKey, [makeConnection()]);
+        queryHarness.qc.setQueryData(morningKey, makeMorningState());
+        queryHarness.qc.setQueryData(otherOrgKey, makeMorningState());
+        queryHarness.qc.setQueryData(otherServerKey, makeMorningState());
+
+        // Sequence of saves:
+        // 1) fails with time-zone-not-served (uses America/Los_Angeles)
+        // 2) retry with Asia/Ho_Chi_Minh succeeds -> sets useFallbackTimeZone = true
+        // 3) next save proves useFallbackTimeZone = true (sends Asia/Ho_Chi_Minh) & fails with time-zone-not-served to populate retry draft
+        // 4) after handleRequestClose, next save proves useFallbackTimeZone reset to false (sends America/Los_Angeles) & fails with auth revocation
+        actionsMock.setMorningNotice
+          .mockResolvedValueOnce({ ok: false, reason: 'time-zone-not-served' })
+          .mockResolvedValueOnce({
+            ok: true,
+            value: makeMorningState({ enabled: true, timeZone: DEFAULT_NOTICE_TIME_ZONE }),
+          })
+          .mockResolvedValueOnce({ ok: false, reason: 'time-zone-not-served' })
+          .mockResolvedValueOnce({ ok: false, reason: 'auth' });
+
+        // Simulate clearScope rejecting to prove it never causes unhandledRejection
+        runtimeHarness.clearScope.mockRejectedValueOnce(new Error('disk locked'));
         const onClose = vi.fn();
         const onScopeRevoked = vi.fn();
         const driver = createModalDriver();
