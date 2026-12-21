@@ -19,6 +19,7 @@
 // and never cuts off a transcription or a summary (#3029).
 import { sql } from 'kysely';
 import {
+  ITEMS_PER_MEETING_MAX,
   LIVE_WINDOW_PIECES,
   zLiveNotesAsk,
   zLiveNotesInput,
@@ -34,12 +35,56 @@ import {
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assembleFacts, assembleState } from './live-assemble.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { vnDay } from './retention.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
 export const LIVE_NOTES_FEATURE = 'meetings.live_notes';
 // The running notes are a run of their own (a member's Vy has one live run per feature, and a window may be running): one model call, in the foreground.
 export const LIVE_SUMMARY_FEATURE = 'meetings.live_summary';
+// Bounded batch cap per liveStatus poll: preserves contiguous nextAfterSeq cursor advancement across pages without unbounded memory reads.
+export const LIVE_STATUS_LINES_MAX = 500;
+// Bounded draft meeting_result scan in notesInput (schema allows one draft per meeting; cap defensively).
+export const LIVE_NOTES_DRAFTS_MAX = 10;
+// Bounded draft action_item scan in notesInput matching the per-meeting action-item cap.
+export const LIVE_NOTES_ITEMS_MAX = ITEMS_PER_MEETING_MAX;
+
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay and toISOString stay within 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+function parseFiniteDate(value: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+  const parsed = value instanceof Date ? value : typeof value === 'string' || typeof value === 'number' ? new Date(value) : null;
+  if (!parsed) return null;
+  const ms = parsed.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? parsed : null;
+}
+
+function formatFiniteIso(value: unknown): string | null {
+  const parsed = parseFiniteDate(value);
+  return parsed ? parsed.toISOString() : null;
+}
+
+/** Parses serialized draft decisions safely, falling back to an empty list on corrupt JSON or non-string elements. */
+export function parseDraftDecisions(raw: unknown): string[] {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(parsed) ? parsed.filter((d): d is string => typeof d === 'string') : [];
+}
+
+/** Resolves the current timestamp from a finite ctx.now when available, otherwise from Postgres pg_catalog.now(). */
+export async function resolveServerNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Promise<Date> {
+  const fromCtx = parseFiniteDate(ctx.now);
+  if (fromCtx !== null) return fromCtx;
+  const { rows } = await sql<{ now: Date | string }>`SELECT pg_catalog.now() AS now`.execute(ctx.trx);
+  return parseFiniteDate(rows[0]?.now) ?? clockNow(ctx);
+}
 
 // Whether this deployment can run live notes at all: the same switch and credential key transcription needs (set at start-up by apps/kernel), since a window is
 // a transcription of the pieces. False: no run starts and the pane says the deployment does not do it.
@@ -56,7 +101,8 @@ export const liveNotesReady = (): boolean => liveEnabled && liveBroker;
 // One start, tick or stop of a member's live notes at a time, as transcription locks its starts (#3033): without it two ticks of two tabs both see no live run
 // and both start a window, and the second would supersede the first after it spent budget.
 export async function lockLive(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live_notes:${orgId}:${userId}`}, 0))`.execute(trx);
+  const key = `meetings.live_notes:${orgId.trim().toLowerCase()}:${userId.trim().toLowerCase()}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 export interface LiveMeeting {
@@ -69,16 +115,18 @@ export interface LiveMeeting {
 // period has not ended (from that day a window would only fail).
 export async function openLiveMeeting(ctx: CommandContext | QueryContext, meetingId: string, what: string): Promise<LiveMeeting> {
   const userId = userOf(ctx.actor);
-  await openMeeting(ctx.trx, ctx.orgId, meetingId);
+  const now = await resolveServerNow(ctx);
+  await openMeeting(ctx.trx, ctx.orgId, meetingId, now);
   const row = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select(['recorder_user_id', 'live_notes', sql<string>`audio_retention_date::text`.as('audio_day')])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', meetingId)
-    .executeTakeFirstOrThrow();
-  if (row.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
+    .executeTakeFirst();
+  if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  if (row.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
   if (!row.live_notes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
-  if (row.audio_day <= vnDay('now' in ctx ? ctx.now : new Date())) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
+  if (dayText(row.audio_day) <= vnDay(now)) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
   return row;
 }
 
@@ -101,17 +149,23 @@ export async function lastLineSeq(ctx: CommandContext | QueryContext, meetingId:
 export async function startWindow(ctx: CommandContext, meetingId: string, afterSeq: number): Promise<string | null> {
   const userId = userOf(ctx.actor);
   // Nothing new to transcribe: no run and no spend. The pane waits and ticks again.
-  const { rows: next } = await sql<{ n: number }>`
-    SELECT COUNT(*)::int AS n FROM ludy_meetings.live_chunk WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid AND seq > ${afterSeq}::int`.execute(ctx.trx);
-  if ((next[0]?.n ?? 0) === 0) return null;
+  const { rows: next } = await sql<{ has_chunks: boolean }>`
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_meetings.live_chunk
+      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid AND seq > ${afterSeq}::int
+    ) AS has_chunks`.execute(ctx.trx);
+  if (next[0]?.has_chunks !== true) return null;
   const started = await ctx.run<{ runId: string; resultId: string }>('kernel.member_vy.run.start', { feature: LIVE_NOTES_FEATURE, subjectType: 'meeting', subjectId: meetingId });
+  // kernel.member_vy.run.start lazily provisions the member's member_vy agent row inside ctx.trx via ensureMemberVyAgent;
+  // fail cleanly with DomainError (rolling back ctx.trx) instead of raw NoResultError if the row is absent.
   const agent = await ctx.trx
     .selectFrom('ludy_kernel.agent')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('kind', '=', 'member_vy')
     .where('member_user_id', '=', userId)
-    .executeTakeFirstOrThrow();
+    .executeTakeFirst();
+  if (!agent) throw new DomainError('NOT_FOUND', 404, 'Member Vy agent was not found for this user');
   await ctx.emit('meetings.live_notes.requested', {
     meetingId,
     runId: started.runId,
@@ -122,9 +176,15 @@ export async function startWindow(ctx: CommandContext, meetingId: string, afterS
   return started.runId;
 }
 
+export interface LatestLiveWindow {
+  runId: string;
+  state: 'running' | 'ready' | 'failed';
+  errorCode: string | null;
+}
+
 // The state of the recorder's latest window, for the pane and for the tick.
-export async function latestWindow(ctx: CommandContext | QueryContext, meetingId: string): Promise<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null } | null> {
-  const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null } | null>('kernel.member_vy.run.latest', {
+export async function latestWindow(ctx: CommandContext | QueryContext, meetingId: string): Promise<LatestLiveWindow | null> {
+  const latest = await ctx.query<LatestLiveWindow | null>('kernel.member_vy.run.latest', {
     feature: LIVE_NOTES_FEATURE,
     subjectType: 'meeting',
     subjectId: meetingId,
@@ -143,11 +203,11 @@ export const liveStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    await lockLive(ctx.trx, ctx.orgId, userId);
     await openLiveMeeting(ctx, input.meetingId, 'start its live notes');
     if (!liveEnabled) throw new DomainError('TRANSCRIBE_OFF', 422, 'Transcription is not turned on here; the meeting works as it did');
     if (!liveBroker) throw new DomainError('TRANSCRIBE_NO_BROKER', 503, 'Transcription needs the deployment credential key (CREDENTIAL_KEY or CREDENTIAL_KEY_FILE); ask the operator');
     if (await recordingEnded(ctx, input.meetingId)) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
-    await lockLive(ctx.trx, ctx.orgId, userId);
     // A window of this meeting that is still going is not started over; a run of this feature for ANOTHER meeting of the recorder is not cut off either.
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: LIVE_NOTES_FEATURE, subjectId: input.meetingId });
     if (live.status !== 'ok' || live.value.live) throw new DomainError('LIVE_RUNNING', 409, 'The live notes of this meeting are already running');
@@ -174,9 +234,17 @@ export const liveStop = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    await openLiveMeeting(ctx, input.meetingId, 'stop its live notes');
     await lockLive(ctx.trx, ctx.orgId, userId);
-    const latest = await latestWindow(ctx, input.meetingId);
+    await openLiveMeeting(ctx, input.meetingId, 'stop its live notes');
+    const latestLookup = await ctx.query<LatestLiveWindow | null>('kernel.member_vy.run.latest', {
+      feature: LIVE_NOTES_FEATURE,
+      subjectType: 'meeting',
+      subjectId: input.meetingId,
+    });
+    if (latestLookup.status !== 'ok') {
+      throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Could not verify the current live notes run; try again');
+    }
+    const latest = latestLookup.value;
     // Nothing ever started, or already stopped (a failed or cancelled run is the latest).
     if (latest === null || latest.state === 'failed') return zLiveStopped.parse({ meetingId: input.meetingId, stopped: false });
     let runId = latest.runId;
@@ -194,13 +262,15 @@ export const liveStatus = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<LiveStatus> => {
     const userId = userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = await resolveServerNow(ctx);
+    await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['recorder_user_id', 'live_notes'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     const empty: LiveStatus = {
       meetingId: input.meetingId,
       optedIn: meeting.live_notes,
@@ -214,7 +284,7 @@ export const liveStatus = defineQuery({
       assemble: { available: false, reason: 'no_pieces', pieces: 0, missing: [] },
     };
     // Only the recorder sees the preview: an attendee, an owner, an admin and every other member get the empty pane, as they do for a draft.
-    if (meeting.recorder_user_id !== userId) return zLiveStatus.parse(empty);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) return zLiveStatus.parse(empty);
     let linesQuery = ctx.trx
       .selectFrom('ludy_meetings.live_line')
       .select(['id', 'seq', 'start_seconds', 'end_seconds', 'text'])
@@ -223,7 +293,7 @@ export const liveStatus = defineQuery({
     if (input.afterSeq !== undefined) {
       linesQuery = linesQuery.where('seq', '>', input.afterSeq);
     }
-    const allRows = await linesQuery.orderBy('seq').execute();
+    const allRows = await linesQuery.orderBy('seq').limit(LIVE_STATUS_LINES_MAX).execute();
     // Advance the cursor only across contiguous non-empty lines so a silent (empty) or missing seq that receives text later is never skipped.
     let nextAfterSeq: number | null = input.afterSeq ?? null;
     let expectedSeq = (input.afterSeq ?? -1) + 1;
@@ -250,8 +320,8 @@ export const liveStatus = defineQuery({
       errorCode: latest?.errorCode ?? null,
       lines: lines.map((l) => ({ id: l.id, seq: l.seq, startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text })),
       nextAfterSeq,
-      notesUpdatedAt: notes ? new Date(notes.updated_at).toISOString() : null,
-      assemble: assembleState(await assembleFacts(ctx, input.meetingId, new Date())),
+      notesUpdatedAt: notes ? formatFiniteIso(notes.updated_at) : null,
+      assemble: assembleState(await assembleFacts(ctx, input.meetingId, now)),
     });
   },
 });
@@ -269,13 +339,17 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
     .select(['language'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', meetingId)
-    .executeTakeFirstOrThrow();
+    .executeTakeFirst();
+  if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   const drafts = await ctx.trx
     .selectFrom('ludy_meetings.meeting_result')
     .select(['summary', 'decisions', 'updated_at', 'feature', 'source_run_id'])
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', 'draft')
+    .orderBy('updated_at', 'desc')
+    .orderBy('id', 'asc')
+    .limit(LIVE_NOTES_DRAFTS_MAX)
     .execute();
   const other = drafts.some((d) => d.feature !== LIVE_NOTES_FEATURE);
   const draft = drafts.find((d) => d.feature === LIVE_NOTES_FEATURE);
@@ -284,7 +358,7 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
     const run = draft.source_run_id
       ? await ctx.trx.selectFrom('ludy_kernel.ai_run').select('started_at').where('org_id', '=', ctx.orgId).where('id', '=', draft.source_run_id).executeTakeFirst()
       : undefined;
-    since = new Date(run ? run.started_at : draft.updated_at);
+    since = parseFiniteDate(run?.started_at) ?? parseFiniteDate(draft.updated_at);
   }
   const items = draft
     ? await ctx.trx
@@ -297,6 +371,7 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
         .orderBy('created_at')
         // Items made in one statement share a time: the id fixes their order, so the key of the previous notes is the same wherever it is computed (#5932).
         .orderBy('id')
+        .limit(LIVE_NOTES_ITEMS_MAX)
         .execute()
     : [];
   let lines: Array<{ seq: number; start_seconds: number; end_seconds: number; text: string }> = [];
@@ -307,14 +382,15 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', meetingId)
       .where('text', '<>', '');
-    if (since) query = query.where('created_at', '>', since);
+    if (since !== null) query = query.where('created_at', '>', since);
     if (through !== null) query = query.where('seq', '<=', through);
     // At most the latest LIVE_NOTES_LINES_MAX lines: a gap longer than that (the page was closed, the budget was out) is not read by the live notes; the batch summary
     // after the meeting reads the whole transcript.
     lines = (await query.orderBy('seq', 'desc').limit(LIVE_NOTES_LINES_MAX).execute()).reverse();
   }
-  const decisions = draft ? ((typeof draft.decisions === 'string' ? JSON.parse(draft.decisions) : draft.decisions) as unknown) : [];
-  const previous = draft ? { summary: draft.summary, decisions: Array.isArray(decisions) ? decisions.filter((d): d is string => typeof d === 'string') : [], items: items.map((i) => i.title) } : null;
+  const previous = draft
+    ? { summary: typeof draft.summary === 'string' ? draft.summary : '', decisions: parseDraftDecisions(draft.decisions), items: items.map((i) => i.title) }
+    : null;
   const shown = lines.map((l) => ({ startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text }));
   return zLiveNotesInput.parse({
     meetingId,
@@ -360,9 +436,9 @@ export const liveNotesStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    await lockLive(ctx.trx, ctx.orgId, userId);
     await openLiveMeeting(ctx, input.meetingId, 'ask for its running notes');
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Notes by Vy are not turned on here');
-    await lockLive(ctx.trx, ctx.orgId, userId);
     const pending = await notesInput(ctx, input.meetingId);
     if (pending.lines.length === 0) return { meetingId: input.meetingId, runId: null };
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: LIVE_SUMMARY_FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
