@@ -1184,8 +1184,24 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
     expect(mgrAListJson).not.toContain('15000000');
     expect(mgrAListJson).not.toContain('18000000');
     expect(mgrAListJson).not.toContain('30000000');
+    for (const item of mgrAList.items) {
+      const keys = Object.keys(item);
+      for (const forbidden of [
+        'baseWage',
+        'baseSalary',
+        'grossPay',
+        'netPay',
+        'employeeInsurance',
+        'employerInsurance',
+        'pitVnd',
+        'taxableIncome',
+      ]) {
+        expect(keys).not.toContain(forbidden);
+      }
+    }
 
-    // Sales rep (member) strict isolation: PG RLS & oRPC return strictly own rows (0 peer rows)
+    // Sales rep (member) strict isolation: PG RLS & oRPC return strictly own commission rows
+    // and 0 rows from manager-only payroll_employment or peer payroll_line tables.
     await withTenantCtx(
       { v: 1, org: o.orgId, actor: 'user', user: o.repA, role: 'member', le_scope: ['*'], flags: [] },
       async (client) => {
@@ -1195,20 +1211,15 @@ suite('HR Stage 39C Sales Commission Security Invariants (#10855, #10859)', () =
         );
         expect(commRows.rows.map((r) => r.id)).toEqual([lineA.lineId]);
         expect(commRows.rows.every((r) => r.employee_id === o.empAId)).toBe(true);
-        const ownEmployments = await client.query(
-          `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2`,
-          [o.orgId, o.empAId],
-        );
-        const peerEmployments = await client.query(
-          `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id <> $2`,
-          [o.orgId, o.empAId],
+        const allEmployments = await client.query(
+          `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1`,
+          [o.orgId],
         );
         const peerPayLines = await client.query(
           `SELECT id FROM ludy_hr.payroll_line WHERE org_id = $1 AND employee_id <> $2`,
           [o.orgId, o.empAId],
         );
-        expect(ownEmployments.rows).toHaveLength(1);
-        expect(peerEmployments.rows).toHaveLength(0);
+        expect(allEmployments.rows).toHaveLength(0);
         expect(peerPayLines.rows).toHaveLength(0);
       },
     );
