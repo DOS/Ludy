@@ -232,11 +232,10 @@ function parseStrictIsoDay(raw: string): { year: string; month: string; day: str
   const year = Number(yearStr);
   const month = Number(monthStr);
   const day = Number(dayStr);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  probe.setUTCHours(0, 0, 0, 0);
-  if (!Number.isFinite(probe.getTime())) return null;
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const time = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(time)) return null;
+  const probe = new Date(time);
   if (
     probe.getUTCFullYear() !== year ||
     probe.getUTCMonth() !== month - 1 ||

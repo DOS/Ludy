@@ -10,6 +10,7 @@ import {
   type DigestAnswer,
   type DigestFacts,
   type OpenActionItemRow,
+  type SeriesOpenItem,
 } from '@ludy/kernel-contract';
 import {
   EMPTY_OPEN_ACTIONS_FILTERS,
@@ -108,7 +109,7 @@ describe('open-actions-filters hardening (#11085)', () => {
                 when: '',
                 whenDate: null,
                 assigned: true,
-                taskStatus: key,
+                taskStatus: key as unknown as SeriesOpenItem['taskStatus'],
                 due: null,
               },
             ],
@@ -143,7 +144,7 @@ describe('open-actions-filters hardening (#11085)', () => {
               when: '',
               whenDate: null,
               assigned: true,
-              taskStatus: '  \u200B\u202E  ',
+              taskStatus: '  \u200B\u202E  ' as unknown as SeriesOpenItem['taskStatus'],
               due: null,
             },
           ],
@@ -232,6 +233,7 @@ describe('open-actions-filters hardening (#11085)', () => {
       heldAt: null as unknown as string,
     });
     const impossibleApr31 = makeRow({ whenDate: '2026-04-31', when: '', heldAt: 12345 as unknown as string });
+    const twoDigitYear = makeRow({ whenDate: '0050-05-05', when: '', heldAt: '0050-05-05T02:00:00.000Z' });
 
     expect(
       formatOpenActionsChecklistPlainText([leapValid], { groupBy: 'meeting', locale: 'vi', members: MEMBERS }),
@@ -255,8 +257,8 @@ describe('open-actions-filters hardening (#11085)', () => {
     expect(feb31OutVi).not.toContain('31/02/2026');
     expect(feb31OutVi).not.toContain('03/03/2026');
 
-    // Non-leap 2026-02-29, 1900-02-29, 2026-04-31, and non-string/invalid heldAt never throw or emit broken dates.
-    for (const badRow of [nonLeap2026, centuryNonLeap1900, impossibleApr31]) {
+    // Non-leap 2026-02-29, 1900-02-29, 2026-04-31, year < 100, and non-string/invalid heldAt never throw or emit broken dates.
+    for (const badRow of [nonLeap2026, centuryNonLeap1900, impossibleApr31, twoDigitYear]) {
       const viOut = formatOpenActionsChecklistPlainText([badRow], {
         groupBy: 'meeting',
         locale: 'vi',
