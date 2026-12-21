@@ -56,4 +56,22 @@ describe('recapRedacted (#8896)', () => {
     expect(recapRedacted(['Giữ lịch giao hàng ngày 15.'])).toBe(false);
     expect(recapRedacted([])).toBe(false);
   });
+
+  it('sees a mark written in NFD, with zero-width or control characters, other spaces or another case (#10451)', () => {
+    for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
+      const variants = [
+        mark.normalize('NFD'),
+        mark.replace(' ', '\u00a0'),
+        mark.replace(' ', '\t'),
+        mark.replace(' ', '  \n '),
+        `${mark.slice(0, 2)}\u200b${mark.slice(2)}`,
+        `${mark.slice(0, 3)}\u0007${mark.slice(3)}`,
+        `\ufeff${mark.slice(0, 1)}\u200d${mark.slice(1)}`,
+        mark.toUpperCase(),
+        mark.normalize('NFD').toUpperCase().replace(' ', '\u2009'),
+      ];
+      for (const variant of variants) expect(recapRedacted(['Giữ lịch.', `Gọi ${variant} sau.`]), JSON.stringify(variant)).toBe(true);
+    }
+    expect(recapRedacted(['Giữ lịch\u200b giao\u00a0hàng ngày 15.', 'ĐÃ CHỐT ngân sách.'])).toBe(false);
+  });
 });
