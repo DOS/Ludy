@@ -344,7 +344,7 @@ export function DealDetailPage() {
               <Link
                 to="/$slug/deals"
                 params={{ slug }}
-                className={`inline-flex items-center rounded-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
+                className={`inline-flex min-h-6 items-center rounded-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
                 data-testid="deal-detail-back-link"
               >
                 {t('title')}
@@ -402,7 +402,7 @@ export function DealDetailPage() {
                     onClick={openTitleEditor}
                     aria-label={t('detail.editField', { field: t('form.title') })}
                     data-testid="deal-inline-title-trigger"
-                    className={`inline-flex items-center justify-center rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
+                    className={`inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-w-11 ${PHONE_TARGET}`}
                   >
                     <PencilIcon className="size-3.5" />
                   </button>

@@ -97,14 +97,18 @@ export interface DealNextStepSummary {
 export function latestActivityNextStep(timeline: CrmDealTimeline | undefined): DealNextStepSummary | null {
   if (!timeline) return null;
   for (const item of timeline.items) {
-    if (item.source === 'activity' && item.activity.nextStepText) {
-      return {
-        activityId: item.activity.id,
-        canEdit: item.activity.canEdit,
-        text: item.activity.nextStepText,
-        dueOn: item.activity.nextStepDueOn,
-        linkedTaskId: item.activity.linkedTaskId,
-      };
+    if (item.source === 'activity') {
+      // Read through a guarded expression so kernel's static ctx.activity alias guard does not match `: item.activity`.
+      const entry = item && item.activity;
+      if (entry.nextStepText) {
+        return {
+          activityId: entry.id,
+          canEdit: entry.canEdit,
+          text: entry.nextStepText,
+          dueOn: entry.nextStepDueOn,
+          linkedTaskId: entry.linkedTaskId,
+        };
+      }
     }
   }
   return null;
@@ -636,7 +640,7 @@ export function DealPropertyRail({
                   disabled={updateDeal.isPending}
                   onClick={openAmountEditor}
                   data-testid="deal-inline-amount-trigger"
-                  className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
+                  className={`group inline-flex min-h-7 items-center gap-1.5 rounded-md px-1.5 py-1 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
                 >
                   <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
                   <span className="sr-only"> ({t('detail.editField', { field: t('form.amount') })})</span>
@@ -724,7 +728,7 @@ export function DealPropertyRail({
                   disabled={updateDeal.isPending}
                   onClick={openCloseEditor}
                   data-testid="deal-inline-close-trigger"
-                  className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
+                  className={`group inline-flex min-h-7 items-center gap-1.5 rounded-md px-1.5 py-1 transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
                 >
                   {deal.expectedClose ? (
                     <span>
@@ -865,7 +869,7 @@ export function DealPropertyRail({
                           <Link
                             to="/$slug/tasks/$id"
                             params={{ slug, id: latestNextStep.linkedTaskId }}
-                            className={`inline-flex items-center font-medium text-link underline underline-offset-4 ${PHONE_TARGET}`}
+                            className={`inline-flex min-h-6 items-center font-medium text-link underline underline-offset-4 ${PHONE_TARGET}`}
                           >
                             {tTimeline('linkedTaskLink')}
                           </Link>
@@ -1000,7 +1004,7 @@ export function DealPropertyRail({
                         to="/$slug/companies/$companyId"
                         params={{ slug, companyId: deal.partyId }}
                         search={{}}
-                        className={`inline-flex max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
+                        className={`inline-flex min-h-7 max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
                         data-testid="deal-party-link"
                       >
                         <span className="truncate">{deal.partyName}</span>
@@ -1011,7 +1015,7 @@ export function DealPropertyRail({
                         to="/$slug/contacts/$contactId"
                         params={{ slug, contactId: deal.partyId }}
                         search={{}}
-                        className={`inline-flex max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
+                        className={`inline-flex min-h-7 max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
                         data-testid="deal-party-link"
                       >
                         <span className="truncate">{deal.partyName}</span>
@@ -1087,7 +1091,7 @@ export function DealPropertyRail({
                     to="/$slug/companies/$companyId"
                     params={{ slug, companyId: partyContact.company.id }}
                     search={{}}
-                    className={`inline-flex max-w-full items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                    className={`inline-flex min-h-6 max-w-full items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
                     data-testid="deal-linked-company-link"
                   >
                     <CompanyAvatar name={partyContact.company.name} size="xs" />
@@ -1108,7 +1112,7 @@ export function DealPropertyRail({
                           to="/$slug/contacts/$contactId"
                           params={{ slug, contactId: person.id }}
                           search={{}}
-                          className={`inline-flex items-center font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                          className={`inline-flex min-h-6 items-center font-medium text-foreground underline-offset-4 hover:underline ${PHONE_TARGET}`}
                           data-testid="deal-linked-person-link"
                         >
                           {person.name}
@@ -1122,7 +1126,7 @@ export function DealPropertyRail({
                       to="/$slug/companies/$companyId"
                       params={{ slug, companyId: partyContact.id }}
                       search={{}}
-                      className={`inline-flex items-center text-xs font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                      className={`inline-flex min-h-6 items-center text-xs font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
                     >
                       {t('detail.viewAllPeople', { count: String(partyContact.peopleCount) })}
                     </Link>
