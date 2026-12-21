@@ -2156,7 +2156,6 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.template_catalog_source.credential_ciphertext': {
     kind: 'other',
     handling: 'keep_org',
-    machinery: false,
     reason: 'The sealed optional bearer API key of an org external template catalog source (sealed with CredentialBroker, bound to org and base_url); never returned in API responses and deleted with the source or org',
   },
   'ludy_sign.webhook.previous_secret_envelope': {
