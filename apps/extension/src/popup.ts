@@ -1071,6 +1071,8 @@ async function render(): Promise<void> {
       activeTab.captureBaseline(chrome.permissions),
     ]).then(([s, r, l, t]) => [s, r, l, t] as const);
     if (!pass.isCurrent()) return null;
+    const initRec = rawRecording[RECORDING_KEY] as RecordingState | undefined;
+    const initRecScope = initRec ? recordingScopeMatch(initRec, state, null) : 'other';
     const { changed } = captureDrafts.syncState(state);
     if (changed) {
       strictOrg = false;
@@ -1087,11 +1089,12 @@ async function render(): Promise<void> {
       resetLiveNoteState();
       resetRedetectState();
       resetMeetingFormPreferences();
-      await clearSessionLiveNotes(chrome.storage.session);
+      if (initRecScope !== 'same') {
+        await clearSessionLiveNotes(chrome.storage.session);
+      }
       if (notice !== T.signingIn) notice = '';
     }
-    const initRec = rawRecording[RECORDING_KEY] as RecordingState | undefined;
-    await syncSessionLiveNotes(initRec, initRec ? recordingScopeMatch(initRec, state, null) : 'other');
+    await syncSessionLiveNotes(initRec, initRecScope);
     if (!pass.isCurrent()) return null;
     let bannerPlaced = false;
     const takeNoticeBanner = (): Node | null => {

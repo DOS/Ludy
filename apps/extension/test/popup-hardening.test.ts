@@ -726,7 +726,7 @@ describe('popup.ts security, tenancy, sanitization, and accessibility hardening 
       accounts: Record<string, unknown>;
       activeOrg: string | null;
     };
-    delete protoState.accounts.toString;
+    Reflect.deleteProperty(protoState.accounts, 'toString');
     protoState.activeOrg = null;
 
     retryDeferred.resolve({ ok: true });
@@ -793,7 +793,7 @@ describe('popup.ts security, tenancy, sanitization, and accessibility hardening 
       activeOrg: string | null;
     };
     // Keep activeOrg as 'toString' while deleting the own entry so only Object.hasOwn distinguishes own vs inherited.
-    delete protoDiscardState.accounts.toString;
+    Reflect.deleteProperty(protoDiscardState.accounts, 'toString');
     countProtoDiscardReads = true;
 
     discardEndedDeferred.resolve();
