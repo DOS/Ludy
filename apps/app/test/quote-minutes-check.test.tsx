@@ -85,11 +85,14 @@ describe('QuoteMinutesCheck', () => {
     expect(enHtml).not.toMatch(EM_OR_EN_DASH);
   });
 
-  it('disables on unsaved dirty quote edits and shows dirtyHint without blocking reason', () => {
+  it('disables on unsaved dirty quote edits and shows dirtyHint wired via aria-describedby without blocking reason', () => {
     const html = showCard(statusOf(), true, 'vi');
     expect(html).toContain('data-testid="quote-minutes-dirty"');
     expect(html).toContain('disabled=""');
     expect(html).not.toContain('data-testid="quote-minutes-blocked"');
+    const dirtyIdMatch = /id="([^"]+)"[^>]*data-testid="quote-minutes-dirty"/.exec(html);
+    expect(dirtyIdMatch?.[1]).toBeTruthy();
+    expect(html).toContain(`aria-describedby="${dirtyIdMatch![1]}"`);
   });
 
   it('keeps button focusable with aria-disabled and blocked reason when gated (off, forbidden, paused, budget)', () => {
