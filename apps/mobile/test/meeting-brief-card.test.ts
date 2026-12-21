@@ -63,6 +63,7 @@ interface MockQueryState<T> {
   isFetching: boolean;
   isError: boolean;
   error: MockQueryError | null;
+  refetch: ReturnType<typeof vi.fn>;
 }
 
 function createDeferred<T>(): Deferred<T> {
@@ -94,6 +95,7 @@ function makeQueryState<T>(): MockQueryState<T> {
     isFetching: false,
     isError: false,
     error: null,
+    refetch: vi.fn(async () => undefined),
   };
 }
 
@@ -140,12 +142,15 @@ const runtimeHarness = vi.hoisted(() => {
 
 const queryHarness = vi.hoisted(() => ({
   registered: new Map<string, RegisteredQuery>(),
+  removeQueries: vi.fn(),
+  cancelQueries: vi.fn(async () => undefined),
   facts: {
     data: undefined as MeetingBriefFacts | undefined,
     isPending: false,
     isFetching: false,
     isError: false,
     error: null as MockQueryError | null,
+    refetch: vi.fn(async () => undefined),
   } as MockQueryState<MeetingBriefFacts>,
   status: {
     data: undefined as MeetingBriefStatus | undefined,
@@ -153,6 +158,7 @@ const queryHarness = vi.hoisted(() => ({
     isFetching: false,
     isError: false,
     error: null as MockQueryError | null,
+    refetch: vi.fn(async () => undefined),
   } as MockQueryState<MeetingBriefStatus>,
 }));
 
@@ -237,6 +243,10 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
+    useQueryClient: () => ({
+      removeQueries: queryHarness.removeQueries,
+      cancelQueries: queryHarness.cancelQueries,
+    }),
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -588,6 +598,8 @@ describe('MeetingBriefCard hardening (#10289)', () => {
     runtimeHarness.clientFor.mockClear();
 
     queryHarness.registered.clear();
+    queryHarness.removeQueries.mockReset();
+    queryHarness.cancelQueries.mockReset();
     queryHarness.facts = makeQueryState<MeetingBriefFacts>();
     queryHarness.status = makeQueryState<MeetingBriefStatus>();
 
