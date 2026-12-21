@@ -487,6 +487,19 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
       );
     }
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenantLocale.base_currency !== 'VND') {
+      throw new DomainError(
+        'PROJECT_EXPENSE_FINANCE_REQUIRES_VND',
+        422,
+        'Project expense handoff to Finance currently requires VND as base currency',
+      );
+    }
+
     const currency = existing.currency as ProjectBudgetCurrency;
     const { vndAmount, appliedRate, originalAmount } = convertExpenseToWholeVnd(
       existing.amount,

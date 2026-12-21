@@ -158,6 +158,19 @@ export const contractorPostingSubmit = defineCommand({
       }
     }
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenantLocale.base_currency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Vietnam HR contractor posting to Finance currently requires VND as base currency',
+      );
+    }
+
     const built = buildContractorPostingLines({
       regime,
       payableChoice: input.payableAccount,

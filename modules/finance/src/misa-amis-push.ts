@@ -22,6 +22,7 @@ import { MISA_AMIS_PREVIEW_LIMIT, zId, zMisaAmisPreviewAsk, type MisaAmisPreview
 import type { MemberRole, MisaAmisPushSource, MisaAmisPushState } from '@ludy/db';
 import { AMIS_SAVE_BATCH_MAX } from '@ludy/misa-amis';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { orgBookCurrency } from './book-currency.ts';
 import { AMIS_PLACEHOLDER_BRANCH, amisBatchDigest, amisContextOf, amisPartRows, loadAmisEntries, type AmisQuery } from './misa-amis-build.ts';
 import type { MisaAmisMatchResults } from './misa-amis-match.ts';
 import { checkIsFresh } from './misa-amis-matching.ts';
@@ -132,6 +133,9 @@ export const misaAmisPush = defineCommand({
   sideEffect: 'external',
   access: MANAGERS,
   handler: async (ctx, input): Promise<MisaAmisPushResult> => {
+    if ((await orgBookCurrency(ctx)) !== 'VND') {
+      throw new DomainError('MISA_AMIS_REQUIRES_VND', 422, 'MISA AMIS export currently requires VND as base currency');
+    }
     const connection = await ctx.trx
       .selectFrom('ludy_finance.misa_amis_connection as c')
       .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))

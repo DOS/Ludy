@@ -31,7 +31,6 @@ ALTER TABLE ludy_finance.purchase_document
 CREATE OR REPLACE FUNCTION ludy_finance.check_purchase_document_foreign_amounts()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -77,7 +76,6 @@ ALTER TABLE ludy_finance.employee_advance
 CREATE OR REPLACE FUNCTION ludy_finance.check_employee_advance_currency()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -481,6 +479,8 @@ $$;
 
 REVOKE ALL ON FUNCTION ludy_finance.check_cash_voucher_fx_settlement()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+ALTER TABLE ludy_finance.cash_voucher ENABLE ALWAYS TRIGGER cash_voucher_fx_settlement_bi;
 
 -- ---------------------------------------------------------------------------
 -- 4. ludy_kernel.tenant_locale_guard(): scope FINANCE_REQUIRES_VND to non-global orgs

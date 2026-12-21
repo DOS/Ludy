@@ -282,6 +282,19 @@ export const prepareRunPosting = defineCommand({
       .executeTakeFirst();
     if (open) throw new DomainError('HR_POSTING_OPEN', 409, 'Bảng lương này đã có một đề xuất hạch toán đang chờ duyệt');
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenantLocale.base_currency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Vietnam payroll posting to Finance currently requires VND as base currency',
+      );
+    }
+
     // The entry is checked as a general journal voucher by finance's own check (its accounts in the entity's chart of that regime, the month not closed), which also resolves the entity.
     const description = `Hạch toán lương tháng ${monthLabel(payrollRun.month)}`;
     const draft = await ctx.run<{ payload: Record<string, unknown> }>('finance.payroll_posting.check', {

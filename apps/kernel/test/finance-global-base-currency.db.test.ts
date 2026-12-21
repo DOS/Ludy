@@ -235,8 +235,8 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     );
     expect(advRow).toEqual({ currency: 'USD', amount: '450.7500', status: 'disbursed' });
 
-    // Helper to ingest & approve a purchase invoice XML
-    const recordInvoice = async (filename: string, bytes: Uint8Array) => {
+    // Helper to ingest, optionally enter book-currency exchangeRate (non-VND orgs do not auto-apply XML <TGia>), & approve
+    const recordInvoice = async (filename: string, bytes: Uint8Array, enteredRate?: string) => {
       const sha256 = sha256Hex(bytes);
       const storageKey = fileKey(orgId, sha256);
       const generation = await store.put(storageKey, bytes);
@@ -250,9 +250,20 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
         orgId,
         fileId,
       );
+      expect(prop.proposalId).toBeTruthy();
+      const proposalId = prop.proposalId as string;
+      let revision = 1;
+      if (enteredRate !== undefined) {
+        const edited = await rt.execute<{ revision: number }>(
+          'kernel.proposal.edit',
+          { id: proposalId, revision, exchangeRate: enteredRate },
+          { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+        );
+        revision = edited.revision;
+      }
       return rt.execute<{ documentId: string; journalEntryId: string }>(
         'kernel.proposal.approve',
-        { id: prop.proposalId, revision: 1, acceptUnverifiedSignature: true },
+        { id: proposalId, revision, acceptUnverifiedSignature: true },
         { actor: asMfa(adminUserId), orgId, idempotencyKey: randomUUID() },
       );
     };
@@ -270,7 +281,7 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     const vendorId = usdDbDoc!.party_id;
 
     // 4. EUR foreign purchase invoice (198 EUR @ 1.10 = 217.80 USD) + 2-decimal partial loss (635) & final gain (515)
-    const eurDoc = await recordInvoice('eur-fx.xml', invoiceXml({ num: '4002', currency: 'EUR', rate: '1.1', date: '2026-10-03', scaledDown: true }));
+    const eurDoc = await recordInvoice('eur-fx.xml', invoiceXml({ num: '4002', currency: 'EUR', rate: '1.1', date: '2026-10-03', scaledDown: true }), '1.1');
     const eurDbDoc = await withAdmin(
       async (c) =>
         (await c.query<{ currency: string; exchange_rate: string; foreign_total: string; total: string }>(
@@ -343,7 +354,7 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     ]);
 
     // 5. VND foreign purchase invoice in USD Global org (1,980,000 VND @ 0.00004 = 79.20 USD) + FX settlement
-    const vndDoc = await recordInvoice('vnd-fx.xml', invoiceXml({ num: '4003', currency: 'VND', rate: '0.00004', date: '2026-10-07' }));
+    const vndDoc = await recordInvoice('vnd-fx.xml', invoiceXml({ num: '4003', currency: 'VND', rate: '0.00004', date: '2026-10-07' }), '0.00004');
     const vndDbDoc = await withAdmin(
       async (c) =>
         (await c.query<{ currency: string; exchange_rate: string; foreign_total: string; total: string }>(
@@ -422,7 +433,7 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     await withAdmin(async (c) => {
       usEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [usOrg.orgId])).rows[0]!.id;
       vnEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [vnOrg.orgId])).rows[0]!.id;
-      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'company', 'US Vendor'), ($3, $4, 'company', 'VN Vendor')`, [
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'US Vendor'), ($3, $4, 'organization', 'VN Vendor')`, [
         usOrg.orgId, usParty, vnOrg.orgId, vnParty,
       ]);
     });
@@ -475,8 +486,8 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     await expect(
       withAdmin((c) =>
         c.query(
-          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_number, voucher_date, cash_account, party_id, amount, description, fx_settlements)
-           VALUES ($1, $2, 'bank_debit', 'BN-BYP-1', '2026-10-05', '1121', $3, 100.00, 'Bad FX currency', $4::jsonb)`,
+          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, party_id, amount, description, fx_settlements)
+           VALUES ($1, $2, 'bank_debit', '2026-10-05', '1121', $3, 100.00, 'Bad FX currency', $4::jsonb)`,
           [
             usOrg.orgId,
             usEntity,
@@ -505,8 +516,8 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     await expect(
       withAdmin((c) =>
         c.query(
-          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_number, voucher_date, cash_account, party_id, amount, description, fx_settlements)
-           VALUES ($1, $2, 'bank_debit', 'BN-BYP-2', '2026-10-05', '1121', $3, 112.00, 'Bad FX rounding', $4::jsonb)`,
+          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, party_id, amount, description, fx_settlements)
+           VALUES ($1, $2, 'bank_debit', '2026-10-05', '1121', $3, 112.00, 'Bad FX rounding', $4::jsonb)`,
           [
             usOrg.orgId,
             usEntity,
