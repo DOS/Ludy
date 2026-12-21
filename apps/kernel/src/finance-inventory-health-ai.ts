@@ -68,10 +68,14 @@ export function buildInventoryHealthCommentaryFacts(
     slow60To89ValueVnd: workbench.aging.buckets.slow_60_89.closingValue,
     stagnant90To179ValueVnd: workbench.aging.buckets.stagnant_90_179.closingValue,
     dead180PlusValueVnd: workbench.aging.buckets.dead_180_plus.closingValue,
+    slowDeadTotalValueVnd: workbench.aging.slowDeadTotalValue,
     stagnantAndDeadValueVnd: workbench.aging.stagnantAndDeadValue,
     stagnant90To179SharePct: workbench.aging.buckets.stagnant_90_179.sharePct,
     dead180PlusSharePct: workbench.aging.buckets.dead_180_plus.sharePct,
     slowDeadSkuCount: workbench.aging.slowDeadTotalCount,
+    stagnantAndDeadSkuCount:
+      workbench.aging.buckets.stagnant_90_179.skuCount +
+      workbench.aging.buckets.dead_180_plus.skuCount,
     neverSoldSkuCount: workbench.aging.neverSoldCount,
     negativeStockSkuCount: workbench.cogsHealth.negativeStockCount,
     estimatedUnderstatedCogsVnd: workbench.cogsHealth.totalEstimatedUnderstatedCogsVnd,

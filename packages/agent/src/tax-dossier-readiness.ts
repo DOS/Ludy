@@ -319,13 +319,26 @@ export function checkTaxDossierReadinessOutput(
   if (hasMarkdownFormat(output.summary)) return { kind: 'none', code: 'FORMAT' };
   const trimmed = output.summary.replace(/\s+/g, ' ').trim();
   if (!trimmed) return { kind: 'none', code: 'EMPTY' };
-  if (trimmed.length > TAX_DOSSIER_READINESS_MAX) return { kind: 'none', code: 'TOO_LONG' };
   const normalized = trimmed.normalize('NFKC');
-  if (HIDDEN.test(normalized) || FOREIGN_SCRIPT.test(trimmed)) {
+  if (trimmed.length > TAX_DOSSIER_READINESS_MAX || normalized.length > TAX_DOSSIER_READINESS_MAX) {
+    return { kind: 'none', code: 'TOO_LONG' };
+  }
+  if (
+    HIDDEN.test(normalized) ||
+    NON_ASCII_DIGIT.test(normalized) ||
+    UNICODE_MINUS_OR_DASH.test(normalized) ||
+    FOREIGN_SCRIPT.test(trimmed) ||
+    FOREIGN_SCRIPT.test(normalized) ||
+    hasMarkdownFormat(normalized)
+  ) {
     return { kind: 'none', code: 'FORMAT' };
   }
-  if (HTML_TAG.test(trimmed)) return { kind: 'none', code: 'HTML' };
-  if (OBFUSCATED_CONTACT.test(normalized) || draftLinksOutside(trimmed, []).length > 0) {
+  if (HTML_TAG.test(trimmed) || HTML_TAG.test(normalized)) return { kind: 'none', code: 'HTML' };
+  if (
+    OBFUSCATED_CONTACT.test(normalized) ||
+    draftLinksOutside(trimmed, []).length > 0 ||
+    draftLinksOutside(normalized, []).length > 0
+  ) {
     return { kind: 'none', code: 'LINK' };
   }
   if (UUID_RE.test(normalized)) return { kind: 'none', code: 'UUID' };

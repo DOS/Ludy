@@ -160,6 +160,8 @@ describe('finance-inventory-health-ai (#11094)', () => {
 
     expect(facts.glInventoryGrossVnd).toBe('180000000');
     expect(facts.dioDays).toBe('62.0');
+    expect(facts.slowDeadTotalValueVnd).toBe('62000000');
+    expect(facts.stagnantAndDeadSkuCount).toBe(3);
     expect(facts.negativeStockSkuCount).toBe(2);
     expect(facts.estimatedUnderstatedCogsVnd).toBe('6000000');
     expect(facts.unclosedMonthCount).toBe(1);
