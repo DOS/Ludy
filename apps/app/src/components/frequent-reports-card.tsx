@@ -27,7 +27,7 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
         <Link
           to="/$slug/accounting"
           params={params}
-          hash={report.accountingTab}
+          {...(report.accountingTab ? { hash: report.accountingTab } : {})}
           className={className}
           data-testid={testId}
         >

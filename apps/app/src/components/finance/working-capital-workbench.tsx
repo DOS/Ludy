@@ -120,10 +120,21 @@ export function workingCapitalFingerprint(data: FinanceWorkingCapitalOut): strin
     data.legalEntityId,
     data.period,
     data.asOf,
+    String(data.ratios.periodDays),
     data.arAging.totalOpen,
+    data.arAging.buckets.not_due,
+    data.arAging.buckets.overdue_1_30,
+    data.arAging.buckets.overdue_31_60,
+    data.arAging.buckets.overdue_61_90,
+    data.arAging.buckets.overdue_over_90,
     data.arAging.overdueTotal,
     data.arAging.overdueSharePct,
     data.apAging.totalOpen,
+    data.apAging.buckets.not_due,
+    data.apAging.buckets.overdue_1_30,
+    data.apAging.buckets.overdue_31_60,
+    data.apAging.buckets.overdue_61_90,
+    data.apAging.buckets.overdue_over_90,
     data.apAging.overdueTotal,
     data.apAging.overdueSharePct,
     data.ratios.dsoDays ?? 'null',
@@ -132,8 +143,10 @@ export function workingCapitalFingerprint(data: FinanceWorkingCapitalOut): strin
     data.concentration.customerAr.top1SharePct,
     data.concentration.customerAr.top3SharePct,
     data.concentration.customerAr.highConcentration ? '1' : '0',
+    data.concentration.customerRevenue.top1SharePct,
     data.concentration.customerRevenue.top3SharePct,
     data.concentration.customerRevenue.highConcentration ? '1' : '0',
+    data.concentration.supplierAp.top1SharePct,
     data.concentration.supplierAp.top3SharePct,
     data.concentration.supplierAp.highConcentration ? '1' : '0',
     String(data.watchlistSummary.totalCount),
@@ -307,9 +320,9 @@ function AgingBreakdownCard({
     <Card className="p-4 space-y-3" data-testid={`working-capital-aging-${kind}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
-          <h3 id={headingId} className="text-sm font-semibold text-foreground">
+          <h4 id={headingId} className="text-sm font-semibold text-foreground">
             {kind === 'ar' ? t('aging.arTitle') : t('aging.apTitle')}
-          </h3>
+          </h4>
           <p className="text-xs text-muted-foreground">
             {t('aging.totalOpen')}:{' '}
             <span className="font-semibold text-foreground">
@@ -474,7 +487,7 @@ function ConcentrationCard({
       <div className="space-y-3">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <h3 className="min-w-0 flex-1 text-sm font-semibold text-foreground">{title}</h3>
+            <h4 className="min-w-0 flex-1 text-sm font-semibold text-foreground">{title}</h4>
             <Badge variant={badge.variant} className={WRAP_BADGE_CLASS} data-testid={`${testId}-badge`}>
               {badge.label}
             </Badge>
@@ -691,7 +704,7 @@ export function WorkingCapitalWorkbench({
             id={periodSelectId}
             value={selectedPeriod}
             onChange={(e) => setSelectedPeriod(e.target.value)}
-            className="min-h-11 w-48 max-w-full text-xs"
+            className="w-48 max-w-full text-xs"
             data-testid="working-capital-period-select"
           >
             {periodOptions.map((opt) => (
@@ -1086,7 +1099,7 @@ export function WorkingCapitalWorkbench({
                             key={`${row.partyId}-${idx}`}
                             data-testid={`working-capital-watchlist-row-${idx}`}
                           >
-                            <TableCell className="min-w-44 align-top">
+                            <TableCell className="min-w-44 align-top whitespace-normal">
                               <div className="space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="break-words text-sm font-medium text-foreground">
@@ -1128,7 +1141,7 @@ export function WorkingCapitalWorkbench({
                                 days: String(row.maxDaysOverdue),
                               })}
                             </TableCell>
-                            <TableCell className="align-top">
+                            <TableCell className="align-top whitespace-normal">
                               {row.grossMarginPct !== null && row.marginStatus !== 'unknown' ? (
                                 <div className="space-y-1">
                                   <Badge

@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -322,7 +322,19 @@ export function AccountingOverviewPage() {
               <FirstSteps slug={slug} />
             </div>
           ) : data.empty ? (
-            <div className="mt-6">
+            <div className="mt-6 space-y-4">
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => setActiveTab('overview')}
+                  data-testid="working-capital-back-to-overview"
+                >
+                  {t('tabs.overview')}
+                </Button>
+              </div>
               <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
             </div>
           ) : (

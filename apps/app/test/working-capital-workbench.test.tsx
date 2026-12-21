@@ -596,7 +596,19 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
 
     const fp1 = workingCapitalFingerprint(SAMPLE_WORKBENCH);
     const fp2 = workingCapitalFingerprint({ ...SAMPLE_WORKBENCH, legalEntityId: OTHER_ENTITY_ID });
+    const fp3 = workingCapitalFingerprint({
+      ...SAMPLE_WORKBENCH,
+      arAging: {
+        ...SAMPLE_WORKBENCH.arAging,
+        buckets: {
+          ...SAMPLE_WORKBENCH.arAging.buckets,
+          overdue_1_30: '25000000',
+          overdue_31_60: '25000000',
+        },
+      },
+    });
     expect(fp1).not.toBe(fp2);
+    expect(fp1).not.toBe(fp3);
   });
 
   it('keeps vi and en i18n keys in 100% parity for financeOverview.workingCapital', () => {
