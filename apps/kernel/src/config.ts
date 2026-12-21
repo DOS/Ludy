@@ -32,7 +32,7 @@ import { oauthSignInProblems, parseOauthClientId } from './auth-oauth.ts';
 import { MAX_OAUTH_PROVIDERS, parseOauthProviders } from './auth-oauth-providers.ts';
 import { SIGNUP_POLICIES, parseAllowedDomains } from './auth-signup-policy.ts';
 import { WEBHOOK_ENV } from './alert.ts';
-import { parseAllowedOrigins } from './cors.ts';
+import { CORS_MAX_ORIGINS, parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { exportSealer } from './export-seal.ts';
 import { parseMetaPreviousUntilMs } from './meta-previous-signatures.ts';
@@ -122,6 +122,18 @@ const schema = z.object({
       .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'APP_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
       .optional(),
   ),
+  // Additional frontend origins serving the same web app (dual-domain deployment, #11158: for example
+  // https://app.ludy.so alongside APP_URL=https://app.ludy.vn). Comma-separated strict origin-only http(s) URLs;
+  // https is required on public deployments, and every origin other than PUBLIC_URL must also be listed in
+  // CORS_ALLOWED_ORIGINS. PUBLIC_URL remains the single canonical OAuth/MCP issuer and webhook origin.
+  APP_URL_ALIASES: optional.transform((v, ctx) => {
+    try {
+      return parseAppUrlAliases(v);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) });
+      return z.NEVER;
+    }
+  }),
   // Dedicated user-content origin for untrusted sandboxed HTML previews (e.g. email template previews, #541). Unset: PUBLIC_URL.
   USER_CONTENT_URL: optional.pipe(
     z
@@ -1777,10 +1789,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (bytes.length < 32 || bytes.length > 64) throw new Error('LUDY_CONTEXT_TOKEN_KEY must be base64 of 32 to 64 random bytes');
   }
   // A web app on another origin than the API calls it cross-origin, which the browser allows only for a listed origin.
-  if (config.APP_URL !== undefined && URL.canParse(config.PUBLIC_URL)) {
-    const appOrigin = new URL(config.APP_URL).origin;
-    if (appOrigin !== new URL(config.PUBLIC_URL).origin && !config.CORS_ALLOWED_ORIGINS.includes(appOrigin)) {
-      throw new Error(`APP_URL is another origin than PUBLIC_URL, so the app calls this API cross-origin: list ${appOrigin} in CORS_ALLOWED_ORIGINS`);
+  if (URL.canParse(config.PUBLIC_URL)) {
+    const publicOrigin = new URL(config.PUBLIC_URL).origin;
+    if (config.APP_URL !== undefined) {
+      const appOrigin = new URL(config.APP_URL).origin;
+      if (appOrigin !== publicOrigin && !config.CORS_ALLOWED_ORIGINS.includes(appOrigin)) {
+        throw new Error(`APP_URL is another origin than PUBLIC_URL, so the app calls this API cross-origin: list ${appOrigin} in CORS_ALLOWED_ORIGINS`);
+      }
+    }
+    for (const aliasOrigin of config.APP_URL_ALIASES) {
+      if (aliasOrigin !== publicOrigin && !config.CORS_ALLOWED_ORIGINS.includes(aliasOrigin)) {
+        throw new Error(`APP_URL_ALIASES lists ${aliasOrigin}, another origin than PUBLIC_URL, so the app calls this API cross-origin: list ${aliasOrigin} in CORS_ALLOWED_ORIGINS`);
+      }
     }
   }
   // Temporary objects can exist in a shared database (PUBLIC keeps TEMPORARY), and only the pool's own reset after each
@@ -1830,6 +1850,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const oauthAppUrl = new URL(config.APP_URL);
       if (oauthAppUrl.origin !== oauthPublicUrl.origin && (oauthPublicUrl.protocol !== 'https:' || oauthAppUrl.protocol !== 'https:')) {
         throw new Error("OAUTH_SERVER=on with APP_URL on another origin than PUBLIC_URL requires both PUBLIC_URL and APP_URL to use https (otherwise APP_URL must be PUBLIC_URL's own origin)");
+      }
+    }
+    for (const aliasOrigin of config.APP_URL_ALIASES) {
+      if (aliasOrigin !== oauthPublicUrl.origin && (oauthPublicUrl.protocol !== 'https:' || !aliasOrigin.startsWith('https://'))) {
+        throw new Error("OAUTH_SERVER=on with APP_URL_ALIASES on another origin than PUBLIC_URL requires both PUBLIC_URL and every APP_URL_ALIASES entry to use https");
       }
     }
   }
@@ -1979,6 +2004,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (config.APP_URL !== undefined && !config.APP_URL.startsWith('https://')) {
       throw new Error('APP_URL is where people open the app and every link in mail points at it; a public APP_URL must be https');
+    }
+    if (config.APP_URL_ALIASES.some((origin) => !origin.startsWith('https://'))) {
+      throw new Error('APP_URL_ALIASES lists an http origin on a public deployment; list https origins only');
     }
     if (config.USER_CONTENT_URL !== undefined && !config.USER_CONTENT_URL.startsWith('https://')) {
       throw new Error('USER_CONTENT_URL serves sandboxed user-content previews on a public deployment; it must be https');
@@ -2243,9 +2271,62 @@ export function isLocalUrl(url: string): boolean {
   }
 }
 
+// APP_URL_ALIASES: comma-separated strict origin-only http(s) URLs (#11158).
+// Wildcards, paths, queries, fragments, userinfo, trailing slashes or non-http(s) schemes fail boot.
+export function parseAppUrlAliases(value: string | undefined): readonly string[] {
+  if (value === undefined) return [];
+  const origins: string[] = [];
+  for (const raw of value.split(',')) {
+    const entry = raw.trim();
+    if (entry === '') continue;
+    if (entry.includes('*')) throw new Error('APP_URL_ALIASES lists exact origins; a wildcard is not accepted');
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error(`APP_URL_ALIASES entry "${entry}" is not an origin such as https://app.example.com`);
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new Error(`APP_URL_ALIASES entry "${entry}" must use http or https`);
+    }
+    if (url.origin !== entry || url.username !== '' || url.password !== '') {
+      throw new Error(`APP_URL_ALIASES entry "${entry}" must be an origin only (scheme, host, optional port; no path, query, fragment, user information or trailing slash)`);
+    }
+    if (!origins.includes(entry)) origins.push(entry);
+  }
+  if (origins.length > CORS_MAX_ORIGINS) throw new Error(`APP_URL_ALIASES lists at most ${CORS_MAX_ORIGINS} origins`);
+  return origins;
+}
+
 // Where people open the web app (#2261): APP_URL in a split deployment, else PUBLIC_URL, which then serves both.
 export function appUrl(config: Pick<Config, 'APP_URL' | 'PUBLIC_URL'>): string {
   return config.APP_URL ?? config.PUBLIC_URL;
+}
+
+// All recognized frontend origins: primary app origin (APP_URL, else PUBLIC_URL) plus any APP_URL_ALIASES (#11158).
+export function appOrigins(config: Pick<Config, 'APP_URL' | 'APP_URL_ALIASES' | 'PUBLIC_URL'>): readonly string[] {
+  const origins: string[] = [];
+  const primary = appUrl(config);
+  if (URL.canParse(primary)) origins.push(new URL(primary).origin);
+  for (const alias of config.APP_URL_ALIASES) {
+    if (!origins.includes(alias)) origins.push(alias);
+  }
+  return origins;
+}
+
+// True when `origin` is a valid frontend origin for browser session/CSRF/upload checks (#11158).
+export function isAllowedAppOrigin(
+  origin: string,
+  config: Pick<Config, 'APP_URL' | 'APP_URL_ALIASES' | 'PUBLIC_URL' | 'CORS_ALLOWED_ORIGINS'>,
+  requestOrigin?: string,
+): boolean {
+  if (requestOrigin !== undefined && origin === requestOrigin) return true;
+  const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
+  if (origin === publicOrigin) return true;
+  const primaryAppOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
+  if (origin === primaryAppOrigin) return true;
+  if (config.APP_URL_ALIASES.includes(origin)) return true;
+  return config.CORS_ALLOWED_ORIGINS.includes(origin);
 }
 
 export function publicAuthUrl(config: Config): string {

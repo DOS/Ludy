@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl } from './config.ts';
+import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl, parseAppUrlAliases } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { parseExportKey } from './export-seal.ts';
@@ -234,11 +234,40 @@ function splitProblem(env: Env, appUrl: string | undefined, publicUrl: string | 
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
-  if (appUrl === undefined || !URL.canParse(appUrl)) return allowed.length > 0 ? 'CORS_ALLOWED_ORIGINS is set without APP_URL: set APP_URL to where people open the app (the origin that calls the API), or unset it for a same-origin deployment' : null;
+  let aliases: readonly string[];
+  try {
+    aliases = parseAppUrlAliases(value(env, 'APP_URL_ALIASES'));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  const publicOrigin = publicUrl !== undefined && URL.canParse(publicUrl) ? new URL(publicUrl).origin : null;
+  const crossAliases = aliases.filter((origin) => origin !== publicOrigin);
+  if (appUrl === undefined || !URL.canParse(appUrl)) {
+    if (crossAliases.length === 0) {
+      return allowed.length > 0 ? 'CORS_ALLOWED_ORIGINS is set without APP_URL: set APP_URL to where people open the app (the origin that calls the API), or unset it for a same-origin deployment' : null;
+    }
+    for (const alias of crossAliases) {
+      if (!allowed.includes(alias)) return `APP_URL_ALIASES lists ${alias}, another origin than PUBLIC_URL, but CORS_ALLOWED_ORIGINS does not list it: the browser refuses every call the app makes`;
+    }
+    const others = allowed.filter((origin) => !crossAliases.includes(origin));
+    return others.length > 0 ? `CORS_ALLOWED_ORIGINS also lists ${others.join(', ')}: only the web app's origin needs to call the API; remove the others` : null;
+  }
   const appOrigin = new URL(appUrl).origin;
-  if (publicUrl !== undefined && URL.canParse(publicUrl) && new URL(publicUrl).origin === appOrigin) return allowed.length > 0 ? 'APP_URL is the same origin as PUBLIC_URL, so nothing calls the API cross-origin: unset CORS_ALLOWED_ORIGINS' : null;
-  if (!allowed.includes(appOrigin)) return `APP_URL is ${appOrigin}, another origin than PUBLIC_URL, but CORS_ALLOWED_ORIGINS does not list it: the browser refuses every call the app makes`;
-  const others = allowed.filter((origin) => origin !== appOrigin);
+  const expected: string[] = [];
+  if (publicOrigin === null || publicOrigin !== appOrigin) expected.push(appOrigin);
+  for (const alias of crossAliases) {
+    if (!expected.includes(alias)) expected.push(alias);
+  }
+  if (expected.length === 0) {
+    return allowed.length > 0 ? 'APP_URL is the same origin as PUBLIC_URL, so nothing calls the API cross-origin: unset CORS_ALLOWED_ORIGINS' : null;
+  }
+  if ((publicOrigin === null || publicOrigin !== appOrigin) && !allowed.includes(appOrigin)) {
+    return `APP_URL is ${appOrigin}, another origin than PUBLIC_URL, but CORS_ALLOWED_ORIGINS does not list it: the browser refuses every call the app makes`;
+  }
+  for (const alias of crossAliases) {
+    if (!allowed.includes(alias)) return `APP_URL_ALIASES lists ${alias}, another origin than PUBLIC_URL, but CORS_ALLOWED_ORIGINS does not list it: the browser refuses every call the app makes`;
+  }
+  const others = allowed.filter((origin) => !expected.includes(origin));
   return others.length > 0 ? `CORS_ALLOWED_ORIGINS also lists ${others.join(', ')}: only the web app's origin needs to call the API; remove the others` : null;
 }
 
@@ -437,9 +466,17 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
   tls.push(publicUrl ? httpsProblem('PUBLIC_URL', publicUrl) : 'PUBLIC_URL is unset (docker compose then uses http://localhost:8080)');
   const authUrl = value(env, 'PUBLIC_AUTH_URL');
   if (authUrl) tls.push(httpsProblem('PUBLIC_AUTH_URL', authUrl));
-  // A split deployment (#2261) serves the web app from its own origin: people open APP_URL.
+  // A split deployment (#2261, #11158) serves the web app from its own origin(s): people open APP_URL or APP_URL_ALIASES.
   const appUrl = value(env, 'APP_URL');
   if (appUrl) tls.push(httpsProblem('APP_URL', appUrl));
+  const rawAliases = value(env, 'APP_URL_ALIASES');
+  if (rawAliases) {
+    try {
+      for (const alias of parseAppUrlAliases(rawAliases)) tls.push(httpsProblem('APP_URL_ALIASES', alias));
+    } catch {
+      // Malformed APP_URL_ALIASES is reported by splitProblem below.
+    }
+  }
   // Presigned transfers send files from the browser straight to the bucket (S3_PUBLIC_ENDPOINT, else S3_ENDPOINT;
   // AWS S3 itself when both are empty, which is https).
   if (value(env, 'STORAGE') === 's3' && value(env, 'S3_PRESIGNED_URLS') !== 'false') {
@@ -456,7 +493,7 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
     );
   }
   add('TLS', tls, 'PUBLIC_URL and the other browser-facing URLs are https, and TRUSTED_PROXY_HOPS counts the reverse proxy in front');
-  if (appUrl !== undefined || value(env, 'CORS_ALLOWED_ORIGINS') !== undefined) add('Split app and API', [splitProblem(env, appUrl, publicUrl)], 'the web app calls the API cross-origin and only its own origin is allowed');
+  if (appUrl !== undefined || rawAliases !== undefined || value(env, 'CORS_ALLOWED_ORIGINS') !== undefined) add('Split app and API', [splitProblem(env, appUrl, publicUrl)], 'the web app calls the API cross-origin and only its own origin is allowed');
 
   // The settings below guard a deployment other people reach: a loopback or unset PUBLIC_URL is a local run, and TLS
   // above already fails it.
@@ -1491,8 +1528,18 @@ export async function runPilotCheck(
   if (holds) results = [...results.filter((r) => !(r.item === 'Evidence holds' && r.status === 'manual')), holds];
   if (args.url) {
     results.push(...(await probeDeployment(args.url, fetchFn)));
+    const apiOrigin = new URL(args.url).origin;
+    const probeOrigins: string[] = [];
     const appUrl = value(env, 'APP_URL');
-    if (appUrl !== undefined && URL.canParse(appUrl) && new URL(appUrl).origin !== new URL(args.url).origin) results.push(await probeCors(args.url, new URL(appUrl).origin, fetchFn));
+    if (appUrl !== undefined && URL.canParse(appUrl) && new URL(appUrl).origin !== apiOrigin) probeOrigins.push(new URL(appUrl).origin);
+    try {
+      for (const alias of parseAppUrlAliases(value(env, 'APP_URL_ALIASES'))) {
+        if (alias !== apiOrigin && !probeOrigins.includes(alias)) probeOrigins.push(alias);
+      }
+    } catch {
+      // Malformed APP_URL_ALIASES is already reported by checkEnv.
+    }
+    for (const appOrigin of probeOrigins) results.push(await probeCors(args.url, appOrigin, fetchFn));
     // The CI of the deployed build (#1995) replaces the manual RLS matrix line.
     const ci = await probeBuildChecks(args.url, env, fetchFn);
     results = [...results.filter((r) => !(r.item === 'RLS matrix' && r.status === 'manual')), ci];

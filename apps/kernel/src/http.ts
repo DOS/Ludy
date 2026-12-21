@@ -222,7 +222,7 @@ import {
 } from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
-import { appUrl, publicAuthUrl, type Config } from './config.ts';
+import { appUrl, isAllowedAppOrigin, publicAuthUrl, type Config } from './config.ts';
 import { corsMiddleware } from './cors.ts';
 import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
@@ -7553,7 +7553,7 @@ export function createHttpApp(deps: HttpDeps) {
   };
   const previewFrameAncestors = [
     ...new Set(
-      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.APP_URL_ALIASES, ...config.CORS_ALLOWED_ORIGINS].filter(
         (origin): origin is string => Boolean(origin),
       ),
     ),
@@ -8353,14 +8353,7 @@ export function createHttpApp(deps: HttpDeps) {
     const origin = c.req.header('origin');
     if (origin === undefined) return;
     const reqOrigin = new URL(c.req.url).origin;
-    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
-    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
-    const permitted =
-      origin === reqOrigin ||
-      origin === publicOrigin ||
-      origin === appOrigin ||
-      config.CORS_ALLOWED_ORIGINS.includes(origin);
-    if (!permitted) {
+    if (!isAllowedAppOrigin(origin, config, reqOrigin)) {
       throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
     }
   };

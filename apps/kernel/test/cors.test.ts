@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import type pg from 'pg';
 import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
-import { appUrl, loadConfig } from '../src/config.ts';
+import { appOrigins, appUrl, isAllowedAppOrigin, loadConfig, parseAppUrlAliases } from '../src/config.ts';
 import { corsMiddleware, parseAllowedOrigins } from '../src/cors.ts';
 import { createHttpApp } from '../src/http.ts';
 
@@ -74,6 +74,38 @@ describe('APP_URL', () => {
   it('is where channel OAuth returns, so a public app must be https when an app is set', () => {
     const env = { ...base, PUBLIC_URL: 'https://api.example.com', AUTH_UPSTREAM_URL: 'http://auth:9999', CHANNEL_TELEGRAM: 'true', CALENDAR_GOOGLE_CLIENT_ID: '123456-abcdefgh.apps.googleusercontent.com', CALENDAR_GOOGLE_CLIENT_SECRET: 's' };
     expect(() => loadConfig({ ...env, APP_URL: APP, CORS_ALLOWED_ORIGINS: APP })).not.toThrow();
+  });
+});
+
+describe('APP_URL_ALIASES (#11158)', () => {
+  const ALIAS = 'https://app.ludy.so';
+
+  it('defaults to empty when unset or blank and parses strict comma-separated origins', () => {
+    expect(parseAppUrlAliases(undefined)).toEqual([]);
+    expect(parseAppUrlAliases(' , ')).toEqual([]);
+    expect(loadConfig(base).APP_URL_ALIASES).toEqual([]);
+    expect(parseAppUrlAliases(` ${ALIAS} , https://app.ludy.vn , ${ALIAS} `)).toEqual([ALIAS, 'https://app.ludy.vn']);
+  });
+
+  it('refuses wildcards, paths, queries, fragments, userinfo, trailing slashes, non-http(s) schemes, and >10 entries', () => {
+    for (const bad of ['*', 'https://*.ludy.so', `${ALIAS}/`, `${ALIAS}/app`, `${ALIAS}?x=1`, `${ALIAS}#top`, 'https://u:p@app.ludy.so', 'ftp://app.ludy.so', 'app.ludy.so']) {
+      expect(() => parseAppUrlAliases(bad), bad).toThrow(/APP_URL_ALIASES/);
+    }
+    expect(() => parseAppUrlAliases(Array.from({ length: 11 }, (_, i) => `https://a${i}.ludy.so`).join(','))).toThrow(/at most/);
+  });
+
+  it('requires every cross-origin alias to be listed in CORS_ALLOWED_ORIGINS and https on public deployments', () => {
+    const env = { ...base, PUBLIC_URL: 'https://api.ludy.vn', APP_URL: 'https://app.ludy.vn', AUTH_UPSTREAM_URL: 'http://auth:9999' };
+    expect(() => loadConfig({ ...env, APP_URL_ALIASES: ALIAS, CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn' })).toThrow(`list ${ALIAS} in CORS_ALLOWED_ORIGINS`);
+    expect(() => loadConfig({ ...env, APP_URL_ALIASES: 'http://localhost:5173', CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn' })).toThrow(/APP_URL_ALIASES/);
+    const dual = loadConfig({ ...env, APP_URL_ALIASES: ALIAS, CORS_ALLOWED_ORIGINS: `https://app.ludy.vn,${ALIAS}` });
+    expect(dual.APP_URL_ALIASES).toEqual([ALIAS]);
+    expect(appUrl(dual)).toBe('https://app.ludy.vn');
+    expect(appOrigins(dual)).toEqual(['https://app.ludy.vn', ALIAS]);
+    expect(dual.PUBLIC_URL).toBe('https://api.ludy.vn');
+    expect(isAllowedAppOrigin(ALIAS, dual)).toBe(true);
+    expect(isAllowedAppOrigin('https://app.ludy.vn', dual)).toBe(true);
+    expect(isAllowedAppOrigin('https://evil.example.com', dual)).toBe(false);
   });
 });
 

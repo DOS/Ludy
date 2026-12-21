@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Where the API is (#2261): the same origin by default, the build's VITE_API_URL when the app is served apart.
+// Where the API is (#2261, #11158): the same origin by default, the build's VITE_API_URL when the app is served apart,
+// and optional per-origin overrides via VITE_API_URL_ALIASES for dual-domain deployments.
 import { describe, expect, it } from 'vitest';
-import { apiUrl, normalizeApiBase } from '../src/lib/api-base.ts';
+import { apiUrl, normalizeApiBase, parseApiUrlAliases, resolveApiBase } from '../src/lib/api-base.ts';
 
 describe('normalizeApiBase', () => {
   it('is the same origin (empty) when unset or blank', () => {
@@ -20,6 +21,60 @@ describe('normalizeApiBase', () => {
     for (const bad of ['api.example.com', 'https://api.example.com/v1', 'https://api.example.com?x=1', 'ftp://api.example.com', 'javascript:alert(1)', 'https://user:pass@api.example.com']) {
       expect(() => normalizeApiBase(bad), bad).toThrow(/VITE_API_URL/);
     }
+  });
+});
+
+describe('parseApiUrlAliases', () => {
+  it('returns an empty map when unset, blank, or only separators', () => {
+    expect([...parseApiUrlAliases(undefined).entries()]).toEqual([]);
+    expect([...parseApiUrlAliases('').entries()]).toEqual([]);
+    expect([...parseApiUrlAliases(' , ').entries()]).toEqual([]);
+  });
+
+  it('parses valid comma-separated <appOrigin>=<apiOrigin> pairs', () => {
+    const parsed = parseApiUrlAliases(' https://app.ludy.so = https://api.ludy.so , http://localhost:5173=http://localhost:8080 ');
+    expect(parsed.get('https://app.ludy.so')).toBe('https://api.ludy.so');
+    expect(parsed.get('http://localhost:5173')).toBe('http://localhost:8080');
+    expect(parsed.size).toBe(2);
+  });
+
+  it('fails fast on malformed pairs, non-origin URLs, non-http(s) schemes, or duplicate app origins', () => {
+    const badEntries = [
+      'https://app.ludy.so',
+      '=https://api.ludy.so',
+      'https://app.ludy.so=',
+      'https://app.ludy.so=https://api.ludy.so=extra',
+      'https://app.ludy.so/=https://api.ludy.so',
+      'https://app.ludy.so=https://api.ludy.so/',
+      'https://app.ludy.so/app=https://api.ludy.so',
+      'https://app.ludy.so=https://api.ludy.so/v1',
+      'https://app.ludy.so?x=1=https://api.ludy.so',
+      'https://app.ludy.so=https://api.ludy.so#frag',
+      'https://user:pass@app.ludy.so=https://api.ludy.so',
+      'https://app.ludy.so=https://user:pass@api.ludy.so',
+      'ftp://app.ludy.so=https://api.ludy.so',
+      'https://app.ludy.so=javascript:alert(1)',
+      'https://app.ludy.so=https://api.ludy.so,https://app.ludy.so=https://api.other.so',
+    ];
+    for (const bad of badEntries) {
+      expect(() => parseApiUrlAliases(bad), bad).toThrow(/VITE_API_URL_ALIASES/);
+    }
+  });
+});
+
+describe('resolveApiBase', () => {
+  it('routes matched page origins to their mapped API origin and falls back to VITE_API_URL otherwise', () => {
+    const aliasMap = parseApiUrlAliases('https://app.ludy.so=https://api.ludy.so');
+    expect(resolveApiBase('https://app.ludy.so', 'https://api.ludy.vn', aliasMap)).toBe('https://api.ludy.so');
+    expect(resolveApiBase('https://app.ludy.vn', 'https://api.ludy.vn', aliasMap)).toBe('https://api.ludy.vn');
+    expect(resolveApiBase('https://preview.ludy.vn', 'https://api.ludy.vn', aliasMap)).toBe('https://api.ludy.vn');
+    expect(resolveApiBase(undefined, 'https://api.ludy.vn', aliasMap)).toBe('https://api.ludy.vn');
+  });
+
+  it('falls back cleanly when aliases are unset', () => {
+    const empty = parseApiUrlAliases(undefined);
+    expect(resolveApiBase('https://app.ludy.so', 'https://api.ludy.vn', empty)).toBe('https://api.ludy.vn');
+    expect(resolveApiBase('https://app.ludy.so', '', empty)).toBe('');
   });
 });
 

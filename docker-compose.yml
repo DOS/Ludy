@@ -183,6 +183,7 @@ services:
       # A web app served from another origin (#2261): where people open it, and the origins the API answers CORS for.
       # Both empty (self-host): the app is served from PUBLIC_URL and no CORS header is sent.
       APP_URL: ${APP_URL:-}
+      APP_URL_ALIASES: ${APP_URL_ALIASES:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       # `-` not `:-`: unset is the bundled Supabase Auth, set (even to empty) is what the file says.
       AUTH_UPSTREAM_URL: ${AUTH_UPSTREAM_URL-http://auth:9999}
