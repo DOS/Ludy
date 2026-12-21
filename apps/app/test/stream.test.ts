@@ -159,8 +159,9 @@ describe('invalidateHint', () => {
       const supplierRiskKey = orpc.financeMonthEnd.supplierRisk.queryKey({ input: { month: '2026-09' } });
       const crossAuditKey = orpc.financeMonthEnd.crossAudit.queryKey({ input: { month: '2026-09' } });
       const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
       for (const key of [drilldownKey, workingCapitalKey, supplierRiskKey, crossAuditKey, meKey]) {
-        qc.setQueryData(key, {});
+        seed(key);
       }
 
       await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : DOC });
@@ -187,8 +188,9 @@ describe('invalidateHint', () => {
         }),
         'fp-1',
       ] as const;
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
       for (const key of [baseExplicitKey, baseDefaultKey, aiKey]) {
-        qc.setQueryData(key, {});
+        seed(key);
       }
 
       await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : P1 });
