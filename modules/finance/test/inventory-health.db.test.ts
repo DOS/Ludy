@@ -455,4 +455,118 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
     expect(out.aging.buckets.dead_180_plus.skuCount).toBe(0);
     expect(out.slowDeadSkus).toHaveLength(0);
   });
+
+  it('rejects duplicate [DPHTK:<asOf>] inventory provision proposals, double-postings, and stale TK 2294 over-reversals with 409 (Audit R13-1 / Batch 88)', async () => {
+    const org = await makeOrg('dphtk-guard');
+    const member = await identity('member-dphtk');
+    const adminUser = await identity('admin-dphtk');
+    await adminQuery(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member'), ($1::uuid, $3::uuid, 'admin')`,
+      [org.orgId, member, adminUser],
+    );
+
+    const asMfa = (userId: string) => ({
+      type: 'user' as const,
+      userId,
+      aal: 'aal2' as const,
+      sessionId: randomUUID(),
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
+
+    const askProvision = (
+      asOf: string,
+      lines: ReadonlyArray<{ account: string; debit: string; credit: string }>,
+      requester = member,
+    ) =>
+      rt.execute<{ proposalId: string }>(
+        'kernel.proposal.request',
+        {
+          command: JOURNAL_VOUCHER_COMMAND,
+          input: {
+            date: asOf,
+            description: `${inventoryProvisionKey(asOf)} Trich lap du phong giam gia HTK`,
+            legalEntityId: org.entity,
+            lines,
+          },
+        },
+        { actor: asUser(requester), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+
+    const approveProposal = async (proposalId: string, approver = org.owner) => {
+      const detail = await rt.query<{ revision: number }>(
+        'kernel.inbox.get',
+        { id: proposalId },
+        { actor: asUser(approver), orgId: org.orgId },
+      );
+      return rt.execute<{ journalEntryId: string; voucherId: string; code: string }>(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: detail.revision },
+        { actor: asMfa(approver), orgId: org.orgId },
+      );
+    };
+
+    const topUpLines = [
+      { account: '632', debit: '2000000', credit: '0' },
+      { account: '2294', debit: '0', credit: '2000000' },
+    ];
+
+    // 1. Duplicate pending proposal for the same (entity, asOf) is rejected with 409 DUPLICATE_PROVISION_PROPOSAL
+    const first = await askProvision('2025-07-31', topUpLines);
+    await expect(askProvision('2025-07-31', topUpLines)).rejects.toMatchObject({
+      code: 'DUPLICATE_PROVISION_PROPOSAL',
+      status: 409,
+    });
+
+    // 2. Concurrent requests for a fresh date serialize under advisory lock: exactly 1 succeeds, 1 rejects with 409
+    const concurrent = await Promise.allSettled([
+      askProvision('2025-08-31', topUpLines, member),
+      askProvision('2025-08-31', topUpLines, adminUser),
+    ]);
+    const fulfilled = concurrent.filter((r) => r.status === 'fulfilled');
+    const rejected = concurrent.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'DUPLICATE_PROVISION_PROPOSAL',
+      status: 409,
+    });
+
+    // 3. Approving the first proposal posts TK 2294 (+2,000,000); requesting a second for 2025-07-31 rejects with 409
+    await approveProposal(first.proposalId);
+    await expect(askProvision('2025-07-31', topUpLines)).rejects.toMatchObject({
+      code: 'DUPLICATE_PROVISION_PROPOSAL',
+      status: 409,
+    });
+
+    // 3b. Approval-time double-posting guard: if a standing [DPHTK:2025-10-31] entry posts before approval,
+    //     approving a pre-existing proposal for 2025-10-31 MUST reject with 409 DUPLICATE_PROVISION_PROPOSAL!
+    const octProp = await askProvision('2025-10-31', topUpLines);
+    await seedJournalEntry(org, '2025-10-31', `${inventoryProvisionKey('2025-10-31')} But toan da ghi`, [
+      { account: '632', debit: '1000000', credit: '0' },
+      { account: '2294', debit: '0', credit: '1000000' },
+    ]);
+    await expect(approveProposal(octProp.proposalId)).rejects.toMatchObject({
+      code: 'DUPLICATE_PROVISION_PROPOSAL',
+      status: 409,
+    });
+
+    // 4. Stale TK 2294 reversal check at approval time:
+    //    Prepare a reversal of 1,500,000 (allowed while TK 2294 credit balance is 2,000,000),
+    //    then drain 1,000,000 from TK 2294 via an intervening entry, leaving only 1,000,000;
+    //    approving the stale reversal MUST reject with 409 INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE!
+    const reversalLines = [
+      { account: '2294', debit: '1500000', credit: '0' },
+      { account: '632', debit: '0', credit: '1500000' },
+    ];
+    const revProp = await askProvision('2025-09-30', reversalLines);
+    await seedJournalEntry(org, '2025-09-15', 'Hoan nhap mot phan TK 2294', [
+      { account: '2294', debit: '1000000', credit: '0' },
+      { account: '632', debit: '0', credit: '1000000' },
+    ]);
+    await expect(approveProposal(revProp.proposalId)).rejects.toMatchObject({
+      code: 'INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE',
+      status: 409,
+    });
+  });
 });
