@@ -13,6 +13,7 @@ import {
   isStrictHttpsDeliverableUrl,
   zProjectWorkOrderAmount,
   zProjectWorkOrderPublicAttachmentResult,
+  zProjectWorkOrderPublicDeleteAttachmentResult,
   zProjectWorkOrderPublicSubmitRequest,
   zProjectWorkOrderPublicSubmitResult,
   zProjectWorkOrderPublicViewResult,
@@ -28,6 +29,8 @@ import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
 
 export const WORK_ORDER_PAGE_PATH = PROJECT_WORK_ORDER_PAGE_PREFIX.replace(/#$/, '');
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const VAT_RATE_MULTIPLIERS: Readonly<Record<ProjectWorkOrderVatRate, string>> = {
   KCT: '0',
@@ -287,6 +290,59 @@ export async function uploadPublicWorkOrderAttachment(
     return { kind: 'validationError', message: 'Invalid attachment response' };
   }
   return { kind: 'ok', attachment: parsed.data.attachment };
+}
+
+export type PublicWorkOrderAttachmentDeleteResult =
+  | { kind: 'ok'; id: string }
+  | { kind: 'notFound' }
+  | { kind: 'invalidLink' }
+  | { kind: 'rateLimited' }
+  | { kind: 'conflict'; code?: string; message: string };
+
+export async function deletePublicWorkOrderAttachment(
+  rawToken: string,
+  attachmentId: string,
+  doFetch: typeof fetch = fetch,
+): Promise<PublicWorkOrderAttachmentDeleteResult> {
+  const token = rawToken.trim();
+  if (!PROJECT_WORK_ORDER_TOKEN_PATTERN.test(token)) {
+    return { kind: 'invalidLink' };
+  }
+  const id = attachmentId.trim();
+  if (!UUID_RE.test(id)) {
+    return { kind: 'notFound' };
+  }
+  const res = await doFetch(apiUrl(`/api/projects/work-order/attachments/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    credentials: 'omit',
+    headers: {
+      [WORK_ORDER_TOKEN_HEADER]: token,
+    },
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.status === 404) {
+    const err = await readErrorField(res);
+    if (err.code === 'PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND') {
+      return { kind: 'notFound' };
+    }
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 429) return { kind: 'rateLimited' };
+  if (res.status === 409) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'conflict',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Cannot remove attachment',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectWorkOrderPublicDeleteAttachmentResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'conflict', message: 'Invalid delete attachment response' };
+  }
+  return { kind: 'ok', id: parsed.data.id };
 }
 
 export type PublicWorkOrderSubmitResult =

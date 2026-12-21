@@ -195,6 +195,8 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
     workOrderTokenSubmitsPerMin?: number;
     workOrderUploadsPerMin?: number;
     workOrderTokenUploadsPerMin?: number;
+    workOrderAttachmentDeletesPerMin?: number;
+    workOrderTokenAttachmentDeletesPerMin?: number;
     corsAllowedOrigins?: string;
     targetStore?: BlobStore;
     targetRuntime?: Runtime;
@@ -227,6 +229,12 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
         workOrderUploads: new RateLimiter({ perMinute: over?.workOrderUploadsPerMin ?? 1000 }),
         workOrderTokenUploads: new RateLimiter({
           perMinute: over?.workOrderTokenUploadsPerMin ?? 1000,
+        }),
+        workOrderAttachmentDeletes: new RateLimiter({
+          perMinute: over?.workOrderAttachmentDeletesPerMin ?? 1000,
+        }),
+        workOrderTokenAttachmentDeletes: new RateLimiter({
+          perMinute: over?.workOrderTokenAttachmentDeletesPerMin ?? 1000,
         }),
       },
     });
@@ -317,6 +325,27 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
       headers,
       body: JSON.stringify(params.body),
     });
+  }
+
+  async function deleteWorkOrderAttachment(
+    targetApp: ReturnType<typeof createHttpApp>,
+    params: {
+      attachmentId: string;
+      headerToken?: string;
+      query?: string;
+      ip?: string;
+    },
+  ) {
+    const headers: Record<string, string> = {};
+    if (params.headerToken !== undefined) headers[WORK_ORDER_TOKEN_HEADER] = params.headerToken;
+    if (params.ip !== undefined) headers['x-forwarded-for'] = params.ip;
+    return targetApp.request(
+      `/api/projects/work-order/attachments/${params.attachmentId}${params.query ?? ''}`,
+      {
+        method: 'DELETE',
+        headers,
+      },
+    );
   }
 
   beforeAll(async () => {
@@ -1094,5 +1123,191 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
     expect(Number(remaining.wo)).toBe(0);
     expect(Number(remaining.sub)).toBe(0);
     expect(Number(remaining.att)).toBe(0);
+  });
+
+  it('enforces DELETE /api/projects/work-order/attachments/:id security gates, CORS preflight, cross-work-order & cross-org isolation, and rate limits (#11080)', async () => {
+    const wo1 = await rt.execute<ProjectWorkOrderCreateResult>(
+      'projects.work_order.create',
+      {
+        projectId,
+        vendorName: 'Vendor One',
+        vendorKind: 'person',
+        title: 'Work order 1 delete isolation',
+        agreedAmount: '1500000',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const wo2 = await rt.execute<ProjectWorkOrderCreateResult>(
+      'projects.work_order.create',
+      {
+        projectId,
+        vendorName: 'Vendor Two',
+        vendorKind: 'person',
+        title: 'Work order 2 delete isolation',
+        agreedAmount: '1500000',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const otherProjId = (
+      await rt.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Other Org Delete Iso Project', visibility: 'org' },
+        { actor: asUser(otherOrgOwner), orgId: otherOrgId, idempotencyKey: randomUUID() },
+      )
+    ).projectId;
+    const otherWo = await rt.execute<ProjectWorkOrderCreateResult>(
+      'projects.work_order.create',
+      {
+        projectId: otherProjId,
+        vendorName: 'Other Org Vendor',
+        vendorKind: 'person',
+        title: 'Other org work order',
+        agreedAmount: '1500000',
+      },
+      { actor: asUser(otherOrgOwner), orgId: otherOrgId },
+    );
+
+    const token1 = extractToken(wo1.magicUrl);
+    const token2 = extractToken(wo2.magicUrl);
+    const otherToken = extractToken(otherWo.magicUrl);
+
+    const up1 = await postWorkOrderAttachment(app, { token: token1, bytes: PDF_BYTES, filename: 'wo1.pdf' });
+    expect(up1.status).toBe(201);
+    const att1Id = (await up1.json()).attachment.id as string;
+
+    const up2 = await postWorkOrderAttachment(app, { token: token2, bytes: PDF_BYTES, filename: 'wo2.pdf' });
+    expect(up2.status).toBe(201);
+    const att2Id = (await up2.json()).attachment.id as string;
+
+    const upOther = await postWorkOrderAttachment(app, {
+      token: otherToken,
+      bytes: PDF_BYTES,
+      filename: 'other.pdf',
+    });
+    expect(upOther.status).toBe(201);
+    const attOtherId = (await upOther.json()).attachment.id as string;
+
+    // Query string token is rejected 400.
+    expect(
+      (
+        await deleteWorkOrderAttachment(app, {
+          attachmentId: att1Id,
+          headerToken: token1,
+          query: `?token=${token1}`,
+        })
+      ).status,
+    ).toBe(400);
+
+    // Split-origin CORS preflight allows DELETE and x-work-order-token.
+    const preflight = await app.request(`/api/projects/work-order/attachments/${att1Id}`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://app.ludy.vn',
+        'access-control-request-method': 'DELETE',
+        'access-control-request-headers': WORK_ORDER_TOKEN_HEADER,
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-methods')).toContain('DELETE');
+    expect((preflight.headers.get('access-control-allow-headers') ?? '').toLowerCase()).toContain(
+      WORK_ORDER_TOKEN_HEADER,
+    );
+
+    // Missing or invalid token (even with non-UUID id) returns uniform opaque 404 WORK_ORDER_LINK_INVALID.
+    for (const bad of [
+      { attachmentId: att1Id },
+      { attachmentId: att1Id, headerToken: 'B'.repeat(43) },
+      { attachmentId: 'not-a-uuid', headerToken: 'B'.repeat(43) },
+    ]) {
+      const r = await deleteWorkOrderAttachment(app, bad);
+      expect(r.status).toBe(404);
+      expect((await r.json()).code).toBe('WORK_ORDER_LINK_INVALID');
+    }
+
+    // Unentitled org -> uniform opaque 404 WORK_ORDER_LINK_INVALID, blob untouched.
+    const unentitledApp = buildHttpApp({ targetRuntime: rtUnentitled });
+    const unentRes = await deleteWorkOrderAttachment(unentitledApp, {
+      attachmentId: att1Id,
+      headerToken: token1,
+    });
+    expect(unentRes.status).toBe(404);
+    expect((await unentRes.json()).code).toBe('WORK_ORDER_LINK_INVALID');
+    expect(store.blobs.has(`projects/${orgId}/${att1Id}`)).toBe(true);
+
+    // Projects app switched OFF -> uniform opaque 404 WORK_ORDER_LINK_INVALID, blob untouched.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'projects', enabled: false },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    try {
+      const offRes = await deleteWorkOrderAttachment(app, {
+        attachmentId: att1Id,
+        headerToken: token1,
+      });
+      expect(offRes.status).toBe(404);
+      expect((await offRes.json()).code).toBe('WORK_ORDER_LINK_INVALID');
+      expect(store.blobs.has(`projects/${orgId}/${att1Id}`)).toBe(true);
+    } finally {
+      await rt.execute(
+        'kernel.org.set_app',
+        { module: 'projects', enabled: true },
+        { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+      );
+    }
+
+    // Cross-work-order (same org), cross-org, nonexistent UUID, and malformed UUID all return identical 404 without deleting anything.
+    for (const targetId of [att2Id, attOtherId, randomUUID(), 'not-a-uuid']) {
+      const r = await deleteWorkOrderAttachment(app, {
+        attachmentId: targetId,
+        headerToken: token1,
+      });
+      expect(r.status).toBe(404);
+      expect((await r.json()).code).toBe('PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND');
+    }
+    expect(store.blobs.has(`projects/${orgId}/${att2Id}`)).toBe(true);
+    expect(store.blobs.has(`projects/${otherOrgId}/${attOtherId}`)).toBe(true);
+
+    // Tight per-token-hash rate limit -> 429 + retry-after without deleting target attachment on blocked call.
+    const tightDeleteApp = buildHttpApp({
+      workOrderAttachmentDeletesPerMin: 100,
+      workOrderTokenAttachmentDeletesPerMin: 1,
+    });
+    const rl1 = await deleteWorkOrderAttachment(tightDeleteApp, {
+      attachmentId: randomUUID(),
+      headerToken: token1,
+      ip: '198.51.100.91',
+    });
+    expect(rl1.status).toBe(404);
+    const rl2 = await deleteWorkOrderAttachment(tightDeleteApp, {
+      attachmentId: att1Id,
+      headerToken: token1,
+      ip: '198.51.100.91',
+    });
+    expect(rl2.status).toBe(429);
+    expect(Number(rl2.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(store.blobs.has(`projects/${orgId}/${att1Id}`)).toBe(true);
+
+    // Valid DELETE removes att1Id and its blob cleanly, then revoked link fails opaque 404.
+    const okDel = await deleteWorkOrderAttachment(app, {
+      attachmentId: att1Id,
+      headerToken: token1,
+    });
+    expect(okDel.status).toBe(200);
+    expect(await okDel.json()).toEqual({ ok: true, id: att1Id });
+    expect(store.blobs.has(`projects/${orgId}/${att1Id}`)).toBe(false);
+
+    await rt.execute<ProjectWorkOrderMutateResult>(
+      'projects.work_order.revoke_link',
+      { projectId, workOrderId: wo2.workOrder.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const revokedDel = await deleteWorkOrderAttachment(app, {
+      attachmentId: att2Id,
+      headerToken: token2,
+    });
+    expect(revokedDel.status).toBe(404);
+    expect((await revokedDel.json()).code).toBe('WORK_ORDER_LINK_INVALID');
+    expect(store.blobs.has(`projects/${orgId}/${att2Id}`)).toBe(true);
   });
 });
