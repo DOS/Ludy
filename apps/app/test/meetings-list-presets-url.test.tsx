@@ -356,9 +356,10 @@ describe('Meetings URL filter/sort parse, sanitize, serialize, and org reset (#9
     expect(cleared).toBe('/acme/meetings?tool=ask');
   });
 
-  it('clears only org-scoped entity filters (party/deal/project) on org switch', () => {
+  it('clears org-scoped filters (label/party/deal/project) on org switch and preserves identity when already clear', () => {
     const before = {
       ...EMPTY_MEETING_FILTER,
+      label: 'Khách Hoa Sen',
       partyId: PARTY_A,
       dealId: DEAL_A,
       projectId: PROJECT_A,
@@ -369,10 +370,12 @@ describe('Meetings URL filter/sort parse, sanitize, serialize, and org reset (#9
     const after = clearOrgScopedMeetingFilters(before);
     expect(after).toEqual({
       ...before,
+      label: '',
       partyId: '',
       dealId: '',
       projectId: '',
     });
+    expect(clearOrgScopedMeetingFilters(after)).toBe(after);
   });
 
   it('syncMeetingsFilterUrl calls history.replaceState only when URL changes', () => {
@@ -571,13 +574,13 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
     }
   });
 
-  it('restores filters from URL on mount (Back navigation), responds to popstate, and resets party/deal/project on org switch', async () => {
+  it('restores filters from URL on mount (Back navigation), responds to popstate, and resets label/party/deal/project on org switch', async () => {
     const body = domHarness.installScopedDom();
     const savedHistory = (globalThis as { history?: unknown }).history;
     const savedLocation = (globalThis as { location?: unknown }).location;
     const loc = {
       pathname: '/org-a/meetings',
-      search: `?mine=1&party=${PARTY_A}&deal=${DEAL_A}&project=${PROJECT_A}&sort=title_asc`,
+      search: `?mine=1&label=Kh%C3%A1ch+Hoa+Sen&party=${PARTY_A}&deal=${DEAL_A}&project=${PROJECT_A}&sort=title_asc`,
       hash: '',
     };
     const popListeners = new Set<() => void>();
@@ -619,7 +622,7 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
       expect((container.querySelector('#meeting-sort') as FakeDomNode | null)?.value).toBe('title_asc');
       expect(mockState.meetingListInputs.some((input) => input.partyId === PARTY_A)).toBe(true);
 
-      // Switch org slug from org-a to org-b: entity filters must clear immediately and strip from URL.
+      // Switch org slug from org-a to org-b: org-scoped label and entity filters must clear immediately and strip from URL.
       mockState.meetingListInputs = [];
       mockState.slug = 'org-b';
       loc.pathname = '/org-b/meetings';
@@ -628,6 +631,7 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
       });
       await flushMicrotasks();
 
+      expect(loc.search).not.toContain('label=');
       expect(loc.search).not.toContain('party=');
       expect(loc.search).not.toContain('deal=');
       expect(loc.search).not.toContain('project=');
