@@ -352,7 +352,7 @@ describe('MeetingPlatformOAuthCallbackPage & AdminConsent hardening (#11255)', (
         root.render(
           <StrictMode>
             <QueryClientProvider client={testState.queryClient}>
-              <IntlProvider locale={nextLocale} messages={catalog(nextLocale.startsWith('en') ? 'en' : 'vi')}>
+              <IntlProvider locale={nextLocale as 'en' | 'vi'} messages={catalog(nextLocale.startsWith('en') ? 'en' : 'vi')}>
                 {nextNode}
               </IntlProvider>
             </QueryClientProvider>
@@ -602,7 +602,7 @@ describe('MeetingSamplePage hardening (#11255)', () => {
         root.render(
           <StrictMode>
             <QueryClientProvider client={testState.queryClient}>
-              <IntlProvider locale={nextLocale} messages={catalog(/^en(?:-|$)/i.test(nextLocale) ? 'en' : 'vi')}>
+              <IntlProvider locale={nextLocale as 'en' | 'vi'} messages={catalog(/^en(?:-|$)/i.test(nextLocale) ? 'en' : 'vi')}>
                 <MeetingSamplePage />
               </IntlProvider>
             </QueryClientProvider>
@@ -695,11 +695,12 @@ describe('MeetingSamplePage hardening (#11255)', () => {
     await waitUntil(() => container.querySelector('[data-testid="sample-meeting-remove"]') !== null, 'sample loaded');
 
     const removeBtn = container.querySelector('[data-testid="sample-meeting-remove"]')!;
-    act(() => {
+    await act(async () => {
       clickNode(removeBtn);
       clickNode(removeBtn);
     });
 
+    await waitUntil(() => testState.sampleDismissCalls.length === 1, 'dismiss called once');
     expect(testState.sampleDismissCalls).toEqual([{ slug: 'acme' }]);
 
     await act(async () => {
@@ -719,9 +720,10 @@ describe('MeetingSamplePage hardening (#11255)', () => {
     const { container, root } = renderSample('en');
     await waitUntil(() => container.querySelector('[data-testid="sample-meeting-remove"]') !== null, 'sample loaded');
 
-    act(() => {
+    await act(async () => {
       clickNode(container.querySelector('[data-testid="sample-meeting-remove"]')!);
     });
+    await waitUntil(() => testState.sampleDismissCalls.length === 1, 'dismiss started before unmount');
     expect(testState.sampleDismissCalls).toEqual([{ slug: 'acme' }]);
 
     await act(async () => {
@@ -746,9 +748,10 @@ describe('MeetingSamplePage hardening (#11255)', () => {
     const { container, render } = renderSample('en');
     await waitUntil(() => container.querySelector('[data-testid="sample-meeting-remove"]') !== null, 'org-a loaded');
 
-    act(() => {
+    await act(async () => {
       clickNode(container.querySelector('[data-testid="sample-meeting-remove"]')!);
     });
+    await waitUntil(() => testState.sampleDismissCalls.length === 1, 'org-a dismiss started');
     expect(testState.sampleDismissCalls).toEqual([{ slug: 'org-a' }]);
 
     // Switch org while org-a dismiss is still pending.
@@ -788,9 +791,10 @@ describe('MeetingSamplePage hardening (#11255)', () => {
     const { container, root } = renderSample('en');
     await waitUntil(() => container.querySelector('[data-testid="sample-meeting-remove"]') !== null, 'sample loaded');
 
-    act(() => {
+    await act(async () => {
       clickNode(container.querySelector('[data-testid="sample-meeting-remove"]')!);
     });
+    await waitUntil(() => testState.sampleDismissCalls.length === 1, 'first dismiss attempt started');
     expect(testState.sampleDismissCalls).toHaveLength(1);
 
     await act(async () => {
@@ -805,9 +809,10 @@ describe('MeetingSamplePage hardening (#11255)', () => {
     );
 
     // Retry and unmount before rejection settles: error toast must be suppressed.
-    act(() => {
+    await act(async () => {
       clickNode(container.querySelector('[data-testid="sample-meeting-remove"]')!);
     });
+    await waitUntil(() => testState.sampleDismissCalls.length === 2, 'second dismiss attempt started');
     expect(testState.sampleDismissCalls).toHaveLength(2);
     await act(async () => {
       root.unmount();
