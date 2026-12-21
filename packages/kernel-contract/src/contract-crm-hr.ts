@@ -323,6 +323,8 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zPartyBulkUpdate,
+  zPartyBulkUpdateResult,
   zPartyProfile,
   zPartyProfileGetInput,
   zPartyProfileSetInput,
@@ -1379,6 +1381,8 @@ export const crmContract = {
     // Target Accounts & Contact Lifecycle Stage profile stored in ludy_crm.party_profile (#9551 Slice 2).
     getProfile: oc.input(zPartyProfileGetInput).output(zPartyProfile.nullable()),
     setProfile: oc.input(zPartyProfileSetInput).output(zPartyProfile),
+    // Bounded multi-select bulk actions on Contacts & Companies lists (#11198): up to 100 parties atomically.
+    bulkUpdate: oc.input(zPartyBulkUpdate).output(zPartyBulkUpdateResult),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {

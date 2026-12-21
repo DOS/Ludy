@@ -1466,6 +1466,9 @@ export interface CrmPartyProfileTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  tags: Generated<string[]>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  archived_by: string | null;
 }
 
 /** ludy_crm.party_whatsapp_consent */
