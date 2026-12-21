@@ -264,10 +264,12 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
     const revised = await o.exec<Quote>(o.member, 'crm.quote.revise', { quoteId: eurDraft.id });
     expect(revised.currency).toBe('EUR');
 
-    // 7. Mixed-currency report groups USD first (org baseCurrency) then EUR without summing across currencies.
+    // 7. Mixed-currency report groups USD first (org baseCurrency) then EUR without summing across currencies,
+    // and keeps top-level counts/totals consistently scoped to USD while `byCurrency` carries all currencies.
     const report = await o.query<QuoteReport>(o.member, 'crm.quote.report', { days: null });
     expect(report.mixedCurrencies).toBe(true);
     expect(report.currency).toBeNull();
+    expect(report.sent).toEqual({ count: 1, total: '99.98' });
     expect(report.byCurrency?.map((g) => g.currency)).toEqual(['USD', 'EUR']);
     expect(report.byCurrency?.[0]).toMatchObject({
       currency: 'USD',
@@ -277,6 +279,16 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
       currency: 'EUR',
       sent: { count: 1, total: '500' },
     });
+
+    // 8. Legacy sent quotes with NULL sent_localization_pack stay locked to 'vn' on global orgs
+    // so historical sent_pdf_sha256 digests and public pages never flip after switching packs.
+    await admin((c) =>
+      c.query('UPDATE ludy_crm.quote SET sent_localization_pack = NULL WHERE org_id = $1 AND id = $2', [o.orgId, saved.id]),
+    );
+    const legacyDoc = await o.query<QuoteDocumentData>(o.member, 'crm.quote.document', { quoteId: saved.id });
+    expect(legacyDoc.localizationPack).toBe('vn');
+    const legacyPublicView = (await quoteView(rt, { token: createdLink.token })) as QuoteDocument;
+    expect(legacyPublicView.localizationPack).toBe('vn');
   });
 
   it('preserves VND / 10% VAT / Vietnamese PDF and single-currency reports for vn orgs', async () => {

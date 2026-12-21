@@ -57,15 +57,14 @@ export const quoteReport = defineQuery({
     const primaryCurrency = orderedCurrencies.length === 1 ? (orderedCurrencies[0] ?? orgCurrency) : orgCurrency;
     const primaryGroup = byCurrency.find((g) => g.currency === primaryCurrency);
 
-    // When only one currency is present, top-level totals reflect that currency.
-    // When multiple currencies exist, never sum totals across currencies: top-level counts cover all quotes,
-    // while top-level totals are scoped to the org's base currency (or '0' if none) and full per-currency totals live in `byCurrency`.
+    // When only one currency is present, top-level counts and totals reflect that currency.
+    // When multiple currencies exist, never mix counts and totals across currencies: top-level `sent` and `byStatus`
+    // stay scoped consistently to the primary currency (org base currency), while full per-currency breakdowns live in `byCurrency`.
     const byStatus = QUOTE_STATUSES.map((status) => {
-      const totalCount = rows.filter((r) => r.status === status).reduce((n, r) => n + r.n, 0);
-      const scopedTotal = primaryGroup?.byStatus.find((s) => s.status === status)?.total ?? '0';
-      return { status, count: totalCount, total: scopedTotal };
+      const row = primaryGroup?.byStatus.find((s) => s.status === status);
+      return { status, count: row?.count ?? 0, total: row?.total ?? '0' };
     });
-    const sentCount = byStatus.filter((s) => SENT_STATUSES.includes(s.status)).reduce((n, s) => n + s.count, 0);
+    const sentCount = primaryGroup?.sent.count ?? 0;
     const sentTotal = primaryGroup?.sent.total ?? '0';
 
     return {

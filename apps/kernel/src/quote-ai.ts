@@ -10,7 +10,7 @@
 // call fails or its answer is refused, the answer names the state (`ai`) and gives nothing to apply, so the editor works as it does with AI off. A failure is named, never quoted: neither the customer's
 // words nor the model's answer is logged.
 import { AiBudgetExhaustedError, type InboxReader, type QuoteSuggestRequest } from '@ludy/agent';
-import type { DealMinutes, QuoteSuggested } from '@ludy/kernel-contract';
+import type { DealMinutes, QuoteSuggestInput, QuoteSuggested } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { QuoteSuggestSource } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -47,7 +47,7 @@ export async function minutesOfDeal(runtime: Runtime, orgId: string, actor: User
  * The suggestion for a deal, as the route runs it: the CRM source first, then the model. The minutes of the deal's meetings are asked for only by the suggestion itself, after the org's switch and the member's
  * budget have said yes, so a switch that is off, a busy member and a model that is off never cost a read or an audit row of minutes.
  */
-export async function suggestQuoteForDeal(runtime: Runtime, ai: QuoteAi, orgId: string, actor: UserActor, input: { dealId: string }): Promise<QuoteSuggested> {
+export async function suggestQuoteForDeal(runtime: Runtime, ai: QuoteAi, orgId: string, actor: UserActor, input: QuoteSuggestInput): Promise<QuoteSuggested> {
   const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
   return suggestQuoteLines(ai, orgId, actor.userId, source, () => minutesOfDeal(runtime, orgId, actor, input.dealId));
 }

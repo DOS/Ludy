@@ -18,6 +18,7 @@ import {
   QUOTE_UNIT_MAX,
   SIGN_BY_SOURCE_MAX,
   vietnamToday,
+  zBaseCurrency,
   zQuoteLineInput,
   type Deal,
   type ProjectByCrmSourceItem,
@@ -250,7 +251,10 @@ export function QuoteSuggestions({
   const [shown, setShown] = useState<SuggestedLine[]>([]);
   const [applied, setApplied] = useState(false);
   const ask = useMutation({
-    mutationFn: () => client.crm.quotes.suggest({ dealId }),
+    mutationFn: () => {
+      const parsed = zBaseCurrency.safeParse(currency);
+      return client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+    },
     onSuccess: (next) => {
       setAnswer(next);
       setShown(next.lines);

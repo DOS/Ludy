@@ -16,6 +16,11 @@ ALTER TABLE ludy_crm.quote
   ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency(code),
   ADD COLUMN IF NOT EXISTS sent_localization_pack text;
 
+-- Backfill legacy non-draft quotes sent before Global Mode so their frozen PDF/public-view pack stays 'vn' even if the org switches packs later.
+UPDATE ludy_crm.quote
+SET sent_localization_pack = 'vn'
+WHERE status <> 'draft' AND sent_localization_pack IS NULL;
+
 GRANT UPDATE (currency, sent_localization_pack) ON ludy_crm.quote TO ludy_tenant;
 
 ALTER TABLE ludy_crm.sales_order
@@ -184,7 +189,6 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_ca
 DECLARE
   v_link ludy_crm.quote_link;
   v_quote ludy_crm.quote;
-  v_localization_pack text;
   v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
   v_payment_collection jsonb := NULL;
   v_can_self_accept boolean := false;
@@ -197,10 +201,10 @@ BEGIN
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= pg_catalog.now() THEN
     RETURN NULL;
   END IF;
-  SELECT t.localization_pack INTO v_localization_pack
-  FROM ludy_kernel.tenant t
-  WHERE t.org_id = v_link.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm');
-  IF v_localization_pack IS NULL THEN
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant t
+    WHERE t.org_id = v_link.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+  ) THEN
     RETURN NULL;
   END IF;
   -- Locked first (a send of a revision waits), so the status read here is the one the two updates below act on.
@@ -274,7 +278,7 @@ BEGIN
       'notes', v_quote.remarks,
       'terms', v_quote.terms,
       'currency', v_quote.currency,
-      'localizationPack', COALESCE(v_quote.sent_localization_pack, v_localization_pack),
+      'localizationPack', COALESCE(v_quote.sent_localization_pack, 'vn'),
       'subtotal', v_quote.subtotal::text,
       'vatAmount', v_quote.vat_amount::text,
       'total', v_quote.total::text,

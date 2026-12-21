@@ -345,7 +345,7 @@ export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEve
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
 export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
-export const zQuoteSuggestInput = z.strictObject({ dealId: zId });
+export const zQuoteSuggestInput = z.strictObject({ dealId: zId, currency: zBaseCurrency.optional() });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
   description: z.string().min(1).max(QUOTE_DESCRIPTION_MAX),

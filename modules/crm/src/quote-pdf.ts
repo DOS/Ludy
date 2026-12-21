@@ -53,10 +53,12 @@ export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date 
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirstOrThrow();
   const currency = quote.currency ?? org.base_currency ?? 'VND';
-  const rawPack = row.sent_localization_pack ?? org.localization_pack;
-  const localizationPack = rawPack === 'global' ? 'global' : 'vn';
   const sentAt = row.sent_at;
   const sent = sentAt !== null && row.buyer_name !== null;
+  // Sent quotes stay locked to the localization pack captured at send time (NULL on legacy rows sent before Global Mode means 'vn');
+  // drafts reflect the org's live localization pack.
+  const rawPack = sent ? (row.sent_localization_pack ?? 'vn') : org.localization_pack;
+  const localizationPack = rawPack === 'global' ? 'global' : 'vn';
   const snapshot =
     row.seller_name === null
       ? null
