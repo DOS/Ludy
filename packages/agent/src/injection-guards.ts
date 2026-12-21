@@ -357,7 +357,8 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2223': '|', '\u01c0': '|',
   '\u3001': ',', '\u060c': ',', '\u201a': ',', '\u2022': ',', '\u00b7': ',',
 };
-const ROLE_SEPARATOR_FOLD_RE = /[\u2010\u2012\u2015\u2212\u2043\u2044\u2215\u29f8\u2223\u01c0\u3001\u060c\u201a\u2022\u00b7]/gu;
+// One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
+const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');
 // The line ends a text can carry besides LF: CR alone, vertical tab, form feed, NEL, the line and the paragraph separator. They are read as a line start before the controls are stripped (NEL and the vertical tab are controls).
 // oxlint-disable-next-line no-control-regex
 const OTHER_LINE_BREAK_RE = /[\r\u000b\u000c\u0085\u2028\u2029]/gu;
