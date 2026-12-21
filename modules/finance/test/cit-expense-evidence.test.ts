@@ -542,7 +542,7 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
           id: '00000000-0000-4000-8000-000000000092',
           partyId: '00000000-0000-4000-8000-000000000992',
           sellerName: 'Công ty Cross Period',
-          sellerTaxCode: '0109997777',
+          sellerTaxCode: '0109997778',
           invoiceDate: '2026-06-30',
           entryDate: '2026-07-02',
           debitAccounts: ['6422'],
@@ -555,7 +555,7 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
       {
         ...BASE_OPTS,
         limit: 1,
-        sameDaySellerTotals: new Map([['mst:0109997777\u00002026-06-30', '6000000']]),
+        sameDaySellerTotals: new Map([['mst:0109997778\u00002026-06-30', '6000000']]),
       },
     );
 

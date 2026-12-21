@@ -1182,20 +1182,29 @@ export async function evaluateCitExpenseEvidencePeriod(
     if (!docReqByBankLine.has(row.bank_line_id)) {
       docReqByBankLine.set(row.bank_line_id, row);
     }
-    if (row.matched_document_id && !docReqByMatchedDoc.has(row.matched_document_id)) {
+    // Only treat a document_request_item as a matched-bank-line source when item_status === 'matched'
+    // (already verified against bankLineStates above so unlinked or non-matched rows never falsely
+    // classify bankLineMatchKind as 'matched').
+    if (row.matched_document_id && row.item_status === 'matched' && !docReqByMatchedDoc.has(row.matched_document_id)) {
       docReqByMatchedDoc.set(row.matched_document_id, row);
     }
   }
 
   // Pre-compute normalized search metadata once (avoids O(docs * files) JSON.stringify & foldVietnamese).
-  const preppedExplanations = explanationsRes.rows.map((exp) => ({
-    fileId: exp.file_id,
-    filename: exp.filename,
-    keyLower: exp.finding_key.toLowerCase(),
-    keyNorm: normalizeToken(exp.finding_key),
-    snapshotLower: exp.evidence_snapshot ? JSON.stringify(exp.evidence_snapshot).toLowerCase() : '',
-    fnameNorm: normalizeToken(exp.filename),
-  }));
+  const preppedExplanations = explanationsRes.rows.map((exp) => {
+    const snapshotStr = exp.evidence_snapshot ? JSON.stringify(exp.evidence_snapshot) : '';
+    const rawCombined = `${exp.finding_key} ${exp.filename} ${snapshotStr}`;
+    return {
+      fileId: exp.file_id,
+      filename: exp.filename,
+      rawCombined,
+      keyLower: exp.finding_key.toLowerCase(),
+      keyNorm: normalizeToken(exp.finding_key),
+      snapshotLower: snapshotStr.toLowerCase(),
+      snapshotNorm: snapshotStr ? normalizeToken(snapshotStr) : '',
+      fnameNorm: normalizeToken(exp.filename),
+    };
+  });
 
   const intakeByRoutedDoc = new Map<
     string,
@@ -1283,14 +1292,15 @@ export async function evaluateCitExpenseEvidencePeriod(
       candidateFiles.push(file);
     };
 
-    // 1. Wave 6A document_request_item received_file_ids (+ general_file_ids)
-    //    For heuristic candidate bank lines, never mark files verified (cap at received_pending_review).
+    // 1. Wave 6A document_request_item received_file_ids (item-scoped) + general_file_ids (request-wide).
+    //    Item-scoped received_file_ids become verified when the item is matched to a live bank line;
+    //    request-wide general_file_ids always remain verified=false (received_pending_review) until
+    //    explicitly linked to an invoice, preventing cross-supplier leakage in multi-invoice requests.
     if (docReqRow) {
       const isVerified =
         docReqRow.item_status === 'matched' &&
         (bankLineMatchKind === 'matched' || docReqRow.matched_document_id === d.id);
-      const fileIds = [...(docReqRow.received_file_ids ?? []), ...(docReqRow.general_file_ids ?? [])];
-      for (const fid of fileIds) {
+      for (const fid of docReqRow.received_file_ids ?? []) {
         const fname = fileNameById.get(fid.toLowerCase());
         if (!fname) continue;
         pushFile({
@@ -1300,26 +1310,53 @@ export async function evaluateCitExpenseEvidencePeriod(
           verified: isVerified,
         });
       }
+      for (const fid of docReqRow.general_file_ids ?? []) {
+        const fname = fileNameById.get(fid.toLowerCase());
+        if (!fname) continue;
+        pushFile({
+          fileId: fid,
+          filename: fname,
+          source: 'document_request_item',
+          verified: false,
+        });
+      }
     }
 
     const invNeedles = invoiceNumberNeedles(d.invoice_number);
     const sellerTaxDigits = d.tax_code?.replace(/\D/g, '') ?? '';
+    const seriesToken = normalizeToken(d.invoice_series);
+    const sellerTokens = distinctiveSellerTokens(d.party_name ?? '');
     const docIdLower = d.id.toLowerCase();
 
-    // 2. tax_risk_explanation attachment_file_id (strictly document-specific: exact docId or invoice number token,
-    //    never sellerKey alone so one seller's explanation does not satisfy other invoices of the same seller)
+    // 2. tax_risk_explanation attachment_file_id:
+    //    Exact documentId match -> verified=true; invoice-number-token match without documentId
+    //    requires corroborating series / bounded seller MST / seller name token to be verified
+    //    (otherwise capped at received_pending_review to prevent cross-supplier collisions).
     for (const exp of preppedExplanations) {
-      const matchesDoc =
-        exp.keyLower.includes(docIdLower) ||
-        exp.snapshotLower.includes(docIdLower) ||
-        hasAnyInvoiceToken(exp.keyNorm, invNeedles) ||
-        hasAnyInvoiceToken(exp.fnameNorm, invNeedles);
-      if (matchesDoc) {
+      const exactDocMatch =
+        exp.keyLower.includes(docIdLower) || exp.snapshotLower.includes(docIdLower);
+      const tokenMatch =
+        !exactDocMatch &&
+        (hasAnyInvoiceToken(exp.keyNorm, invNeedles) || hasAnyInvoiceToken(exp.fnameNorm, invNeedles));
+      if (exactDocMatch || tokenMatch) {
+        const corroborated =
+          exactDocMatch ||
+          (seriesToken.length >= 3 &&
+            (hasExactToken(exp.fnameNorm, seriesToken) ||
+              hasExactToken(exp.keyNorm, seriesToken) ||
+              hasExactToken(exp.snapshotNorm, seriesToken))) ||
+          (sellerTaxDigits.length >= 10 && hasBoundedDigits(exp.rawCombined, sellerTaxDigits)) ||
+          sellerTokens.some(
+            (tok) =>
+              hasExactToken(exp.fnameNorm, tok) ||
+              hasExactToken(exp.keyNorm, tok) ||
+              hasExactToken(exp.snapshotNorm, tok),
+          );
         pushFile({
           fileId: exp.fileId,
           filename: exp.filename,
           source: 'tax_risk_explanation',
-          verified: true,
+          verified: corroborated,
         });
       }
     }
@@ -1337,8 +1374,6 @@ export async function evaluateCitExpenseEvidencePeriod(
       });
     }
     if (invNeedles.length > 0) {
-      const seriesToken = normalizeToken(d.invoice_series);
-      const sellerTokens = distinctiveSellerTokens(d.party_name ?? '');
       for (const item of supportingIntakeItems) {
         if (hasAnyInvoiceToken(item.fnameNorm, invNeedles) || hasAnyInvoiceToken(item.previewNorm, invNeedles)) {
           const corroborated =
