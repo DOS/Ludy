@@ -43,6 +43,7 @@ export function statementVarianceAi(
 export function buildStatementVarianceCommentaryFacts(
   statements: Pick<FinancialStatements, 'period' | 'regime' | 'b01' | 'comparison' | 'variance'>,
   language: 'vi' | 'en',
+  currency: string = 'VND',
 ): StatementVarianceCommentaryFacts {
   const b02Basis = statements.variance?.topMovers.b02Basis ?? null;
   const compareB02Period =
@@ -69,6 +70,7 @@ export function buildStatementVarianceCommentaryFacts(
     regime: statements.regime ?? 'tt133',
     b01Balanced: statements.b01.balanced,
     movers,
+    ...(currency !== 'VND' ? { currency } : {}),
     language,
   };
 }
@@ -85,8 +87,9 @@ export async function explainStatementVariance(
   statements: Pick<FinancialStatements, 'legalEntityId' | 'period' | 'regime' | 'b01' | 'comparison' | 'variance'>,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  currency: string = 'VND',
 ): Promise<StatementVarianceCommentaryOut> {
-  const facts = buildStatementVarianceCommentaryFacts(statements, language);
+  const facts = buildStatementVarianceCommentaryFacts(statements, language, currency);
   const fallback = deterministicStatementVarianceFallback(facts);
   const asFallback = (state: Exclude<StatementVarianceCommentaryOut['ai'], 'used'>): StatementVarianceCommentaryOut => ({
     ai: state,

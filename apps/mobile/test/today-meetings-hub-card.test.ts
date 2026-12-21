@@ -993,24 +993,32 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     pressElement(joinA);
     expect(browserMock.openWeb).toHaveBeenCalledTimes(1);
 
-    // Active Join button A is disabled + busy while opening; Join button B stays enabled
+    // Active Join button A is disabled + busy while opening; Join button B is also disabled (not busy) per #11305
     tree = driver.flushDirty();
     const joinButtonsMid = findSecondaryButtons(tree).filter(
       (btn) => btn.props['label'] === t('meetings.today.joinButton'),
     );
     expect(joinButtonsMid[0]?.props['disabled']).toBe(true);
     expect(joinButtonsMid[0]?.props['busy']).toBe(true);
-    expect(joinButtonsMid[1]?.props['disabled']).toBe(false);
+    expect(joinButtonsMid[1]?.props['disabled']).toBe(true);
+    expect(joinButtonsMid[1]?.props['busy']).toBe(false);
 
-    // User taps Join on meeting B while A is still slow; B succeeds first
+    // Cross-meeting tap on B while A is still in flight is blocked per #11305
     pressElement(joinB);
-    expect(browserMock.openWeb).toHaveBeenCalledTimes(2);
-    deferredB.resolve(true);
+    expect(browserMock.openWeb).toHaveBeenCalledTimes(1);
+
+    // Once A settles, Join button B is re-enabled and succeeds cleanly
+    deferredA.resolve(true);
     tree = await driver.settle();
     expect(findDangerBannerTexts(tree)).toEqual([]);
 
-    // Slow rejected join for meeting A settles AFTER B succeeded -> fenced by joinSeqRef, no error banner
-    deferredA.reject(new Error('late browser rejection'));
+    const joinButtonsAfterA = findSecondaryButtons(tree).filter(
+      (btn) => btn.props['label'] === t('meetings.today.joinButton'),
+    );
+    expect(joinButtonsAfterA[1]?.props['disabled']).toBe(false);
+    pressElement(joinButtonsAfterA[1]);
+    expect(browserMock.openWeb).toHaveBeenCalledTimes(2);
+    deferredB.resolve(true);
     tree = await driver.settle();
     expect(findDangerBannerTexts(tree)).toEqual([]);
 
@@ -1023,13 +1031,13 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     pressElement(freshJoinA);
     tree = driver.flushDirty();
 
-    // Switch org before openWeb settles
+    // Switch org before openWeb settles -> late rejection is fenced by epochRef
     tree = driver.render(
       makeProps({
         sessionScopeKey: 'https://api.example.test:org-beta:user-2',
       }),
     );
-    deferredOrgSwitch.resolve(false);
+    deferredOrgSwitch.reject(new Error('late browser rejection'));
     tree = await driver.settle();
     expect(findDangerBannerTexts(tree)).toEqual([]);
   });
@@ -1074,7 +1082,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     expect(findPrimaryButtons(recordedAndPendingTree)).toHaveLength(0);
   });
 
-  it('guards onOpenMeeting against blank or whitespace-only meetingId for both recorded events and brief.previous', () => {
+  it('guards onOpenMeeting against blank or whitespace-only meetingId for both recorded events and brief.previous', async () => {
     const onOpenMeeting = vi.fn();
     let tree = driver.render(
       makeProps({
@@ -1113,6 +1121,9 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     expect(openPressables).toHaveLength(1);
     pressElement(openPressables[0]);
     expect(onOpenMeeting).toHaveBeenCalledWith(MEETING_RECORDED);
+
+    // Release synchronous handleOpenMeeting double-tap lock before the next distinct navigation (#11305)
+    await driver.settle();
 
     // Expand both briefs
     const toggles = findSecondaryButtons(tree).filter((btn) =>

@@ -11,6 +11,24 @@ const LocaleContext = createContext<{ locale: Locale; setLocale: (locale: Locale
   setLocale: setActiveLocale,
 });
 
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+export function normalizeOrgCurrency(currency: string | null | undefined): string {
+  const trimmed = currency?.trim().toUpperCase();
+  return trimmed && ISO_CURRENCY_RE.test(trimmed) ? trimmed : 'VND';
+}
+
+const OrgCurrencyContext = createContext<string>('VND');
+
+export function OrgCurrencyProvider({ currency, children }: { currency?: string | null | undefined; children: ReactNode }) {
+  const normalized = normalizeOrgCurrency(currency);
+  return <OrgCurrencyContext.Provider value={normalized}>{children}</OrgCurrencyContext.Provider>;
+}
+
+export function useOrgCurrency(): string {
+  return useContext(OrgCurrencyContext);
+}
+
 // Dates and times show in the browser's time zone, as before i18n.
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -35,12 +53,13 @@ export function useLocaleSetting() {
   return useContext(LocaleContext);
 }
 
-// The formatting helpers bound to the active locale.
+// The formatting helpers bound to the active locale and org book currency.
 export function useFormat() {
   const { locale } = useLocaleSetting();
+  const orgCurrency = useOrgCurrency();
   return useMemo(
     () => ({
-      money: (value: string | null | undefined, currency?: string) => formatMoney(value, locale, currency),
+      money: (value: string | null | undefined, currency?: string) => formatMoney(value, locale, currency ?? orgCurrency),
       number: (value: number | bigint | string) => formatNumber(value, locale),
       // A plain decimal with up to `digits` decimals (a unit cost of stock).
       decimal: (value: string, digits: number) => formatDecimal(value, locale, digits),
@@ -54,7 +73,7 @@ export function useFormat() {
       monthYear: (value: string) => formatMonthYear(value, locale),
       weekdayShort: (value: string) => formatWeekdayShort(value, locale),
     }),
-    [locale],
+    [locale, orgCurrency],
   );
 }
 

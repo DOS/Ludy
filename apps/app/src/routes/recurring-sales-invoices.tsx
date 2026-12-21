@@ -506,7 +506,7 @@ export function RecurringSalesInvoicesPage() {
               }
               hint={t('kpi.dueIn7dHint', {
                 today: String(summary?.dueTodayCount ?? 0),
-                total: f.money(summary?.dueWithinHorizonTotal ?? '0', 'VND'),
+                total: f.money(summary?.dueWithinHorizonTotal ?? '0'),
               })}
               className="min-w-0"
               data-testid="recurring-sales-kpi-due7d"
@@ -525,7 +525,7 @@ export function RecurringSalesInvoicesPage() {
               }
               hint={t('kpi.unissuedDraftsHint', {
                 overdue: String(summary?.overdueUnissuedDraftCount ?? 0),
-                total: f.money(summary?.unissuedDraftTotal ?? '0', 'VND'),
+                total: f.money(summary?.unissuedDraftTotal ?? '0'),
               })}
               className="min-w-0"
               data-testid="recurring-sales-kpi-unissued"
@@ -534,7 +534,7 @@ export function RecurringSalesInvoicesPage() {
               label={t('kpi.monthlyEstimated')}
               value={
                 <MoneyText className="text-base sm:text-xl lg:text-2xl whitespace-normal break-words sm:whitespace-nowrap">
-                  {f.money(monthlyEstimatedVnd, 'VND')}
+                  {f.money(monthlyEstimatedVnd)}
                 </MoneyText>
               }
               hint={t('kpi.monthlyEstimatedHint')}
@@ -703,7 +703,7 @@ export function RecurringSalesInvoicesPage() {
                       </div>
                     </TableCell>
                     <TableCell data-label={t('table.amount')} className={NUM}>
-                      <MoneyText>{f.money(schedule.total, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(schedule.total)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
                       <Badge variant={recurringStatusBadgeVariant(schedule.status)}>
@@ -1220,15 +1220,15 @@ export function RecurringSalesInvoicesPage() {
             >
               <div className="flex items-center justify-between text-muted-foreground">
                 <span>{t('form.subtotal')}</span>
-                <MoneyText>{f.money(draftTotals.subtotal, 'VND')}</MoneyText>
+                <MoneyText>{f.money(draftTotals.subtotal)}</MoneyText>
               </div>
               <div className="mt-1 flex items-center justify-between text-muted-foreground">
                 <span>{t('form.vatAmount')}</span>
-                <MoneyText>{f.money(draftTotals.vatAmount, 'VND')}</MoneyText>
+                <MoneyText>{f.money(draftTotals.vatAmount)}</MoneyText>
               </div>
               <div className="mt-1.5 flex items-center justify-between border-t border-border/70 pt-1.5 font-medium text-foreground">
                 <span>{t('form.total')}</span>
-                <MoneyText>{f.money(draftTotals.total, 'VND')}</MoneyText>
+                <MoneyText>{f.money(draftTotals.total)}</MoneyText>
               </div>
             </div>
           </div>
