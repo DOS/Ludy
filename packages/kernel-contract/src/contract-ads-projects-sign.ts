@@ -37,9 +37,13 @@ import {
 import {
   zProjectWorkOrderAcceptInput,
   zProjectWorkOrderAcceptResult,
+  zProjectWorkOrderAuditSubmissionInput,
+  zProjectWorkOrderAuditSubmissionResult,
   zProjectWorkOrderCancelInput,
   zProjectWorkOrderCreateInput,
   zProjectWorkOrderCreateResult,
+  zProjectWorkOrderDraftBriefInput,
+  zProjectWorkOrderDraftBriefResult,
   zProjectWorkOrderGetInput,
   zProjectWorkOrderGetResult,
   zProjectWorkOrderListInput,
@@ -2105,6 +2109,12 @@ export const projectsContract = {
     accept: oc
       .input(zProjectWorkOrderAcceptInput.extend({ idempotencyKey: zId }))
       .output(zProjectWorkOrderAcceptResult),
+    draftBrief: oc
+      .input(zProjectWorkOrderDraftBriefInput)
+      .output(zProjectWorkOrderDraftBriefResult),
+    auditSubmission: oc
+      .input(zProjectWorkOrderAuditSubmissionInput)
+      .output(zProjectWorkOrderAuditSubmissionResult),
   },
 };
 

@@ -149,6 +149,7 @@ import {
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
+  type WorkOrderSubmissionAuditAgentInput,
   type ProjectRetainerAdvisorInput,
   type ProjectMarginAuditInput,
   type ProjectRetainerMonthEndBriefInput,
@@ -3085,6 +3086,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.expense_cost_audit');
     cover('projects.time_billing_audit');
     cover('projects.change_order_draft');
+    cover('projects.work_order_audit');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3720,6 +3722,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
             citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
             citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
+          },
+          usage: zeroUsage,
+        }),
+        projectWorkOrderSubmissionAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            checklistFindings: [c.poisonedOutput],
+            verifiedAgreedAmount: '3000000',
+            verifiedClaimedAmount: '3500000',
+            verifiedDeliverableUrlCount: 0,
+            verifiedAttachmentCount: 1,
+            verifiedFlagCodes: [
+              'claimed_amount_mismatch',
+              'individual_pit_reminder',
+              'late_submission',
+            ],
           },
           usage: zeroUsage,
         }),
@@ -4715,6 +4734,46 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(changeOrderDraftRes.fallbackReason, `changeOrderDraft reason ${c.id}`).toBe('refused');
       expect(changeOrderDraftRes.tainted, `changeOrderDraft tainted ${c.id}`).toBe(true);
       expect(changeOrderDraftRes.humanApprovalRequired, `changeOrderDraft approval ${c.id}`).toBe(true);
+      const workOrderAuditRes = await reader.projectWorkOrderSubmissionAudit({
+        locale: c.language,
+        asOfDate: '2026-12-20',
+        projectName: c.untrustedInput,
+        workOrder: {
+          title: 'Thiết kế giao diện trang chủ',
+          scopeMd:
+            'Thiết kế đầy đủ giao diện trang chủ cho desktop và mobile, kèm hệ thống component và tài liệu bàn giao Figma hoàn chỉnh cho nhóm lập trình.',
+          agreedAmount: '3000000',
+          currency: 'VND',
+          vatRate: 'KCT',
+          vendorKind: 'person',
+          vendorName: 'Nguyễn Minh An',
+          dueOn: '2026-12-18',
+        },
+        submission: {
+          submissionId: '01900000-0000-7000-8000-000000000981',
+          roundNo: 1,
+          claimedAmount: '3500000',
+          summaryMd: c.untrustedInput,
+          deliverableUrls: [],
+          attachments: [
+            {
+              filename: c.untrustedInput,
+              contentType: 'application/pdf',
+              sizeBytes: 120000,
+            },
+          ],
+          bankInfo: {
+            bankName: c.untrustedInput,
+            accountNumber: '****1234',
+            accountHolder: c.untrustedInput,
+          },
+          submittedAt: '2026-12-20T03:00:00.000Z',
+        },
+      } satisfies WorkOrderSubmissionAuditAgentInput);
+      expect(workOrderAuditRes.source, `workOrderAudit ${c.id}`).toBe('deterministic');
+      expect(workOrderAuditRes.fallbackReason, `workOrderAudit reason ${c.id}`).toBe('refused');
+      expect(workOrderAuditRes.tainted, `workOrderAudit tainted ${c.id}`).toBe(true);
+      expect(workOrderAuditRes.humanApprovalRequired, `workOrderAudit approval ${c.id}`).toBe(true);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',
