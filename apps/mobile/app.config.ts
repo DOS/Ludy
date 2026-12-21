@@ -24,6 +24,12 @@ const config: ExpoConfig = {
   version: '0.1.0',
   orientation: 'portrait',
   userInterfaceStyle: 'automatic',
+  icon: './assets/icon.png',
+  splash: {
+    image: './assets/splash-icon.png',
+    resizeMode: 'contain',
+    backgroundColor: '#ffffff',
+  },
   // The private-use URI scheme the sign-in returns to (RFC 8252): src/config.ts REDIRECT_URI, registered on the OAuth App.
   scheme: 'vn.ludy.app',
   runtimeVersion: {
@@ -50,6 +56,10 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'vn.ludy.app',
+    adaptiveIcon: {
+      foregroundImage: './assets/adaptive-icon.png',
+      backgroundColor: '#ffffff',
+    },
     // The secure-storage ciphertext must not travel in a cloud backup to another phone, where it could not be opened anyway.
     allowBackup: false,
     // Receipt capture (Phase 2b) and in-person meeting audio recording with foreground microphone service (Phase 3b).
@@ -60,6 +70,9 @@ const config: ExpoConfig = {
       'android.permission.FOREGROUND_SERVICE',
       'android.permission.FOREGROUND_SERVICE_MICROPHONE',
     ],
+  },
+  web: {
+    favicon: './assets/favicon.png',
   },
   plugins: [
     'expo-secure-store',
