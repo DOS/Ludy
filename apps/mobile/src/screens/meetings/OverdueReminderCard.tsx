@@ -105,15 +105,12 @@ export function createOverdueItemsPurgeFilter(scope: {
   orgSlug: string;
   meetingId?: string;
 }) {
-  const targetMeetingId =
-    typeof scope.meetingId === 'string' && scope.meetingId.trim().length > 0
-      ? scope.meetingId
-      : null;
-  if (targetMeetingId === null) {
+  if (scope.meetingId === undefined) {
     return {
       queryKey: ['meetings', 'overdue-items', scope.serverUrl, scope.orgSlug] as const,
     };
   }
+  const targetMeetingId = scope.meetingId;
   return {
     queryKey: ['meetings', 'overdue-items', scope.serverUrl, scope.orgSlug] as const,
     predicate: (query: { queryKey: readonly unknown[] }) =>
@@ -150,7 +147,20 @@ export function sanitizeOverdueItemTitle(raw: unknown): string {
   const cleaned = sanitizeHermesDisplayLine(raw);
   if (cleaned.length === 0) return '';
   if (cleaned.length <= MAX_OVERDUE_ITEM_TITLE_CODE_POINTS) return cleaned;
-  return Array.from(cleaned).slice(0, MAX_OVERDUE_ITEM_TITLE_CODE_POINTS).join('').trim();
+  let codePoints = 0;
+  let endIndex = 0;
+  while (endIndex < cleaned.length && codePoints < MAX_OVERDUE_ITEM_TITLE_CODE_POINTS) {
+    const code = cleaned.charCodeAt(endIndex);
+    const isPair =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      endIndex + 1 < cleaned.length &&
+      cleaned.charCodeAt(endIndex + 1) >= 0xdc00 &&
+      cleaned.charCodeAt(endIndex + 1) <= 0xdfff;
+    endIndex += isPair ? 2 : 1;
+    codePoints += 1;
+  }
+  return cleaned.slice(0, endIndex).trim();
 }
 
 interface OverdueReminderCardProps {
@@ -301,11 +311,13 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     scope: string;
     serverUrl: string;
     orgSlug: string;
+    userId: string;
     meetingId: string;
   }>({
     scope: currentScope,
     serverUrl,
     orgSlug,
+    userId: normalizedUserId,
     meetingId,
   });
   const eligibleRef = useRef(eligible);
@@ -347,14 +359,11 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     }
   }
 
-  function resetComposerState() {
+  function resetComposerSelectionState() {
     wordsActingRef.current = false;
     wordsSeqRef.current += 1;
     shareActingRef.current = false;
     shareSeqRef.current += 1;
-    retryActingRef.current = false;
-    retrySeqRef.current += 1;
-    overdueQuerySeqRef.current += 1;
     if (!mountedRef.current) return;
     setSelectedItemId(null);
     setVyWords(null);
@@ -363,6 +372,14 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     setDraftText('');
     setShareActing(false);
     setShareFeedback(null);
+  }
+
+  function resetComposerState() {
+    retryActingRef.current = false;
+    retrySeqRef.current += 1;
+    overdueQuerySeqRef.current += 1;
+    resetComposerSelectionState();
+    if (!mountedRef.current) return;
     setRetryActing(false);
   }
 
@@ -426,9 +443,12 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   useEffect(() => {
     const prev = prevScopeInfoRef.current;
     if (prev.scope !== currentScope) {
-      const tenantChanged = prev.serverUrl !== serverUrl || prev.orgSlug !== orgSlug;
+      const tenantOrAccountChanged =
+        prev.serverUrl !== serverUrl ||
+        prev.orgSlug !== orgSlug ||
+        (prev.userId !== '' && prev.userId !== normalizedUserId);
       purgeOverdueQueries(
-        tenantChanged
+        tenantOrAccountChanged
           ? { serverUrl: prev.serverUrl, orgSlug: prev.orgSlug }
           : { serverUrl: prev.serverUrl, orgSlug: prev.orgSlug, meetingId: prev.meetingId },
       );
@@ -436,6 +456,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         scope: currentScope,
         serverUrl,
         orgSlug,
+        userId: normalizedUserId,
         meetingId,
       };
     }
@@ -445,7 +466,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     recoveredStaleKeyRef.current = null;
     resetComposerState();
     setReminderLang(localeRef.current === 'en' ? 'en' : 'vi');
-  }, [currentScope, serverUrl, orgSlug, meetingId, queryClient]);
+  }, [currentScope, serverUrl, orgSlug, normalizedUserId, meetingId, queryClient]);
 
   useEffect(() => {
     if (selectedItemId === null) {
@@ -608,6 +629,8 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         if (
           mountedRef.current &&
           scopeRef.current === activeScope &&
+          overdueQuerySeqRef.current === querySeq &&
+          eligibleRef.current &&
           !accessRevokedRef.current &&
           isSameOnlineTenantEpoch(startEpoch)
         ) {
@@ -692,6 +715,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     hasLiveDetail &&
     !effectiveReadOnly &&
     !overdueQuery.isFetching &&
+    !retryActing &&
     matchesOnlineTenantEpochSession(currentEpoch);
 
   useEffect(() => {
@@ -761,7 +785,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
 
   useEffect(() => {
     if (selectedItemId !== null && !items.some((i) => i.itemId === selectedItemId)) {
-      resetComposerState();
+      resetComposerSelectionState();
     }
   }, [items, selectedItemId]);
 
@@ -1230,6 +1254,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                   value={draftText}
                   editable={!vyLoading && !shareActing}
                   onChangeText={(next) => {
+                    if (wordsActingRef.current) return;
                     shareSeqRef.current += 1;
                     shareActingRef.current = false;
                     setShareActing(false);

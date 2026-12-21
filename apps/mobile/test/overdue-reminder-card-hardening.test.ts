@@ -893,8 +893,15 @@ describe('OverdueReminderCard hardening (#11257)', () => {
     expect(realQc.getQueryData(kOrgBM1)).toBeDefined();
     expect(realQc.getQueryData(kOtherServer)).toBeDefined();
 
-    // Org-scoped purge removes remaining ORG_A entries, keeps ORG_B and OTHER_SERVER
+    // Blank meetingId filter never escalates into an org-wide purge
     realQc.setQueryData(kOrgAM1, { seeded: true });
+    realQc.removeQueries(
+      createOverdueItemsPurgeFilter({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: '' }),
+    );
+    expect(realQc.getQueryData(kOrgAM1)).toBeDefined();
+    expect(realQc.getQueryData(kOrgAM2)).toBeDefined();
+
+    // Org-scoped purge (meetingId omitted) removes remaining ORG_A entries, keeps ORG_B and OTHER_SERVER
     realQc.removeQueries(createOverdueItemsPurgeFilter({ serverUrl: SERVER, orgSlug: ORG_A }));
     expect(realQc.getQueryData(kOrgAM1)).toBeUndefined();
     expect(realQc.getQueryData(kOrgAM2)).toBeUndefined();
@@ -1073,6 +1080,53 @@ describe('OverdueReminderCard hardening (#11257)', () => {
       trVi('meetings.prep.retry'),
     );
     expect(fallbackRetry?.props['disabled']).toBe(false);
+
+    // Part C: Regression test for P1 deadlock: manual Retry transitions into stale-session BEFORE finally clears retryActing
+    resetHarness();
+    const manualRetryDef = createDeferred<void>();
+    const autoRecoverDef = createDeferred<void>();
+    let refetchCallCount = 0;
+    const transitionRefetch = vi.fn(() => {
+      refetchCallCount += 1;
+      if (refetchCallCount === 1) return manualRetryDef.promise;
+      return autoRecoverDef.promise;
+    });
+    queryHarness.state = {
+      data: undefined,
+      isPending: false,
+      isFetching: false,
+      isError: true,
+      error: Object.assign(new Error('rate-limited'), { reason: 'rate-limited', epoch: 1 }),
+      refetch: transitionRefetch,
+    };
+    const driver3 = createDriver();
+    let tree3 = driver3.render(makeCardProps());
+    pressElement(
+      findButtonByLabel(tree3, stubComponents.SecondaryButton, trVi('meetings.prep.retry')),
+    );
+    expect(transitionRefetch).toHaveBeenCalledTimes(1);
+    tree3 = driver3.flushDirty();
+
+    // While manual retryActing is still true, React Query transitions to stale-session
+    queryHarness.state = {
+      ...queryHarness.state,
+      error: Object.assign(new Error('stale-session'), { stale: true, epoch: 1 }),
+    };
+    tree3 = driver3.render(makeCardProps());
+    expect(findBodyTexts(tree3)).toContain(trVi('meetings.detail.reminder.loading'));
+
+    // Manual Retry promise finishes -> retryActing clears -> canRecoverStaleSession flips true -> bounded recovery runs!
+    manualRetryDef.resolve();
+    tree3 = await driver3.settle();
+    expect(transitionRefetch).toHaveBeenCalledTimes(2);
+    autoRecoverDef.resolve();
+    tree3 = await driver3.settle();
+    // After recovery finishes, never deadlocks on spinner; Retry button is available
+    expect(
+      findButtonByLabel(tree3, stubComponents.SecondaryButton, trVi('meetings.prep.retry'))?.props[
+        'disabled'
+      ],
+    ).toBe(false);
   });
 
   it('5. allows local Copy and Share on cached drafts while offline (isReadOnly + cur.readOnly) while keeping Vy network calls gated', async () => {
