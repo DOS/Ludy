@@ -476,6 +476,12 @@ import {
   zFinanceWorkingCapitalOut,
 } from './finance-working-capital.ts';
 import {
+  zFinanceInventoryHealthAsk,
+  zFinanceInventoryHealthCommentaryAsk,
+  zFinanceInventoryHealthCommentaryOut,
+  zFinanceInventoryHealthOut,
+} from './finance-inventory-health.ts';
+import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
   zYearEnd,
@@ -1502,6 +1508,11 @@ export const financeContractParts = {
   financeWorkingCapital: {
     workbench: oc.input(zFinanceWorkingCapitalAsk).output(zFinanceWorkingCapitalOut),
     commentary: oc.input(zFinanceWorkingCapitalCommentaryAsk).output(zFinanceWorkingCapitalCommentaryOut),
+  },
+  // Wave 8C-1 (Refs #11094): Inventory Capital Health (60/90/180d+ aging, negative-stock & unclosed COGS TK 632, GL 152-156 tie-out, TT48 TK 2294 hint & Ly commentary).
+  financeInventoryHealth: {
+    workbench: oc.input(zFinanceInventoryHealthAsk).output(zFinanceInventoryHealthOut),
+    commentary: oc.input(zFinanceInventoryHealthCommentaryAsk).output(zFinanceInventoryHealthCommentaryOut),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of

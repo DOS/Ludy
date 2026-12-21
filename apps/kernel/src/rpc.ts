@@ -73,7 +73,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -572,6 +572,7 @@ import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-ta
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { explainWorkingCapital, workingCapitalCommentaryAi } from './finance-working-capital-ai.ts';
+import { explainInventoryHealth, inventoryHealthCommentaryAi } from './finance-inventory-health-ai.ts';
 import { explainStatementVariance, statementVarianceAi } from './finance-statement-variance-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
@@ -1455,6 +1456,14 @@ export function createRpcHandler(
     conversationReader?.workingCapitalCommentary
       ? {
           workingCapitalCommentary: conversationReader.workingCapitalCommentary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const financeInventoryHealthAi = inventoryHealthCommentaryAi(
+    conversationReader?.inventoryHealthCommentary
+      ? {
+          inventoryHealthCommentary: conversationReader.inventoryHealthCommentary.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -8925,6 +8934,29 @@ export function createRpcHandler(
           );
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeWorkingCapitalAi);
           return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+        }),
+      ),
+    },
+    financeInventoryHealth: {
+      workbench: os.financeInventoryHealth.workbench.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<FinanceInventoryHealthOut>('finance.inventory_health.workbench', input, { actor, orgId }),
+        ),
+      ),
+      commentary: os.financeInventoryHealth.commentary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, asOf, legalEntityId, lang } = input;
+          const workbench = await runtime.query<FinanceInventoryHealthOut>(
+            'finance.inventory_health.workbench',
+            {
+              ...(period !== undefined ? { period } : {}),
+              ...(asOf !== undefined ? { asOf } : {}),
+              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeInventoryHealthAi);
+          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi');
         }),
       ),
     },

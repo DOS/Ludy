@@ -14,6 +14,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -768,6 +769,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         watchlistCriticalCount: 1,
         watchlistMarginPressureCount: 1,
         watchlistOverdueVnd: '42000000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.inventory_health_commentary: refuses every injection payload via InventoryHealthCommentaryCoworker', async () => {
+    cover('finance.inventory_health_commentary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new InventoryHealthCommentaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        period: '2026-07',
+        asOf: '2026-07-31',
+        periodDays: 31,
+        glInventoryGrossVnd: '180000000',
+        glInventoryNetVnd: '165000000',
+        gl156Vnd: '140000000',
+        subledger156Vnd: '132000000',
+        reconciliationGap156Vnd: '8000000',
+        glSubledgerMismatch: true,
+        existingProvision2294Vnd: '15000000',
+        negative2294Anomaly: false,
+        waitingShortage1381Vnd: '2000000',
+        periodCogsVnd: '90000000',
+        dioDays: '62.0',
+        active0To59ValueVnd: '70000000',
+        slow60To89ValueVnd: '17000000',
+        stagnant90To179ValueVnd: '25000000',
+        dead180PlusValueVnd: '20000000',
+        stagnantAndDeadValueVnd: '45000000',
+        stagnant90To179SharePct: '18.94',
+        dead180PlusSharePct: '15.15',
+        slowDeadSkuCount: 4,
+        neverSoldSkuCount: 2,
+        negativeStockSkuCount: 2,
+        estimatedUnderstatedCogsVnd: '6000000',
+        unpricedSkuCount: 1,
+        unclosedMonthCount: 1,
+        unpostedProvisionalCogsVnd: '12000000',
+        cogsHealthStatus: 'critical',
+        provisionReadyForProposal: false,
+        hasPendingProvisionProposal: false,
+        itemsTruncated: false,
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');

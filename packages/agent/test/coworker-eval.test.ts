@@ -20,6 +20,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -1833,6 +1834,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    inventoryHealthCommentary: new InventoryHealthCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-07, cần rà soát tổng tồn kho 180.000.000 VND (DIO 62.0 ngày), 2 mặt hàng âm kho ước tính thiếu giá vốn 6.000.000 VND và 1 tháng chưa đóng sổ kho.',
       },
       usage: zeroUsage,
     })),
