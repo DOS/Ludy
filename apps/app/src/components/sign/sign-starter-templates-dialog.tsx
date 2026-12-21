@@ -301,7 +301,18 @@ export interface SignStarterTemplatesDialogProps {
   onInstalled?: ((result: SignTemplateInstallStarterCommandResult) => void | Promise<void>) | undefined;
 }
 
-function categoryTranslationKey(category: CategoryFilter): string {
+type CategoryTranslationKey =
+  | 'categoryAll'
+  | 'categoryCommercial'
+  | 'categoryConfidentiality'
+  | 'categorySales'
+  | 'categoryHandover'
+  | 'categoryLease'
+  | 'categoryFreelance'
+  | 'categoryAmendment'
+  | 'categoryCorporate';
+
+function categoryTranslationKey(category: CategoryFilter): CategoryTranslationKey {
   switch (category) {
     case 'all':
       return 'categoryAll';
@@ -533,10 +544,11 @@ export function SignStarterTemplatesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[90vh] w-[calc(100vw-1rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:p-6"
-        data-testid="sign-sme-starter-library-dialog"
-      >
+      <DialogContent className="flex max-h-[90vh] w-[calc(100vw-1rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:p-6">
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+          data-testid="sign-sme-starter-library-dialog"
+        >
         <DialogHeader className="shrink-0">
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>
@@ -759,6 +771,7 @@ export function SignStarterTemplatesDialog({
             {t('closeButton')}
           </Button>
         </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );
