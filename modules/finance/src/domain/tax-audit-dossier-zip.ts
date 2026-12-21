@@ -443,17 +443,35 @@ export function dedupeTaxDossierPath(
   }
   const slash = sanitizedPath.lastIndexOf('/');
   const dir = slash >= 0 ? sanitizedPath.slice(0, slash + 1) : '';
+  const dirLen = Array.from(dir).length;
   const base = slash >= 0 ? sanitizedPath.slice(slash + 1) : sanitizedPath;
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 && dot < base.length - 1 ? base.slice(0, dot) : base;
   const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot) : '';
 
+  const maxBaseForPath = Math.min(TAX_DOSSIER_MAX_SEGMENT_CHARS, MAX_PATH_CHARS - dirLen);
   for (let n = 2; n <= maxEntries + 1; n += 1) {
     const suffix = `-${n}${ext}`;
-    const maxStem = Math.max(1, TAX_DOSSIER_MAX_SEGMENT_CHARS - suffix.length);
-    const clipped = Array.from(stem).slice(0, maxStem).join('');
-    const candidate = `${dir}${guardWindowsReservedSegment(`${clipped}${suffix}`)}`;
-    if (!usedLower.has(candidate.toLowerCase())) {
+    const suffixLen = Array.from(suffix).length;
+    let candidate: string;
+    if (maxBaseForPath > suffixLen) {
+      const maxStem = maxBaseForPath - suffixLen;
+      const clipped = Array.from(stem).slice(0, maxStem).join('').replace(/[. ]+$/g, '') || 'f';
+      let leaf = guardWindowsReservedSegment(`${clipped}${suffix}`);
+      if (Array.from(leaf).length > maxBaseForPath) {
+        const overflow = Array.from(leaf).length - maxBaseForPath;
+        const trimmedStem =
+          Array.from(clipped)
+            .slice(0, Math.max(0, Array.from(clipped).length - overflow))
+            .join('')
+            .replace(/[. ]+$/g, '') || 'f';
+        leaf = `${trimmedStem}${suffix}`;
+      }
+      candidate = `${dir}${leaf}`;
+    } else {
+      candidate = sanitizeTaxDossierZipPath(`${dir}${stem}${suffix}`);
+    }
+    if (Array.from(candidate).length <= MAX_PATH_CHARS && !usedLower.has(candidate.toLowerCase())) {
       usedLower.add(candidate.toLowerCase());
       return candidate;
     }

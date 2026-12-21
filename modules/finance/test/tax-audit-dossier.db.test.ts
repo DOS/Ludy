@@ -993,7 +993,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     await adminQuery('DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1::uuid', [org.orgId]);
     await adminQuery(
       `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, updated_by)
-       VALUES ($1::uuid, ARRAY['vat_return', 'cit_annual'], 3, $2::uuid)`,
+       VALUES ($1::uuid, ARRAY['vat_return', 'cit_finalization'], 3, $2::uuid)`,
       [org.orgId, org.owner],
     );
     const recOldFile = await seedFile(org, 'cit-2027-v1.pdf', 'application/pdf');

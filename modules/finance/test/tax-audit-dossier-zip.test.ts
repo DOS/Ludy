@@ -578,6 +578,20 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     expect(Array.from(sanitizedLong).length).toBeLessThanOrEqual(180);
     expect(isSafeTaxDossierZipPath(sanitizedLong)).toBe(true);
 
+    // Colliding 180-char paths stay <= 180 chars after dedupe and pass isSafeTaxDossierZipPath
+    const maxLenPath = `${'d'.repeat(60)}/${'e'.repeat(59)}/${'f'.repeat(55)}.xml`;
+    expect(Array.from(maxLenPath).length).toBe(180);
+    const collidingZip = buildDeterministicZip([
+      { path: maxLenPath, data: Buffer.from('one', 'utf8') },
+      { path: maxLenPath, data: Buffer.from('two', 'utf8') },
+    ]);
+    const parsedColliding = parseDeterministicZip(collidingZip.bytes);
+    expect(parsedColliding).toHaveLength(2);
+    for (const entry of parsedColliding) {
+      expect(Array.from(entry.path).length).toBeLessThanOrEqual(180);
+      expect(isSafeTaxDossierZipPath(entry.path)).toBe(true);
+    }
+
     // CSV formula neutralization after leading control chars and invisible Unicode chars
     expect(neutralizeCsvCell('\x00=1+1')).toBe("'\x00=1+1");
     expect(neutralizeCsvCell('\u200B=HYPERLINK("https://evil.example")')).toBe(

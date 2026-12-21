@@ -696,7 +696,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
           OR ${prefixConditionSql(sql.ref('jl.account_code'), '341')}
         )
       GROUP BY 1, je.id, je.entry_date, je.source_type, je.source_id, je.description
-      ORDER BY je.entry_date DESC, je.id ASC
+      ORDER BY je.entry_date DESC, je.id ASC, 1 ASC
       LIMIT ${TB_EVIDENCE_LIMIT + 1}
     )
     SELECT
@@ -734,7 +734,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
     LEFT JOIN ludy_kernel.file f
       ON f.org_id = pd.org_id
      AND f.id = pd.source_file_id
-     AND f.original_deleted_at IS NULL`.execute(ctx.trx);
+     AND f.original_deleted_at IS NULL
+    ORDER BY ml.entry_date DESC, ml.entry_id ASC, ml.bucket ASC`.execute(ctx.trx);
 
   if (openSourcesRes.rows.length > TB_EVIDENCE_LIMIT) {
     truncatedByCode.set('244', true);
