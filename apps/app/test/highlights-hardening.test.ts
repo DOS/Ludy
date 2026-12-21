@@ -150,7 +150,7 @@ describe('highlights hardening (#11132): Unicode/BiDi/NFC quote hygiene & safe c
       formatHighlightNoteLine({
         startSeconds: 12,
         speakerLabel: 'Anh Nam',
-        text: '  \r\n\u2028\u2029\u202E\u2066\u2069\u200E\u200F\u061C\u200B\uFEFF\u0000\u001F\u0085\uD800\uDC00  ',
+        text: '  \r\n\u2028\u2029\u202E\u2066\u2069\u200E\u200F\u061C\u200B\uFEFF\u0000\u001F\u0085\uD800 \uDC00  ',
       }),
     ).toBe('');
 
