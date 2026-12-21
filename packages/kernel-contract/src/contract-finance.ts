@@ -436,6 +436,8 @@ import {
   zTaxFilingReceiptDownloadOut,
   zTaxFilingReceiptListAsk,
   zTaxFilingReceiptListOut,
+  zTaxFilingReceiptParseAsk,
+  zTaxFilingReceiptParseOut,
   zTaxFilingReceiptRecordAsk,
   zTaxFilingReceiptRecordOut,
   zTaxRiskAuditAsk,
@@ -1471,6 +1473,7 @@ export const financeContractParts = {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
+      parse: oc.input(zTaxFilingReceiptParseAsk).output(zTaxFilingReceiptParseOut),
     },
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
