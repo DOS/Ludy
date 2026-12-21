@@ -67,13 +67,14 @@ describe('working hours with bad input', () => {
     const windows = Array.from({ length: 200_000 }, (_, i) => ({ weekday: 3 as const, start: i % 600, end: 600 + (i % 600) }));
     expect(daysOf({ timeZone: 'UTC', windows })[2]).toEqual({ weekday: 3, on: true, start: '00:00', end: '19:59' });
   });
-  it('counts a weekday listed twice once and falls back from a blank or unknown zone', () => {
+  it('counts a weekday listed twice once and falls back only from a blank or control-bearing zone', () => {
     const days = daysOf(DEFAULT_WORKING_HOURS);
     const twice = [...days, { ...days[0]!, start: '06:00', end: '07:00' }];
     const result = hoursOf('UTC', twice);
     expect(result).toEqual({ hours: { timeZone: 'UTC', windows: DEFAULT_WORKING_HOURS.windows } });
     expect(hoursOf('', days)).toMatchObject({ hours: { timeZone: 'Asia/Ho_Chi_Minh' } });
-    expect(hoursOf('Not/AZone', days)).toMatchObject({ hours: { timeZone: 'Asia/Ho_Chi_Minh' } });
+    // A zone this browser does not know is kept for the server to judge.
+    expect(hoursOf('Not/AZone', days)).toMatchObject({ hours: { timeZone: 'Not/AZone' } });
     expect(hoursOf('UTC\n', days)).toMatchObject({ hours: { timeZone: 'Asia/Ho_Chi_Minh' } });
   });
 });
