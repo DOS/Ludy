@@ -168,7 +168,6 @@ await bootstrapDom.teardownScopedDom();
 const {
   InventoryHealthWorkbench,
   buildInventoryProvisionDraft,
-  buildInventoryProvisionIdempotencyKey,
   clampAgingBarPct,
   filterSlowDeadSkus,
   getProvisionBlockingReasons,
@@ -920,15 +919,7 @@ describe('InventoryHealthWorkbench interactive DOM flows (#11098)', () => {
     };
     expect(submitted.command).toBe(JOURNAL_VOUCHER_COMMAND);
     expect(submitted.idempotencyKey).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    );
-    expect(submitted.idempotencyKey).toBe(
-      buildInventoryProvisionIdempotencyKey({
-        legalEntityId: ENTITY_ID,
-        asOf: '2026-11-30',
-        existing2294Balance: '20000000',
-        targetWholeVnd: '35000000',
-      }),
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
     expect(submitted.input.date).toBe('2026-11-30');
     expect(submitted.input.legalEntityId).toBe(ENTITY_ID);
@@ -943,36 +934,7 @@ describe('InventoryHealthWorkbench interactive DOM flows (#11098)', () => {
     expect(createdLink?.getAttribute('href')).toBe(`/demo/inbox/${PROPOSAL_ID}`);
   });
 
-  it('derives deterministic cross-user TK 2294 idempotencyKey and invalidates workbench on 409 conflict (#11233)', async () => {
-    const k1 = buildInventoryProvisionIdempotencyKey({
-      legalEntityId: ENTITY_ID,
-      asOf: '2026-11-30',
-      existing2294Balance: '20000000',
-      targetWholeVnd: '35000000',
-    });
-    const k2 = buildInventoryProvisionIdempotencyKey({
-      legalEntityId: ENTITY_ID,
-      asOf: '2026-11-30',
-      existing2294Balance: '20000000',
-      targetWholeVnd: '35000000',
-    });
-    const kDiffTarget = buildInventoryProvisionIdempotencyKey({
-      legalEntityId: ENTITY_ID,
-      asOf: '2026-11-30',
-      existing2294Balance: '20000000',
-      targetWholeVnd: '40000000',
-    });
-    const kDiffEntity = buildInventoryProvisionIdempotencyKey({
-      legalEntityId: OTHER_ENTITY_ID,
-      asOf: '2026-11-30',
-      existing2294Balance: '20000000',
-      targetWholeVnd: '35000000',
-    });
-    expect(k1).toBe(k2);
-    expect(k1).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-    expect(k1).not.toBe(kDiffTarget);
-    expect(k1).not.toBe(kDiffEntity);
-
+  it('invalidates financeInventoryHealth.workbench and inbox.list immediately on 409 duplicate conflict without invalidating AI commentary (#11233)', async () => {
     expect(isInventoryProvisionConflictError({ status: 409 })).toBe(true);
     expect(isInventoryProvisionConflictError({ code: 'DUPLICATE_PROVISION_PROPOSAL' })).toBe(true);
     expect(isInventoryProvisionConflictError({ data: { code: 'CONFLICT' } })).toBe(true);

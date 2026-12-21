@@ -382,40 +382,6 @@ export function buildInventoryProvisionDraft(
   }
 }
 
-function fnv1a32(input: string, seed: number): number {
-  let hash = seed >>> 0;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-/**
- * Deterministic RFC-4122 v5-formatted UUID for TK 2294 provision idempotencyKey (passes z.uuid()).
- * Concurrent users submitting the exact same entity, asOf date, baseline TK 2294 balance, and
- * whole-VND target automatically produce the same idempotencyKey and deduplicate at inbox.request.
- */
-export function buildInventoryProvisionIdempotencyKey(params: {
-  readonly legalEntityId: string;
-  readonly asOf: string;
-  readonly existing2294Balance: string;
-  readonly targetWholeVnd: string;
-}): string {
-  const seed = `inventory-provision-2294:${params.legalEntityId}:${params.asOf}:${params.existing2294Balance}:${params.targetWholeVnd}`;
-  const h1 = fnv1a32(`a:${seed}`, 0x811c9dc5);
-  const h2 = fnv1a32(`b:${seed}`, 0x9e3779b9);
-  const h3 = fnv1a32(`c:${seed}`, 0x85ebca6b);
-  const h4 = fnv1a32(`d:${seed}`, 0xc2b2ae35);
-
-  const p1 = h1.toString(16).padStart(8, '0');
-  const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
-  const p3 = (0x5000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
-  const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
-  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0')).slice(0, 12);
-  return `${p1}-${p2}-${p3}-${p4}-${p5}`;
-}
-
 /** Detects 409 / DUPLICATE_PROVISION_PROPOSAL conflicts so the workbench refreshes to show the concurrent pending proposal. */
 export function isInventoryProvisionConflictError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -615,6 +581,7 @@ export function InventoryHealthWorkbench({
   const [provisionSheetOpen, setProvisionSheetOpen] = useState(false);
   const [targetProvisionInput, setTargetProvisionInput] = useState('');
   const [provisionNote, setProvisionNote] = useState('');
+  const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState(() => crypto.randomUUID());
   const [sheetCreatedProposalId, setSheetCreatedProposalId] = useState<string | null>(null);
   const [optimisticPendingProposal, setOptimisticPendingProposal] = useState<{
     id: string;
@@ -714,11 +681,17 @@ export function InventoryHealthWorkbench({
     setProvisionSheetOpen(false);
     setTargetProvisionInput('');
     setProvisionNote('');
+    setSubmitIdempotencyKey(crypto.randomUUID());
     setSheetCreatedProposalId(null);
     setOptimisticPendingProposal(null);
     setSubmitError(null);
     requestResetRef.current();
   }, [legalEntityId, selectedPeriod]);
+
+  // Renew the per-draft idempotency key when locale changes (description/memo text changes with locale).
+  useEffect(() => {
+    setSubmitIdempotencyKey(crypto.randomUUID());
+  }, [locale]);
 
   const canCreateProvision = isAuthorizedForInventoryProvision(role, orgLoaded);
   const optimisticPendingId =
@@ -760,6 +733,22 @@ export function InventoryHealthWorkbench({
       ? draftResult
       : null;
 
+  // Renew the per-draft idempotency key if background poll refreshes asOf / existing2294Balance while idle.
+  // Note: ludy_kernel.idempotency_key is keyed by (org_id, actor_key, key) with 7-day retention and checks
+  // request_sha256, so a per-draft random UUID protects same-attempt retries without locking out post-rejection
+  // resubmissions or note/locale edits; cross-user concurrency is enforced by backend 409 DUPLICATE_PROVISION_PROPOSAL.
+  const draftPayloadSignature = validBalancedDraft
+    ? JSON.stringify(validBalancedDraft.request)
+    : '';
+  const prevPayloadSignatureRef = useRef(draftPayloadSignature);
+  useEffect(() => {
+    if (prevPayloadSignatureRef.current === draftPayloadSignature) return;
+    prevPayloadSignatureRef.current = draftPayloadSignature;
+    if (!requestMutation.isPending) {
+      setSubmitIdempotencyKey(crypto.randomUUID());
+    }
+  }, [draftPayloadSignature, requestMutation.isPending]);
+
   const slowDeadBucketCounts = useMemo(() => {
     const counts = buildEmptySlowDeadCounts();
     if (!data) return counts;
@@ -787,6 +776,7 @@ export function InventoryHealthWorkbench({
     provisionTriggerRef.current = triggerEl;
     setSheetCreatedProposalId(null);
     setSubmitError(null);
+    setSubmitIdempotencyKey(crypto.randomUUID());
     requestMutation.reset();
     setProvisionSheetOpen(true);
   };
@@ -805,17 +795,11 @@ export function InventoryHealthWorkbench({
     }
     const submittedScope = activeScopeRef.current;
     const baselineUpdatedAt = workbenchQuery.dataUpdatedAt;
-    const idempotencyKey = buildInventoryProvisionIdempotencyKey({
-      legalEntityId: data.legalEntityId,
-      asOf: data.asOf,
-      existing2294Balance: validBalancedDraft.existingVnd,
-      targetWholeVnd: validBalancedDraft.targetVnd,
-    });
     setSubmitError(null);
     requestMutation.mutate(
       {
         command: JOURNAL_VOUCHER_COMMAND,
-        idempotencyKey,
+        idempotencyKey: submitIdempotencyKey,
         input: validBalancedDraft.request,
       },
       {
@@ -823,6 +807,7 @@ export function InventoryHealthWorkbench({
           if (activeScopeRef.current !== submittedScope) return;
           setSheetCreatedProposalId(res.proposalId);
           setOptimisticPendingProposal({ id: res.proposalId, baselineUpdatedAt });
+          setSubmitIdempotencyKey(crypto.randomUUID());
           setSubmitError(null);
         },
         onError: (err) => {
@@ -2131,6 +2116,7 @@ export function InventoryHealthWorkbench({
                       value={targetProvisionInput}
                       onChange={(e) => {
                         setTargetProvisionInput(e.target.value);
+                        setSubmitIdempotencyKey(crypto.randomUUID());
                         setSubmitError(null);
                       }}
                       aria-invalid={
@@ -2162,6 +2148,7 @@ export function InventoryHealthWorkbench({
                       value={provisionNote}
                       onChange={(e) => {
                         setProvisionNote(e.target.value);
+                        setSubmitIdempotencyKey(crypto.randomUUID());
                         setSubmitError(null);
                       }}
                       data-testid="inventory-health-provision-note-input"
