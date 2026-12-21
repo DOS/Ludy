@@ -49,24 +49,84 @@ export interface OpenActionMemberLike {
 const OPEN_ACTIONS_SEARCH_MAX_CHARS = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz ]|$)/;
 const NON_DEFAULT_OWNER_SCOPES: readonly Exclude<OpenActionOwnerScope, 'all'>[] = ['mine', 'unassigned'];
 const NON_DEFAULT_GROUP_MODES: readonly Exclude<OpenActionsGroupMode, 'none'>[] = ['meeting', 'owner'];
 
-function sanitizeUuidParam(raw: string | null): string {
-  if (raw === null) return '';
+function scrubLoneSurrogates(value: string): string {
+  return value.replace(/\p{Cs}/gu, '');
+}
+
+function cleanInline(value: string): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return scrubLoneSurrogates(value)
+    .replace(/\r\n?|\n|\u0085|\u2028|\u2029|\t/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function cleanMultiline(value: string): string {
+  if (typeof value !== 'string' || value === '') return '';
+  const lines = scrubLoneSurrogates(value)
+    .replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .split('\n')
+    .map((line) => line.replace(/\s+/gu, ' ').trim());
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start] === '') start += 1;
+  while (end > start && lines[end - 1] === '') end -= 1;
+  if (start >= end) return '';
+  return lines
+    .slice(start, end)
+    .map((line, index) => (index === 0 || line === '' ? line : `  ${line}`))
+    .join('\n');
+}
+
+function normalizeIdKey(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return cleanInline(raw).toLowerCase();
+}
+
+function sanitizeUuidParam(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : '';
 }
 
-function sanitizeSearchParam(raw: string | null): string {
-  if (raw === null) return '';
-  // Strip ASCII control characters so pasted or malformed URLs cannot inject invisible text.
-  let out = '';
-  for (const ch of raw) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code >= 0x20 && code !== 0x7f) out += ch;
-  }
-  return Array.from(out.trim()).slice(0, OPEN_ACTIONS_SEARCH_MAX_CHARS).join('');
+function sanitizeSearchParam(raw: string | null | undefined): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const cleaned = cleanInline(raw);
+  if (cleaned === '') return '';
+  return Array.from(cleaned).slice(0, OPEN_ACTIONS_SEARCH_MAX_CHARS).join('').trim();
+}
+
+function sanitizeRelativePathname(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '/';
+  const scrubbed = scrubLoneSurrogates(raw)
+    .replace(/[\r\n\t\u0085\u2028\u2029]/g, '')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .trim();
+  const pathOnly = scrubbed.split(/[?#]/, 1)[0] ?? '';
+  const normalizedSlashes = pathOnly.replace(/\\/g, '/').replace(/^\/+/, '');
+  return `/${normalizedSlashes}`;
+}
+
+function sanitizeHash(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '';
+  const scrubbed = scrubLoneSurrogates(raw)
+    .replace(/[\r\n\t\u0085\u2028\u2029]/g, '')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .trim()
+    .replace(/^#+/, '')
+    .trim();
+  return scrubbed !== '' ? `#${scrubbed}` : '';
 }
 
 function pickAllowlisted<T extends string, F extends string>(
@@ -87,7 +147,7 @@ export function hasActiveOpenActionsFilter(filters: OpenActionsFilters): boolean
     filters.partyId !== '' ||
     filters.dealId !== '' ||
     filters.projectId !== '' ||
-    filters.q.trim() !== ''
+    sanitizeSearchParam(filters.q) !== ''
   );
 }
 
@@ -123,7 +183,7 @@ export function buildOpenActionsFilterUrl(
   location: { pathname: string; search?: string | undefined; hash?: string | undefined },
   state: OpenActionsUrlState,
 ): string {
-  const params = new URLSearchParams(location.search ?? '');
+  const params = new URLSearchParams(typeof location.search === 'string' ? location.search : '');
   const setOrDelete = (key: string, value: string | null) => {
     if (value !== null && value !== '') params.set(key, value);
     else params.delete(key);
@@ -144,9 +204,10 @@ export function buildOpenActionsFilterUrl(
   setOrDelete('oaDeal', cleanDeal !== '' ? cleanDeal : null);
   setOrDelete('oaProject', cleanProject !== '' ? cleanProject : null);
 
+  const pathname = sanitizeRelativePathname(location.pathname);
   const query = params.toString();
-  const hash = location.hash ?? '';
-  return `${location.pathname}${query ? `?${query}` : ''}${hash}`;
+  const hash = sanitizeHash(location.hash);
+  return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
 
 /** Persists Open Actions filters and grouping in the address bar via diff-guarded history.replaceState. */
@@ -163,25 +224,51 @@ export function syncOpenActionsFilterUrl(state: OpenActionsUrlState): void {
   }
 }
 
-function cleanInline(value: string): string {
-  return value.replace(/\s+/gu, ' ').trim();
+function parseStrictIsoDay(raw: string): { year: string; month: string; day: string } | null {
+  const match = ISO_DAY_RE.exec(raw);
+  if (!match) return null;
+  const [, yearStr, monthStr, dayStr] = match;
+  if (!yearStr || !monthStr || !dayStr) return null;
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(0, 0, 0, 0);
+  if (!Number.isFinite(probe.getTime())) return null;
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year: yearStr, month: monthStr, day: dayStr };
 }
 
-function cleanMultiline(value: string): string {
-  return value.replace(/\r\n?/g, '\n').trim().replaceAll('\n', '\n  ');
+function isValidIsoTimestamp(iso: unknown): iso is string {
+  if (typeof iso !== 'string') return false;
+  const clean = cleanInline(iso);
+  if (clean === '') return false;
+  const prefixMatch = ISO_DATETIME_DATE_PREFIX_RE.exec(clean);
+  if (!prefixMatch?.[1] || parseStrictIsoDay(prefixMatch[1]) === null) return false;
+  return Number.isFinite(Date.parse(clean));
 }
 
 function formatDay(day: string, locale: 'vi' | 'en'): string {
   const clean = cleanInline(day);
-  if (locale === 'vi') {
-    const m = ISO_DAY_RE.exec(clean);
-    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-  }
-  return clean;
+  if (clean === '') return '';
+  const parsed = parseStrictIsoDay(clean);
+  if (parsed === null) return '';
+  return locale === 'vi'
+    ? `${parsed.day}/${parsed.month}/${parsed.year}`
+    : `${parsed.year}-${parsed.month}-${parsed.day}`;
 }
 
 function formatTimestampDay(iso: string, locale: 'vi' | 'en'): string {
-  const day = vnDateOf(iso);
+  if (!isValidIsoTimestamp(iso)) return '';
+  const day = vnDateOf(cleanInline(iso));
   return day !== '' ? formatDay(day, locale) : '';
 }
 
@@ -190,12 +277,17 @@ function resolveMemberName(
   userId: string,
   fallback: string,
 ): string {
-  const found = members.find((m) => m.userId === userId);
-  if (found) {
-    const label = found.displayName?.trim() || found.email.trim();
-    if (label !== '') return label;
+  const needle = normalizeIdKey(userId);
+  if (needle !== '') {
+    const found = members.find((m) => normalizeIdKey(m.userId) === needle);
+    if (found) {
+      const displayName = typeof found.displayName === 'string' ? cleanInline(found.displayName) : '';
+      if (displayName !== '') return displayName;
+      const email = typeof found.email === 'string' ? cleanInline(found.email) : '';
+      if (email !== '') return email;
+    }
   }
-  return fallback;
+  return cleanInline(fallback);
 }
 
 function resolveOpenActionOwner(
@@ -203,12 +295,13 @@ function resolveOpenActionOwner(
   members: readonly OpenActionMemberLike[],
   unassignedLabel: string,
 ): { key: string; label: string } {
-  if (row.whoUserId) {
+  const normalizedUserId = normalizeIdKey(row.whoUserId);
+  if (normalizedUserId !== '') {
     const resolved = cleanInline(
-      resolveMemberName(members, row.whoUserId, row.who) || (row.assigneeSeat ?? ''),
+      resolveMemberName(members, normalizedUserId, row.who) || (row.assigneeSeat ?? ''),
     );
     return {
-      key: `user:${row.whoUserId}`,
+      key: `user:${normalizedUserId}`,
       label: resolved !== '' ? resolved : unassignedLabel,
     };
   }
@@ -227,8 +320,9 @@ function formatChecklistDue(
   row: Pick<OpenActionItemRow, 'whenDate' | 'when'>,
   locale: 'vi' | 'en',
 ): string | null {
-  if (row.whenDate !== null && row.whenDate.trim() !== '') {
-    return formatDay(row.whenDate, locale);
+  if (typeof row.whenDate === 'string' && row.whenDate.trim() !== '') {
+    const formatted = formatDay(row.whenDate, locale);
+    if (formatted !== '') return formatted;
   }
   const spoken = cleanInline(row.when);
   return spoken !== '' ? spoken : null;
@@ -256,8 +350,10 @@ export function formatOpenActionsChecklistPlainText(
   if (rows.length === 0) return '';
   const locale = options.locale ?? 'vi';
   const members = options.members ?? [];
+  const customUnassigned = typeof options.unassignedLabel === 'string' ? cleanInline(options.unassignedLabel) : '';
   const unassignedLabel =
-    options.unassignedLabel ?? (locale === 'en' ? 'Unassigned' : 'Chưa giao');
+    customUnassigned !== '' ? customUnassigned : (locale === 'en' ? 'Unassigned' : 'Chưa giao');
+  const untitledMeeting = locale === 'en' ? 'Untitled meeting' : 'Cuộc họp';
   const overdueTag = locale === 'en' ? 'OVERDUE' : 'QUÁ HẠN';
   const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
 
@@ -277,30 +373,38 @@ export function formatOpenActionsChecklistPlainText(
       const meetingTitle = cleanInline(row.meetingTitle);
       if (meetingTitle !== '') meta.push(meetingTitle);
     }
+    if (title === '') {
+      return meta.length > 0 ? `- [ ] (${meta.join(' | ')})` : '- [ ]';
+    }
     return meta.length > 0 ? `- [ ] ${title} (${meta.join(' | ')})` : `- [ ] ${title}`;
   };
 
   if (options.groupBy === 'meeting') {
     const groups = new Map<
       string,
-      { meetingTitle: string; heldAt: string; items: Array<(typeof rows)[number]> }
+      { meetingTitle: string; day: string; items: Array<(typeof rows)[number]> }
     >();
     for (const row of rows) {
-      const existing = groups.get(row.meetingId);
+      const meetingKey = normalizeIdKey(row.meetingId);
+      const title = cleanInline(row.meetingTitle);
+      const day = formatTimestampDay(row.heldAt, locale);
+      const existing = groups.get(meetingKey);
       if (existing) {
         existing.items.push(row);
+        if (existing.meetingTitle === '' && title !== '') existing.meetingTitle = title;
+        if (existing.day === '' && day !== '') existing.day = day;
       } else {
-        groups.set(row.meetingId, {
-          meetingTitle: cleanInline(row.meetingTitle),
-          heldAt: row.heldAt,
+        groups.set(meetingKey, {
+          meetingTitle: title,
+          day,
           items: [row],
         });
       }
     }
     return [...groups.values()]
       .map((group) => {
-        const day = formatTimestampDay(group.heldAt, locale);
-        const header = day !== '' ? `${group.meetingTitle} (${day})` : group.meetingTitle;
+        const meetingTitle = group.meetingTitle !== '' ? group.meetingTitle : untitledMeeting;
+        const header = group.day !== '' ? `${meetingTitle} (${group.day})` : meetingTitle;
         const lines = group.items.map((row) =>
           formatRowLine(row, { includeOwner: true, includeMeeting: false }),
         );
@@ -351,19 +455,42 @@ export function isDigestAnswerStale(
 }
 
 const DIGEST_TASK_STATUS_LABELS: Record<'vi' | 'en', Record<string, string>> = {
-  vi: {
+  vi: Object.assign(Object.create(null) as Record<string, string>, {
     todo: 'Chưa làm',
     in_progress: 'Đang làm',
     waiting: 'Đang chờ',
     in_review: 'Chờ duyệt',
-  },
-  en: {
+  }),
+  en: Object.assign(Object.create(null) as Record<string, string>, {
     todo: 'To do',
     in_progress: 'In progress',
     waiting: 'Waiting',
     in_review: 'In review',
-  },
+  }),
 };
+
+function formatDigestTaskStatus(status: string, locale: 'vi' | 'en'): string {
+  const cleanStatus = cleanInline(status);
+  if (cleanStatus === '') return '';
+  const labels = locale === 'en' ? DIGEST_TASK_STATUS_LABELS.en : DIGEST_TASK_STATUS_LABELS.vi;
+  if (Object.hasOwn(labels, cleanStatus)) {
+    const label = labels[cleanStatus];
+    if (label !== undefined) return label;
+  }
+  return cleanStatus;
+}
+
+function normalizeCitationFacts(facts: readonly number[], maxLine: number): number[] {
+  if (!Array.isArray(facts) || maxLine < 1) return [];
+  const seen = new Set<number>();
+  const valid: number[] = [];
+  for (const n of facts) {
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > maxLine || seen.has(n)) continue;
+    seen.add(n);
+    valid.push(n);
+  }
+  return valid;
+}
 
 function formatDigestOpenItem(
   n: number,
@@ -376,20 +503,31 @@ function formatDigestOpenItem(
   const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
   const title = cleanMultiline(item.title);
   const meta: string[] = [];
-  const owner = item.whoUserId
-    ? cleanInline(resolveMemberName(members, item.whoUserId, item.who) || (item.assigneeSeat ?? ''))
+  const normalizedUserId = normalizeIdKey(item.whoUserId);
+  const owner = normalizedUserId !== ''
+    ? cleanInline(resolveMemberName(members, normalizedUserId, item.who) || (item.assigneeSeat ?? ''))
     : cleanInline(item.assigneeSeat ?? '') || cleanInline(item.who);
   if (owner !== '') meta.push(owner);
   if (item.assigned) {
-    if (item.taskStatus !== null) {
-      meta.push(DIGEST_TASK_STATUS_LABELS[locale][item.taskStatus] ?? item.taskStatus);
+    if (typeof item.taskStatus === 'string') {
+      const statusLabel = formatDigestTaskStatus(item.taskStatus, locale);
+      if (statusLabel !== '') meta.push(statusLabel);
     }
   } else {
     meta.push(unassignedLabel);
   }
-  const due = briefItemDue(item);
-  if (due !== null) {
-    meta.push(`${duePrefix}: ${formatDay(due, locale)}`);
+  const due =
+    item.due !== null
+      ? (isValidIsoTimestamp(item.due) ? briefItemDue({ due: cleanInline(item.due), whenDate: null }) : null)
+      : briefItemDue({ due: null, whenDate: item.whenDate });
+  if (typeof due === 'string') {
+    const formattedDue = formatDay(due, locale);
+    if (formattedDue !== '') {
+      meta.push(`${duePrefix}: ${formattedDue}`);
+    }
+  }
+  if (title === '') {
+    return meta.length > 0 ? `- [${n}] ${openLabel}: (${meta.join(' | ')})` : `- [${n}] ${openLabel}`;
   }
   return meta.length > 0
     ? `- [${n}] ${openLabel}: ${title} (${meta.join(' | ')})`
@@ -414,12 +552,11 @@ export function formatWeeklyDigestPlainText(
   options: FormatWeeklyDigestOptions = {},
 ): string {
   if (facts.empty || facts.meetings.length === 0) return '';
+  const hasFacts = facts.meetings.some((m) => m.decisions.length > 0 || m.items.length > 0);
+  if (!hasFacts) return '';
+
   const locale = options.locale ?? 'vi';
   const members = options.members ?? [];
-  const lines = digestLines(facts);
-  if (lines.length === 0) return '';
-
-  const pageKey = factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`));
   const header =
     locale === 'en'
       ? `This week in your meetings (Last ${facts.days} days)`
@@ -428,29 +565,46 @@ export function formatWeeklyDigestPlainText(
 
   const vy = options.vyAnswer ?? null;
   const daysMatch = options.vyAnswerDays === undefined || options.vyAnswerDays === facts.days;
-  if (
-    vy !== null &&
-    daysMatch &&
-    vy.state === 'written' &&
-    vy.sentences.length > 0 &&
-    !isDigestAnswerStale(vy, lines.length, pageKey)
-  ) {
-    const vyHeading = locale === 'en' ? 'Vy summary (draft):' : 'Vy tóm tắt (bản nháp):';
-    const citePrefix = locale === 'en' ? 'Based on' : 'Căn cứ';
-    const vyLines = vy.sentences.map(
-      (s) => `- ${cleanMultiline(s.text)} (${citePrefix}: ${s.facts.join(', ')})`,
-    );
-    sections.push([vyHeading, ...vyLines].join('\n'));
+  if (vy !== null && daysMatch && vy.state === 'written' && vy.sentences.length > 0) {
+    let lines: ReturnType<typeof digestLines> | null = null;
+    try {
+      lines = digestLines(facts);
+    } catch {
+      lines = null;
+    }
+    if (lines !== null && lines.length > 0) {
+      const pageKey = factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`));
+      if (!isDigestAnswerStale(vy, lines.length, pageKey)) {
+        const vyHeading = locale === 'en' ? 'Vy summary (draft):' : 'Vy tóm tắt (bản nháp):';
+        const citePrefix = locale === 'en' ? 'Based on' : 'Căn cứ';
+        const vyLines: string[] = [];
+        for (const s of vy.sentences) {
+          const text = cleanMultiline(s.text);
+          if (text === '') continue;
+          const validFacts = normalizeCitationFacts(s.facts, lines.length);
+          vyLines.push(
+            validFacts.length > 0
+              ? `- ${text} (${citePrefix}: ${validFacts.join(', ')})`
+              : `- ${text}`,
+          );
+        }
+        if (vyLines.length > 0) {
+          sections.push([vyHeading, ...vyLines].join('\n'));
+        }
+      }
+    }
   }
 
   const decisionLabel = locale === 'en' ? 'Decided' : 'Đã chốt';
+  const untitledMeeting = locale === 'en' ? 'Untitled meeting' : 'Cuộc họp';
   let n = 0;
   let meetingNum = 0;
   for (const meeting of facts.meetings) {
     const factLines: string[] = [];
     for (const decision of meeting.decisions) {
       n += 1;
-      factLines.push(`- [${n}] ${decisionLabel}: ${cleanMultiline(decision)}`);
+      const cleanDecision = cleanMultiline(decision);
+      factLines.push(cleanDecision !== '' ? `- [${n}] ${decisionLabel}: ${cleanDecision}` : `- [${n}] ${decisionLabel}`);
     }
     for (const item of meeting.items) {
       n += 1;
@@ -459,7 +613,8 @@ export function formatWeeklyDigestPlainText(
     if (factLines.length > 0) {
       meetingNum += 1;
       const day = formatTimestampDay(meeting.startedAt, locale);
-      const title = cleanInline(meeting.title);
+      const rawTitle = cleanInline(meeting.title);
+      const title = rawTitle !== '' ? rawTitle : untitledMeeting;
       const meetingHeader = day !== '' ? `${meetingNum}. ${title} (${day})` : `${meetingNum}. ${title}`;
       sections.push([meetingHeader, ...factLines].join('\n'));
     }
@@ -468,12 +623,19 @@ export function formatWeeklyDigestPlainText(
   return sections.join('\n\n');
 }
 
-/** Copies plain text to the clipboard; returns false when text is empty, unavailable, or denied. */
+/** Copies plain text to the clipboard; returns false when text is blank, unavailable, or denied. */
 export async function copyPlainText(
   text: string,
   clipboard: Pick<Clipboard, 'writeText'> | undefined,
 ): Promise<boolean> {
-  if (text === '' || !clipboard?.writeText) return false;
+  if (
+    typeof text !== 'string' ||
+    text.trim() === '' ||
+    cleanInline(text) === '' ||
+    typeof clipboard?.writeText !== 'function'
+  ) {
+    return false;
+  }
   try {
     await clipboard.writeText(text);
     return true;
