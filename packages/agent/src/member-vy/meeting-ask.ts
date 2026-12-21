@@ -142,6 +142,26 @@ export function quotedPhrases(text: string): string[] {
   return out;
 }
 
+/** The text with every phrase between quotation marks taken out (a space in its place), marks included, by the same rules as `quotedPhrases`. A mark that never closes quotes nothing and stays. One linear pass. */
+export function withoutQuotedPhrases(text: string): string {
+  const chars = [...text];
+  const kept: string[] = [];
+  let open = -1;
+  let from = 0;
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i] as string;
+    if (open < 0) {
+      if (OPENING.has(c) || TOGGLING.has(c)) open = i;
+    } else if (CLOSING.has(c) || TOGGLING.has(c)) {
+      kept.push(chars.slice(from, open).join(''), ' ');
+      from = i + 1;
+      open = -1;
+    }
+  }
+  kept.push(chars.slice(from).join(''));
+  return kept.join('');
+}
+
 // A contact the scan found that is a way to reach a person (an address or a phone number), not a link.
 const isPerson = isTrustedPersonContact;
 
