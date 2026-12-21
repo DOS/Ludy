@@ -65,6 +65,8 @@ export function DocumentRequestDrawer({
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setRecipientName(initialRecipientName ?? '');
+      setChannel('zalo_copy');
+      setIncludeUploadLink(true);
       setNote(initialNote ?? '');
       setDueDate(undefined);
       setCreatedLink(initialCreatedLink ?? null);

@@ -188,12 +188,14 @@ function readSrc(relPath: string): string {
 describe('Audit R13-3 (#11233): useUrlTab SPA navigation & #hash precedence', () => {
   const domHarness = createScopedDomHarness();
 
-  afterEach(() => {
-    domHarness.cleanup();
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    vi.unstubAllGlobals();
   });
 
   it('syncs active tab with TanStack Router pushState navigations to /stock#health and back to /stock', async () => {
     const body = domHarness.installScopedDom();
+    vi.stubGlobal('scrollTo', () => undefined);
     const history = createMemoryHistory({ initialEntries: ['/acme/stock'] });
     let capturedSetTab: ((next: (typeof STOCK_TABS)[number]) => void) | null = null;
 
