@@ -366,7 +366,7 @@ describe('meeting-prep-copy hardening (#10528)', () => {
     });
   });
 
-  describe('case-insensitive member and prepByAgendaId lookups with identity preservation', () => {
+  describe('case-insensitive member and prepByAgendaId lookups with shallow-copy fast paths', () => {
     it('resolves mixed-case member UUIDs in O(N+M) and falls back to email when displayName cleans to empty', () => {
       const brief = makeBrief({
         decisions: [],
@@ -408,7 +408,7 @@ describe('meeting-prep-copy hardening (#10528)', () => {
       expect(out).toContain('- [2] Đối chiếu công nợ (nam@example.com | Chưa làm)');
     });
 
-    it('matches mixed-case prepByAgendaId keys, rejects blank IDs, and preserves identity on all filters', () => {
+    it('matches mixed-case prepByAgendaId keys, rejects blank IDs, and returns shallow copies on all filters', () => {
       const evMixed = makeEvent({ id: 'abc-DEF-123', meetingId: null });
       const evBlank = makeEvent({ id: '   \u200B   ', meetingId: null });
       const evRecorded = makeEvent({ id: 'ABC-def-123', meetingId: 'm-1' });

@@ -56,8 +56,10 @@ const INVISIBLE_FILLERS_AND_FORMAT_RE =
   /[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0]+/gu;
 const RAW_UUID_PATTERN =
   /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const RAW_UUID_EMAIL_PATTERN =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])@[^\s),;]+/gi;
 const PAREN_UUID_PATTERN =
-  /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])\s*\)/gi;
+  /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])(?:@[^\s)]+)?\s*\)/gi;
 const MAX_JS_DATE_MS = 8_640_000_000_000_000;
 const EMPTY_PREP_MAP: ReadonlyMap<string, unknown> = new Map();
 
@@ -188,13 +190,12 @@ function cleanMultiline(value: unknown): string {
 function scrubUuidLabel(value: unknown): string {
   const cleaned = cleanInline(value);
   if (cleaned === '') return '';
-  const withoutUuid = cleaned
+  return cleaned
     .replace(PAREN_UUID_PATTERN, '')
+    .replace(RAW_UUID_EMAIL_PATTERN, '')
     .replace(RAW_UUID_PATTERN, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (withoutUuid === '' || withoutUuid.startsWith('@')) return '';
-  return withoutUuid;
 }
 
 function parseValidIsoDay(value: unknown): { year: string; month: string; day: string } | null {
@@ -543,27 +544,16 @@ function buildMemberLabelMap(members: readonly OpenActionMemberLike[]): Map<stri
 
 function resolveBriefItemOwner(
   item: SeriesOpenItem,
-  members: readonly OpenActionMemberLike[] | ReadonlyMap<string, string>,
+  memberLabels: ReadonlyMap<string, string>,
 ): string {
   if (!isPlainRecord(item) || item.whoMoved === true) return '';
   if (typeof item.whoUserId === 'string' && item.whoUserId !== '') {
     const lookupKey = normalizeLookupId(item.whoUserId);
-    if (lookupKey !== '') {
-      if (isReadableMap(members)) {
-        const label = members.get(lookupKey);
-        if (typeof label === 'string') {
-          const scrubbed = scrubUuidLabel(label);
-          if (scrubbed !== '') return scrubbed;
-        }
-      } else if (Array.isArray(members)) {
-        const found = members.find(
-          (m) => isPlainRecord(m) && normalizeLookupId(m.userId) === lookupKey,
-        );
-        if (found) {
-          const displayName = found.displayName !== null ? scrubUuidLabel(found.displayName) : '';
-          const label = displayName !== '' ? displayName : scrubUuidLabel(found.email);
-          if (label !== '') return label;
-        }
+    if (lookupKey !== '' && isReadableMap(memberLabels)) {
+      const label = memberLabels.get(lookupKey);
+      if (typeof label === 'string') {
+        const scrubbed = scrubUuidLabel(label);
+        if (scrubbed !== '') return scrubbed;
       }
     }
     return scrubUuidLabel(item.who);
@@ -581,7 +571,7 @@ function formatBriefOpenItem(
   n: number,
   item: SeriesOpenItem,
   locale: 'vi' | 'en',
-  members: readonly OpenActionMemberLike[] | ReadonlyMap<string, string>,
+  memberLabels: ReadonlyMap<string, string>,
 ): string {
   if (!isPlainRecord(item)) return '';
   const title = cleanMultiline(item.title);
@@ -589,7 +579,7 @@ function formatBriefOpenItem(
   const unassignedLabel = locale === 'en' ? 'Unassigned' : 'Chưa giao';
   const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
   const meta: string[] = [];
-  const owner = resolveBriefItemOwner(item, members);
+  const owner = resolveBriefItemOwner(item, memberLabels);
   if (owner !== '') meta.push(owner);
   if (item.assigned === true) {
     if (item.taskStatus !== null && item.taskStatus !== undefined) {
@@ -623,7 +613,8 @@ function formatMoneyAmount(amount: unknown, currency: unknown): string {
 
 function safeIsoOrNullForBrief(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  return Number.isFinite(safeParseIsoMs(value)) ? value : null;
+  const ms = safeParseIsoMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
 function normalizeMoneyTotals(raw: unknown): Array<{ currency: string; amount: string }> {

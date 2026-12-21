@@ -235,6 +235,30 @@ describe('meeting-prep-copy hardening (#11317)', () => {
             taskStatus: null,
             due: null,
           },
+          {
+            id: 'i-handle-owner',
+            title: 'Việc 7',
+            who: '@lan',
+            whoUserId: null,
+            assigneeSeat: null,
+            when: '',
+            whenDate: null,
+            assigned: false,
+            taskStatus: null,
+            due: null,
+          },
+          {
+            id: 'i-paren-uuid-email',
+            title: 'Việc 8',
+            who: `Chị Hà (${USER_B}@internal.example)`,
+            whoUserId: null,
+            assigneeSeat: null,
+            when: '',
+            whenDate: null,
+            assigned: false,
+            taskStatus: null,
+            due: null,
+          },
         ],
       });
 
@@ -256,6 +280,8 @@ describe('meeting-prep-copy hardening (#11317)', () => {
       expect(out).toContain('- [4] Việc 4 (Chưa giao)');
       expect(out).toContain('- [5] Việc 5 (Chị Mai | Chưa giao)');
       expect(out).toContain('- [6] Việc 6 (Chưa giao)');
+      expect(out).toContain('- [7] Việc 7 (@lan | Chưa giao)');
+      expect(out).toContain('- [8] Việc 8 (Chị Hà | Chưa giao)');
     });
   });
 
@@ -335,6 +361,43 @@ describe('meeting-prep-copy hardening (#11317)', () => {
       expect(out).not.toContain('02/03/2026');
       expect(out).not.toContain('01/03/2026');
       expect(out).not.toContain('Hạn:');
+
+      // Padded / zero-width wrapped ISO instants in item.due and contract.expiresAt are canonicalized before briefLines.
+      const paddedBrief = makeBrief({
+        decisions: [],
+        items: [
+          {
+            id: 'i-padded-due',
+            title: 'Việc hạn có khoảng trắng ẩn',
+            who: 'Lan',
+            whoUserId: null,
+            assigneeSeat: null,
+            when: '',
+            whenDate: null,
+            assigned: true,
+            taskStatus: 'todo',
+            due: '  \u200B2026-12-20T02:00:00.000Z  ',
+          },
+        ],
+        sign: {
+          partyId: PARTY_ID,
+          contracts: [
+            {
+              id: ENV_ID,
+              title: 'Hợp đồng dịch vụ',
+              status: 'sent',
+              signedCount: 0,
+              signerCount: 2,
+              expiresAt: '\u200B2026-12-25T02:00:00.000Z ',
+              completedAt: null,
+            },
+          ],
+          obligations: [],
+        },
+      });
+      const paddedOut = formatBriefPrepPlainText(paddedBrief, { locale: 'vi' });
+      expect(paddedOut).toContain('- [1] Việc hạn có khoảng trắng ẩn (Lan | Chưa làm | Hạn: 20/12/2026)');
+      expect(paddedOut).toContain('- [2] Hợp đồng dịch vụ (Đã gửi | Đã ký 0/2)');
     });
   });
 
