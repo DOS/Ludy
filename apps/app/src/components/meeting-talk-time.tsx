@@ -239,7 +239,7 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
   const figures = useFigures(meetingId);
   if (!figures) return null;
   // Keyed by org and meeting, so another org's sort or copy state never carries over.
-  return <MeetingTalkTimeCard key={`${getCurrentOrg() ?? ''}:${meetingId.trim()}`} figures={figures} />;
+  return <MeetingTalkTimeCard key={`${getCurrentOrg() ?? ''}:${typeof meetingId === 'string' ? meetingId.trim() : ''}`} figures={figures} />;
 }
 
 // The one line under the published summary: the biggest shares by name, "and N others" for the rest.

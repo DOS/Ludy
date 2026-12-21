@@ -178,7 +178,7 @@ function MeetingSpeakingStyleCard({ speakers }: { speakers: readonly SpeakerStyl
               const name = cleanLabel(s.speaker) || t('speakerFallback');
               const wpm = safeNumberOrNull(s.wordsPerMinute);
               const fillerTop = Array.isArray(s.fillerTop)
-                ? s.fillerTop.map((f) => ({ word: cleanLabel(f?.word), count: Math.round(safeCount(f?.count)) })).filter((f) => f.word !== '')
+                ? s.fillerTop.map((f) => ({ word: cleanLabel(f?.word), count: Math.round(safeCount(f?.count)) })).filter((f) => f.word !== '' && f.count > 0)
                 : [];
               return (
                 <TableRow key={rowKey(name)} data-testid="speaking-style-row">
