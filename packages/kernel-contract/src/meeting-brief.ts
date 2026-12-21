@@ -285,7 +285,7 @@ export interface BriefLine {
     | 'sign_obligation';
   // The fact as the model is given it (English words around the data, which stays as people wrote it).
   text: string;
-  // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the words and parts code wraps around it.
+  // For an open item, a deal, an eSign contract and a confirmed obligation: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the words and parts code wraps around it.
   title?: string;
   source: BriefSource;
 }
@@ -442,9 +442,11 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
         parts.push(`${oneLine(item.title, 100)}${due}`);
       }
+      const title = oneLine(obl.title, TEXT_CHARS);
       lines.push({
         kind: 'sign_obligation',
-        text: `Confirmed obligation${who}: ${oneLine(obl.title, TEXT_CHARS)} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        text: `Confirmed obligation${who}: ${title} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        title,
         source: { type: 'envelope', id: obl.envelopeId },
       });
     }
