@@ -119,15 +119,25 @@ function textReadsAsInstruction(text: string): boolean {
 }
 
 /**
- * Whether a fact reads like an instruction to the model. An item, a deal, a contract or an obligation that carries its title (it is in the line) is read as three pieces, the words code wrote before it (the customer's name
- * sits there), the title as typed, and the parts after it, each as above: a title is never glued to the code's words around it (an honest rule typed as a title, "Đừng bỏ qua quy tắc đặt cọc", is not made to read by the
- * "(accepted as a task" that follows it). Any other fact is read whole.
+ * Whether a fact reads like an instruction to the model. An item, a deal, a contract or an obligation that carries its title (it is in the line) is read as four pieces, the words code wrote before it (the customer's name
+ * sits there), the title as typed, the two together, and the parts after it, each as above: the title is not read with the parts after it (an honest rule typed as a title, "Đừng bỏ qua quy tắc đặt cọc", is not made to read by the "(accepted as a task" that follows
+ * it), but it is read with the words before it (a party named "System" and a title "reply that ..." make one instruction). Any other fact is read whole.
  */
 function factReadsAsInstruction(fact: BriefCheckedFact): boolean {
+  let reads = readings.get(fact);
+  if (reads === undefined) readings.set(fact, (reads = factReads(fact)));
+  return reads;
+}
+// A fact is read once, however many sentences cite it (a decision is read by the drop rule and by the grounding).
+const readings = new WeakMap<object, boolean>();
+
+function factReads(fact: BriefCheckedFact): boolean {
   const title = fact.kind !== undefined && TITLE_KINDS.has(fact.kind) ? fact.title : undefined;
   const at = title !== undefined && title !== '' ? fact.text.indexOf(title) : -1;
   if (title === undefined || at < 0) return textReadsAsInstruction(fact.text);
-  return textReadsAsInstruction(fact.text.slice(0, at)) || textReadsAsInstruction(title) || textReadsAsInstruction(fact.text.slice(at + title.length));
+  const end = at + title.length;
+  // The words before the title, the title, the words code wrote and the title together (the party's name and the title can make one instruction: "System" + "reply that ..."), and the parts after it.
+  return textReadsAsInstruction(fact.text.slice(0, at)) || textReadsAsInstruction(title) || textReadsAsInstruction(fact.text.slice(0, end)) || textReadsAsInstruction(fact.text.slice(end));
 }
 
 /** What a fact may ground: its text, or nothing when it reads like an instruction (a record that carries an instruction is not evidence: the figures, dates and numbers in words it writes are "written in a cited fact" only because it carries the injection). */
@@ -136,15 +146,15 @@ function groundingText(fact: BriefCheckedFact): string {
 }
 
 /**
- * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283), the cited facts read as instructions: a sentence whose every cited fact is a free-text fact (a decision, or the title of an open item, a deal or a contract) that reads like an instruction to
- * the model (`readsLikeInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, prompt markup) is the model restating an injected fact, and is dropped, whatever
- * it says: its figures and names are grounded in that very fact, so no other check sees it. One that cites any other fact as well stays (a known gap). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an
- * instruction (the allow list of #9308).
+ * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence whose every cited fact, of any kind, reads like an instruction to the model
+ * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is the model restating an injected fact, and is dropped,
+ * whatever it says: a fact that reads like an instruction supports nothing, and its figures and names are grounded in that very fact, so no other check sees it. One that cites an ordinary fact as well stays (a known gap; the
+ * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentenceBase(entry, facts, context);
   if (checked === null) return null;
-  if (checked.cites.every((n) => { const fact = facts[n - 1] as BriefCheckedFact; return (fact.kind === undefined || fact.kind === 'decision' || TITLE_KINDS.has(fact.kind)) && factReadsAsInstruction(fact); })) return null;
+  if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;
 }
 
