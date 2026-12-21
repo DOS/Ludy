@@ -1733,9 +1733,8 @@ describe('MeetingsOrgAdminModal hardening (#10881)', () => {
       const driver = createModalDriver();
       let tree = driver.render(makeProps({ isReadOnly: true }));
 
-      const progressbars = findElements(
-        tree,
-        (el) => el.type === stubComponents.View && el.props['accessibilityRole'] === 'progressbar',
+      const progressbars = findElementsByType(tree, stubComponents.View).filter(
+        (el) => el.props['accessibilityRole'] === 'progressbar',
       );
       expect(progressbars).toHaveLength(1);
       expect(progressbars[0]!.props['accessibilityValue']).toEqual({
@@ -1745,10 +1744,8 @@ describe('MeetingsOrgAdminModal hardening (#10881)', () => {
       });
 
       // Verify offline + privacy + limit-reached status banners have live-region="polite" wrapper
-      const politeBannerWrappers = findElements(
-        tree,
+      const politeBannerWrappers = findElementsByType(tree, stubComponents.View).filter(
         (el) =>
-          el.type === stubComponents.View &&
           el.props['accessibilityLiveRegion'] === 'polite' &&
           findElementsByType(el.props['children'] as ReactNode, stubComponents.Banner).length > 0,
       );
@@ -1757,15 +1754,13 @@ describe('MeetingsOrgAdminModal hardening (#10881)', () => {
       // Verify error query banners expose accessibilityRole="alert" and accessibilityLiveRegion="polite"
       resetHarness();
       queryHarness.states.glossary.isError = true;
-      queryHarness.states.glossary.error = Object.assign(new Error('network'), {
-        reason: 'network' as const,
+      queryHarness.states.glossary.error = Object.assign(new Error('refused'), {
+        reason: 'refused' as const,
       });
       const errDriver = createModalDriver();
       tree = errDriver.render(makeProps());
-      const alertBannerWrappers = findElements(
-        tree,
+      const alertBannerWrappers = findElementsByType(tree, stubComponents.View).filter(
         (el) =>
-          el.type === stubComponents.View &&
           el.props['accessibilityRole'] === 'alert' &&
           el.props['accessibilityLiveRegion'] === 'polite' &&
           findElementsByType(el.props['children'] as ReactNode, stubComponents.Banner).length > 0,
