@@ -584,5 +584,53 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
       expect(api.upload.mock.calls[0]?.[4]).toBe('unknown');
       expect(getRecorderSnapshot().phase).toBe('idle');
     });
+
+    it('cleans up any resurrected tail-only IDB entry when a slow write settles after partial upload succeeded', async () => {
+      const base = memoryStore();
+      const createdIds: string[] = [];
+      let appendCalls = 0;
+      let releaseSlowWrite: () => void = () => undefined;
+      const slowStore: ChunkStore = {
+        ...base,
+        put: async (meta) => {
+          if (!createdIds.includes(meta.id)) createdIds.push(meta.id);
+          return base.put(meta);
+        },
+        append: async (id, seq, chunk) => {
+          appendCalls += 1;
+          if (appendCalls === 1) return base.append(id, seq, chunk);
+          if (appendCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSlowWrite = resolve;
+            });
+          }
+          return base.append(id, seq, chunk);
+        },
+      };
+
+      await startRecording(input(slowStore));
+      const recorder = FakeRecorder.last!;
+      recorder.ondataavailable?.({ data: new Blob(['header-and-chunk-0']) });
+      await flush();
+      recorder.ondataavailable?.({ data: new Blob(['slow-chunk-1']) });
+      await flush();
+
+      stop();
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flush();
+
+      expect(api.upload).toHaveBeenCalledTimes(1);
+      expect(getRecorderSnapshot().phase).toBe('idle');
+
+      // Now the slow write finally resolves after uploadRecording already removed the entry.
+      releaseSlowWrite();
+      await flush();
+
+      expect(createdIds).toHaveLength(1);
+      expect(await base.list('acme:u1')).toHaveLength(0);
+      expect(await base.chunks(createdIds[0]!)).toHaveLength(0);
+      expect(isOwnRecording(createdIds[0]!)).toBe(false);
+    });
   });
 });

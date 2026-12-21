@@ -407,8 +407,6 @@ async function cleanupUnstartedCapture(
   createdMeetingId = null;
   linkedMeetingId = null;
   createdFor = '';
-  quiet = false;
-  abortStart = false;
   const orphanId = writer.meta().id;
   ownIds.delete(orphanId);
   try {
@@ -626,8 +624,6 @@ export async function startRecording(input: StartInput): Promise<void> {
     createdMeetingId = null;
     linkedMeetingId = null;
     createdFor = '';
-    quiet = false;
-    abortStart = false;
     releaseDevices(l, true);
     const orphanId = writer.meta().id;
     ownIds.delete(orphanId);
@@ -783,7 +779,8 @@ async function onStopped(l: Live): Promise<void> {
   }
   // The live pieces are refused once the final recording is stored: they finish (or give up) first, then the upload.
   try {
-    await uploadAfterLive(l.liveCapture, () => uploadRecording(l.ctx.store, l.ctx.slug, meta, l.failed || drainTimedOut, true));
+    const uploaded = await uploadAfterLive(l.liveCapture, () => uploadRecording(l.ctx.store, l.ctx.slug, meta, l.failed || drainTimedOut, true));
+    if (drainTimedOut && uploaded) cleanupLateSettledPending(l, meta.id);
   } finally {
     // uploadRecording returns the recorder to 'idle'; this covers a failure before it ran.
     if (state.phase === 'uploading') {
@@ -792,6 +789,23 @@ async function onStopped(l: Live): Promise<void> {
       quiet = false;
     }
   }
+}
+
+// If a timed-out IDB write settles after an already-uploaded recording was removed, clean up any resurrected tail-only metadata/chunks.
+function cleanupLateSettledPending(l: Live, recordingId: string): void {
+  if (l.pending.size === 0) return;
+  const batch = [...l.pending];
+  void Promise.allSettled(batch)
+    .then(async () => {
+      for (const write of batch) l.pending.delete(write);
+      if (l.pending.size > 0) {
+        cleanupLateSettledPending(l, recordingId);
+        return;
+      }
+      ownIds.delete(recordingId);
+      await l.ctx.store.remove(recordingId);
+    })
+    .catch(() => undefined);
 }
 
 // Uploads a recording from the device (the one just stopped or one recovered), clears the device copy once it is stored.
