@@ -116,7 +116,8 @@ describe('MeetingSpeakingStyle hardening (#11303)', () => {
     expect(html).not.toContain('Infinity');
     expect(html).toContain('0:00');
     expect(html).toContain('0.0%');
-    expect(html).not.toContain('-3');
+    expect(html).not.toMatch(/>-3</);
+    expect(html).toMatch(/>0 <span/);
   });
 
   it('falls back to vi-VN when the locale tag is malformed', () => {
@@ -138,7 +139,8 @@ describe('MeetingSpeakingStyle hardening (#11303)', () => {
     for (const ch of ['\u0000', '\u200B', '\u202E']) expect(html).not.toContain(ch);
     expect(html.match(/data-testid="speaking-style-row"/g)).toHaveLength(3);
     expect(html).toContain('>La n<');
-    expect(html).toContain('>Speaker<');
+    // The column header and the blank-named row.
+    expect(html.match(/>Speaker</g)).toHaveLength(2);
     expect(html).toContain('ờ ×2');
     expect(html).not.toContain('×1');
   });
