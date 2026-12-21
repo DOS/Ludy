@@ -616,8 +616,7 @@ export type CashForecastItemTable = Refine<
 >;
 
 // Standalone TK 141 Employee Advances & Multi-line Expense Claims (#10102, Wave 5C-B1; Refs #10099).
-export const EMPLOYEE_ADVANCE_CURRENCIES = ['VND'] as const;
-export type EmployeeAdvanceCurrency = (typeof EMPLOYEE_ADVANCE_CURRENCIES)[number];
+// currency widened to ISO-4217 enforced against tenant.base_currency in Slice 4 (#11185).
 export const EMPLOYEE_ADVANCE_STATUSES = ['draft', 'pending_approval', 'disbursed', 'partially_settled', 'settled', 'cancelled'] as const;
 export type EmployeeAdvanceStatus = (typeof EMPLOYEE_ADVANCE_STATUSES)[number];
 export const EXPENSE_CLAIM_KINDS = ['advance_settlement', 'direct_reimbursement'] as const;
@@ -632,7 +631,6 @@ export type ExpenseClaimLinePaymentMethod = (typeof EXPENSE_CLAIM_LINE_PAYMENT_M
 export type EmployeeAdvanceTable = Refine<
   G.FinanceEmployeeAdvanceTable,
   {
-    currency: ColumnType<EmployeeAdvanceCurrency, EmployeeAdvanceCurrency | undefined, EmployeeAdvanceCurrency>;
     status: ColumnType<EmployeeAdvanceStatus, EmployeeAdvanceStatus | undefined, EmployeeAdvanceStatus>;
   }
 >;
