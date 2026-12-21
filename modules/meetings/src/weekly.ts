@@ -25,13 +25,34 @@ import {
   zWeeklyState,
   type WeeklyState,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { servedZoneOf } from './morning.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { clampText, formatOrgName, servedZoneOf } from './morning.ts';
+import { ROLES, clockNow, userOf } from './transcript.ts';
+
+export { clockNow, formatOrgName };
+
+export const WEEKLY_USER_LOCK_PREFIX = 'meetings.weekly.user';
+export const TIME_ZONE_ERROR_LABEL_MAX = 64;
 
 // The mail's subject, one line, fixed: no title and no count.
 const SUBJECT = { vi: 'Tổng kết các cuộc họp tuần qua', en: 'Your meetings this past week' } as const;
 const DEFAULT_ZONE = 'Asia/Ho_Chi_Minh';
+
+/** Canonical case-folded advisory lock key serializing `weeklySet` and `weeklyNotice` per (org, user). */
+export function weeklyUserLockKey(orgId: string, userId: string): string {
+  return `${WEEKLY_USER_LOCK_PREFIX}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
+async function lockWeeklyUser(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
+  const key = weeklyUserLockKey(orgId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Strips control, BiDi, zero-width, and newline characters and caps length before interpolating a time zone name into an error message. */
+export function sanitizeTimeZoneLabel(raw: string): string {
+  const cleaned = clampText(raw, TIME_ZONE_ERROR_LABEL_MAX, TIME_ZONE_ERROR_LABEL_MAX);
+  return cleaned !== '' ? cleaned : 'unknown';
+}
 
 export const weeklyGet = defineQuery({
   name: 'meetings.weekly.get',
@@ -62,6 +83,8 @@ export const weeklySet = defineCommand({
   access: ROLES,
   handler: async (ctx, input): Promise<WeeklyState> => {
     const userId = userOf(ctx.actor);
+    // Serialize preference changes (especially opt-out) against concurrent worker dispatches for the same member.
+    await lockWeeklyUser(ctx.trx, ctx.orgId, userId);
     if (!input.enabled) {
       await ctx.trx.deleteFrom('ludy_meetings.weekly_notice').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).execute();
       ctx.audit({ enabled: false });
@@ -81,16 +104,32 @@ export const weeklySet = defineCommand({
     // would be saved, shown as saved, and never send anything (#7338, as the morning notice, #7312).
     const timeZone = await servedZoneOf(ctx.trx, input.timeZone);
     if (timeZone === null) {
+      const safeZone = sanitizeTimeZoneLabel(input.timeZone);
       throw new DomainError(
         'TIME_ZONE_NOT_SERVED',
         422,
-        `Hệ thống chưa gửi được thông báo theo múi giờ "${input.timeZone}" của thiết bị bạn nên chưa bật thông báo; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại`,
+        `Hệ thống chưa gửi được thông báo theo múi giờ "${safeZone}" của thiết bị bạn nên chưa bật thông báo; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại`,
       );
     }
+    const now = clockNow(ctx);
     await ctx.trx
       .insertInto('ludy_meetings.weekly_notice')
-      .values({ org_id: ctx.orgId, user_id: userId, send_minute: input.minute, time_zone: timeZone, language: input.language })
-      .onConflict((oc) => oc.columns(['org_id', 'user_id']).doUpdateSet({ send_minute: input.minute, time_zone: timeZone, language: input.language, updated_at: new Date() }))
+      .values({
+        org_id: ctx.orgId,
+        user_id: userId,
+        send_minute: input.minute,
+        time_zone: timeZone,
+        language: input.language,
+        updated_at: now,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'user_id']).doUpdateSet({
+          send_minute: input.minute,
+          time_zone: timeZone,
+          language: input.language,
+          updated_at: now,
+        }),
+      )
       .execute();
     // The minute and the language, never the zone's name beside the member: an audit row names the setting, not where the member is.
     ctx.audit({ enabled: true, minute: input.minute, language: input.language });
@@ -107,9 +146,12 @@ export const weeklyNotice = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<{ notified: boolean; mailed: boolean; notificationId?: string | null }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới báo các cuộc họp trong tuần');
+    // Serialize worker dispatches against concurrent opt-out and duplicate worker executions for the same member.
+    await lockWeeklyUser(ctx.trx, ctx.orgId, input.userId);
+    const effectiveAt = input.at ?? clockNow(ctx).toISOString();
     const { rows: found } = await sql<{ meetings: number; decisions: number; open_items: number; overdue: number; cut: boolean; english: boolean }>`
       SELECT meetings, decisions, open_items, overdue, cut, english
-      FROM ludy_meetings.weekly_notices_due(1::int, ${ctx.orgId}::uuid, ${input.userId}::uuid, ${input.day}::date, ${input.at ?? null}::timestamptz)`.execute(ctx.trx);
+      FROM ludy_meetings.weekly_notices_due(1::int, ${ctx.orgId}::uuid, ${input.userId}::uuid, ${input.day}::date, ${effectiveAt}::timestamptz)`.execute(ctx.trx);
     const due = found[0];
     // Nothing due any more (a week with nothing to show, turned off, muted, left, told already): the handler writes nothing and calls no ctx.audit; the runtime still records its own ok audit row of the command (no day, no count).
     if (!due) return { notified: false, mailed: false };
@@ -117,7 +159,7 @@ export const weeklyNotice = defineCommand({
     // The tracked-word number comes from its own worker definer, asked for this one member only (never the sweep's listing, which would pay for it for every due member). It is left out when the org keeps no tracked word (null)
     // and when none came up (0): a line is not shown as 0.
     const { rows: trackedRows } = await sql<{ tracked: number | null }>`
-      SELECT ludy_meetings.weekly_tracked_hits(${ctx.orgId}::uuid, ${input.userId}::uuid, ${input.at ?? null}::timestamptz) AS tracked`.execute(ctx.trx);
+      SELECT ludy_meetings.weekly_tracked_hits(${ctx.orgId}::uuid, ${input.userId}::uuid, ${effectiveAt}::timestamptz) AS tracked`.execute(ctx.trx);
     const tracked = trackedRows[0]?.tracked ?? null;
     const counts = zWeeklyCounts.parse({ meetings: due.meetings, decisions: due.decisions, open: due.open_items, overdue: due.overdue, cut: due.cut, ...(tracked !== null && tracked > 0 ? { tracked } : {}) });
     const sent = await notifyMembers(ctx, {
@@ -152,7 +194,7 @@ export const weeklyNotice = defineCommand({
           templateKey: WEEKLY_MAIL_TEMPLATE,
           to: email,
           subject: SUBJECT[lang],
-          payload: zWeeklyMail.parse({ ...counts, lang, org: (org.name.trim() || org.slug).slice(0, 200), path: `/${org.slug}/meetings${WEEKLY_LINK_QUERY}` }),
+          payload: zWeeklyMail.parse({ ...counts, lang, org: formatOrgName(org.name, org.slug), path: `/${org.slug}/meetings${WEEKLY_LINK_QUERY}` }),
           status: 'queued',
         })
       : null;
