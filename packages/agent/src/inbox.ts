@@ -112,6 +112,11 @@ import {
   type SupplierRiskSummaryResult,
 } from './supplier-risk-summary.ts';
 import {
+  WorkingCapitalCommentaryCoworker,
+  type WorkingCapitalCommentaryFacts,
+  type WorkingCapitalCommentaryResult,
+} from './working-capital-commentary.ts';
+import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
   type AttendanceAnomalyGenerator,
@@ -1478,6 +1483,7 @@ export class InboxReader {
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
+  private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1497,6 +1503,7 @@ export class InboxReader {
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
+    this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -3038,6 +3045,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<SupplierRiskSummaryResult> {
     return this.supplierRiskSummaryCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered PII-free Working Capital (DSO/DPO) & Concentration commentary (Wave 7C-2A, #10960). */
+  workingCapitalCommentary(
+    facts: WorkingCapitalCommentaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<WorkingCapitalCommentaryResult> {
+    return this.workingCapitalCommentaryCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

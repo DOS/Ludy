@@ -464,6 +464,12 @@ import {
   zCarryForwardResolveOut,
 } from './finance-month-end.ts';
 import {
+  zFinanceWorkingCapitalAsk,
+  zFinanceWorkingCapitalCommentaryAsk,
+  zFinanceWorkingCapitalCommentaryOut,
+  zFinanceWorkingCapitalOut,
+} from './finance-working-capital.ts';
+import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
   zYearEnd,
@@ -1485,6 +1491,11 @@ export const financeContractParts = {
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
+  },
+  // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
+  financeWorkingCapital: {
+    workbench: oc.input(zFinanceWorkingCapitalAsk).output(zFinanceWorkingCapitalOut),
+    commentary: oc.input(zFinanceWorkingCapitalCommentaryAsk).output(zFinanceWorkingCapitalCommentaryOut),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
