@@ -3,6 +3,7 @@
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_ATTENDANCE_PAY_MESSAGES } from './screens/hr/i18n-attendance-pay.ts';
+import { HR_COMMISSION_MESSAGES } from './screens/hr/i18n-commission.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_KIOSK_MESSAGES } from './screens/hr/i18n-kiosk.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
@@ -2715,6 +2716,7 @@ const vi = {
   'meetings.admin.links.refresh': 'Tải lại',
   ...HR_MESSAGES_VI,
   ...HR_ATTENDANCE_EXT_MESSAGES.vi,
+  ...HR_COMMISSION_MESSAGES.vi,
   ...HR_KIOSK_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_OPS_PULSE_MESSAGES.vi,
@@ -5426,6 +5428,7 @@ const en: Record<MessageKey, string> = {
   'meetings.admin.links.refresh': 'Refresh',
   ...HR_MESSAGES_EN,
   ...HR_ATTENDANCE_EXT_MESSAGES.en,
+  ...HR_COMMISSION_MESSAGES.en,
   ...HR_KIOSK_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_OPS_PULSE_MESSAGES.en,
