@@ -55815,6 +55815,7 @@ export const en = {
       orderAlreadyInvoicedToast: 'All order lines already have a draft or issued sales invoice.',
       orderNothingToInvoiceToast: 'No invoiceable order lines remain (discounted or already invoiced).',
       orderInvoiceUnavailable: 'This linked sales order is cancelled and cannot be invoiced.',
+      currencyInvoiceUnavailable: 'Vietnamese e-invoices only support VND documents (this record uses {currency}).',
       crmDisabledInvoiceUnavailable:
         'The CRM app is turned off, so the linked quote or sales order cannot be loaded. Turn CRM back on to create the invoice from it.',
       skippedLinesNote: 'Skipped discounted line(s): {lines}.',
@@ -55825,6 +55826,7 @@ export const en = {
       quoteStaleWarning: 'Quote changed after this signing envelope was created; send a new signing request before accepting.',
       syncDealAmountLabel: 'Update deal value to {amount}',
       syncDealAmountButton: 'Sync deal value to {amount}',
+      dealAmountCurrencyMismatch: 'Contract value currency ({sourceCurrency}) differs from the deal currency ({dealCurrency}), so the deal value will not be overwritten.',
       winDealButton: 'Move deal to Won',
       dealWonToast: 'Moved deal to Won.',
       dealAmountSyncedToast: 'Synced deal value.',
