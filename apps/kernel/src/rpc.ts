@@ -9130,12 +9130,17 @@ export function createRpcHandler(
               for (let start = 0; start < uniqueFileIds.length; start += VERIFY_BATCH_SIZE) {
                 const chunk = uniqueFileIds.slice(start, start + VERIFY_BATCH_SIZE);
                 try {
-                  const rows = await runtime.query<TaxAuditDossierVerifiedFileMeta[]>(
-                    'finance.tax_audit_dossier.verify_original_files',
-                    { legalEntityId: origMeta.legalEntityId, fileIds: chunk },
+                  const verifiedBatch = await runtime.query<TaxAuditDossierOriginalFilesMeta>(
+                    'finance.tax_audit_dossier.original_files',
+                    {
+                      scope: input.scope,
+                      period: input.period,
+                      legalEntityId: origMeta.legalEntityId,
+                      verifyFileIds: chunk,
+                    },
                     { actor, orgId },
                   );
-                  for (const row of rows) {
+                  for (const row of verifiedBatch.verifiedFiles ?? []) {
                     verifiedMetaById.set(row.id.toLowerCase(), row);
                   }
                 } catch {

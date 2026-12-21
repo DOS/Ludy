@@ -32,7 +32,7 @@ import {
   financeQueries,
   parseDeterministicZip,
   verifyTaxAuditDossierManifest,
-  type TaxAuditDossierVerifiedFileMeta,
+  type TaxAuditDossierOriginalFilesMeta,
 } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -846,7 +846,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     const custA = await seedParty(org, 'Khach hang A', { taxCode: '0104000001' });
     const custB = await seedParty(org, 'Khach hang B', { taxCode: '0104000002' });
     const suppKept = await seedParty(org, 'NCC Goc', { taxCode: '0105000001' });
-    const suppDup = await seedParty(org, 'NCC Trung', { taxCode: '0105000001' });
+    const suppDup = await seedParty(org, 'NCC Trung', { taxCode: null });
     await adminQuery(
       'UPDATE ludy_kernel.party SET duplicate_of = $1::uuid WHERE org_id = $2::uuid AND id = $3::uuid',
       [suppKept, org.orgId, suppDup],
@@ -999,14 +999,29 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     const recOldFile = await seedFile(org, 'cit-2027-v1.pdf', 'application/pdf');
     const recNewFile = await seedFile(org, 'cit-2027-v2.pdf', 'application/pdf');
     const recWrongFyFile = await seedFile(org, 'cit-2026.pdf', 'application/pdf');
+    const recPitCalFile = await seedFile(org, 'pit-2026.pdf', 'application/pdf');
     const recOldId = randomUUID();
     await adminQuery(
       `INSERT INTO ludy_finance.tax_filing_receipt
          (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, receipt_number, submitted_on, recorded_by)
        VALUES
          ($1::uuid, $2::uuid, $3::uuid, '2027', 'cit_03_tndn', $4::uuid, $5, 'cit-2027-v1.pdf', 'application/pdf', 'CIT-V1', '2027-06-01'::date, $6::uuid),
-         ($1::uuid, $7::uuid, $3::uuid, '2026', 'cit_03_tndn', $8::uuid, $9, 'cit-2026.pdf', 'application/pdf', 'CIT-2026', '2026-06-01'::date, $6::uuid)`,
-      [org.orgId, recOldId, org.entity, recOldFile.id, recOldFile.sha256, org.owner, randomUUID(), recWrongFyFile.id, recWrongFyFile.sha256],
+         ($1::uuid, $7::uuid, $3::uuid, '2026', 'cit_03_tndn', $8::uuid, $9, 'cit-2026.pdf', 'application/pdf', 'CIT-2026', '2026-06-01'::date, $6::uuid),
+         ($1::uuid, $10::uuid, $3::uuid, '2026', 'pit_05_qtt', $11::uuid, $12, 'pit-2026.pdf', 'application/pdf', 'PIT-2026', '2027-03-20'::date, $6::uuid)`,
+      [
+        org.orgId,
+        recOldId,
+        org.entity,
+        recOldFile.id,
+        recOldFile.sha256,
+        org.owner,
+        randomUUID(),
+        recWrongFyFile.id,
+        recWrongFyFile.sha256,
+        randomUUID(),
+        recPitCalFile.id,
+        recPitCalFile.sha256,
+      ],
     );
     await adminQuery(
       `INSERT INTO ludy_finance.tax_filing_receipt
@@ -1024,8 +1039,12 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     const filingJson = JSON.parse(
       fyZip.find((e) => e.path === '05_Tax_Filings/filing_records.json')!.data.toString('utf8'),
     ) as { taxFilingReceipts: Array<{ receiptNumber: string | null; period: string }> };
-    // Only the non-superseded FY2027 receipt (CIT-V2) is included; superseded CIT-V1 and prior FY 2026 are excluded!
-    expect(filingJson.taxFilingReceipts.map((r) => r.receiptNumber)).toEqual(['CIT-V2']);
+    // Non-superseded FY2027 CIT receipt (CIT-V2) and calendar-year 2026 PIT receipt (PIT-2026) are included;
+    // superseded CIT-V1 and prior FY2026 CIT (CIT-2026) are excluded!
+    expect(filingJson.taxFilingReceipts.map((r) => r.receiptNumber).sort()).toEqual([
+      'CIT-V2',
+      'PIT-2026',
+    ]);
 
     // 5. Household entity skips 01/GTGT draft XML identically in preview & export
     const hhRows = await adminQuery<{ id: string }>(
@@ -1121,13 +1140,20 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       otherExport.missingSourceFindings.some((f) => f.code === 'VAT_XML_SKIPPED_UNSUPPORTED'),
     ).toBe(true);
 
-    // 7. Batched RLS-scoped finance.tax_audit_dossier.verify_original_files query + RBAC
-    const verifiedBatch = await rt.query<TaxAuditDossierVerifiedFileMeta[]>(
-      'finance.tax_audit_dossier.verify_original_files',
-      { legalEntityId: org.entity, fileIds: [driFile1.id, driFile2.id, randomUUID()] },
+    // 7. Batched RLS-scoped finance.tax_audit_dossier.original_files verifyFileIds mode + RBAC
+    const verifiedBatch = await rt.query<TaxAuditDossierOriginalFilesMeta>(
+      'finance.tax_audit_dossier.original_files',
+      {
+        scope: 'month',
+        period: '2026-07',
+        legalEntityId: org.entity,
+        verifyFileIds: [driFile1.id, driFile2.id, randomUUID()],
+      },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(verifiedBatch.map((f) => f.id).sort()).toEqual([driFile1.id, driFile2.id].sort());
+    expect((verifiedBatch.verifiedFiles ?? []).map((f) => f.id).sort()).toEqual(
+      [driFile1.id, driFile2.id].sort(),
+    );
     expect(TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES).toBe(1900);
 
     const viewer = await identity('viewer-r13-2');
@@ -1137,8 +1163,13 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     );
     await expect(
       rt.query(
-        'finance.tax_audit_dossier.verify_original_files',
-        { legalEntityId: org.entity, fileIds: [driFile1.id] },
+        'finance.tax_audit_dossier.original_files',
+        {
+          scope: 'month',
+          period: '2026-07',
+          legalEntityId: org.entity,
+          verifyFileIds: [driFile1.id],
+        },
         { actor: asUser(viewer), orgId: org.orgId },
       ),
     ).rejects.toThrow();

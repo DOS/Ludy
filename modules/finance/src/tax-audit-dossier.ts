@@ -111,6 +111,7 @@ export interface TaxAuditDossierOriginalFilesMeta {
   readonly period: string;
   readonly candidates: readonly TaxAuditDossierOriginalFileCandidate[];
   readonly truncated: boolean;
+  readonly verifiedFiles?: readonly TaxAuditDossierVerifiedFileMeta[];
 }
 
 export interface TaxAuditDossierVerifiedFileMeta {
@@ -1399,7 +1400,25 @@ async function collectTaxAuditDossierData(
   }
 
   // Folder 05: archived non-superseded tax_filing_receipt + vat_return_filed + draft HTKK_01GTGT XML
+  // Distinguish annual return basis per VN tax law (packages/kernel-contract/src/tax-calendar.ts):
+  // - pit_05_qtt (PIT finalization) always follows the calendar year
+  // - cit_03_tndn & fs_annual follow the entity's fiscal year (fiscalYearEndMonth)
+  // - monthly/quarterly returns (vat_01_gtgt, vat_01_cnkd, pit_05_kk) match YYYY-MM / YYYY-Qn
   const filingPeriods = taxFilingPeriodsForMonths(periods, fiscalYearEndMonth);
+  const subAnnualPeriods = [
+    ...new Set(
+      periods.flatMap((ym) => [
+        ym,
+        `${ym.slice(0, 4)}-Q${Math.ceil(Number(ym.slice(5, 7)) / 3)}`,
+      ]),
+    ),
+  ].sort(compareCodePoints);
+  const calendarAnnualPeriods = [...new Set(periods.map((ym) => ym.slice(0, 4)))].sort(
+    compareCodePoints,
+  );
+  const fiscalAnnualPeriods = [
+    ...new Set(periods.map((ym) => String(fiscalYearOfDate(`${ym}-01`, fiscalYearEndMonth)))),
+  ].sort(compareCodePoints);
   const receiptsRes = await sql<{
     id: string;
     period: string;
@@ -1424,7 +1443,11 @@ async function collectTaxAuditDossierData(
     FROM ludy_finance.tax_filing_receipt r
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.legal_entity_id = ${legalEntityId}::uuid
-      AND r.period = ANY(${filingPeriods}::text[])
+      AND (
+        (r.return_kind = 'pit_05_qtt' AND r.period = ANY(${calendarAnnualPeriods}::text[]))
+        OR (r.return_kind IN ('cit_03_tndn', 'fs_annual') AND r.period = ANY(${fiscalAnnualPeriods}::text[]))
+        OR (r.return_kind NOT IN ('pit_05_qtt', 'cit_03_tndn', 'fs_annual') AND r.period = ANY(${subAnnualPeriods}::text[]))
+      )
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.tax_filing_receipt s
         WHERE s.org_id = r.org_id
@@ -1617,10 +1640,13 @@ async function collectTaxAuditDossierData(
     const tbRf = tbRollForwards[i]!;
     const citCl = citChecklists[i]!;
     const quarterOfYm = `${ym.slice(0, 4)}-Q${Math.ceil(Number(ym.slice(5, 7)) / 3)}`;
+    const calYearOfYm = ym.slice(0, 4);
     const fyOfYm = String(fiscalYearOfDate(`${ym}-01`, fiscalYearEndMonth));
-    const receiptCount = taxFilingReceipts.filter(
-      (r) => r.period === ym || r.period === quarterOfYm || r.period === fyOfYm,
-    ).length;
+    const receiptCount = taxFilingReceipts.filter((r) => {
+      if (r.returnKind === 'pit_05_qtt') return r.period === calYearOfYm;
+      if (r.returnKind === 'cit_03_tndn' || r.returnKind === 'fs_annual') return r.period === fyOfYm;
+      return r.period === ym || r.period === quarterOfYm;
+    }).length;
     const hasVatDraftXml =
       vatDraftPeriodsCovered.has(ym) || vatDraftPeriodsCovered.has(quarterOfYm);
     const tbHasBalance = tbRf.accounts.some((a) => a.folderStatus !== 'no_balance');
@@ -1757,12 +1783,74 @@ export const financeTaxAuditDossierPreviewQuery = defineQuery({
   },
 });
 
+const zTaxAuditDossierOriginalFilesAsk = zTaxAuditDossierAsk.and(
+  z.object({
+    verifyFileIds: z.array(zId).max(TAX_AUDIT_DOSSIER_MAX_ENTRIES).optional(),
+  }),
+);
+
 export const financeTaxAuditDossierOriginalFilesQuery = defineQuery({
   name: 'finance.tax_audit_dossier.original_files',
-  input: zTaxAuditDossierAsk,
+  input: zTaxAuditDossierOriginalFilesAsk,
   access: EXPORTERS,
   handler: async (ctx, input): Promise<TaxAuditDossierOriginalFilesMeta> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    if (input.verifyFileIds !== undefined) {
+      if (input.verifyFileIds.length === 0) {
+        return {
+          legalEntityId,
+          scope: input.scope,
+          period: input.period,
+          candidates: [],
+          truncated: false,
+          verifiedFiles: [],
+        };
+      }
+      const { rows } = await sql<{
+        id: string;
+        sha256: string;
+        storage_key: string;
+        generation: string | null;
+        size_bytes: string;
+        source: string;
+        content_type: string;
+      }>`
+        SELECT
+          f.id::text AS id,
+          pg_catalog.lower(f.sha256) AS sha256,
+          f.storage_key,
+          f.generation,
+          f.size_bytes::text AS size_bytes,
+          f.source,
+          f.content_type
+        FROM ludy_kernel.file f
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.id = ANY(${input.verifyFileIds}::uuid[])
+          AND f.original_deleted_at IS NULL
+          AND f.size_bytes > 0
+          AND f.source = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES]}::text[])
+          AND pg_catalog.lower(f.content_type) = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES]}::text[])
+          AND (f.upload_entity_id IS NULL OR f.upload_entity_id = ${legalEntityId}::uuid)`.execute(
+        ctx.trx,
+      );
+      return {
+        legalEntityId,
+        scope: input.scope,
+        period: input.period,
+        candidates: [],
+        truncated: false,
+        verifiedFiles: rows.map((r) => ({
+          id: r.id,
+          sha256: r.sha256,
+          storage_key: r.storage_key,
+          generation: r.generation,
+          size_bytes: r.size_bytes,
+          source: r.source,
+          content_type: r.content_type,
+        })),
+      };
+    }
+
     const { periods } = await resolveScopePeriods(ctx, legalEntityId, input.scope, input.period);
     const { candidates, truncated } = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
     return {
@@ -1772,56 +1860,6 @@ export const financeTaxAuditDossierOriginalFilesQuery = defineQuery({
       candidates,
       truncated,
     };
-  },
-});
-
-export const financeTaxAuditDossierVerifyOriginalFilesQuery = defineQuery({
-  name: 'finance.tax_audit_dossier.verify_original_files',
-  input: z.object({
-    legalEntityId: zId,
-    fileIds: z.array(zId).max(TAX_AUDIT_DOSSIER_MAX_ENTRIES),
-  }),
-  access: EXPORTERS,
-  handler: async (ctx, input): Promise<TaxAuditDossierVerifiedFileMeta[]> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    if (input.fileIds.length === 0) return [];
-    const { rows } = await sql<{
-      id: string;
-      sha256: string;
-      storage_key: string;
-      generation: string | null;
-      size_bytes: string;
-      source: string;
-      content_type: string;
-    }>`
-      SELECT
-        f.id::text AS id,
-        pg_catalog.lower(f.sha256) AS sha256,
-        f.storage_key,
-        f.generation,
-        f.size_bytes::text AS size_bytes,
-        f.source,
-        f.content_type
-      FROM ludy_kernel.file f
-      WHERE f.org_id = ${ctx.orgId}::uuid
-        AND f.id = ANY(${input.fileIds}::uuid[])
-        AND f.original_deleted_at IS NULL
-        AND f.size_bytes > 0
-        AND f.source = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES]}::text[])
-        AND pg_catalog.lower(f.content_type) = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES]}::text[])
-        AND (f.upload_entity_id IS NULL OR f.upload_entity_id = ${legalEntityId}::uuid)`.execute(
-      ctx.trx,
-    );
-
-    return rows.map((r) => ({
-      id: r.id,
-      sha256: r.sha256,
-      storage_key: r.storage_key,
-      generation: r.generation,
-      size_bytes: r.size_bytes,
-      source: r.source,
-      content_type: r.content_type,
-    }));
   },
 });
 
@@ -1967,7 +2005,6 @@ export const taxAuditDossierQueries = [
   financeTbSupportingPeriodQuery,
   financeTaxAuditDossierPreviewQuery,
   financeTaxAuditDossierOriginalFilesQuery,
-  financeTaxAuditDossierVerifyOriginalFilesQuery,
 ] as const;
 
 export const taxAuditDossierCommands = [financeTaxAuditDossierExportCommand] as const;

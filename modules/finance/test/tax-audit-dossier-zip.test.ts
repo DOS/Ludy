@@ -568,7 +568,8 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     expect(isSafeTaxDossierZipPath('01_Invoices/inv\u200B.csv')).toBe(false);
     expect(isSafeTaxDossierZipPath(`01_Invoices/${'a'.repeat(175)}.csv`)).toBe(false);
     expect(isSafeTaxDossierZipPath('01_Invoices/ trailing.csv')).toBe(false);
-    expect(isSafeTaxDossierZipPath('01_Invoices/trailing .csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/trailing.csv ')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/sub /file.csv')).toBe(false);
     expect(isSafeTaxDossierZipPath('01_Invoices/trailing-dot.')).toBe(false);
     expect(isSafeTaxDossierZipPath('01_Invoices/sub./file.csv')).toBe(false);
 
