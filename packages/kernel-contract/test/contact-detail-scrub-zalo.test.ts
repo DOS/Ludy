@@ -511,7 +511,7 @@ describe('scrubContactDetails: the overlap check is linear, and a list of times 
     expect(scrubContactDetails('zalo.me 21 kg 59 kg 30 kg 94 kg 5 kg bột', 300)).toContain('21 kg 59 kg');
   });
 
-  // Not asserted, on purpose (a test must not turn a weakness into required behavior): a list of quantities whose figures join to an assigned mobile number ("zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột", 0815930945) is returned
+  // Not asserted, on purpose (a test must not turn a weakness into required behavior): a list of quantities whose figures join to an assigned mobile number ("zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột") is returned
   // as it is, as it was before #9346: no check can tell it from a number written in groups with words between them. Tracked as a limit of #9346.
   it.todo('holds a list of quantities with a unit word whose figures join to an assigned mobile number next to a link (#9346)');
 
