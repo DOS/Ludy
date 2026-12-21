@@ -9085,7 +9085,7 @@ export type SignTemplateInstallStarterCommandResult = z.infer<typeof zSignTempla
 // Wave 37A-2 (Slice 103 Part 2, #11284): Opt-in open-standard External Template Catalog adapter (ready for luat.app).
 export const SIGN_TEMPLATE_CATALOG_MAX_SOURCES = 20;
 export const SIGN_TEMPLATE_CATALOG_MAX_ITEMS = 50;
-export const SIGN_TEMPLATE_CATALOG_MAX_VARIABLES = SIGN_DOCX_MAX_MERGE_VARS;
+export const SIGN_TEMPLATE_CATALOG_MAX_VARIABLES = 40;
 export const SIGN_TEMPLATE_CATALOG_MAX_FIELDS = 100;
 export const SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$/;
 export const SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES = [

@@ -50,7 +50,6 @@ import {
 import {
   SIGN_READERS,
   SIGN_WRITERS,
-  assertUser,
   assertUserQuery,
   formatSignMicroNorm,
   requireSignSourceFile,
@@ -675,7 +674,6 @@ const catalogUpsertCommand = defineCommand({
   access: OWNER_ADMIN,
   writes: [TEMPLATE_CATALOG_SOURCE_WRITE],
   handler: async (ctx, input): Promise<SignTemplateCatalogSourceView> => {
-    assertUser(ctx);
     const userId = userIdOf(ctx);
     const normalizedUrl = normalizeCatalogBaseUrl(input.baseUrl);
     const hasSealedPatch = Boolean(input.credentialKeyId && input.credentialEnvelopeBase64);
@@ -803,7 +801,7 @@ const catalogDeleteCommand = defineCommand({
   writes: [TEMPLATE_CATALOG_SOURCE_WRITE],
   target: (input) => ({ type: 'sign.template_catalog_source', id: input.sourceId }),
   handler: async (ctx, input): Promise<SignTemplateCatalogDeleteResult> => {
-    assertUser(ctx);
+    userIdOf(ctx);
     const deleted = await ctx.trx
       .deleteFrom('ludy_sign.template_catalog_source')
       .where('org_id', '=', ctx.orgId)
@@ -864,7 +862,6 @@ const catalogImportItemCommand = defineCommand({
   writes: IMPORT_TEMPLATE_WRITES,
   target: (input) => ({ type: 'sign.template_catalog_source', id: input.sourceId }),
   handler: async (ctx, input): Promise<SignTemplateCatalogImportItemResult> => {
-    assertUser(ctx);
     const userId = userIdOf(ctx);
 
     const source = await ctx.trx

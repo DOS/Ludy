@@ -130,7 +130,8 @@ export function SignExternalCatalogImportDialog({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" data-testid="sign-external-catalog-dialog">
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <div data-testid="sign-external-catalog-dialog" className="space-y-4">
           <DialogHeader>
             <DialogTitle>{t('dialogTitle')}</DialogTitle>
             <DialogDescription>{t('dialogDescription')}</DialogDescription>
@@ -237,7 +238,7 @@ export function SignExternalCatalogImportDialog({
                                 {item.category ? <Badge variant="secondary">{item.category}</Badge> : null}
                                 {typeof item.variableCount === 'number' ? (
                                   <Badge variant="outline">
-                                    {t('variableCountBadge', { count: item.variableCount })}
+                                    {t('variableCountBadge', { count: String(item.variableCount) })}
                                   </Badge>
                                 ) : null}
                               </div>
@@ -269,6 +270,7 @@ export function SignExternalCatalogImportDialog({
               {t('closeButton')}
             </Button>
           </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
     </>
