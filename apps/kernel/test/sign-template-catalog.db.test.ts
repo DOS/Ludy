@@ -423,6 +423,13 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
     );
     expect(fieldCountRow.rows[0]?.cnt).toBe(4);
 
+    const outboxRow = await adminSql<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM ludy_kernel.outbox_event
+       WHERE org_id = $1::uuid AND type = 'sign.template.inspect_queued' AND payload ->> 'templateId' = $2`,
+      [orgA.orgId, imported.templateId],
+    );
+    expect(outboxRow.rows[0]?.cnt).toBe(1);
+
     // Delete works for owner
     const del = await runtime.execute<SignTemplateCatalogDeleteResult>(
       'sign.template_catalog.delete',

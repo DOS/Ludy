@@ -247,13 +247,6 @@ export async function fetchExternalCatalogItem(params: {
   if (res.status === 404) {
     throw new DomainError('SIGN_CATALOG_ITEM_NOT_FOUND', 404, 'Không tìm thấy mẫu hợp đồng này trên nguồn ngoài');
   }
-  if (res.status >= 300 && res.status < 400) {
-    throw new DomainError(
-      'SIGN_CATALOG_SSRF_BLOCKED',
-      422,
-      'Nguồn mẫu hợp đồng ngoài không được phép chuyển hướng (HTTP 3xx)',
-    );
-  }
   if (res.status === 401 || res.status === 403) {
     throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 502, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
   }
@@ -399,7 +392,9 @@ export async function importExternalCatalogItem(params: {
       itemId: remoteItem.id,
       sourceFileId: ingested.fileId,
       title: finalTitle,
-      description: remoteItem.description ?? `Nhập từ nguồn ngoài: ${source.name}`,
+      description: remoteItem.description
+        ? neutralizeContractInputText(remoteItem.description).slice(0, 2000)
+        : `Nhập từ nguồn ngoài: ${source.name}`,
       pageCount: rendered.pageCount,
       pageDimensions: [...rendered.pageDimensions],
       variableKeys: [...rendered.variableKeys],

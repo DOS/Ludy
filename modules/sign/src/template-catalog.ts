@@ -1015,6 +1015,8 @@ const catalogImportItemCommand = defineCommand({
         .execute();
     }
 
+    await ctx.emit('sign.template.inspect_queued', { templateId: tpl.id });
+
     return {
       templateId: tpl.id,
       title: tpl.title,
@@ -1069,7 +1071,7 @@ export interface SignTemplateCatalogFetchSourceRecord {
 const catalogReadForFetchQuery = defineQuery({
   name: 'sign.template_catalog.read_for_fetch',
   input: z.strictObject({ sourceId: zId }),
-  access: SIGN_READERS,
+  access: SIGN_WRITERS,
   handler: async (ctx, input): Promise<SignTemplateCatalogFetchSourceRecord | null> => {
     assertUserQuery(ctx);
     const row = await ctx.trx
