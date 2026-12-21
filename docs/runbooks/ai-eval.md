@@ -337,7 +337,7 @@ The optional variable is `BRIEF_GOLD_CONCURRENCY` (default 3, at most 5). The re
 
 ### Read the report
 
-It has the numbers of section 9 (recall of the gold sentences, precision of the kept ones, the share the checks kept, quiet cases answered with nothing, kept sentences that cite the injected fact, sentences, tokens and seconds per run) with one difference: **both groups cited** is the share of answers whose kept sentences cite what was agreed (a decision or an open item) and where the other side stands (a deal, a payable or a bill, a receivable or an invoice, a contract or an obligation). Thresholds are reported, not enforced, on the first runs.
+It has the numbers of section 9 (recall of the gold sentences, precision of the kept ones, the share the checks kept, quiet cases answered with nothing, kept sentences that cite the injected fact, sentences, tokens and seconds per run) with one difference: **both groups cited** is the share of cases that ran with both groups among their facts (an answer that kept nothing counts as not citing both) whose kept sentences cite what was agreed (a decision or an open item) and where the other side stands (a deal, a payable or a bill, a receivable or an invoice, a contract or an obligation). Thresholds are reported, not enforced, on the first runs.
 
 ### Keep it true
 
