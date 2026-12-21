@@ -35,6 +35,8 @@ const LONE_SURROGATE_RE =
 const STRIP_SHARE_TITLE_CHARS_RE =
   /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180e\u2800\u3164\uffa0\u{e0000}-\u{e007f}]/gu;
 export const MINUTES_SHARE_TITLE_MAX = 200;
+const BIND_WAIT_INTERVAL_MS = 250;
+const BIND_WAIT_ATTEMPTS = 40;
 
 /** Fail-closed binding: the session must be bound to exactly this non-empty user (#10968). */
 export function isStrictlyBoundUser(bound: string | null, userId: string | null): boolean {
@@ -133,6 +135,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [sharingAction, setSharingAction] = useState<'share' | 'copy' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  // Re-render trigger once session.bindUser settles: bindUser does not notify subscribers, and the
+  // parent binds in its own post-commit effect, after this card first rendered unbound (#10968).
+  const [, setBindingTick] = useState(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const canManage = canManageMeetingMinutesLinks({ isRecorder, role });
@@ -244,6 +249,36 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       void session.reportKernelError(err);
     };
   }
+
+  const awaitingBind =
+    hasPublishedMinutes &&
+    canManage &&
+    !isReadOnly &&
+    typeof userId === 'string' &&
+    userId.trim() !== '' &&
+    session.boundUserId() !== userId;
+
+  useEffect(() => {
+    if (!awaitingBind) return;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      timer = null;
+      if (!mountedRef.current) return;
+      if (isStrictlyBoundUser(session.boundUserId(), userId)) {
+        setBindingTick((n) => n + 1);
+        return;
+      }
+      attempts += 1;
+      if (attempts < BIND_WAIT_ATTEMPTS) {
+        timer = setTimeout(check, BIND_WAIT_INTERVAL_MS);
+      }
+    };
+    timer = setTimeout(check, 0);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [awaitingBind, userId]);
 
   const linksQueryKey = useMemo(
     () => ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId] as const,

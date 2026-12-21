@@ -653,6 +653,45 @@ describe('MinutesLinkCard hardening (#10968)', () => {
     expect(queryHarness.registered?.enabled).toBe(true);
   });
 
+  it('re-renders and enables the links query once bindUser settles after the first render', async () => {
+    const driver = createCardDriver();
+    activeDriver = driver;
+    runtimeHarness.boundUserId = null;
+    driver.render(makeProps());
+    expect(queryHarness.registered?.enabled).toBe(false);
+
+    // The parent binds in its post-commit effect without notifying session subscribers.
+    runtimeHarness.boundUserId = USER_1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(hookDriver.dirty).toBe(true);
+    driver.flushDirty();
+    expect(queryHarness.registered?.enabled).toBe(true);
+  });
+
+  it('drops a late create onKernelError after a same-org session epoch bump', async () => {
+    const driver = createCardDriver();
+    activeDriver = driver;
+    const tree = driver.render(makeProps());
+    const deferred = createDeferred<unknown>();
+    const captured: { onKernelError: ((e: unknown) => void) | null } = { onKernelError: null };
+    actionsMock.createMeetingMinutesLink.mockImplementationOnce(
+      (deps: { onKernelError: (e: unknown) => void }) => {
+        captured.onKernelError = deps.onKernelError;
+        return deferred.promise;
+      },
+    );
+    (
+      findButtonByLabel(tree, stubComponents.PrimaryButton, t('meetings.minutesLink.createButton'))!
+        .props['onPress'] as () => void
+    )();
+    runtimeHarness.epoch += 1;
+    captured.onKernelError!(new Error('401'));
+    expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
+    deferred.resolve({ ok: false, reason: 'auth' });
+    await driver.settle();
+    expect(queryHarness.removeQueries).not.toHaveBeenCalled();
+  });
+
   it('fences the load onKernelError by abort signal, user binding and session epoch', async () => {
     const driver = createCardDriver();
     activeDriver = driver;
