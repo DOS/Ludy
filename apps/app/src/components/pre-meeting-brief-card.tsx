@@ -6,7 +6,7 @@
 // fallback labeling. Strictly zero coworker chat buttons.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { PreMeetingBriefItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -16,6 +16,9 @@ import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
 
 const MAX_JS_DATE_MS = 8.64e15;
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -437,6 +440,7 @@ type BriefNoticeKind = 'acknowledged' | 'dismissed' | null;
 
 interface BriefActionVariables {
   briefId: string;
+  originSlug: string | null;
   scopeKey: string;
   scopeEpoch: number;
   cacheEpoch: number;
@@ -448,14 +452,16 @@ function PreMeetingBriefList({
   setNotice,
   scopeKey,
   slug,
+  normalizedSlug,
   canEdit,
   compact,
 }: {
   items: readonly PreMeetingBriefItem[];
   notice: BriefNoticeKind;
-  setNotice: (next: BriefNoticeKind) => void;
+  setNotice: (next: BriefNoticeKind, expectedScopeKey: string) => void;
   scopeKey: string;
   slug?: string | undefined;
+  normalizedSlug: string | null;
   canEdit: boolean;
   compact: boolean;
 }) {
@@ -475,11 +481,21 @@ function PreMeetingBriefList({
   const scopeEpochRef = useRef(0);
   const busyIdsRef = useRef<Set<string>>(new Set());
 
-  const isSameActiveScope = (vars: BriefActionVariables): boolean =>
-    mountedRef.current &&
-    vars.scopeEpoch === scopeEpochRef.current &&
-    vars.scopeKey === activeScopeKeyRef.current &&
-    vars.cacheEpoch === getCacheEpoch(queryClient);
+  const isSameActiveScope = (vars: BriefActionVariables): boolean => {
+    if (
+      !mountedRef.current ||
+      vars.scopeEpoch !== scopeEpochRef.current ||
+      vars.scopeKey !== activeScopeKeyRef.current ||
+      vars.cacheEpoch !== getCacheEpoch(queryClient)
+    ) {
+      return false;
+    }
+    if (vars.originSlug !== null) {
+      const liveOrg = readLiveOrgSlug();
+      if (liveOrg !== undefined && liveOrg !== vars.originSlug) return false;
+    }
+    return true;
+  };
 
   const releaseCardLock = (vars: BriefActionVariables): void => {
     if (vars.scopeEpoch !== scopeEpochRef.current || vars.scopeKey !== activeScopeKeyRef.current) {
@@ -520,7 +536,7 @@ function PreMeetingBriefList({
         next.delete(vars.briefId);
         return next;
       });
-      setNotice('acknowledged');
+      setNotice('acknowledged', vars.scopeKey);
       invalidate();
     },
     onError: (err, vars) => {
@@ -552,7 +568,7 @@ function PreMeetingBriefList({
         next.delete(vars.briefId);
         return next;
       });
-      setNotice('dismissed');
+      setNotice('dismissed', vars.scopeKey);
       invalidate();
     },
     onError: (err, vars) => {
@@ -569,16 +585,16 @@ function PreMeetingBriefList({
   });
 
   const acknowledgeResetRef = useRef(acknowledge.reset);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     acknowledgeResetRef.current = acknowledge.reset;
   }, [acknowledge.reset]);
 
   const dismissResetRef = useRef(dismiss.reset);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     dismissResetRef.current = dismiss.reset;
   }, [dismiss.reset]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -587,7 +603,7 @@ function PreMeetingBriefList({
     };
   }, []);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (activeScopeKeyRef.current === scopeKey) return;
     activeScopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
@@ -598,18 +614,24 @@ function PreMeetingBriefList({
 
   const runCardAction = (kind: 'acknowledge' | 'dismiss', briefId: string) => {
     if (!canEdit) return;
+    if (activeScopeKeyRef.current !== scopeKey) return;
+    if (normalizedSlug !== null) {
+      const liveOrg = readLiveOrgSlug();
+      if (liveOrg !== undefined && liveOrg !== normalizedSlug) return;
+    }
     if (typeof briefId !== 'string' || briefId.trim() === '') return;
     if (busyIdsRef.current.has(briefId)) return;
 
     busyIdsRef.current.add(briefId);
     const vars: BriefActionVariables = {
       briefId,
-      scopeKey: activeScopeKeyRef.current,
+      originSlug: normalizedSlug,
+      scopeKey,
       scopeEpoch: scopeEpochRef.current,
       cacheEpoch: getCacheEpoch(queryClient),
     };
 
-    setNotice(null);
+    setNotice(null, scopeKey);
     setPendingIds((prev) => {
       if (prev.has(briefId)) return prev;
       const next = new Set(prev);
@@ -685,6 +707,9 @@ export function PreMeetingBriefSection({
   const tCommon = useTranslations('common');
 
   const normalizedSlug = sanitizeRouteSegment(slug);
+  const liveOrg = readLiveOrgSlug();
+  const orgMatches =
+    slug === undefined ? true : normalizedSlug !== null && (liveOrg === undefined || liveOrg === normalizedSlug);
   const trimmedDealId = trimNonEmpty(dealId);
   const trimmedPartyId = trimNonEmpty(partyId);
   const trimmedMeetingId = trimNonEmpty(meetingId);
@@ -713,22 +738,31 @@ export function PreMeetingBriefSection({
   const activeScopeKeyRef = useRef(scopeKey);
   const scopeEpochRef = useRef(0);
   const retryLockRef = useRef(false);
+  const restoreRetryFocusRef = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       scopeEpochRef.current += 1;
       retryLockRef.current = false;
+      restoreRetryFocusRef.current = false;
     };
   }, []);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (activeScopeKeyRef.current === scopeKey) return;
     activeScopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
     retryLockRef.current = false;
+    restoreRetryFocusRef.current = false;
   }, [scopeKey]);
+
+  const setScopedNotice = (next: BriefNoticeKind, expectedScopeKey: string) => {
+    if (!mountedRef.current || activeScopeKeyRef.current !== expectedScopeKey) return;
+    setNotice(next);
+  };
 
   const input = {
     ...(trimmedDealId ? { dealId: trimmedDealId } : {}),
@@ -743,13 +777,27 @@ export function PreMeetingBriefSection({
   const query = useQuery({
     ...listQueryOptions,
     queryKey:
-      slug !== undefined
-        ? [...listQueryOptions.queryKey, { org: normalizedSlug ?? '' }]
+      normalizedSlug !== null
+        ? [...listQueryOptions.queryKey, { org: normalizedSlug }]
         : listQueryOptions.queryKey,
+    enabled: orgMatches,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
+
+  const isRetryBusy = retrying || query.isFetching;
+
+  useEffect(() => {
+    if (restoreRetryFocusRef.current && !isRetryBusy && query.isError) {
+      restoreRetryFocusRef.current = false;
+      retryButtonRef.current?.focus();
+    } else if (!query.isError) {
+      restoreRetryFocusRef.current = false;
+    }
+  }, [isRetryBusy, query.isError]);
+
+  if (!orgMatches) return null;
 
   const rawItems = Array.isArray(query.data?.items) ? query.data.items : [];
   const items = rawItems.filter(
@@ -759,16 +807,17 @@ export function PreMeetingBriefSection({
 
   if (items.length === 0 && !notice && !query.isError) return null;
 
-  const isRetryBusy = retrying || query.isFetching;
   const queryErrorText = query.isError
     ? sanitizePreMeetingBriefText(errorMessage(query.error)) || tCommon('error')
     : null;
 
   const handleRetry = () => {
+    if (activeScopeKeyRef.current !== scopeKey) return;
     if (retryLockRef.current || query.isFetching) return;
     retryLockRef.current = true;
+    restoreRetryFocusRef.current = true;
     const originEpoch = scopeEpochRef.current;
-    const originScopeKey = activeScopeKeyRef.current;
+    const originScopeKey = scopeKey;
     setRetrying(true);
 
     const release = () => {
@@ -795,6 +844,7 @@ export function PreMeetingBriefSection({
         <div className="space-y-2" data-testid="pre-meeting-brief-error">
           <ErrorText>{queryErrorText}</ErrorText>
           <Button
+            ref={retryButtonRef}
             type="button"
             size="sm"
             variant="outline"
@@ -812,9 +862,10 @@ export function PreMeetingBriefSection({
         <PreMeetingBriefList
           items={items}
           notice={notice}
-          setNotice={setNotice}
+          setNotice={setScopedNotice}
           scopeKey={scopeKey}
           slug={slug}
+          normalizedSlug={normalizedSlug}
           canEdit={canEdit}
           compact={compact}
         />

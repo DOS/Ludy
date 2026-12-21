@@ -7,7 +7,7 @@
 // - Strict Gregorian date/ISO timestamp validation, decimal-string money validation, safe non-negative int clamping,
 //   nullish facts/recentActivity guards, Unicode NFC/BiDi/control/surrogate/filler sanitization, and route param validation
 // - AI-off deterministic fallback, zero "Hỏi Dy" / coworker chat triggers, zero native title=, 44px targets, and ARIA
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIME_ZONE, type PreMeetingBriefItem } from '@ludy/kernel-contract';
 import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
-import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
 
 const BRIEF_1_ID = '30000000-0000-4000-8000-000000000001';
 const BRIEF_2_ID = '30000000-0000-4000-8000-000000000002';
@@ -275,8 +275,9 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
 
   describe('pure hygiene helpers', () => {
     it('normalizes Vietnamese NFD to NFC and strips controls, BiDi overrides, fillers, and lone surrogates', () => {
+      // Reversed \uDC00\uD800 ensures both are genuinely lone UTF-16 surrogates (not a valid pair).
       const dirty =
-        'Co\u0302ng\u0007 ty \u202eA\u0301nh\u2066 \u200bDu\u031bo\u031bng\u007f\u009f\uD800\uDC00\u3164\ufeff\t\n  123';
+        'Co\u0302ng\u0007 ty \u202eA\u0301nh\u2066 \u200bDu\u031bo\u031bng\u007f\u009f\uDC00\uD800\u3164\ufeff\t\n  123';
       expect(sanitizePreMeetingBriefText(dirty)).toBe('Công ty Ánh Dương 123');
       expect(sanitizePreMeetingBriefText('\u200b\u202e\u3164\u00ad\u034f\r\n ')).toBe('');
       expect(sanitizePreMeetingBriefText(null)).toBe('');
@@ -721,47 +722,70 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
       });
       expect(container.querySelector('[role="alert"]')).toBeNull();
 
-      // Switch partyId / meetingId / bookingId clears notice as well.
+      // Switch partyId, meetingId, and bookingId individually -> each clears notice on its own.
       const quickAck = async () => ({
         id: BRIEF_2_ID,
         status: 'acknowledged' as const,
         decidedAt: '2026-12-20T01:00:00.000Z',
       });
       state.ackImpl = quickAck;
-      await act(async () => {
-        root.render(
-          wrapMounted(
-            <PreMeetingBriefSection
-              slug="org-b"
-              partyId={PARTY_1_ID}
-              meetingId={MEETING_1_ID}
-              bookingId={BOOKING_1_ID}
-              canEdit
-            />,
-          ),
-        );
-      });
-      await waitForCondition(() => container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]') !== null);
-      await act(async () => {
-        clickNode(container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]'));
-        await flushMicrotasks();
-      });
-      expect(container.querySelector('[data-testid="pre-meeting-brief-status"]')).not.toBeNull();
 
+      const triggerAckAndCheckNotice = async (props: {
+        partyId?: string;
+        meetingId?: string;
+        bookingId?: string;
+      }) => {
+        await act(async () => {
+          root.render(wrapMounted(<PreMeetingBriefSection slug="org-b" {...props} canEdit />));
+        });
+        await waitForCondition(() => container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]') !== null);
+        await act(async () => {
+          clickNode(container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]'));
+          await flushMicrotasks();
+        });
+        expect(container.querySelector('[data-testid="pre-meeting-brief-status"]')).not.toBeNull();
+      };
+
+      await triggerAckAndCheckNotice({ partyId: PARTY_1_ID });
       await act(async () => {
-        root.render(
-          wrapMounted(
-            <PreMeetingBriefSection
-              slug="org-b"
-              partyId={PARTY_2_ID}
-              meetingId={MEETING_2_ID}
-              bookingId={BOOKING_2_ID}
-              canEdit
-            />,
-          ),
-        );
+        root.render(wrapMounted(<PreMeetingBriefSection slug="org-b" partyId={PARTY_2_ID} canEdit />));
       });
       expect(container.querySelector('[data-testid="pre-meeting-brief-status"]')).toBeNull();
+
+      await triggerAckAndCheckNotice({ meetingId: MEETING_1_ID });
+      await act(async () => {
+        root.render(wrapMounted(<PreMeetingBriefSection slug="org-b" meetingId={MEETING_2_ID} canEdit />));
+      });
+      expect(container.querySelector('[data-testid="pre-meeting-brief-status"]')).toBeNull();
+
+      await triggerAckAndCheckNotice({ bookingId: BOOKING_1_ID });
+      await act(async () => {
+        root.render(wrapMounted(<PreMeetingBriefSection slug="org-b" bookingId={BOOKING_2_ID} canEdit />));
+      });
+      expect(container.querySelector('[data-testid="pre-meeting-brief-status"]')).toBeNull();
+    });
+
+    it('blocks list query when slug is explicitly blank or malformed', async () => {
+      state.listImpl = async () => ({ items: [sampleBrief({ id: BRIEF_1_ID })] });
+
+      const container = document.createElement('div') as unknown as FakeDomNode;
+      document.body.appendChild(container as unknown as Node);
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(wrapMounted(<PreMeetingBriefSection slug="   " dealId={DEAL_1_ID} canEdit />));
+        await flushMicrotasks();
+      });
+      expect(state.listCalls).toHaveLength(0);
+      expect(container.querySelector('[data-testid="pre-meeting-brief-section"]')).toBeNull();
+
+      await act(async () => {
+        root.render(wrapMounted(<PreMeetingBriefSection slug="../evil" dealId={DEAL_1_ID} canEdit />));
+        await flushMicrotasks();
+      });
+      expect(state.listCalls).toHaveLength(0);
+      expect(container.querySelector('[data-testid="pre-meeting-brief-section"]')).toBeNull();
     });
 
     it('fences late callbacks after unmount and after cache epoch bump without wedging the card', async () => {
