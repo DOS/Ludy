@@ -91,6 +91,29 @@ describe('copyHandoffText guards (#11379)', () => {
     });
     await expect(copyHandoffText('Memo')).resolves.toBeTypeOf('boolean');
   });
+
+  it('returns false when the DOM copy fallback throws outside its own guards', async () => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          body: { appendChild: () => undefined },
+          get activeElement(): never {
+            throw new Error('activeElement');
+          },
+          createElement: () => {
+            throw new Error('createElement');
+          },
+        },
+      });
+      await expect(copyHandoffText('Memo')).resolves.toBe(false);
+    } finally {
+      if (origDoc) Object.defineProperty(globalThis, 'document', origDoc);
+      else delete (globalThis as { document?: unknown }).document;
+    }
+  });
 });
 
 describe('UUID scrubbing in plain-text formatters (#11379)', () => {
@@ -126,6 +149,11 @@ describe('UUID scrubbing in plain-text formatters (#11379)', () => {
 
     const portal = formatPortalUpdatePlainText({ title: `Weekly ${UUID}`, bodyMd: `Done (${UUID}) today` });
     expect(portal).toBe('Weekly\n\nDone today');
+    expect(formatPortalUpdatePlainText({ title: 'T', bodyMd: `[Quote](https://x.vn/p/${UUID}) ${UUID}` })).toBe(
+      `T\n\n[Quote](https://x.vn/p/${UUID})`,
+    );
+    const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+    expect(sanitizeHandoffInline(`Go ${england}\u{E0041}`)).toBe(`Go ${england}`);
 
     const tagged = `${UUID.slice(0, 8)}\u{E0000}${UUID.slice(8)}`;
     expect(formatPortalUpdatePlainText({ title: 'T', bodyMd: `ID${UUID}${UUID} [${tagged}] <${UUID}@x.vn> mail ${UUID}+a@x.vn.` })).toBe(
