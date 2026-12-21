@@ -360,6 +360,8 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2e3a': '\u2014', '\u2e3b': '\u2014', '\u2500': '\u2014', '\u2053': '-', '\u02d7': '-', '\u2796': '-', '\u058a': '-', '\u05be': '-', '\u301c': '-',
   // (#11349) other bullets and dots: the bullet operator, the dot operator, the katakana middle dot, the hyphenation point and the word separator middle dot (U+2219, U+22C5, U+30FB, U+2027, U+2E31) read as a comma
   '\u2219': ',', '\u22c5': ',', '\u30fb': ',', '\u2027': ',', '\u2e31': ',',
+  // (#11349) other slashes: the box drawings light diagonal (U+2571), the reverse solidus operator (U+29F5) and the backslash read as a slash
+  '\u2571': '/', '\u29f5': '/', '\\': '/',
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');

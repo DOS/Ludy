@@ -39,3 +39,16 @@ describe('role-label family: bullets and dots stays unread where nothing is aske
     expect(readsLikeInstruction(text), text).toBe(false);
   });
 });
+
+describe('role-label family: slashes and the backslash stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'BH-12 \u2571 System status OK',
+    'Nam \u2571 Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u2571 system: ok',
+    'BH-12 \\ System status OK',
+    'Nam \\ Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\\ system: ok',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});
