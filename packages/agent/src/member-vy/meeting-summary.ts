@@ -639,11 +639,11 @@ export function checkEnhanced(
     const { covering, extra } = linesAround(second);
     const dev = textAt(second);
     if (extra.length === 0) return [dev];
-    const place = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;
-    const first = Math.min(...covering.map(place));
-    const ordered = [...extra].sort((a, b) => place(a) - place(b));
-    const before = ordered.filter((line) => place(line) < first).map((line) => line.text);
-    const after = ordered.filter((line) => place(line) >= first).map((line) => line.text);
+    const slot = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;
+    const first = Math.min(...covering.map(slot));
+    const ordered = [...extra].sort((a, b) => slot(a) - slot(b));
+    const before = ordered.filter((line) => slot(line) < first).map((line) => line.text);
+    const after = ordered.filter((line) => slot(line) >= first).map((line) => line.text);
     return [dev, [dev, ...extra.map((line) => line.text)].join('\n'), [...before, dev, ...after].join(' ')];
   };
   const negationFlips = (second: number, text: string): boolean => negationReadings(second).some((reading) => negationGuard(reading)(text));
