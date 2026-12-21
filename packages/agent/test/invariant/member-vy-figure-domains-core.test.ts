@@ -61,6 +61,9 @@ const UNKNOWN_NOUN: ReadonlyArray<readonly [text: string, facts: readonly string
   ['Còn 1 nghĩa vụ chờ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
   ['Còn 1 nghĩa vụ chờ và 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
   ['Về nghĩa vụ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 2 quá hạn, để là nghĩa vụ.', [OBLIGATION_1, RECEIVABLE_3_2]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
