@@ -1,13 +1,16 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- International Accounting Standards Slice 1 (#11393, Refs #11253):
--- 1. Seed HKD, AED, NZD, INR (minor_units = 2) into ludy_kernel.currency.
+-- 1. Seed HKD, AED, NZD, INR (minor_units = 2) into ludy_kernel.currency (synced with CURRENCY_MINOR_UNITS).
 -- 2. Expand ludy_finance.chart.regime to ('tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme') and seed
 --    all 51 4-digit accounts (1000..8900, parent_code = NULL) per international standard matching
 --    internationalChartSeed(regime) in modules/finance/src/domain/account-map.ts 1:1.
--- 3. Add default_global_regime(), is_international_regime(), effective_books(), configure_global_books()
---    (owner/admin only, locked once any journal_entry or pending posting proposal exists), and zero-setup
---    first-entry journal_entry materialization trigger for global orgs.
--- 4. Make all 7 VN account-code DB checks regime-aware (check_account_ref, check_line_direction +
+-- 3. Backfill ('tt133', '2026.1') for any existing Global org legal entity that already has posted
+--    journal entries and no legal_entity_books row, preserving historical TT133 postings.
+-- 4. Add default_global_regime(), is_international_regime(), effective_books() (keeping TT133 as
+--    no-row fallback until Slice 3 migrates posting templates to 4-digit international charts), and
+--    configure_global_books() (owner/admin only, checks org_app_on('finance'), active global tenant,
+--    period_lock FOR UPDATE, locked once any journal_entry or pending posting proposal exists).
+-- 5. Make all 7 VN account-code DB checks regime-aware (check_account_ref, check_line_direction +
 --    categorization_rule direction trigger, cash_voucher account trigger, check_bank_account,
 --    fixed_asset trigger, stock_period_voucher_check / stock_count_tied, check_cash_voucher_fx_settlement +
 --    check_cash_voucher_fx_settlement_entry preserving #11185 v_base_currency & v_minor rounding) plus
@@ -216,7 +219,48 @@ SELECT 'ifrs_sme', '2026.1', v.code, v.name, NULL::text FROM (VALUES
 ON CONFLICT (regime, version, code) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
--- 3. Regime helpers, effective_books, configure_global_books, and first-entry materialization
+-- 3. Backfill historical TT133 books rows for any Global org entity that already posted entries
+-- ---------------------------------------------------------------------------
+INSERT INTO ludy_finance.legal_entity_books (
+  org_id, legal_entity_id, regime, chart_version, effective_from, created_by
+)
+SELECT DISTINCT
+  e.org_id,
+  e.legal_entity_id,
+  'tt133',
+  '2026.1',
+  pg_catalog.make_date(
+    1900,
+    (
+      CASE
+        WHEN le.kind = 'household' THEN 12
+        ELSE coalesce(
+          (
+            SELECT tp.fiscal_year_end_month
+              FROM ludy_kernel.tax_profile tp
+             WHERE tp.org_id = e.org_id
+             ORDER BY tp.created_at, tp.id
+             LIMIT 1
+          ),
+          12
+        )
+      END % 12
+    ) + 1,
+    1
+  ),
+  NULL::uuid
+FROM ludy_finance.journal_entry e
+JOIN ludy_kernel.tenant t ON t.org_id = e.org_id AND t.localization_pack = 'global'
+JOIN ludy_kernel.legal_entity le ON le.org_id = e.org_id AND le.id = e.legal_entity_id
+WHERE NOT EXISTS (
+  SELECT 1
+    FROM ludy_finance.legal_entity_books b
+   WHERE b.org_id = e.org_id AND b.legal_entity_id = e.legal_entity_id
+)
+ON CONFLICT (org_id, legal_entity_id, effective_from) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- 4. Regime helpers, effective_books, and configure_global_books
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.default_global_regime(p_country_code text)
 RETURNS text
@@ -240,15 +284,18 @@ LANGUAGE sql
 IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT p_regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme');
+  SELECT coalesce(p_regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme'), false);
 $$;
 REVOKE ALL ON FUNCTION ludy_finance.is_international_regime(text)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_finance.is_international_regime(text) TO ludy_tenant;
 
 -- Resolves the effective books (regime, chart_version) for (org_id, legal_entity_id) on an optional date.
--- SECURITY INVOKER so runtime callers remain subject to RLS on legal_entity_books and tenant, while
--- SECURITY DEFINER triggers/functions invoke it with their own owner privileges.
+-- Uses coalesce(p_on_date, current_date) so future scheduled regime switches are never prematurely active.
+-- Keeps ('tt133', '2026.1') as the no-row fallback in Slice 1 so existing Global org posting commands keep
+-- working with zero breakage until Slice 3 migrates posting templates to 4-digit international charts;
+-- opting in via configure_global_books() writes the entity's international legal_entity_books row.
+-- SECURITY INVOKER so runtime callers remain subject to RLS on legal_entity_books.
 CREATE OR REPLACE FUNCTION ludy_finance.effective_books(
   p_org_id uuid,
   p_legal_entity_id uuid,
@@ -261,10 +308,9 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_entity uuid := p_legal_entity_id;
+  v_date date := coalesce(p_on_date, pg_catalog.current_date);
   v_regime text;
   v_version text;
-  v_pack text;
-  v_country text;
 BEGIN
   IF v_entity IS NULL THEN
     SELECT le.id INTO v_entity
@@ -279,7 +325,7 @@ BEGIN
       FROM ludy_finance.legal_entity_books b
      WHERE b.org_id = p_org_id
        AND b.legal_entity_id = v_entity
-       AND (p_on_date IS NULL OR b.effective_from <= p_on_date)
+       AND b.effective_from <= v_date
      ORDER BY b.effective_from DESC
      LIMIT 1;
     IF FOUND THEN
@@ -290,18 +336,8 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT t.localization_pack, t.country_code
-    INTO v_pack, v_country
-    FROM ludy_kernel.tenant t
-   WHERE t.org_id = p_org_id;
-
-  IF v_pack = 'global' THEN
-    regime := ludy_finance.default_global_regime(v_country);
-    chart_version := '2026.1';
-  ELSE
-    regime := 'tt133';
-    chart_version := '2026.1';
-  END IF;
+  regime := 'tt133';
+  chart_version := '2026.1';
   RETURN NEXT;
 END $$;
 REVOKE ALL ON FUNCTION ludy_finance.effective_books(uuid, uuid, date)
@@ -309,12 +345,12 @@ REVOKE ALL ON FUNCTION ludy_finance.effective_books(uuid, uuid, date)
 GRANT EXECUTE ON FUNCTION ludy_finance.effective_books(uuid, uuid, date) TO ludy_tenant;
 
 -- Configures or updates a Global org's accounting standard (us_gaap | uk_gaap | ifrs_sme) and optional
--- fiscal year-end month for a legal entity. Owner/admin only; strictly refused once any journal_entry
--- or pending posting proposal exists for the legal entity.
+-- fiscal year-end month for a legal entity. Owner/admin only; enforces org_app_on('finance'), active
+-- global tenant, period_lock FOR UPDATE, and refuses once any journal_entry or pending posting proposal exists.
 CREATE OR REPLACE FUNCTION ludy_finance.configure_global_books(
   p_legal_entity_id uuid,
   p_regime text,
-  p_fiscal_year_end_month smallint DEFAULT NULL
+  p_fiscal_year_end_month integer DEFAULT NULL
 )
 RETURNS TABLE(
   legal_entity_id uuid,
@@ -327,6 +363,7 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_user uuid := ludy_kernel.ctx_user_id();
@@ -339,9 +376,15 @@ DECLARE
   v_profile_id uuid;
   v_effective_from date;
   v_pending uuid[];
+  v_other_entity uuid;
 BEGIN
   IF v_org IS NULL THEN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT ludy_kernel.org_app_on(v_org, 'finance') THEN
+    RAISE EXCEPTION 'MODULE_OFF' USING ERRCODE = '42501',
+      DETAIL = 'finance module is disabled for this organization';
   END IF;
 
   PERFORM 1 FROM ludy_kernel.tenant_member m
@@ -403,6 +446,11 @@ BEGIN
    WHERE le.org_id = v_org AND le.id = v_entity
    FOR SHARE;
 
+  IF v_entity_kind = 'household' AND p_fiscal_year_end_month IS NOT NULL AND p_fiscal_year_end_month <> 12 THEN
+    RAISE EXCEPTION 'FISCAL_YEAR_END_INVALID' USING ERRCODE = '22023',
+      DETAIL = 'household legal entities must use December (12) as fiscal year-end month';
+  END IF;
+
   SELECT tp.id, tp.fiscal_year_end_month
     INTO v_profile_id, v_current_end_month
     FROM ludy_kernel.tax_profile tp
@@ -412,13 +460,16 @@ BEGIN
    FOR UPDATE;
 
   v_current_end_month := coalesce(v_current_end_month, 12);
-  v_end_month := coalesce(p_fiscal_year_end_month, v_current_end_month);
+  v_end_month := CASE
+    WHEN v_entity_kind = 'household' THEN 12::smallint
+    ELSE coalesce(p_fiscal_year_end_month::smallint, v_current_end_month)
+  END;
 
   -- Clear any unposted books rows for this entity before updating tax_profile so the new row aligns cleanly.
   DELETE FROM ludy_finance.legal_entity_books b
    WHERE b.org_id = v_org AND b.legal_entity_id = v_entity;
 
-  IF p_fiscal_year_end_month IS NOT NULL AND p_fiscal_year_end_month IS DISTINCT FROM v_current_end_month THEN
+  IF v_entity_kind <> 'household' AND p_fiscal_year_end_month IS NOT NULL AND v_end_month IS DISTINCT FROM v_current_end_month THEN
     IF EXISTS (
       SELECT 1 FROM ludy_finance.journal_entry e
        WHERE e.org_id = v_org
@@ -426,6 +477,22 @@ BEGIN
       RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
         DETAIL = pg_catalog.format('the org already has posted journal entries: the month its fiscal year ends stays %s', v_current_end_month::text);
     END IF;
+
+    -- Ensure no other non-household entity with international books has pending proposals before realigning its effective_from.
+    FOR v_other_entity IN
+      SELECT DISTINCT b.legal_entity_id
+        FROM ludy_finance.legal_entity_books b
+        JOIN ludy_kernel.legal_entity le ON le.org_id = b.org_id AND le.id = b.legal_entity_id
+       WHERE b.org_id = v_org AND b.legal_entity_id <> v_entity AND le.kind <> 'household'
+       ORDER BY 1
+    LOOP
+      v_pending := ludy_finance.books_pending_proposals(v_org, v_other_entity, DATE '1900-01-01');
+      IF v_pending IS NOT NULL THEN
+        RAISE EXCEPTION 'BOOKS_PENDING_PROPOSALS' USING ERRCODE = '23514',
+          DETAIL = pg_catalog.json_build_object('proposalIds', v_pending)::text;
+      END IF;
+    END LOOP;
+
     IF v_profile_id IS NOT NULL THEN
       UPDATE ludy_kernel.tax_profile tp
          SET fiscal_year_end_month = v_end_month,
@@ -436,10 +503,17 @@ BEGIN
       INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by)
       VALUES (v_org, v_end_month, v_user);
     END IF;
-  END IF;
 
-  IF v_entity_kind = 'household' THEN
-    v_end_month := 12;
+    -- Realign any other unposted non-household international books rows in the org to the new FYE start month.
+    UPDATE ludy_finance.legal_entity_books b
+       SET effective_from = pg_catalog.make_date(1900, (v_end_month % 12) + 1, 1)
+      FROM ludy_kernel.legal_entity le
+     WHERE b.org_id = v_org
+       AND b.legal_entity_id <> v_entity
+       AND le.org_id = b.org_id
+       AND le.id = b.legal_entity_id
+       AND le.kind <> 'household'
+       AND ludy_finance.is_international_regime(b.regime);
   END IF;
 
   v_effective_from := pg_catalog.make_date(1900, (v_end_month % 12) + 1, 1);
@@ -457,92 +531,12 @@ BEGIN
   RETURN NEXT;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_finance.configure_global_books(uuid, text, smallint)
+REVOKE ALL ON FUNCTION ludy_finance.configure_global_books(uuid, text, integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_finance.configure_global_books(uuid, text, smallint) TO ludy_tenant;
-
--- Zero-setup first-entry materialization trigger: when a global org posts its first journal_entry for a
--- legal entity with no legal_entity_books row yet, materialize its country-derived default regime so the
--- books standard is durably recorded and locked from that point on.
-CREATE OR REPLACE FUNCTION ludy_finance.materialize_global_books_on_first_entry()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_pack text;
-  v_country text;
-  v_entity_kind text;
-  v_end_month smallint;
-  v_regime text;
-  v_effective_from date;
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM ludy_finance.legal_entity_books b
-     WHERE b.org_id = NEW.org_id AND b.legal_entity_id = NEW.legal_entity_id
-  ) THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT t.localization_pack, t.country_code
-    INTO v_pack, v_country
-    FROM ludy_kernel.tenant t
-   WHERE t.org_id = NEW.org_id;
-
-  IF v_pack IS DISTINCT FROM 'global' THEN
-    RETURN NEW;
-  END IF;
-
-  -- Serialize simultaneous first-entry transactions for the same brand-new global legal entity.
-  PERFORM pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended('ludy_finance.global_books_init:' || NEW.org_id::text || ':' || NEW.legal_entity_id::text, 0)
-  );
-
-  IF EXISTS (
-    SELECT 1 FROM ludy_finance.legal_entity_books b
-     WHERE b.org_id = NEW.org_id AND b.legal_entity_id = NEW.legal_entity_id
-  ) THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT le.kind INTO v_entity_kind
-    FROM ludy_kernel.legal_entity le
-   WHERE le.org_id = NEW.org_id AND le.id = NEW.legal_entity_id;
-
-  IF v_entity_kind = 'household' THEN
-    v_end_month := 12;
-  ELSE
-    SELECT tp.fiscal_year_end_month INTO v_end_month
-      FROM ludy_kernel.tax_profile tp
-     WHERE tp.org_id = NEW.org_id
-     ORDER BY tp.created_at, tp.id
-     LIMIT 1;
-    v_end_month := coalesce(v_end_month, 12);
-  END IF;
-
-  v_regime := ludy_finance.default_global_regime(v_country);
-  v_effective_from := pg_catalog.make_date(1900, (v_end_month % 12) + 1, 1);
-
-  INSERT INTO ludy_finance.legal_entity_books (
-    org_id, legal_entity_id, regime, chart_version, effective_from, created_by
-  )
-  VALUES (NEW.org_id, NEW.legal_entity_id, v_regime, '2026.1', v_effective_from, NULL)
-  ON CONFLICT (org_id, legal_entity_id, effective_from) DO NOTHING;
-
-  RETURN NEW;
-END $$;
-
-REVOKE ALL ON FUNCTION ludy_finance.materialize_global_books_on_first_entry()
-  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-
-DROP TRIGGER IF EXISTS c_materialize_global_books ON ludy_finance.journal_entry;
-CREATE TRIGGER c_materialize_global_books
-  BEFORE INSERT ON ludy_finance.journal_entry
-  FOR EACH ROW EXECUTE FUNCTION ludy_finance.materialize_global_books_on_first_entry();
+GRANT EXECUTE ON FUNCTION ludy_finance.configure_global_books(uuid, text, integer) TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
--- 4. Regime-aware DB Check 1: ludy_finance.check_account_ref()
+-- 5. Regime-aware DB Check 1: ludy_finance.check_account_ref()
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.check_account_ref() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -613,7 +607,9 @@ BEGIN
     v_entity := NEW.legal_entity_id;
     SELECT eb.regime, eb.chart_version INTO v_regime, v_version
       FROM ludy_finance.effective_books(NEW.org_id, v_entity, NULL) eb;
-    IF v_regime IS NOT NULL AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
+    -- Apply chart_account check only for international regimes; Vietnam keeps TT133 + org_account sub-accounts
+    -- so scheduling a future TT99 switch never breaks purchase approvals on custom sub-accounts.
+    IF ludy_finance.is_international_regime(v_regime) THEN
       IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
         RETURN NULL;
       END IF;
@@ -622,10 +618,11 @@ BEGIN
     END IF;
   ELSE
     -- vendor_account_rule (org-scoped, no legal_entity_id column): resolve via default legal entity.
+    -- Apply chart_account check only for international regimes; Vietnam keeps TT133 + org_account sub-accounts.
     v_code := NEW.debit_account;
     SELECT eb.regime, eb.chart_version INTO v_regime, v_version
       FROM ludy_finance.effective_books(NEW.org_id, NULL, NULL) eb;
-    IF v_regime IS NOT NULL AND (v_regime, v_version) <> ('tt133', '2026.1') THEN
+    IF ludy_finance.is_international_regime(v_regime) THEN
       IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
         RETURN NULL;
       END IF;
@@ -655,7 +652,7 @@ REVOKE ALL ON FUNCTION ludy_finance.check_account_ref()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- ---------------------------------------------------------------------------
--- 5. Regime-aware DB Check 2: check_line_direction() + categorization_rule direction trigger
+-- 6. Regime-aware DB Check 2: check_line_direction() + categorization_rule direction trigger
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.check_line_direction() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -710,8 +707,10 @@ BEGIN
 
   IF (NEW.direction = 'purchase' AND NEW.debit_account ~ v_rev_pattern)
      OR (NEW.direction = 'sale' AND NEW.debit_account !~ v_rev_pattern) THEN
-    RAISE EXCEPTION 'categorization_rule_direction_account_check' USING ERRCODE = '23514',
-      DETAIL = pg_catalog.format('direction %s does not match account %s for regime %s', NEW.direction, NEW.debit_account, v_regime);
+    RAISE EXCEPTION 'categorization_rule_direction_account_check'
+      USING ERRCODE = '23514',
+            CONSTRAINT = 'categorization_rule_direction_account_check',
+            DETAIL = pg_catalog.format('direction %s does not match account %s for regime %s', NEW.direction, NEW.debit_account, v_regime);
   END IF;
   RETURN NEW;
 END $$;
@@ -725,7 +724,7 @@ CREATE TRIGGER c_categorization_rule_direction
 ALTER TABLE ludy_finance.categorization_rule ENABLE ALWAYS TRIGGER c_categorization_rule_direction;
 
 -- ---------------------------------------------------------------------------
--- 6. Regime-aware DB Check 3: cash_voucher account-matches-type trigger
+-- 7. Regime-aware DB Check 3: cash_voucher account-matches-type trigger
 -- ---------------------------------------------------------------------------
 ALTER TABLE ludy_finance.cash_voucher
   DROP CONSTRAINT IF EXISTS cash_voucher_account_matches_type;
@@ -746,9 +745,11 @@ BEGIN
     v_ok := (NEW.voucher_type IN ('cash_receipt', 'cash_payment') AND pg_catalog.left(NEW.cash_account, 3) = '111')
          OR (NEW.voucher_type IN ('bank_credit', 'bank_debit') AND pg_catalog.left(NEW.cash_account, 3) = '112');
   END IF;
-  IF NOT v_ok THEN
-    RAISE EXCEPTION 'cash_voucher_account_matches_type' USING ERRCODE = '23514',
-      DETAIL = pg_catalog.format('cash_account %s does not match voucher_type %s for regime %s', NEW.cash_account, NEW.voucher_type, v_regime);
+  IF NOT coalesce(v_ok, false) THEN
+    RAISE EXCEPTION 'cash_voucher_account_matches_type'
+      USING ERRCODE = '23514',
+            CONSTRAINT = 'cash_voucher_account_matches_type',
+            DETAIL = pg_catalog.format('cash_account %s does not match voucher_type %s for regime %s', NEW.cash_account, NEW.voucher_type, v_regime);
   END IF;
   RETURN NEW;
 END $$;
@@ -762,7 +763,7 @@ CREATE TRIGGER c_cash_voucher_account_matches_type
 ALTER TABLE ludy_finance.cash_voucher ENABLE ALWAYS TRIGGER c_cash_voucher_account_matches_type;
 
 -- ---------------------------------------------------------------------------
--- 7. Regime-aware DB Check 4: ludy_finance.check_bank_account()
+-- 8. Regime-aware DB Check 4: ludy_finance.check_bank_account()
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.check_bank_account() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -803,7 +804,7 @@ REVOKE ALL ON FUNCTION ludy_finance.check_bank_account()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- ---------------------------------------------------------------------------
--- 8. Regime-aware DB Check 5: fixed_asset accounts trigger
+-- 9. Regime-aware DB Check 5: fixed_asset accounts trigger
 -- ---------------------------------------------------------------------------
 ALTER TABLE ludy_finance.fixed_asset
   DROP CONSTRAINT IF EXISTS fixed_asset_accounts;
@@ -814,47 +815,65 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_eff_regime text;
-  v_regime text;
+  v_eff_version text;
   v_ok boolean;
 BEGIN
-  SELECT eb.regime INTO v_eff_regime
+  SELECT eb.regime, eb.chart_version
+    INTO v_eff_regime, v_eff_version
     FROM ludy_finance.effective_books(NEW.org_id, NEW.legal_entity_id, NEW.start_month) eb;
-  v_regime := CASE
-    WHEN ludy_finance.is_international_regime(NEW.regime) THEN NEW.regime
-    ELSE v_eff_regime
-  END;
 
-  IF ludy_finance.is_international_regime(v_regime) THEN
-    v_ok := (CASE NEW.kind
-      WHEN 'fixed_asset' THEN
-        (NEW.asset_account = '1500' AND NEW.accumulated_account = '1510')
-        OR (NEW.asset_account = '1600' AND NEW.accumulated_account = '1610')
-      ELSE
-        NEW.asset_account = '1300' AND NEW.accumulated_account IS NULL
-    END)
+  -- Never allow a row's regime column to claim an international standard on a non-international entity.
+  IF ludy_finance.is_international_regime(NEW.regime) AND NOT ludy_finance.is_international_regime(v_eff_regime) THEN
+    RAISE EXCEPTION 'fixed_asset_accounts'
+      USING ERRCODE = '23514',
+            CONSTRAINT = 'fixed_asset_accounts',
+            DETAIL = pg_catalog.format('fixed_asset regime %s does not match effective books regime %s', NEW.regime, v_eff_regime);
+  END IF;
+
+  IF ludy_finance.is_international_regime(v_eff_regime) THEN
+    v_ok := coalesce(
+      CASE NEW.kind
+        WHEN 'fixed_asset' THEN
+          (NEW.asset_account = '1500' AND NEW.accumulated_account = '1510')
+          OR (NEW.asset_account = '1600' AND NEW.accumulated_account = '1610')
+        ELSE
+          NEW.asset_account = '1300' AND NEW.accumulated_account IS NULL
+      END,
+      false
+    )
+    AND NEW.expense_account <> '8900'
     AND (
       pg_catalog.left(NEW.expense_account, 1) IN ('5', '6', '8')
       OR pg_catalog.left(NEW.expense_account, 2) IN ('71', '79')
       OR NEW.expense_account = '1220'
+    )
+    AND EXISTS (
+      SELECT 1 FROM ludy_finance.chart_account a
+       WHERE a.regime = v_eff_regime AND a.version = v_eff_version AND a.code = NEW.expense_account
     );
   ELSE
-    v_ok := (CASE NEW.kind
-      WHEN 'fixed_asset' THEN
-        pg_catalog.left(NEW.asset_account, 3) IN ('211', '213')
-        AND pg_catalog.left(NEW.accumulated_account, 3) = '214'
-      ELSE
-        pg_catalog.left(NEW.asset_account, 3) = '242' AND NEW.accumulated_account IS NULL
-    END)
+    v_ok := coalesce(
+      CASE NEW.kind
+        WHEN 'fixed_asset' THEN
+          pg_catalog.left(NEW.asset_account, 3) IN ('211', '213')
+          AND pg_catalog.left(NEW.accumulated_account, 3) = '214'
+        ELSE
+          pg_catalog.left(NEW.asset_account, 3) = '242' AND NEW.accumulated_account IS NULL
+      END,
+      false
+    )
     AND (
       pg_catalog.left(NEW.expense_account, 1) IN ('6', '8')
       OR pg_catalog.left(NEW.expense_account, 3) = '154'
     );
   END IF;
 
-  IF NOT v_ok THEN
-    RAISE EXCEPTION 'fixed_asset_accounts' USING ERRCODE = '23514',
-      DETAIL = pg_catalog.format('fixed_asset accounts (%s / %s / %s) invalid for kind %s and regime %s',
-        NEW.asset_account, coalesce(NEW.accumulated_account, 'NULL'), NEW.expense_account, NEW.kind, v_regime);
+  IF NOT coalesce(v_ok, false) THEN
+    RAISE EXCEPTION 'fixed_asset_accounts'
+      USING ERRCODE = '23514',
+            CONSTRAINT = 'fixed_asset_accounts',
+            DETAIL = pg_catalog.format('fixed_asset accounts (%s / %s / %s) invalid for kind %s and regime %s',
+              NEW.asset_account, coalesce(NEW.accumulated_account, 'NULL'), NEW.expense_account, NEW.kind, v_eff_regime);
   END IF;
   RETURN NEW;
 END $$;
@@ -868,7 +887,7 @@ CREATE TRIGGER c_fixed_asset_accounts
 ALTER TABLE ludy_finance.fixed_asset ENABLE ALWAYS TRIGGER c_fixed_asset_accounts;
 
 -- ---------------------------------------------------------------------------
--- 9. Regime-aware DB Check 6: stock_period_voucher_check() & stock_count_tied()
+-- 10. Regime-aware DB Check 6: stock_period_voucher_check() & stock_count_tied()
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.stock_period_voucher_check() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -960,7 +979,7 @@ REVOKE ALL ON FUNCTION ludy_finance.stock_count_tied(uuid, uuid) FROM PUBLIC, lu
 GRANT EXECUTE ON FUNCTION ludy_finance.stock_count_tied(uuid, uuid) TO ludy_tenant, ludy_definer_tenant;
 
 -- ---------------------------------------------------------------------------
--- 10. Regime-aware DB Check 7: check_cash_voucher_fx_settlement() & check_cash_voucher_fx_settlement_entry()
+-- 11. Regime-aware DB Check 7: check_cash_voucher_fx_settlement() & check_cash_voucher_fx_settlement_entry()
 --     (preserving 100% of #11185 v_base_currency and v_minor rounding)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.check_cash_voucher_fx_settlement() RETURNS trigger
@@ -1434,7 +1453,7 @@ REVOKE ALL ON FUNCTION ludy_finance.check_cash_voucher_fx_settlement_entry()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- ---------------------------------------------------------------------------
--- 11. Regime-aware tax_profile_fiscal_year_guard()
+-- 12. Regime-aware tax_profile_fiscal_year_guard()
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_finance.tax_profile_fiscal_year_guard()
 RETURNS trigger
@@ -1443,7 +1462,8 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org uuid := CASE WHEN TG_OP = 'DELETE' THEN OLD.org_id ELSE NEW.org_id END;
-  v_has_locked_books boolean;
+  v_has_tt99 boolean;
+  v_has_posted_intl boolean;
   v_before_month smallint;
   v_after_month smallint;
   v_mismatched boolean;
@@ -1463,31 +1483,35 @@ BEGIN
   END IF;
   -- Same key as kernel.tax_profile.save, set_books_regime(), and configure_global_books().
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || v_org::text));
-  SELECT EXISTS (
-    SELECT 1 FROM ludy_finance.legal_entity_books b
-    WHERE b.org_id = v_org
-      AND (
-        -- Non-international non-default (e.g., TT99) locks immediately as before.
-        ((b.regime, b.chart_version) <> ('tt133', '2026.1') AND NOT ludy_finance.is_international_regime(b.regime))
-        -- International books lock once any journal_entry exists for that entity (or aligned books remain).
-        OR (
-          ludy_finance.is_international_regime(b.regime)
-          AND EXISTS (
-            SELECT 1 FROM ludy_finance.journal_entry e
-             WHERE e.org_id = b.org_id AND e.legal_entity_id = b.legal_entity_id
-          )
+  SELECT
+    EXISTS (
+      SELECT 1 FROM ludy_finance.legal_entity_books b
+      WHERE b.org_id = v_org
+        AND (b.regime, b.chart_version) <> ('tt133', '2026.1')
+        AND NOT ludy_finance.is_international_regime(b.regime)
+    ),
+    EXISTS (
+      SELECT 1 FROM ludy_finance.legal_entity_books b
+      WHERE b.org_id = v_org
+        AND ludy_finance.is_international_regime(b.regime)
+        AND EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry e
+           WHERE e.org_id = b.org_id AND e.legal_entity_id = b.legal_entity_id
         )
-      )
-  ) INTO v_has_locked_books;
-  IF NOT v_has_locked_books THEN
+    )
+  INTO v_has_tt99, v_has_posted_intl;
+
+  IF NOT v_has_tt99 AND NOT v_has_posted_intl THEN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
+
   SELECT t.fiscal_year_end_month INTO v_before_month
   FROM ludy_kernel.tax_profile t
   WHERE t.org_id = v_org
   ORDER BY t.created_at, t.id
   LIMIT 1;
   v_before_month := coalesce(v_before_month, 12);
+
   IF TG_OP = 'DELETE' THEN
     SELECT t.fiscal_year_end_month INTO v_after_month
     FROM ludy_kernel.tax_profile t
@@ -1508,6 +1532,7 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+
   IF TG_OP = 'INSERT' THEN
     IF NEW.fiscal_year_end_month = v_before_month THEN
       RETURN NEW;
@@ -1515,6 +1540,7 @@ BEGIN
     RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
       DETAIL = pg_catalog.format('the org keeps locked books: the month its fiscal year ends stays %s', v_before_month::text);
   END IF;
+
   SELECT row_after.fiscal_year_end_month INTO v_after_month
   FROM (
     SELECT t.fiscal_year_end_month, t.created_at, t.id
@@ -1529,6 +1555,13 @@ BEGIN
   IF v_after_month IS NOT DISTINCT FROM v_before_month THEN
     RETURN NEW;
   END IF;
+
+  -- Never allow the repair branch to unlock FYE once an international entity has posted entries.
+  IF v_has_posted_intl THEN
+    RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
+      DETAIL = pg_catalog.format('the org keeps locked international books: the month its fiscal year ends stays %s', v_before_month::text);
+  END IF;
+
   SELECT
     EXISTS (
       SELECT 1 FROM ludy_finance.legal_entity_books b
@@ -1549,7 +1582,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'FISCAL_YEAR_END_LOCKED' USING ERRCODE = 'P0001',
-    DETAIL = pg_catalog.format('the org keeps locked books: the month its fiscal year ends stays %s', v_before_month::text);
+    DETAIL = pg_catalog.format('the org keeps Circular 99 books: the month its fiscal year ends stays %s', v_before_month::text);
 END $$;
 REVOKE ALL ON FUNCTION ludy_finance.tax_profile_fiscal_year_guard()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
