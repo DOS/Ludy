@@ -368,4 +368,97 @@ describe('meeting-minutes-pdf hardening (#10440)', () => {
       expect(y).toBeLessThanOrEqual(PAGE_TOP_Y);
     }
   });
+
+  it('rejects impossible Gregorian / non-ISO dates without leaking placeholder tokens and falls back on blank/emoji-only sections (#11053)', () => {
+    expect(buildMeetingMinutesFilename('2026-02-31T07:00:00.000Z', MEETING_ID)).toBe(
+      'bien-ban-cuoc-hop-undated-01900000.pdf',
+    );
+    expect(buildMeetingMinutesFilename('Nov 19, 2026', MEETING_ID)).toBe(
+      'bien-ban-cuoc-hop-undated-01900000.pdf',
+    );
+
+    // Impossible Gregorian startedAt (V8 rolls Feb 31 to Mar 3) falls back to valid createdAt instead of leaking '--:--'.
+    const rolledOverStart = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          startedAt: '2026-02-31T07:00:00.000Z',
+          createdAt: '2026-11-19T07:00:00.000Z',
+          endedAt: '2026-11-19T08:15:00.000Z',
+        }),
+      ),
+    );
+    expect(rolledOverStart.text).toContain('Thoi gian / Time: Tu 14:00 den 15:15, ngay 19/11/2026');
+    expect(rolledOverStart.text).not.toContain('--:--');
+
+    // Non-ISO startedAt + impossible Gregorian createdAt + impossible endedAt fall back cleanly to dotted placeholder.
+    const allImpossibleDates = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          startedAt: 'Nov 19, 2026',
+          createdAt: '2026-02-29T07:00:00.000Z',
+          endedAt: '2026-04-31T08:00:00.000Z',
+        }),
+      ),
+    );
+    expect(allImpossibleDates.text).toContain('Thoi gian / Time: ........................');
+    expect(allImpossibleDates.text).not.toContain('--:--');
+    expect(allImpossibleDates.text).not.toContain('--/--/----');
+
+    // Valid startedAt with impossible Gregorian endedAt omits the end time instead of rendering '--:--'.
+    const impossibleEnd = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          startedAt: '2026-11-19T07:00:00.000Z',
+          endedAt: '2026-02-31T08:00:00.000Z',
+        }),
+      ),
+    );
+    expect(impossibleEnd.text).toContain('Thoi gian / Time: Tu 14:00, ngay 19/11/2026');
+    expect(impossibleEnd.text).not.toContain('--:--');
+
+    // Valid leap-year date and explicit +07:00 offset continue to format accurately.
+    const leapYearOffset = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          startedAt: '2024-02-29T14:00:00+07:00',
+          createdAt: '2024-02-29T13:55:00+07:00',
+          endedAt: '2024-02-29T15:30:00+07:00',
+        }),
+      ),
+    );
+    expect(leapYearOffset.text).toContain('Thoi gian / Time: Tu 14:00 den 15:30, ngay 29/02/2024');
+
+    // All-blank and emoji-only sections fall back to the empty-summary message with zero blank text draws.
+    const allBlankSections = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          sections: [
+            { title: '📌', text: '   ' },
+            { title: null, text: '🎉✨\n\u2028\t' },
+          ],
+        }),
+      ),
+    );
+    expect(allBlankSections.drawnLiterals).toContain('Chua co noi dung tom tat duoc chia se.');
+    expect(allBlankSections.drawnLiterals).not.toContain('');
+
+    // Leading blank/emoji-only and untitled sections keep visible numbered headings contiguous from 1 without empty draws.
+    const mixedSections = inspectPdf(
+      buildMeetingMinutesPdfBytes(
+        makeBaseInput({
+          sections: [
+            { title: '📌', text: '   ' },
+            { title: '📌', text: 'Mo dau chung.' },
+            { title: 'Tiến độ', text: 'Hoàn thành đúng hạn.' },
+            { title: 'Chỉ có tiêu đề', text: '🎉' },
+          ],
+        }),
+      ),
+    );
+    expect(mixedSections.drawnLiterals).toContain('Mo dau chung.');
+    expect(mixedSections.drawnLiterals).toContain('1. Tien do');
+    expect(mixedSections.drawnLiterals).toContain('Hoan thanh dung han.');
+    expect(mixedSections.drawnLiterals).toContain('2. Chi co tieu de');
+    expect(mixedSections.drawnLiterals).not.toContain('');
+  });
 });

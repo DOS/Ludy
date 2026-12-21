@@ -114,12 +114,42 @@ describe('finance.supplier_risk_summary (#10814)', () => {
     expect(res.kind).toBe('summary');
     expect(reported).toBe(112);
 
-    // Rejects swapping a count (3) into a VND currency slot ("3 VND").
+    // Rejects swapping a count (3) or year (2026) into suffix or prefix VND currency slots (#11043).
     expect(
       checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
         summary: 'Cần rà soát tổng rủi ro 3 VND trong kỳ 2026-07.',
       }),
     ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro VND 2026 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro ₫ 3 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro VND +3 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro ₫-2026 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro VND 7.200.000 trong kỳ 2026-07.',
+      }).kind,
+    ).toBe('summary');
 
     // Rejects scaled money words ("2 triệu đồng") even though 2 is a grounded count.
     expect(

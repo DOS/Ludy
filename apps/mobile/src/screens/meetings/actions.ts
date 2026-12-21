@@ -5,7 +5,25 @@ import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
-import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState, MeetingConsentPolicyValue, TemplateSectionInput } from './slice3z-model.ts';
+import {
+  buildOrgConsentPolicyPayload,
+  buildOrgMinutesEsignPayload,
+  buildOrgSettingsPayload,
+  buildOrgTemplateArchivePayload,
+  buildOrgTemplateCreatePayload,
+  buildOrgTemplateUpdatePayload,
+  sanitizeMeetingConsentPolicy,
+  sanitizeMeetingMinutesEsign,
+  sanitizeMeetingSettings,
+  sanitizeOrgAdminTemplates,
+  sanitizeOrgTemplateCreated,
+  sanitizeOrgTemplateMutationDone,
+  type MeetingConsentPolicyState,
+  type MeetingConsentPolicyValue,
+  type MeetingMinutesEsignState,
+  type MeetingSettings,
+  type TemplateSectionInput,
+} from './slice3z-model.ts';
 import {
   buildHighlightAddPayload,
   buildHighlightRemovePayload,
@@ -5952,13 +5970,20 @@ export async function loadOrgSettingsGovernance(
   input: { role: OrgRole },
 ): Promise<MeetingActionOutcome<{ settings: MeetingSettings; consentPolicy: MeetingConsentPolicyState; minutesEsign: MeetingMinutesEsignState }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
   try {
-    const [settings, consentPolicy, minutesEsign] = await Promise.all([
+    const [settingsRaw, consentPolicyRaw, minutesEsignRaw] = await Promise.all([
       deps.client.meetings.settings.get({}),
       deps.client.meetings.consentPolicy.get({}),
       deps.client.meetings.minutesEsign.get({}),
     ]);
+    const settings = sanitizeMeetingSettings(settingsRaw);
+    const consentPolicy = sanitizeMeetingConsentPolicy(consentPolicyRaw);
+    const minutesEsign = sanitizeMeetingMinutesEsign(minutesEsignRaw);
+    if (!settings || !consentPolicy || !minutesEsign) {
+      return { ok: false, reason: 'refused' };
+    }
     return { ok: true, value: { settings, consentPolicy, minutesEsign } };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
@@ -5970,76 +5995,131 @@ export async function loadOrgAdminTemplates(
   input: { role: OrgRole },
 ): Promise<MeetingActionOutcome<{ templates: MinutesTemplateView[] }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
   try {
-    const res = await deps.client.meetings.template.list({});
-    return { ok: true, value: { templates: res.templates } };
+    const raw = await deps.client.meetings.template.list({});
+    const parsed = sanitizeOrgAdminTemplates(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function setOrgSettings(deps: MeetingActionDeps, input: { role: OrgRole; settings: MeetingSettings }): Promise<MeetingActionOutcome<MeetingSettings>> {
+export async function setOrgSettings(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; settings: MeetingSettings },
+): Promise<MeetingActionOutcome<MeetingSettings>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgSettingsPayload(input.settings);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    const settings = await deps.client.meetings.settings.set(input.settings);
+    const raw = await deps.client.meetings.settings.set(built.payload);
+    const settings = sanitizeMeetingSettings(raw);
+    if (!settings) return { ok: false, reason: 'refused' };
     return { ok: true, value: settings };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function setOrgConsentPolicy(deps: MeetingActionDeps, input: { role: OrgRole; policy: MeetingConsentPolicyValue }): Promise<MeetingActionOutcome<{ policy: string }>> {
+export async function setOrgConsentPolicy(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; policy: MeetingConsentPolicyValue },
+): Promise<MeetingActionOutcome<MeetingConsentPolicyState>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgConsentPolicyPayload(input.policy);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    const res = await deps.client.meetings.consentPolicy.set({ policy: input.policy });
-    return { ok: true, value: { policy: res.policy } };
+    const raw = await deps.client.meetings.consentPolicy.set(built.payload);
+    const parsed = sanitizeMeetingConsentPolicy(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function setOrgMinutesEsign(deps: MeetingActionDeps, input: { role: OrgRole; enabled: boolean }): Promise<MeetingActionOutcome<{ enabled: boolean }>> {
+export async function setOrgMinutesEsign(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; enabled: boolean },
+): Promise<MeetingActionOutcome<MeetingMinutesEsignState>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgMinutesEsignPayload(input.enabled);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    const res = await deps.client.meetings.minutesEsign.set({ enabled: input.enabled });
-    return { ok: true, value: { enabled: res.enabled } };
+    const raw = await deps.client.meetings.minutesEsign.set(built.payload);
+    const parsed = sanitizeMeetingMinutesEsign(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function createOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; name: string; sections: TemplateSectionInput[] }): Promise<MeetingActionOutcome<{ templateId: string }>> {
+export async function createOrgTemplate(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; name: string; sections: TemplateSectionInput[] },
+): Promise<MeetingActionOutcome<{ templateId: string }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgTemplateCreatePayload({ name: input.name, sections: input.sections });
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    const res = await deps.client.meetings.template.create({ name: input.name, sections: input.sections });
-    return { ok: true, value: { templateId: res.templateId } };
+    const raw = await deps.client.meetings.template.create(built.payload);
+    const parsed = sanitizeOrgTemplateCreated(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function updateOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string; name: string; sections: TemplateSectionInput[] }): Promise<MeetingActionOutcome<{ ok: true }>> {
+export async function updateOrgTemplate(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; templateId: string; name: string; sections: TemplateSectionInput[] },
+): Promise<MeetingActionOutcome<{ ok: true }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgTemplateUpdatePayload({
+    templateId: input.templateId,
+    name: input.name,
+    sections: input.sections,
+  });
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    await deps.client.meetings.template.update({ templateId: input.templateId, name: input.name, sections: input.sections });
-    return { ok: true, value: { ok: true } };
+    const raw = await deps.client.meetings.template.update(built.payload);
+    const parsed = sanitizeOrgTemplateMutationDone(raw, built.payload.templateId, false);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
 }
 
-export async function archiveOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string }): Promise<MeetingActionOutcome<{ ok: true }>> {
+export async function archiveOrgTemplate(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; templateId: string },
+): Promise<MeetingActionOutcome<{ ok: true }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildOrgTemplateArchivePayload(input.templateId);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
   try {
-    await deps.client.meetings.template.archive({ templateId: input.templateId });
-    return { ok: true, value: { ok: true } };
+    const raw = await deps.client.meetings.template.archive(built.payload);
+    const parsed = sanitizeOrgTemplateMutationDone(raw, built.payload.templateId, true);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

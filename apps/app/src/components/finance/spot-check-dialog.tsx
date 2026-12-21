@@ -279,7 +279,7 @@ export interface ShortcutLegendEntry {
   label?: string | undefined;
 }
 
-const DEFAULT_SHORTCUT_ENTRIES: readonly ShortcutLegendEntry[] = [
+export const DEFAULT_SHORTCUT_ENTRIES: readonly ShortcutLegendEntry[] = [
   { id: 'next', keys: ['J', '↓'] },
   { id: 'prev', keys: ['K', '↑'] },
   { id: 'preview', keys: ['Space'] },

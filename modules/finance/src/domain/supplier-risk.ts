@@ -3,7 +3,7 @@
 // Supplier Risk & 5M Split-Invoice Pattern Scanner with canonical Vietnamese tax-law citations.
 // Evaluates 4 high-frequency VN tax-inspection triggers strictly via decimal.js (never JS floats):
 //   1. split_5m_cluster: 2+ non-voided purchase documents from the same seller within a rolling
-//      7-day window where each invoice is in [4,000,000, 4,999,999] VND and cluster total >= 5,000,000 VND
+//      7-day window where each invoice is in [4,000,000, 5,000,000) VND and cluster total >= 5,000,000 VND
 //      without verified non-cash bank settlement (applicable from 2025-07-01 under Law 48/2024 & ND 181/2025).
 //   2. round_service_undocumented: non-voided service/expense invoices (>= 10,000,000 VND single or
 //      >= 50,000,000 VND monthly per seller) with exact round-million totals and no supporting
@@ -269,11 +269,10 @@ export function scanSupplierRisk(
   // -------------------------------------------------------------------------
   // Pattern 1: split_5m_cluster
   // 2+ non-voided purchase docs from the same seller within a rolling 7-day
-  // window (day delta <= 6), each in [4,000,000, 4,999,999] VND, cluster total
+  // window (day delta <= 6), each in [4,000,000, 5,000,000) VND, cluster total
   // >= 5,000,000 VND, without verified non-cash bank settlement, from 2025-07-01.
   // -------------------------------------------------------------------------
   const splitMin = money(SPLIT_5M_MIN_INVOICE);
-  const splitMax = money(SPLIT_5M_MAX_INVOICE);
   const splitClusterMin = money(SPLIT_5M_CLUSTER_THRESHOLD);
 
   const splitCandidatesBySeller = new Map<
@@ -285,7 +284,7 @@ export function scanSupplierRisk(
     if (doc.invoiceDate < SPLIT_5M_EFFECTIVE_FROM) continue;
     if (periodTo !== undefined && doc.invoiceDate > periodTo) continue;
     const total = money(doc.total);
-    if (total.lessThan(splitMin) || total.greaterThan(splitMax)) continue;
+    if (total.lessThan(splitMin) || total.greaterThanOrEqualTo(splitClusterMin)) continue;
     const { unsettledTotal } = unsettledAmounts(doc, citRate);
     if (!unsettledTotal.greaterThan(0)) continue;
 

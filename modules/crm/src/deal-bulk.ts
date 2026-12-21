@@ -15,7 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { assertOwner, lockPipeline } from './deals.ts';
+import { assertDealOwnersNotLockedByOrder, assertOwner, lockPipeline } from './deals.ts';
 import { closeNextSteps } from './next-steps.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -281,6 +281,8 @@ export const dealBulkUpdate = defineCommand({
       const changedIds = lockedDeals.filter((d) => d.owner_user_id !== targetOwnerId).map((d) => d.id);
 
       if (changedIds.length > 0) {
+        await assertDealOwnersNotLockedByOrder(ctx, changedIds);
+
         await ctx.trx
           .updateTable('ludy_crm.deal')
           .set({

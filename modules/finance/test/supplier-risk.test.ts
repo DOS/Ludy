@@ -77,6 +77,40 @@ describe('Supplier Risk & 5M Split-Invoice Pattern Scanner (#10814)', () => {
       expect(result.findings.filter((f) => f.code === 'split_5m_cluster')).toHaveLength(0);
     });
 
+    it('closes the fractional (4,999,999, 5,000,000) boundary gap while excluding exact 5,000,000', () => {
+      const result = scanSupplierRisk(
+        [
+          doc({
+            id: 'frac1',
+            invoiceDate: '2026-07-02',
+            subtotal: '4545454.09',
+            vatAmount: '454545.41',
+            total: '4999999.50',
+          }),
+          doc({
+            id: 'frac2',
+            invoiceDate: '2026-07-04',
+            subtotal: '4545454.54',
+            vatAmount: '454545.45',
+            total: '4999999.99',
+          }),
+          doc({
+            id: 'exact5m',
+            invoiceDate: '2026-07-05',
+            subtotal: '4545455',
+            vatAmount: '454545',
+            total: '5000000',
+          }),
+        ],
+        { asOfDate: '2026-07-31', periodFrom: '2026-07-01', periodTo: '2026-07-31' },
+      );
+
+      const splitFindings = result.findings.filter((f) => f.code === 'split_5m_cluster');
+      expect(splitFindings).toHaveLength(1);
+      expect(splitFindings[0]?.affectedDocumentIds).toEqual(['frac1', 'frac2']);
+      expect(splitFindings[0]?.metrics['clusterTotal']).toBe('9999999.49');
+    });
+
     it('catches cross-month 7-day clusters with lookback doc, skips voided or bank-settled docs, and skips pre-2025-07-01 docs', () => {
       const result = scanSupplierRisk(
         [

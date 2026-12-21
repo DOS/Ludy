@@ -41,6 +41,14 @@ import {
   hrTeamBranchSummaryScopeKey,
   purgeOpsBranchCostQueries,
 } from './branch-coverage-model.ts';
+import {
+  HR_COMMISSION_APPROVAL_QUERY_PREFIX,
+  HR_SELF_COMMISSION_QUERY_PREFIX,
+  hrCommissionApprovalScopeKey,
+  hrSelfCommissionScopeKey,
+  purgeCommissionApprovalQueries,
+  purgeSelfCommissionQueries,
+} from './commission-model.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import { HrOpsCommandView } from './HrOpsCommandView.tsx';
@@ -200,12 +208,16 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setChildRevokedReason(null);
     purgeSelfStaffExpenseQueries(qc);
     purgeStaffExpenseApprovalQueries(qc);
+    purgeSelfCommissionQueries(qc);
+    purgeCommissionApprovalQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
     if (!isActiveTab) {
       purgeSelfStaffExpenseQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
+      purgeSelfCommissionQueries(qc);
+      purgeCommissionApprovalQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -214,6 +226,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       if (nextState === 'background' || nextState === 'inactive') {
         purgeSelfStaffExpenseQueries(qc);
         purgeStaffExpenseApprovalQueries(qc);
+        purgeSelfCommissionQueries(qc);
+        purgeCommissionApprovalQueries(qc);
       }
     });
     return () => subscription.remove();
@@ -232,6 +246,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       if (!active) {
         purgeSelfStaffExpenseQueries(qc);
         purgeStaffExpenseApprovalQueries(qc);
+        purgeSelfCommissionQueries(qc);
+        purgeCommissionApprovalQueries(qc);
       }
     });
   }, [serverUrl, orgSlug, userId, qc]);
@@ -256,6 +272,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeSelfStaffExpenseQueries(qc);
     qc.removeQueries({ queryKey: HR_SELF_STAFF_EXPENSES_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrSelfStaffExpensesScopeKey(serverUrl, orgSlug) });
+    purgeSelfCommissionQueries(qc);
+    qc.removeQueries({ queryKey: HR_SELF_COMMISSION_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrSelfCommissionScopeKey(serverUrl, orgSlug) });
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
     qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
@@ -292,6 +311,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeStaffExpenseApprovalQueries(qc);
       qc.removeQueries({ queryKey: HR_STAFF_EXPENSES_QUERY_PREFIX });
       qc.removeQueries({ queryKey: hrStaffExpensesScopeKey(serverUrl, orgSlug) });
+      purgeCommissionApprovalQueries(qc);
+      qc.removeQueries({ queryKey: HR_COMMISSION_APPROVAL_QUERY_PREFIX });
+      qc.removeQueries({ queryKey: hrCommissionApprovalScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -524,6 +546,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       purgeStaffExpenseApprovalQueries(qc);
+      purgeCommissionApprovalQueries(qc);
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
@@ -753,6 +776,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 if (subTab === 'trips-advance' && tabItem.id !== 'trips-advance') {
                   purgeSelfStaffExpenseQueries(qc);
                 }
+                if (subTab === 'self-growth' && tabItem.id !== 'self-growth') {
+                  purgeSelfCommissionQueries(qc);
+                }
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
                   purgeOpsBranchCostQueries(qc);
@@ -763,6 +789,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                   tabItem.id !== 'team'
                 ) {
                   purgeStaffExpenseApprovalQueries(qc);
+                  purgeCommissionApprovalQueries(qc);
                 }
                 if (tabItem.id !== 'people-docs') {
                   setPendingEmployeeId(null);
@@ -842,6 +869,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          selfEmployeeId={profile.employeeId}
           role={role}
           locale={locale}
           canOpenTeam={canOpenTeam}
@@ -860,6 +888,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          selfEmployeeId={profile.employeeId}
           role={role}
           locale={locale}
           isUnlinkedManager={unlinkedManager}

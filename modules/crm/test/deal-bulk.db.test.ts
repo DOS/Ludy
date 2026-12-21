@@ -16,6 +16,10 @@ import {
   type Deal,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type Quote,
+  type QuoteDecided,
+  type QuoteSent,
+  type SalesOrderSummary,
 } from '@ludy/kernel-contract';
 import { Runtime, type Actor } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
@@ -54,11 +58,12 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
   async function createTestOrg() {
     const owner = await identity('owner', 'Nguyễn Chủ Doanh Nghiệp');
     const { orgId } = await createOrg(rt, asUser(owner), `Deal Bulk Org ${randomUUID().slice(0, 6)}`);
+    const admin = await identity('admin', 'Phạm Quản Trị');
     const member = await identity('member', 'Trần Nhân Viên');
     const viewer = await identity('viewer', 'Lê Người Xem');
     await adminPool.query(
-      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')",
-      [orgId, member, viewer],
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+      [orgId, admin, member, viewer],
     );
     const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
     const { partyId } = await rt.execute<{ partyId: string }>(
@@ -66,7 +71,7 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
       { kind: 'organization', name: `Khách hàng ${randomUUID().slice(0, 6)}` },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    return { orgId, owner, member, viewer, stages, partyId };
+    return { orgId, owner, admin, member, viewer, stages, partyId };
   }
 
   type OrgCtx = Awaited<ReturnType<typeof createTestOrg>>;
@@ -463,5 +468,153 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
 
     expect(r1.updatedIds).toHaveLength(4);
     expect(r2.updatedIds).toHaveLength(4);
+  });
+
+  it('enforces DEAL_OWNER_LOCKED_BY_ORDER for members on reassign_owner with atomic rollback, while allowing no-ops, non-confirmed orders, admins, and owners (#11073)', async () => {
+    const o = await createTestOrg();
+    const quoteLine = {
+      kind: 'item' as const,
+      description: 'Gói dịch vụ CRM',
+      unit: 'gói',
+      quantity: '1',
+      unitPrice: '10000000',
+      vatRate: '10%' as const,
+    };
+
+    const createConfirmedOrder = async (dealId: string): Promise<string> => {
+      const draft = await exec<Quote>(o, 'crm.quote.save', { dealId, lines: [quoteLine] });
+      const sent = await exec<QuoteSent>(o, 'crm.quote.send', { quoteId: draft.id, version: draft.version, via: 'link' });
+      const accepted = await exec<QuoteDecided>(o, 'crm.quote.accept', {
+        quoteId: sent.quote.id,
+        version: sent.quote.version,
+        acceptedVia: 'chat',
+      });
+      if (!accepted.orderId) throw new Error('Expected sales order id');
+      return accepted.orderId;
+    };
+
+    const unlockedDeal = await makeDeal(o, { title: 'Unlocked No Order Deal', ownerUserId: o.owner });
+    const draftQuoteDeal = await makeDeal(o, { title: 'Draft Quote Only Deal', ownerUserId: o.owner });
+    const cancelledOrderDeal = await makeDeal(o, { title: 'Cancelled Order Deal', ownerUserId: o.owner });
+    const confirmedOrderDeal = await makeDeal(o, { title: 'Confirmed Order Deal', ownerUserId: o.owner });
+    const unassignedConfirmedDeal = await makeDeal(o, { title: 'Unassigned Confirmed Deal', ownerUserId: null });
+
+    // Seed draft quote on draftQuoteDeal, cancelled order on cancelledOrderDeal, confirmed orders on the last two.
+    await exec<Quote>(o, 'crm.quote.save', { dealId: draftQuoteDeal.id, lines: [quoteLine] });
+    const cancelledOrderId = await createConfirmedOrder(cancelledOrderDeal.id);
+    await exec<SalesOrderSummary>(o, 'crm.sales_order.cancel', {
+      orderId: cancelledOrderId,
+      version: 1,
+      reason: 'Khách hủy đơn trước khi giao',
+    });
+    await createConfirmedOrder(confirmedOrderDeal.id);
+    await createConfirmedOrder(unassignedConfirmedDeal.id);
+
+    // Seed open Dy next step on unlockedDeal to verify atomic rollback does not close sibling next steps.
+    await adminPool.query(
+      `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, reason, assignee_user_id, since_on, raised_at, status)
+       VALUES ($1, $2, 'no_activity', $3, '2026-12-01', now(), 'open')`,
+      [o.orgId, unlockedDeal.id, o.owner],
+    );
+
+    // 1. Member bulk reassign_owner with 1 unlocked deal + 1 confirmed-order deal rejects 403 DEAL_OWNER_LOCKED_BY_ORDER
+    // and rolls back atomically (unlocked sibling deal and its open next step stay completely untouched).
+    await expect(
+      exec(
+        o,
+        'crm.deal.bulk_update',
+        { action: 'reassign_owner', dealIds: [unlockedDeal.id, confirmedOrderDeal.id], ownerUserId: o.member },
+        asUser(o.member),
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_OWNER_LOCKED_BY_ORDER', status: 403 });
+
+    const { rows: afterRejectedBatch } = await adminPool.query<{ id: string; owner_user_id: string | null; version: number }>(
+      `SELECT id, owner_user_id, version FROM ludy_crm.deal WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id ASC`,
+      [o.orgId, [unlockedDeal.id, confirmedOrderDeal.id]],
+    );
+    expect(afterRejectedBatch).toHaveLength(2);
+    for (const row of afterRejectedBatch) {
+      expect(row.owner_user_id).toBe(o.owner);
+      expect(row.version).toBe(1);
+    }
+
+    const { rows: siblingStepAfterRollback } = await adminPool.query<{ status: string }>(
+      `SELECT status FROM ludy_crm.deal_next_step WHERE org_id = $1 AND deal_id = $2`,
+      [o.orgId, unlockedDeal.id],
+    );
+    expect(siblingStepAfterRollback[0]?.status).toBe('open');
+
+    // 2. Member cannot unassign (ownerUserId: null) a deal with a confirmed order, nor claim an unassigned confirmed-order deal.
+    await expect(
+      exec(
+        o,
+        'crm.deal.bulk_update',
+        { action: 'reassign_owner', dealIds: [confirmedOrderDeal.id], ownerUserId: null },
+        asUser(o.member),
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_OWNER_LOCKED_BY_ORDER', status: 403 });
+
+    await expect(
+      exec(
+        o,
+        'crm.deal.bulk_update',
+        { action: 'reassign_owner', dealIds: [unassignedConfirmedDeal.id], ownerUserId: o.member },
+        asUser(o.member),
+      ),
+    ).rejects.toMatchObject({ code: 'DEAL_OWNER_LOCKED_BY_ORDER', status: 403 });
+
+    // 3. Member bulk reassign_owner when a confirmed-order deal already has the target owner is a no-op (matches crm.deal.update).
+    const noopLockedRes = await exec<DealBulkUpdateResult>(
+      o,
+      'crm.deal.bulk_update',
+      { action: 'reassign_owner', dealIds: [confirmedOrderDeal.id], ownerUserId: o.owner },
+      asUser(o.member),
+    );
+    expect(noopLockedRes).toEqual({ updatedIds: [], skippedIds: [confirmedOrderDeal.id] });
+
+    // 4. Member bulk reassign_owner succeeds on deals with no order, draft quote only, or cancelled order only.
+    const unlockedBatchIds = [unlockedDeal.id, draftQuoteDeal.id, cancelledOrderDeal.id].sort();
+    const memberUnlockedRes = await exec<DealBulkUpdateResult>(
+      o,
+      'crm.deal.bulk_update',
+      { action: 'reassign_owner', dealIds: unlockedBatchIds, ownerUserId: o.member },
+      asUser(o.member),
+    );
+    expect(memberUnlockedRes).toEqual({ updatedIds: unlockedBatchIds, skippedIds: [] });
+
+    // 5. Mixed batch where the confirmed-order deal is already owned by target (no-op) updates only the changing unlocked deal.
+    const mixedNoopRes = await exec<DealBulkUpdateResult>(
+      o,
+      'crm.deal.bulk_update',
+      { action: 'reassign_owner', dealIds: [unlockedDeal.id, confirmedOrderDeal.id], ownerUserId: o.owner },
+      asUser(o.member),
+    );
+    expect(mixedNoopRes).toEqual({ updatedIds: [unlockedDeal.id], skippedIds: [confirmedOrderDeal.id] });
+
+    // 6. Admin can reassign a deal with a confirmed sales order.
+    const adminRes = await exec<DealBulkUpdateResult>(
+      o,
+      'crm.deal.bulk_update',
+      { action: 'reassign_owner', dealIds: [confirmedOrderDeal.id], ownerUserId: o.member },
+      asUser(o.admin),
+    );
+    expect(adminRes).toEqual({ updatedIds: [confirmedOrderDeal.id], skippedIds: [] });
+
+    // 7. Owner can reassign deals with confirmed sales orders (including previously unassigned).
+    const ownerRes = await exec<DealBulkUpdateResult>(
+      o,
+      'crm.deal.bulk_update',
+      { action: 'reassign_owner', dealIds: [confirmedOrderDeal.id, unassignedConfirmedDeal.id], ownerUserId: o.admin },
+      asUser(o.owner),
+    );
+    expect(ownerRes).toEqual({ updatedIds: [confirmedOrderDeal.id, unassignedConfirmedDeal.id].sort(), skippedIds: [] });
+
+    const { rows: finalLocked } = await adminPool.query<{ id: string; owner_user_id: string | null; version: number }>(
+      `SELECT id, owner_user_id, version FROM ludy_crm.deal WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id ASC`,
+      [o.orgId, [confirmedOrderDeal.id, unassignedConfirmedDeal.id]],
+    );
+    const finalById = new Map(finalLocked.map((r) => [r.id, r]));
+    expect(finalById.get(confirmedOrderDeal.id)).toEqual({ id: confirmedOrderDeal.id, owner_user_id: o.admin, version: 3 });
+    expect(finalById.get(unassignedConfirmedDeal.id)).toEqual({ id: unassignedConfirmedDeal.id, owner_user_id: o.admin, version: 2 });
   });
 });

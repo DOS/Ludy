@@ -319,6 +319,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1) attach to a canonical party without reading party.kind in SQL.
       'ludy_finance.employee_advance.party_id',
       'ludy_finance.expense_claim.party_id',
+      // External subcontractor work orders (#11031, Wave 36A Slice 1) store an optional supplier party reference (person or organization; ON DELETE SET NULL) without reading party.kind in SQL.
+      'ludy_projects.project_work_order.vendor_party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(
