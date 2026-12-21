@@ -72,10 +72,14 @@ function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'su
 function toSpotCheckItem(item: IntakeItemContract, targetKindLabel: string): SpotCheckItem {
   const preview = item.extractedPreview;
   const invoiceRef = [preview?.series, preview?.number].filter(Boolean).join(' / ');
+  const counterparty =
+    item.targetKind === 'sale_invoice'
+      ? preview?.buyerName || preview?.sellerName
+      : preview?.sellerName || preview?.buyerName;
   return {
     id: item.id,
     reference: invoiceRef || item.filename,
-    counterpartyOrDescription: preview?.sellerName || preview?.buyerName || item.reason || item.filename,
+    counterpartyOrDescription: counterparty || item.reason || item.filename,
     amount: preview?.total ?? null,
     currency: preview?.currency ?? 'VND',
     proposedAccountOrTarget: targetKindLabel,
@@ -103,7 +107,10 @@ export function IntakePage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [approveSnapshotIds, setApproveSnapshotIds] = useState<string[] | null>(null);
   const [singleApproveOpen, setSingleApproveOpen] = useState(false);
-  const [spotCheckSnapshot, setSpotCheckSnapshot] = useState<SpotCheckItem[] | null>(null);
+  const [spotCheckSnapshot, setSpotCheckSnapshot] = useState<{
+    batchId: string;
+    items: SpotCheckItem[];
+  } | null>(null);
 
   // Slide-over XML preview drawer state
   const [previewItem, setPreviewItem] = useState<IntakeItemContract | null>(null);
@@ -294,12 +301,34 @@ export function IntakePage() {
     }
   }, [editingItemId]);
 
+  useEffect(() => {
+    setActiveBatchId(null);
+  }, [legalEntityId]);
+
+  useEffect(() => {
+    setSpotCheckSnapshot(null);
+    setApproveSnapshotIds(null);
+    setSingleApproveOpen(false);
+    setEditingItemId(null);
+    setPreviewItem(null);
+  }, [legalEntityId, selectedBatchId]);
+
+  useEffect(() => {
+    if (needsSpotCheck && singleApproveOpen) {
+      setSingleApproveOpen(false);
+      setApproveSnapshotIds(null);
+    }
+  }, [needsSpotCheck, singleApproveOpen]);
+
   const openBatchApprove = useCallback(() => {
     if (!canApproveBatch || !selectedBatchId || approveBatchMutation.isPending || cleanHighItems.length === 0) {
       return;
     }
     if (requiresBatchSpotCheck(cleanHighItems.length)) {
-      setSpotCheckSnapshot(cleanHighItems.map((item) => toSpotCheckItem(item, t(`targetKinds.${item.targetKind}`))));
+      setSpotCheckSnapshot({
+        batchId: selectedBatchId,
+        items: cleanHighItems.map((item) => toSpotCheckItem(item, t(`targetKinds.${item.targetKind}`))),
+      });
     } else {
       setApproveSnapshotIds(cleanHighIds);
       setSingleApproveOpen(true);
@@ -492,7 +521,11 @@ export function IntakePage() {
                 }
                 onConfirm={() => {
                   const ids = approveSnapshotIds ?? cleanHighIds;
-                  if (!approveBatchMutation.isPending && ids.length > 0) {
+                  if (
+                    !approveBatchMutation.isPending &&
+                    ids.length > 0 &&
+                    !requiresBatchSpotCheck(ids.length)
+                  ) {
                     approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds: ids });
                   }
                 }}
@@ -540,7 +573,15 @@ export function IntakePage() {
                         </TableCell>
                         <TableCell>
                           {isEditing ? (
-                            <div className="space-y-2 py-1">
+                            <div
+                              className="space-y-2 py-1"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.stopPropagation();
+                                  setEditingItemId(null);
+                                }
+                              }}
+                            >
                               <NativeSelect
                                 ref={editTargetSelectRef}
                                 aria-label={t('colTargetKind')}
@@ -749,16 +790,21 @@ export function IntakePage() {
       />
 
       <SpotCheckConfirmDialog
-        open={spotCheckSnapshot !== null}
+        open={spotCheckSnapshot !== null && spotCheckSnapshot.batchId === selectedBatchId}
         onOpenChange={(next) => {
           if (!next) setSpotCheckSnapshot(null);
         }}
-        items={spotCheckSnapshot ?? []}
+        items={spotCheckSnapshot?.items ?? []}
         pending={approveBatchMutation.isPending}
         finalFocus={() => (approveTriggerRef.current?.isConnected ? approveTriggerRef.current : true)}
         onConfirm={({ itemIds, spotCheck }) => {
-          if (selectedBatchId && !approveBatchMutation.isPending && itemIds.length > 0) {
-            approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds, spotCheck });
+          if (
+            spotCheckSnapshot &&
+            spotCheckSnapshot.batchId === selectedBatchId &&
+            !approveBatchMutation.isPending &&
+            itemIds.length > 0
+          ) {
+            approveBatchMutation.mutate({ batchId: spotCheckSnapshot.batchId, itemIds, spotCheck });
           }
         }}
       />

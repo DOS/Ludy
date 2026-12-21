@@ -1149,8 +1149,16 @@ export function BankPage() {
         setLinking(null);
         return true;
       }
+      if (enteringDeposit) {
+        setEnteringDeposit(null);
+        return true;
+      }
+      if (enteringTransfer) {
+        setEnteringTransfer(null);
+        return true;
+      }
       return false;
-    }, [entering, linking]),
+    }, [entering, linking, enteringDeposit, enteringTransfer]),
   });
   const allBankLines = rawBankLines ?? [];
   const hasLines = allBankLines.length > 0;

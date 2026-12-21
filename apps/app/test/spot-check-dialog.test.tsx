@@ -95,6 +95,10 @@ const {
 
 const bootstrapDom = createScopedDomHarness();
 
+function clickNode(node: FakeDomNode | null | undefined) {
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
 function makeUuid(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
@@ -235,9 +239,14 @@ describe('matchBatchGridShortcut pure matcher (#10903)', () => {
 describe('useKeyboardBatchGrid mounted hook (#10903)', () => {
   let body: FakeDomNode;
   let keydownHandlers: Array<(e: unknown) => void>;
+  let savedMatchMedia: { had: boolean; value: unknown };
 
   beforeEach(() => {
     keydownHandlers = [];
+    savedMatchMedia = {
+      had: 'matchMedia' in globalThis,
+      value: (globalThis as unknown as Record<string, unknown>).matchMedia,
+    };
     body = bootstrapDom.installScopedDom();
     const doc = globalThis.document as unknown as Record<string, unknown>;
     doc.querySelector = (selector: string) => body.querySelector(selector);
@@ -262,11 +271,20 @@ describe('useKeyboardBatchGrid mounted hook (#10903)', () => {
       }
       origRemove(type, fn, opts);
     };
-    (globalThis as unknown as Record<string, unknown>).matchMedia = () => ({ matches: true });
+    (globalThis as unknown as Record<string, unknown>).matchMedia = () => ({
+      matches: true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
   });
 
   afterEach(async () => {
     await bootstrapDom.teardownScopedDom();
+    if (savedMatchMedia.had) {
+      (globalThis as unknown as Record<string, unknown>).matchMedia = savedMatchMedia.value;
+    } else {
+      delete (globalThis as unknown as Record<string, unknown>).matchMedia;
+    }
   });
 
   function fireWindowKeydown(key: string, overrides: Partial<BatchGridKeyboardEventLike> = {}) {
@@ -290,6 +308,7 @@ describe('useKeyboardBatchGrid mounted hook (#10903)', () => {
     const edited: string[] = [];
     let approved = 0;
     const scrollCalls: Array<{ rowId: string; options: unknown }> = [];
+    const focusedRows: string[] = [];
 
     function Harness() {
       const grid = useKeyboardBatchGrid({
@@ -322,6 +341,10 @@ describe('useKeyboardBatchGrid mounted hook (#10903)', () => {
                       (el as unknown as Record<string, unknown>).scrollIntoView = (opts: unknown) => {
                         scrollCalls.push({ rowId: id, options: opts });
                       };
+                      (el as unknown as Record<string, unknown>).focus = () => {
+                        focusedRows.push(id);
+                        (globalThis.document as unknown as Record<string, unknown>).activeElement = el;
+                      };
                     }
                     props.ref(el);
                   },
@@ -347,6 +370,7 @@ describe('useKeyboardBatchGrid mounted hook (#10903)', () => {
       fireWindowKeydown('j');
     });
     expect(body.querySelector('[data-batch-grid-row="row-1"]')?.getAttribute('data-active-row')).toBe('true');
+    expect(focusedRows.at(-1)).toBe('row-1');
     expect(scrollCalls.at(-1)).toEqual({
       rowId: 'row-1',
       options: { block: 'nearest', behavior: 'auto' },
@@ -449,29 +473,29 @@ describe('SpotCheckConfirmDialog & ShortcutLegendDialog (#10903)', () => {
 
     // Check only 1 of 2 sampled items -> confirm MUST stay disabled.
     await act(async () => {
-      checkboxes[0]?.click();
+      clickNode(checkboxes[0]);
     });
     expect(body.querySelector('[data-testid="spot-check-confirm-btn"]')?.disabled).toBe(true);
     expect(confirmed).toHaveLength(0);
 
     // Check 2nd sampled item (100% checked) -> confirm becomes enabled.
     await act(async () => {
-      checkboxes[1]?.click();
+      clickNode(checkboxes[1]);
     });
     expect(body.querySelector('[data-testid="spot-check-confirm-btn"]')?.disabled).toBe(false);
 
     // Unchecking one item re-disables confirm immediately.
     await act(async () => {
-      checkboxes[0]?.click();
+      clickNode(checkboxes[0]);
     });
     expect(body.querySelector('[data-testid="spot-check-confirm-btn"]')?.disabled).toBe(true);
 
     // Re-check and confirm.
     await act(async () => {
-      checkboxes[0]?.click();
+      clickNode(checkboxes[0]);
     });
     await act(async () => {
-      body.querySelector('[data-testid="spot-check-confirm-btn"]')?.click();
+      clickNode(body.querySelector('[data-testid="spot-check-confirm-btn"]'));
     });
 
     expect(confirmed).toHaveLength(1);
@@ -553,6 +577,7 @@ describe('SpotCheckConfirmDialog & ShortcutLegendDialog (#10903)', () => {
       expect(html).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
       expect(html).toContain('min-h-11');
       expect(html).toContain('max-w-full');
+      expect(html).toContain('whitespace-normal');
       expect(html).toContain('break-words');
       expect(html).not.toMatch(/Hỏi Ly|Hoi Ly|Ask Ly|assistant|trợ lý/i);
     }

@@ -153,8 +153,10 @@ function SpotCheckConfirmBody({
             const displayRef = sanitizeDisplayText(item.reference, t('fallbackRef', { index: String(idx + 1) }));
             const displayCounterparty = sanitizeDisplayText(item.counterpartyOrDescription, t('fallbackDash'));
             const displayAccount = sanitizeDisplayText(item.proposedAccountOrTarget, t('fallbackDash'));
-            const formattedAmount = item.amount
-              ? f.money(item.amount, item.currency ?? 'VND')
+            const trimmedAmount = item.amount?.trim() ?? '';
+            const currency = item.currency?.trim() || 'VND';
+            const formattedAmount = trimmedAmount
+              ? f.money(trimmedAmount, currency)
               : t('fallbackAmount');
 
             return (
@@ -185,7 +187,7 @@ function SpotCheckConfirmBody({
                   <p className="min-w-0 break-words text-muted-foreground">{displayCounterparty}</p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     <span className="text-subtle-foreground">{t('proposedAccountLabel')}:</span>
-                    <Badge variant="outline" className="max-w-full break-words">
+                    <Badge variant="outline" className="h-auto max-w-full whitespace-normal break-words">
                       {displayAccount}
                     </Badge>
                   </div>

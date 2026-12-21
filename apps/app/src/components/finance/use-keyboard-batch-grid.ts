@@ -195,6 +195,7 @@ export function useKeyboardBatchGrid({
   const [legendOpen, setLegendOpen] = useState(false);
   const legendTriggerRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const rowRefCallbacks = useRef<Map<string, (el: HTMLTableRowElement | null) => void>>(new Map());
 
   const activeRowId = rawActiveRowId && rowIds.includes(rawActiveRowId) ? rawActiveRowId : null;
 
@@ -202,33 +203,63 @@ export function useKeyboardBatchGrid({
     setRawActiveRowId(rowId);
   }, []);
 
+  // Prune stale cached ref callbacks when the visible row list changes.
+  useEffect(() => {
+    const valid = new Set(rowIds);
+    for (const id of rowRefCallbacks.current.keys()) {
+      if (!valid.has(id)) {
+        rowRefCallbacks.current.delete(id);
+        rowRefs.current.delete(id);
+      }
+    }
+  }, [rowIds]);
+
   const scrollRowIntoView = useCallback((rowId: string) => {
     const el = rowRefs.current.get(rowId);
     if (!el) return;
     el.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
-    if (
-      typeof document !== 'undefined' &&
-      document.activeElement &&
-      typeof (document.activeElement as NodeLike).hasAttribute === 'function' &&
-      (document.activeElement as NodeLike).hasAttribute?.('data-batch-grid-row')
-    ) {
-      el.focus?.({ preventScroll: true });
-    }
+    // Move DOM focus to the active row so Space previews the row (never a previously focused header button)
+    // and screen readers announce the newly active row.
+    el.focus?.({ preventScroll: true });
   }, []);
 
-  const registerRowRef = useCallback(
-    (rowId: string) => (el: HTMLTableRowElement | null) => {
-      if (el) rowRefs.current.set(rowId, el);
-      else rowRefs.current.delete(rowId);
-    },
-    [],
-  );
+  const registerRowRef = useCallback((rowId: string) => {
+    let cb = rowRefCallbacks.current.get(rowId);
+    if (!cb) {
+      cb = (el: HTMLTableRowElement | null) => {
+        if (el) rowRefs.current.set(rowId, el);
+        else rowRefs.current.delete(rowId);
+      };
+      rowRefCallbacks.current.set(rowId, cb);
+    }
+    return cb;
+  }, []);
+
+  const latestRef = useRef({
+    legendOpen,
+    rowIds,
+    activeRowId,
+    onPreview,
+    onEdit,
+    onApproveBatch,
+    onEscape,
+  });
+  latestRef.current = {
+    legendOpen,
+    rowIds,
+    activeRowId,
+    onPreview,
+    onEdit,
+    onApproveBatch,
+    onEscape,
+  };
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      const state = latestRef.current;
       const action = matchBatchGridShortcut(event, {
-        legendOpen,
+        legendOpen: state.legendOpen,
         doc: typeof document !== 'undefined' ? document : null,
       });
       if (!action) return;
@@ -240,27 +271,27 @@ export function useKeyboardBatchGrid({
           return;
         }
         case 'escape': {
-          if (legendOpen) {
+          if (state.legendOpen) {
             event.preventDefault();
             setLegendOpen(false);
             return;
           }
-          if (onEscape?.()) {
+          if (state.onEscape?.()) {
             event.preventDefault();
             return;
           }
-          if (activeRowId !== null) {
+          if (state.activeRowId !== null) {
             event.preventDefault();
             setRawActiveRowId(null);
           }
           return;
         }
         case 'next': {
-          if (rowIds.length === 0) return;
+          if (state.rowIds.length === 0) return;
           event.preventDefault();
-          const idx = activeRowId ? rowIds.indexOf(activeRowId) : -1;
-          const nextIdx = idx < 0 ? 0 : Math.min(rowIds.length - 1, idx + 1);
-          const nextId = rowIds[nextIdx];
+          const idx = state.activeRowId ? state.rowIds.indexOf(state.activeRowId) : -1;
+          const nextIdx = idx < 0 ? 0 : Math.min(state.rowIds.length - 1, idx + 1);
+          const nextId = state.rowIds[nextIdx];
           if (nextId) {
             setRawActiveRowId(nextId);
             scrollRowIntoView(nextId);
@@ -268,11 +299,11 @@ export function useKeyboardBatchGrid({
           return;
         }
         case 'prev': {
-          if (rowIds.length === 0) return;
+          if (state.rowIds.length === 0) return;
           event.preventDefault();
-          const idx = activeRowId ? rowIds.indexOf(activeRowId) : -1;
+          const idx = state.activeRowId ? state.rowIds.indexOf(state.activeRowId) : -1;
           const prevIdx = idx < 0 ? 0 : Math.max(0, idx - 1);
-          const prevId = rowIds[prevIdx];
+          const prevId = state.rowIds[prevIdx];
           if (prevId) {
             setRawActiveRowId(prevId);
             scrollRowIntoView(prevId);
@@ -280,21 +311,21 @@ export function useKeyboardBatchGrid({
           return;
         }
         case 'preview': {
-          if (!activeRowId || !onPreview) return;
+          if (!state.activeRowId || !state.onPreview) return;
           event.preventDefault();
-          onPreview(activeRowId);
+          state.onPreview(state.activeRowId);
           return;
         }
         case 'edit': {
-          if (!activeRowId || !onEdit) return;
+          if (!state.activeRowId || !state.onEdit) return;
           event.preventDefault();
-          onEdit(activeRowId);
+          state.onEdit(state.activeRowId);
           return;
         }
         case 'approve': {
-          if (!onApproveBatch) return;
+          if (!state.onApproveBatch) return;
           event.preventDefault();
-          onApproveBatch();
+          state.onApproveBatch();
           return;
         }
       }
@@ -302,7 +333,7 @@ export function useKeyboardBatchGrid({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [enabled, legendOpen, rowIds, activeRowId, onPreview, onEdit, onApproveBatch, onEscape, scrollRowIntoView]);
+  }, [enabled, scrollRowIntoView]);
 
   const getRowProps = useCallback(
     (rowId: string): BatchGridRowProps => {
