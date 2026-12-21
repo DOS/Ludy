@@ -65,6 +65,11 @@ import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
+import {
+  importExternalCatalogItem,
+  sealSignTemplateCatalogApiKey,
+  searchExternalCatalog,
+} from './sign-template-catalog.ts';
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
@@ -17035,6 +17040,90 @@ export function createRpcHandler(
             }
             return handleSignDriveImportStatus({ runtime, store, orgId, actor, jobId: input.jobId });
           }),
+        ),
+      },
+      templateCatalog: {
+        list: os.sign.templateCatalog.list.handler(signQuery('sign.template_catalog.list')),
+        upsert: os.sign.templateCatalog.upsert.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được nguồn mẫu hợp đồng ngoài',
+            );
+            await assertWakeHostPublic(input.baseUrl, channels?.wakeResolve);
+            const { apiKey, idempotencyKey, ...rest } = input;
+            let sealedPatch: {
+              credentialKeyId?: string;
+              credentialEnvelopeBase64?: string;
+              credentialHint?: string;
+            } = {};
+            if (apiKey) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              const sealed = sealSignTemplateCatalogApiKey(broker, orgId, apiKey);
+              sealedPatch = {
+                credentialKeyId: sealed.keyId,
+                credentialEnvelopeBase64: sealed.envelopeBase64,
+                credentialHint: sealed.hint,
+              };
+            }
+            return runtime.execute(
+              'sign.template_catalog.upsert',
+              {
+                ...rest,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        delete: os.sign.templateCatalog.delete.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được nguồn mẫu hợp đồng ngoài',
+            );
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute(
+              'sign.template_catalog.delete',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        search: os.sign.templateCatalog.search.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            searchExternalCatalog({
+              runtime,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              q: input.q,
+              category: input.category,
+            }),
+          ),
+        ),
+        import_item: os.sign.templateCatalog.import_item.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            importExternalCatalogItem({
+              runtime,
+              store,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              itemId: input.itemId,
+              titleOverride: input.titleOverride,
+              idempotencyKey: input.idempotencyKey,
+            }),
+          ),
         ),
       },
     },

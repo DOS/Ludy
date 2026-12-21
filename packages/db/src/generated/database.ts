@@ -553,6 +553,7 @@ export interface LudySignSchema {
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
+  'ludy_sign.template_catalog_source': SignTemplateCatalogSourceTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
@@ -10091,6 +10092,22 @@ export interface SignTemplateApproverTable {
   template_id: string;
   step_order: number;
   approver_user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.template_catalog_source */
+export interface SignTemplateCatalogSourceTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  base_url: string;
+  enabled: Generated<boolean>;
+  credential_key_id: string | null;
+  credential_ciphertext: Buffer | null;
+  credential_hint: string | null;
+  created_by: string;
+  updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

@@ -9082,3 +9082,140 @@ export const zSignTemplateInstallStarterCommandResult = z.strictObject({
   blankClauses: z.array(z.string()),
 });
 export type SignTemplateInstallStarterCommandResult = z.infer<typeof zSignTemplateInstallStarterCommandResult>;
+// Wave 37A-2 (Slice 103 Part 2, #11284): Opt-in open-standard External Template Catalog adapter (ready for luat.app).
+export const SIGN_TEMPLATE_CATALOG_MAX_SOURCES = 20;
+export const SIGN_TEMPLATE_CATALOG_MAX_ITEMS = 50;
+export const SIGN_TEMPLATE_CATALOG_MAX_VARIABLES = 50;
+export const SIGN_TEMPLATE_CATALOG_MAX_FIELDS = 100;
+export const SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+export const SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES = [
+  'text',
+  'date',
+  'number',
+  'money',
+  'email',
+  'phone',
+  'textarea',
+] as const;
+export type SignTemplateCatalogVariableType = (typeof SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES)[number];
+
+export const zSignTemplateCatalogSourceView = z.strictObject({
+  id: zId,
+  name: z.string().min(1).max(120),
+  baseUrl: z.string().min(8).max(2048),
+  enabled: z.boolean(),
+  credentialConfigured: z.boolean(),
+  credentialHint: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignTemplateCatalogSourceView = z.infer<typeof zSignTemplateCatalogSourceView>;
+
+export const zSignTemplateCatalogUpsertInput = z.strictObject({
+  sourceId: zId.optional(),
+  name: z.string().trim().min(1).max(120),
+  baseUrl: z.string().trim().min(8).max(2048),
+  enabled: z.boolean().default(false),
+  apiKey: z.string().trim().min(1).max(512).optional(),
+  clearApiKey: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignTemplateCatalogUpsertInput = z.infer<typeof zSignTemplateCatalogUpsertInput>;
+
+export const zSignTemplateCatalogListInput = z.strictObject({
+  onlyEnabled: z.boolean().optional(),
+});
+export type SignTemplateCatalogListInput = z.infer<typeof zSignTemplateCatalogListInput>;
+
+export const zSignTemplateCatalogListResult = z.strictObject({
+  items: z.array(zSignTemplateCatalogSourceView),
+});
+export type SignTemplateCatalogListResult = z.infer<typeof zSignTemplateCatalogListResult>;
+
+export const zSignTemplateCatalogDeleteInput = z.strictObject({
+  sourceId: zId,
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignTemplateCatalogDeleteInput = z.infer<typeof zSignTemplateCatalogDeleteInput>;
+
+export const zSignTemplateCatalogDeleteResult = z.strictObject({
+  deleted: z.boolean(),
+  sourceId: zId,
+});
+export type SignTemplateCatalogDeleteResult = z.infer<typeof zSignTemplateCatalogDeleteResult>;
+
+export const zSignTemplateCatalogRemoteVariable = z.strictObject({
+  key: z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN, 'Invalid template variable key'),
+  label: z.string().trim().min(1).max(120),
+  type: z.enum(SIGN_TEMPLATE_CATALOG_VARIABLE_TYPES).default('text'),
+  required: z.boolean().default(false),
+});
+export type SignTemplateCatalogRemoteVariable = z.infer<typeof zSignTemplateCatalogRemoteVariable>;
+
+export const zSignTemplateCatalogRemoteDefaultField = z.strictObject({
+  roleKey: z.enum(['r1', 'r2', 'r3', 'r4']).default('r1'),
+  fieldType: z.enum(['signature', 'initials', 'date', 'text', 'checkbox']).default('signature'),
+  pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES).optional(),
+  xNorm: z.number().min(0).max(0.99).optional(),
+  yNorm: z.number().min(0).max(0.99).optional(),
+  wNorm: z.number().min(0.01).max(1).optional(),
+  hNorm: z.number().min(0.01).max(1).optional(),
+  label: z.string().trim().min(1).max(120).optional(),
+  required: z.boolean().default(true),
+});
+export type SignTemplateCatalogRemoteDefaultField = z.infer<typeof zSignTemplateCatalogRemoteDefaultField>;
+
+export const zSignTemplateCatalogRemoteItemSummary = z.strictObject({
+  id: z.string().regex(SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN, 'Invalid catalog item ID'),
+  title: z.string().trim().min(1).max(300),
+  category: z.string().trim().max(120).nullable().optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  variableCount: z.number().int().min(0).max(SIGN_TEMPLATE_CATALOG_MAX_VARIABLES).optional(),
+  updatedAt: z.string().max(64).nullable().optional(),
+});
+export type SignTemplateCatalogRemoteItemSummary = z.infer<typeof zSignTemplateCatalogRemoteItemSummary>;
+
+export const zSignTemplateCatalogRemoteItemDetail = z.strictObject({
+  id: z.string().regex(SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN, 'Invalid catalog item ID'),
+  title: z.string().trim().min(1).max(300),
+  category: z.string().trim().max(120).nullable().optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  bodyText: z.string().min(1).max(100_000),
+  variables: z.array(zSignTemplateCatalogRemoteVariable).max(SIGN_TEMPLATE_CATALOG_MAX_VARIABLES).default([]),
+  defaultFields: z.array(zSignTemplateCatalogRemoteDefaultField).max(SIGN_TEMPLATE_CATALOG_MAX_FIELDS).default([]),
+});
+export type SignTemplateCatalogRemoteItemDetail = z.infer<typeof zSignTemplateCatalogRemoteItemDetail>;
+
+export const zSignTemplateCatalogSearchInput = z.strictObject({
+  sourceId: zId,
+  q: z.string().trim().max(120).optional(),
+  category: z.string().trim().max(80).optional(),
+});
+export type SignTemplateCatalogSearchInput = z.infer<typeof zSignTemplateCatalogSearchInput>;
+
+export const zSignTemplateCatalogSearchResult = z.strictObject({
+  sourceId: zId,
+  sourceName: z.string(),
+  items: z.array(zSignTemplateCatalogRemoteItemSummary),
+});
+export type SignTemplateCatalogSearchResult = z.infer<typeof zSignTemplateCatalogSearchResult>;
+
+export const zSignTemplateCatalogImportItemInput = z.strictObject({
+  sourceId: zId,
+  itemId: z.string().regex(SIGN_TEMPLATE_CATALOG_ITEM_ID_PATTERN, 'Invalid catalog item ID'),
+  titleOverride: z.string().trim().min(1).max(300).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignTemplateCatalogImportItemInput = z.infer<typeof zSignTemplateCatalogImportItemInput>;
+
+export const zSignTemplateCatalogImportItemResult = z.strictObject({
+  templateId: zId,
+  title: z.string(),
+  sourceId: zId,
+  itemId: z.string(),
+  pageCount: z.number().int().min(1),
+  variableCount: z.number().int().min(0),
+  fieldCount: z.number().int().min(0),
+  status: z.enum(['draft', 'active']),
+});
+export type SignTemplateCatalogImportItemResult = z.infer<typeof zSignTemplateCatalogImportItemResult>;

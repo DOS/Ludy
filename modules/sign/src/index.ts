@@ -42,6 +42,15 @@ export {
   signMessagingQueries,
   type SignMessagingDeliveryReadResult,
 } from './messaging.ts';
+export {
+  normalizeCatalogBaseUrl,
+  renderExternalCatalogTemplatePdf,
+  signTemplateCatalogCommands,
+  signTemplateCatalogQueries,
+  type ExternalCatalogPreplacedField,
+  type RenderedExternalCatalogPdf,
+  type SignTemplateCatalogFetchSourceRecord,
+} from './template-catalog.ts';
 export { signManifest } from './manifest.ts';
 export {
   applyEnvelopeVisibilityFilter,
