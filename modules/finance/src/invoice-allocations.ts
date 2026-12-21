@@ -7,6 +7,7 @@ import { VOUCHER_COMMAND, isInflow, levelOneAccount, type VoucherInvoiceAllocati
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { layOpenInvoices, type MultiMatchInvoiceRow } from './domain/bank-multi-match.ts';
 import { lockFxDocument, settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
@@ -34,9 +35,11 @@ export async function validateVoucherInvoiceAllocations(
     });
   }
 
+  const bookCurrency = await orgBookCurrency(ctx);
   const seen = new Set<string>();
   let allocTotal = money(0);
   for (const a of invoiceAllocations) {
+    assertBookAmount(a.amount, bookCurrency);
     const key = a.documentId.toLowerCase();
     if (seen.has(key)) {
       throw new DomainError('INVOICE_ALLOCATION_INVALID', 422, 'Mỗi hóa đơn chỉ được phân bổ một lần trên cùng chứng từ', {
@@ -97,7 +100,7 @@ export async function validateVoucherInvoiceAllocations(
     .where('d.legal_entity_id', '=', params.legalEntityId)
     .where(sql<boolean>`d.party_id IN (${partyGroupIdsSql})`)
     .where('d.direction', '=', direction)
-    .where(sql<boolean>`pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'`)
+    .where(sql<boolean>`pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}`)
     .where('d.total', '>', '0')
     .where('d.invoice_date', '<=', params.date)
     .where('v.document_id', 'is', null)
