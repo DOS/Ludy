@@ -48,6 +48,7 @@ export function buildInventoryHealthCommentaryFacts(
     'period' | 'asOf' | 'gl' | 'aging' | 'cogsHealth' | 'provisionHint' | 'itemsTruncated'
   >,
   language: 'vi' | 'en',
+  currency: string = 'VND',
 ): InventoryHealthCommentaryFacts {
   return {
     period: workbench.period,
@@ -86,6 +87,7 @@ export function buildInventoryHealthCommentaryFacts(
     provisionReadyForProposal: workbench.provisionHint.prerequisites.readyForProposal,
     hasPendingProvisionProposal: workbench.provisionHint.pendingProposalId !== null,
     itemsTruncated: workbench.itemsTruncated,
+    ...(currency !== 'VND' ? { currency } : {}),
     language,
   };
 }
@@ -111,8 +113,9 @@ export async function explainInventoryHealth(
   >,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  currency: string = 'VND',
 ): Promise<FinanceInventoryHealthCommentaryOut> {
-  const facts = buildInventoryHealthCommentaryFacts(workbench, language);
+  const facts = buildInventoryHealthCommentaryFacts(workbench, language, currency);
   const fallbackSummary = deterministicInventoryHealthCommentaryFallback(facts);
   const asFallback = (
     state: Exclude<FinanceInventoryHealthCommentaryOut['ai'], 'used'>,

@@ -75,6 +75,19 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_SIGNER_PAGE_VIEW_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'signer_id',
+  'page_number',
+  'view_count',
+  'dwell_ms',
+  'last_viewed_at',
+  'created_at',
+  'updated_at',
+]);
+
 export const SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE = columns([
   'org_id',
   'id',
@@ -783,6 +796,7 @@ export const signManifest = defineModule({
       ]),
       reminder_settings: SIGN_REMINDER_SETTINGS_TABLE,
       signer: SIGN_SIGNER_TABLE,
+      signer_page_view: SIGN_SIGNER_PAGE_VIEW_TABLE,
       signing_event: SIGN_EVENT_TABLE,
       signing_otp: columns(
         [
@@ -851,6 +865,7 @@ export const signManifest = defineModule({
           'max_uses',
           'uses_count',
           'expires_at',
+          'intake_schema_json',
           'revoked_at',
           'revoked_by',
           'last_rotated_at',

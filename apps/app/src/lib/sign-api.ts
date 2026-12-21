@@ -24,9 +24,11 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignDirectIntakeSchema,
   zSignFieldValidation,
   zSignPricingTableConfig,
   type contract,
+  type SignDirectIntakeField,
   type SignFieldValidation,
   type SignPricingTableConfig,
   type SignApiKeyRecord,
@@ -1702,6 +1704,7 @@ export const signApi = {
     listedOnPublicHub?: boolean;
     maxUses?: number | null;
     expiresAt?: string | null;
+    intakeSchema?: SignDirectIntakeField[] | null;
   }) => client.sign.template.direct_link_set(input),
   rotateTemplateDirectLink: (input: {
     templateId: string;
@@ -1709,6 +1712,7 @@ export const signApi = {
     listedOnPublicHub?: boolean;
     maxUses?: number | null;
     expiresAt?: string | null;
+    intakeSchema?: SignDirectIntakeField[] | null;
   }) => client.sign.template.direct_link_rotate(input),
   getCaSettings: () => client.sign.ca.settings(),
   saveCaConnection: (input: {
@@ -2626,6 +2630,7 @@ export interface SignTemplateDirectLinkDetail {
   maxUses?: number | null | undefined;
   usesCount?: number | undefined;
   expiresAt?: string | null | undefined;
+  intakeSchema?: SignDirectIntakeField[] | null | undefined;
   lastRotatedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -3135,6 +3140,32 @@ export const publicSignApi = {
       body: input.body.trim().slice(0, SIGN_COMMENT_BODY_MAX),
     }),
 
+  recordEngagement: (input: {
+    token: string;
+    pageNumber: number;
+    dwellMs: number;
+    beacon?: boolean | undefined;
+  }): void => {
+    const pageNumber = Math.max(1, Math.min(500, Math.trunc(input.pageNumber)));
+    const dwellMs = Math.max(100, Math.min(600_000, Math.trunc(input.dwellMs)));
+    const url = apiUrl('/api/public/sign/engagement');
+    const payload = JSON.stringify({ token: input.token, pageNumber, dwellMs });
+    if (input.beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const sent = navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
+        if (sent) return;
+      } catch {
+        // Fall through to keepalive fetch if sendBeacon fails.
+      }
+    }
+    void fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  },
+
   decline: (input: { token: string; reason: string }) =>
     postPublicJson<{ signerId: string; signerStatus: 'declined'; envelopeStatus: 'declined'; declinedAt: string }>(
       '/api/sign/decline',
@@ -3230,6 +3261,7 @@ export type PublicDirectSignViewState =
       fieldCount: number;
       mergeVariables?: string[];
       formFields?: SignDirectFormField[];
+      intakeSchema?: SignDirectIntakeField[] | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
@@ -3300,6 +3332,7 @@ export const publicDirectSignApi = {
     otpSessionToken?: string | null;
     mergeValues?: Record<string, string>;
     fieldValues?: SignDirectFieldValues;
+    intakeValues?: Record<string, string>;
   }) =>
     postPublicJson<PublicDirectStartResult>('/api/sign/direct/start', {
       token: input.token,
@@ -3308,6 +3341,7 @@ export const publicDirectSignApi = {
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
       ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
       ...(input.fieldValues ? { fieldValues: input.fieldValues } : {}),
+      ...(input.intakeValues ? { intakeValues: input.intakeValues } : {}),
     }),
 };
 
@@ -3396,6 +3430,10 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
           }),
         }
       : {}),
+    ...(() => {
+      const parsedIntake = zSignDirectIntakeSchema.safeParse(raw.intakeSchema);
+      return parsedIntake.success ? { intakeSchema: parsedIntake.data } : { intakeSchema: null };
+    })(),
     ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
     ...(raw.countersignerRoleLabel !== undefined
       ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }

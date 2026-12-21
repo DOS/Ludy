@@ -575,6 +575,15 @@ export function noteLines(notes: string): string[] {
     .filter((line) => line !== '');
 }
 
+// What an added line is judged against (#9381): the figures, number words and day words of the lines it cites and of the recorder's notes, and guards built from them.
+interface CitedScope {
+  numbers: Set<string>;
+  numberWords: Set<string>;
+  dayWords: Set<string>;
+  swapped: (text: string) => boolean;
+  names: (text: string) => boolean;
+}
+
 /**
  * The checks, in code: parse what the model answered and keep only what holds. Returns the sections in the template's order with the recorder's lines verbatim. An answer that is not an object
  * throws SUMMARY_UNPARSABLE; one with no line of Vy's left throws SUMMARY_EMPTY (an expansion that adds nothing the transcript supports is not a result).
@@ -609,6 +618,43 @@ export function checkEnhanced(
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
+  // Whether the transcript itself says a scale or a money word nobody can ground: read once (it was read for every added line).
+  const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
+  // Per-line grounding (#9381): the figures, the numbers written in words, the weekdays and relative dates, the swapped dates and the names of an added line are judged against the lines it cites (the ones that start at its second,
+  // else the ones that cover it) and the recorder's own notes, as the commitments and the open points are, and not against the whole transcript: a line that repeats an injected line, or a claim that an ordinary line elsewhere
+  // supports, is not kept because the model cited a second whose lines are ordinary. It only adds drops: the checks above (against the whole transcript) stay. The labels of the speakers and the glossary stay global (they are
+  // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
+  const noteNumbers = notes.flatMap((n) => numbersIn(n));
+  const noteText = notes.join('\n');
+  const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
+  const scopes = new Map<number, CitedScope>();
+  const noteNumberWords = new Set(numberWordsIn(noteText));
+  const noteDayWords = new Set(dayWordsIn(noteText));
+  const scopeAt = (second: number): CitedScope => {
+    const held = scopes.get(second);
+    if (held !== undefined) return held;
+    const citedTexts = citedLinesAt(segments, second).map((s) => s.text);
+    const citedText = citedTexts.join('\n');
+    const scope: CitedScope = {
+      numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
+      numberWords: new Set([...numberWordsIn(citedText), ...noteNumberWords]),
+      dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
+      swapped: swappedDateGuard([citedText, noteText].join('\n')),
+      names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
+    };
+    scopes.set(second, scope);
+    return scope;
+  };
+  const ungroundedInCited = (second: number, text: string): boolean => {
+    const scope = scopeAt(second);
+    return (
+      numbersIn(text).some((n) => !scope.numbers.has(n)) ||
+      numberWordsIn(text).some((w) => !scope.numberWords.has(w)) ||
+      dayWordsIn(text).some((d) => !scope.dayWords.has(d)) ||
+      scope.swapped(text) ||
+      scope.names(text)
+    );
+  };
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.
   const linkSource = [...segments.map((s) => s.text), ...notes, ...glossary].join('\n');
   const linksInvented = linkGuardFor(linkSource);
@@ -656,7 +702,7 @@ export function checkEnhanced(
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || echoesInstruction(seconds as number) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

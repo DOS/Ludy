@@ -530,6 +530,9 @@ import {
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
   SIGN_COMMENTS_PER_MINUTE,
+  SIGN_ENGAGEMENT_PER_MINUTE,
+  SIGN_TOKEN_ENGAGEMENT_PER_MINUTE,
+  runSignPageEngagement,
   SIGN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_UPLOADS_MAX,
   SIGN_DEPOSIT_QR_PER_MINUTE,
@@ -899,6 +902,8 @@ export interface HttpDeps {
     tokenDelegate: RateLimiter;
     comment: RateLimiter;
     tokenComment: RateLimiter;
+    engagement: RateLimiter;
+    tokenEngagement: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -3724,6 +3729,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenDelegateLimit = deps.signLimits?.tokenDelegate ?? new RateLimiter({ perMinute: SIGN_TOKEN_DELEGATES_PER_MINUTE });
     const signCommentLimit = deps.signLimits?.comment ?? new RateLimiter({ perMinute: SIGN_COMMENTS_PER_MINUTE });
     const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
+    const signEngagementLimit = deps.signLimits?.engagement ?? new RateLimiter({ perMinute: SIGN_ENGAGEMENT_PER_MINUTE });
+    const signTokenEngagementLimit = deps.signLimits?.tokenEngagement ?? new RateLimiter({ perMinute: SIGN_TOKEN_ENGAGEMENT_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -3920,6 +3927,22 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/public/sign/engagement', signEdgeGuard(signEngagementLimit), signBodyLimit(2048), async (c) => {
+      try {
+        const res = await runSignPageEngagement(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          (hash) => signTokenEngagementLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        return c.body(null, 204);
       } catch (error) {
         return problem(c, error);
       }
