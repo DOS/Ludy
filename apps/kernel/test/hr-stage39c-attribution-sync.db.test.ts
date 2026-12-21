@@ -793,6 +793,13 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     // Combined multi-order invoice test (2026-12): ONE paid 55M invoice covers Order Full (50M)
     // plus a 10% deposit (5M) on Order Partial (50M). Per-order billed total must allow Order Full
     // and reject Order Partial as unpaid_131 / partly_paid.
+    await o.exec(o.owner, 'crm.sales_target.upsert', {
+      periodKind: 'month',
+      periodStart: '2026-12-01',
+      scopeKind: 'member',
+      userId: o.repA,
+      targetAmount: '100000000',
+    });
     const custCombo = await o.createCustomer('Cong ty Hoa Don Gop');
     const orderComboFull = await o.createSalesOrder({
       buyerPartyId: custCombo,
@@ -859,6 +866,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       (c) => c.sourceOrderId === orderComboDeposit.orderId,
     );
     expect(fullComboPreview?.eligible).toBe(true);
+    expect(fullComboPreview?.settlementState).toBe('paid');
     expect(depComboPreview?.eligible).toBe(false);
     expect(depComboPreview?.skipReason).toBe('unpaid_131');
     expect(depComboPreview?.settlementState).toBe('partly_paid');

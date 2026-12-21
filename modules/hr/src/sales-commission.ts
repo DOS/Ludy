@@ -2212,6 +2212,48 @@ function monthsBackStartDate(periodMonth: string, lookbackMonths: number): strin
   return `${cursor}-01`;
 }
 
+function nextIsoDate(isoDate: string): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + 1));
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function orgPlansCoverWindow(
+  plans: readonly Pick<
+    RawCommissionPlanRow,
+    'active' | 'department_id' | 'employee_id' | 'effective_from' | 'effective_to'
+  >[],
+  windowStart: string,
+  windowEnd: string,
+): boolean {
+  const intervals: Array<{ from: string; to: string }> = [];
+  for (const p of plans) {
+    if (!p.active || p.department_id !== null || p.employee_id !== null) continue;
+    const rawFrom = p.effective_from === null ? windowStart : iso(p.effective_from);
+    const rawTo = p.effective_to === null ? windowEnd : iso(p.effective_to);
+    if (rawTo < windowStart || rawFrom > windowEnd) continue;
+    intervals.push({
+      from: rawFrom < windowStart ? windowStart : rawFrom,
+      to: rawTo > windowEnd ? windowEnd : rawTo,
+    });
+  }
+  if (intervals.length === 0) return false;
+  intervals.sort((a, b) =>
+    a.from !== b.from ? a.from.localeCompare(b.from) : a.to.localeCompare(b.to),
+  );
+  let nextNeeded = windowStart;
+  for (const span of intervals) {
+    if (span.from > nextNeeded) return false;
+    if (span.to >= windowEnd) return true;
+    const after = nextIsoDate(span.to);
+    if (after > nextNeeded) nextNeeded = after;
+  }
+  return false;
+}
+
 function isSafeForbiddenTerm(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed.length < 2 || trimmed === HR_ERASED_NAME) return false;
@@ -2562,9 +2604,19 @@ async function buildCommissionAttributionPlan(
       .execute(),
   ]);
 
+  const periodStart = `${periodMonth}-01`;
+  const periodEnd = monthEndDate(periodMonth);
+  const lookbackStart = monthsBackStartDate(periodMonth, COLLECTED_131_LOOKBACK_MONTHS);
+  const lookbackEnd = previousMonthEndDate(periodMonth);
+
   const defaultPreset = VN_SME_COMMISSION_PRESETS[0]!;
-  const hasOrgDefaultPlan = activePlans.some(
-    (p) => p.department_id === null && p.employee_id === null,
+  // Only skip collected_131 lookbacks when active org-wide plans cover the entire
+  // [lookbackStart, periodEnd] window without gaps; otherwise uncovered dates fall back
+  // to defaultPreset (collected_131) in resolveBestPlanFromRows().
+  const hasOrgDefaultPlan = orgPlansCoverWindow(
+    activePlans as RawCommissionPlanRow[],
+    lookbackStart,
+    periodEnd,
   );
   const planRequiresCollected131 = explicitPlan
     ? explicitPlan.recognition_basis === 'collected_131'
@@ -2574,8 +2626,6 @@ async function buildCommissionAttributionPlan(
     recognitionBasisOverride === 'collected_131' ||
     (recognitionBasisOverride === undefined && planRequiresCollected131);
 
-  const lookbackStart = monthsBackStartDate(periodMonth, COLLECTED_131_LOOKBACK_MONTHS);
-  const lookbackEnd = previousMonthEndDate(periodMonth);
   const alreadyAttributedOrderIds = new Set<string>();
   const lookbackAttributedRawIds: string[] = [];
   for (const row of attributedOrderRows) {
@@ -2610,7 +2660,6 @@ async function buildCommissionAttributionPlan(
     }
   }
 
-  const periodStart = `${periodMonth}-01`;
   // Always read the current period first so prior-month volume never starves current-month orders.
   const currentRes = await fetchCommissionFactsWindow(
     ctx,
@@ -2645,7 +2694,6 @@ async function buildCommissionAttributionPlan(
   const currentOrderIdSet = new Set<string>(
     currentRes.items.map((item) => item.orderId.toLowerCase()),
   );
-  const periodEnd = monthEndDate(periodMonth);
   let priorItems: SalesOrderCommissionFact[] = [];
   let priorTruncated = false;
   let periodActivityFailureReason: 'off' | 'denied' | null = null;
