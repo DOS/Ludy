@@ -138,9 +138,18 @@ export function shareCheckSentences(summary: string): string[] {
 export function shareCheckBoundDecisions(decisions: readonly string[]): { given: readonly string[]; beyond: readonly string[]; heldBack: number; cut: boolean } {
   if (decisions.length < SHARE_CHECK_DECISIONS_LIMIT) return { given: decisions, beyond: [], heldBack: 0, cut: false };
   const shown = SHARE_CHECK_DECISIONS_LIMIT - 1;
+  // `beyond` is the first SHARE_CHECK_NEIGHBOURS_READ decisions past the bound that are not blank: the guard drops blank facts, so a blank one is no neighbour (#11293). The count stops at SHARE_CHECK_SKIPPED_MAX,
+  // the most `skipped` ever says, once the neighbours are found.
+  const beyond: string[] = [];
   let heldBack = 0;
-  for (let i = shown; i < decisions.length; i += 1) if (shareCheckFlat(decisions[i] as string) !== '') heldBack += 1;
-  return { given: decisions.slice(0, shown), beyond: decisions.slice(shown, shown + SHARE_CHECK_NEIGHBOURS_READ), heldBack, cut: true };
+  for (let i = shown; i < decisions.length; i += 1) {
+    const raw = decisions[i] as string;
+    if (shareCheckFlat(raw) === '') continue;
+    heldBack += 1;
+    if (beyond.length < SHARE_CHECK_NEIGHBOURS_READ) beyond.push(raw);
+    else if (heldBack >= SHARE_CHECK_SKIPPED_MAX) break;
+  }
+  return { given: decisions.slice(0, shown), beyond, heldBack, cut: true };
 }
 
 /**
@@ -149,7 +158,7 @@ export function shareCheckBoundDecisions(decisions: readonly string[]): { given:
  * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
  * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
-export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[]; beyond?: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
+export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[]; beyond?: readonly string[]; cut?: boolean }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
   const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number; neighbour?: true }> = [];
   source.summary.split(/\r?\n/u).forEach((paragraph, index) => {
     for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index });
@@ -172,6 +181,11 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
     else if (entry.kind === 'decision') lastShown = index;
   });
   if (neighbourHeld && lastShown >= 0) held[lastShown] = true;
+  // When the decisions were cut the first item is held back too: its real left neighbour is the last decision of the minutes, which is not read, so a contact detail running from it into the item could not be found (#11293).
+  if (source.cut === true) {
+    const firstItem = written.findIndex((entry) => entry.kind === 'item');
+    if (firstItem >= 0) held[firstItem] = true;
+  }
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = false;

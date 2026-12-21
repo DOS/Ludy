@@ -3,7 +3,7 @@
 // changes; from the limit on the first LIMIT - 1 are shown, the next ones are read by the guard as neighbours and never shown, the rest is not read, and what is not shown is counted when it is not blank. A meeting result
 // holds at most RESULT_DECISIONS_MAX decisions (the CHECK on the column), so the bound is defense in depth. The cases that must hold are copied into invariant/meeting-share-check-bound-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { SHARE_CHECK_DECISIONS_LIMIT, SHARE_CHECK_LINES_MAX, SHARE_CHECK_NEIGHBOURS_READ, shareCheckBoundDecisions, shareCheckLines } from '../src/meeting-share-check.ts';
+import { SHARE_CHECK_DECISIONS_LIMIT, SHARE_CHECK_LINES_MAX, SHARE_CHECK_NEIGHBOURS_READ, SHARE_CHECK_SKIPPED_MAX, shareCheckBoundDecisions, shareCheckLines } from '../src/meeting-share-check.ts';
 import { RESULT_DECISIONS_MAX } from '../src/meetings.ts';
 
 const BLANK = '\u200b';
@@ -38,13 +38,31 @@ describe('shareCheckBoundDecisions', () => {
       expect(bounded.cut, String(n)).toBe(true);
       expect(bounded.given, String(n)).toEqual(decisions.slice(0, SHARE_CHECK_DECISIONS_LIMIT - 1));
       expect(bounded.beyond, String(n)).toEqual(decisions.slice(SHARE_CHECK_DECISIONS_LIMIT - 1, SHARE_CHECK_DECISIONS_LIMIT - 1 + SHARE_CHECK_NEIGHBOURS_READ));
-      expect(bounded.heldBack, String(n)).toBe(n - (SHARE_CHECK_DECISIONS_LIMIT - 1));
+      expect(bounded.heldBack, String(n)).toBe(Math.min(n - (SHARE_CHECK_DECISIONS_LIMIT - 1), SHARE_CHECK_SKIPPED_MAX));
     }
     // A blank decision past the bound is no line, so it is not counted.
     const withBlanks = many(SHARE_CHECK_DECISIONS_LIMIT + 4);
     withBlanks[SHARE_CHECK_DECISIONS_LIMIT] = BLANK;
     withBlanks[SHARE_CHECK_DECISIONS_LIMIT + 2] = '   ';
     expect(shareCheckBoundDecisions(withBlanks).heldBack).toBe(5 - 2);
+  });
+
+  it('reads the first non-blank decisions past the bound as the neighbours: a blank one is no neighbour', () => {
+    const decisions = afterBlanks('Quyết định cuối trong giới hạn.', ['Gọi 0901 234', BLANK, BLANK, '   ', '567 xong.', 'Một quyết định nữa.']);
+    const bounded = shareCheckBoundDecisions(decisions);
+    expect(bounded.beyond).toEqual(['Gọi 0901 234', '567 xong.']);
+    expect(bounded.heldBack).toBe(3);
+  });
+
+  it('holds back the first action item when the decisions were cut, and never when they were not', () => {
+    const items = ['Gửi báo giá', 'Chốt lịch họp'];
+    const cutDecisions = shareCheckBoundDecisions(many(SHARE_CHECK_DECISIONS_LIMIT + 2));
+    const cut = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, cut: true, items });
+    expect(cut.lines.map((line) => line.text)).toEqual(['Chốt lịch họp']);
+    expect(cut.skipped).toBe(1);
+    const uncut = shareCheckLines({ summary: '', decisions: [], items });
+    expect(uncut.lines.map((line) => line.text)).toEqual(items);
+    expect(uncut.skipped).toBe(0);
   });
 
   it('changes no result below the bound: the lines, the skipped count and `more` of the guard are those of the unbounded decisions', () => {

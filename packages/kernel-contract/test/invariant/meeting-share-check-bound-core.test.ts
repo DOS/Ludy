@@ -9,9 +9,9 @@ const BLANK = '\u200b';
 const ordinary = (n: number): string[] => Array.from({ length: n }, (_, i) => `Quyết định ngoài giới hạn số ${i + 1}.`);
 // Blank decisions up to the last one that can be shown (so that what follows is a line if it is read at all), then the given ones.
 const afterBlanks = (...rest: Array<string | string[]>): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK).concat(...rest);
-const linesOf = (decisions: readonly string[]): string[] => {
+const linesOf = (decisions: readonly string[], items: readonly string[] = []): string[] => {
   const bounded = shareCheckBoundDecisions(decisions);
-  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, items: [] }).lines.map((line) => line.text);
+  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, cut: bounded.cut, items }).lines.map((line) => line.text);
 };
 
 describe('the decisions the share check reads are bounded and fail closed', () => {
@@ -41,6 +41,20 @@ describe('the decisions the share check reads are bounded and fail closed', () =
       const lines = linesOf(afterBlanks(parts, ordinary(5)));
       for (const line of lines) expect(line, parts.join(' | ')).not.toMatch(/0901|0912|567/u);
     }
+  });
+
+  it('keeps a contact detail out of every line when two or more blank decisions lie between its parts past the cut (a blank is no neighbour)', () => {
+    for (const blanks of [2, 3, 50]) {
+      const parts = ['Gọi anh Nam số 0901 234', ...Array.from({ length: blanks }, () => BLANK), '567 để chốt giá.'];
+      const lines = linesOf(afterBlanks(parts, ordinary(5)));
+      for (const line of lines) expect(line, String(blanks)).not.toMatch(/0901|234|567/u);
+    }
+  });
+
+  it('keeps a contact detail running from the last decision of the cut minutes into the first action item out of every line', () => {
+    const decisions = afterBlanks('Quyết định cuối trong giới hạn.', ordinary(3), 'Gọi anh Nam số 0901 234');
+    const lines = linesOf(decisions, ['567 gửi báo giá', 'Gửi báo giá khác']);
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
   });
 
   it('gives the guard bounded work on a result of 200000 decisions', () => {

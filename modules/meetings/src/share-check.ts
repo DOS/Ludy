@@ -90,7 +90,7 @@ export function buildShareCheckPayload(
       items.push(row.title);
     }
   }
-  const built = shareCheckLines({ summary, decisions: bounded.given, beyond: bounded.beyond, items });
+  const built = shareCheckLines({ summary, decisions: bounded.given, beyond: bounded.beyond, cut: bounded.cut, items });
   return {
     lines: built.lines,
     skipped: Math.min(built.skipped + flagged + bounded.heldBack, SHARE_CHECK_SKIPPED_MAX),
