@@ -147,36 +147,9 @@ function allocateSide(
   signedCashAmount: DecimalValue,
   fallbackCode: B03DirectCode,
 ): void {
-  if (signedCashAmount.isZero()) return;
-  if (weights.size === 0) {
-    addToBucket(buckets, fallbackCode, signedCashAmount);
-    return;
-  }
-  if (weights.size === 1) {
-    const singleCode = weights.keys().next().value as B03DirectCode;
-    addToBucket(buckets, singleCode, signedCashAmount);
-    return;
-  }
-  if (totalWeight.equals(signedCashAmount.abs())) {
-    const sign = signedCashAmount.greaterThan(0) ? 1 : -1;
-    for (const [code, weight] of weights) {
-      addToBucket(buckets, code, weight.times(sign));
-    }
-    return;
-  }
-  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
-  let allocated = money(0);
-  for (let i = 0; i < entries.length; i++) {
-    const pair = entries[i];
-    if (!pair) continue;
-    const [code, weight] = pair;
-    if (i === entries.length - 1) {
-      addToBucket(buckets, code, signedCashAmount.minus(allocated));
-    } else {
-      const share = signedCashAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-      allocated = allocated.plus(share);
-      addToBucket(buckets, code, share);
-    }
+  const allocated = allocateWeights(weights, signedCashAmount, fallbackCode, totalWeight);
+  for (const [code, amount] of allocated) {
+    addToBucket(buckets, code, amount);
   }
 }
 
@@ -246,6 +219,7 @@ function allocateWeights<K extends string>(
   weights: ReadonlyMap<K, DecimalValue>,
   signedAmount: DecimalValue,
   fallbackKey?: K,
+  precomputedTotal?: DecimalValue,
 ): Map<K, DecimalValue> {
   const result = new Map<K, DecimalValue>();
   if (signedAmount.isZero()) return result;
@@ -258,8 +232,10 @@ function allocateWeights<K extends string>(
     result.set(singleKey, signedAmount);
     return result;
   }
-  let totalWeight = money(0);
-  for (const w of weights.values()) totalWeight = totalWeight.plus(w);
+  let totalWeight = precomputedTotal ?? money(0);
+  if (precomputedTotal === undefined) {
+    for (const w of weights.values()) totalWeight = totalWeight.plus(w);
+  }
   if (totalWeight.isZero()) {
     if (fallbackKey !== undefined) result.set(fallbackKey, signedAmount);
     return result;
@@ -271,7 +247,8 @@ function allocateWeights<K extends string>(
     }
     return result;
   }
-  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  // Preserve Map insertion order on equal weights so buildB03Direct() and drilldown never diverge by 1 dong.
+  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
   let allocated = money(0);
   for (let i = 0; i < entries.length; i++) {
     const pair = entries[i];

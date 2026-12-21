@@ -32,12 +32,13 @@ export const STATEMENT_MOVER_CATEGORIES = [
 export type StatementMoverCategory = (typeof STATEMENT_MOVER_CATEGORIES)[number];
 export const zStatementMoverCategory = z.enum(STATEMENT_MOVER_CATEGORIES);
 
+export const zDeltaMoney = z.string().regex(/^-?\d{1,17}(\.\d{1,4})?$/, 'decimal delta string');
 // Signed percentage rounded to 2 decimal places (e.g. "25.00", "-12.50", "0.00"), or null when prior === 0.
 export const zDeltaPct = z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string');
 
 export const zStatementLineVariance = z.object({
   prior: zMoney,
-  deltaVnd: zMoney,
+  deltaVnd: zDeltaMoney,
   deltaPct: zDeltaPct.nullable(),
   direction: zVarianceDirection,
   material: z.boolean(),
@@ -55,7 +56,7 @@ export const zStatementTopMover = z.object({
   total: z.boolean(),
   current: zMoney,
   prior: zMoney,
-  deltaVnd: zMoney,
+  deltaVnd: zDeltaMoney,
   deltaPct: zDeltaPct.nullable(),
   direction: z.enum(['up', 'down']),
   isNew: z.boolean(),
@@ -105,7 +106,7 @@ export const zStatementLineDrilldownAccount = z.object({
   accountName: z.string(),
   current: zMoney,
   prior: zMoney.nullable(),
-  deltaVnd: zMoney.nullable(),
+  deltaVnd: zDeltaMoney.nullable(),
   deltaPct: zDeltaPct.nullable(),
   direction: zVarianceDirection.nullable(),
 });

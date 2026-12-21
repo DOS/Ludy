@@ -2115,9 +2115,10 @@ const zB09Notes = z.object({
   payables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
   equity: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
 });
+const zDeltaMoneyInline = z.string().regex(/^-?\d{1,17}(\.\d{1,4})?$/, 'decimal delta string');
 export const zStatementLineVarianceInline = z.object({
   prior: zMoney,
-  deltaVnd: zMoney,
+  deltaVnd: zDeltaMoneyInline,
   deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
   direction: z.enum(['up', 'down', 'flat']),
   material: z.boolean(),
@@ -2147,7 +2148,7 @@ const zStatementTopMoverInline = z.object({
   total: z.boolean(),
   current: zMoney,
   prior: zMoney,
-  deltaVnd: zMoney,
+  deltaVnd: zDeltaMoneyInline,
   deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
   direction: z.enum(['up', 'down']),
   isNew: z.boolean(),

@@ -161,7 +161,20 @@ export function statementMoverCategory(
   if (code === '110' || code === '111' || code === '112') return 'cash';
   if (code === '131' || code === '130' || code === '211') return 'receivables';
   if (code === '141' || code === '140' || code === '142') return 'inventory';
-  if (code === '150' || code === '151' || code === '152' || code === '220' || code === '221' || code === '222' || code === '223' || code === '227' || code === '228') {
+  if (
+    (regime === 'tt133' && (code === '150' || code === '151' || code === '152')) ||
+    (regime === 'tt99' &&
+      (code === '220' ||
+        code === '221' ||
+        code === '222' ||
+        code === '223' ||
+        code === '224' ||
+        code === '225' ||
+        code === '226' ||
+        code === '227' ||
+        code === '228' ||
+        code === '229'))
+  ) {
     return 'fixed_assets';
   }
   if (code === '311' || code === '331') return 'payables';

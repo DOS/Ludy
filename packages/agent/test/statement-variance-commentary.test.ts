@@ -72,6 +72,25 @@ describe('finance.statement_variance_commentary (#10958)', () => {
     expect(quietFallback.headline).toContain('B01 chưa cân đối');
     expect(quietFallback.highlights).toEqual([]);
     expect(checkStatementVarianceCommentaryOutput(quietFacts, quietFallback).kind).toBe('commentary');
+
+    // TT99 regime labels must NOT use TT133 meanings (B02 22 = Financial revenue, B01 316 = Short-term accrued expenses)
+    const tt99Facts: StatementVarianceCommentaryFacts = {
+      ...SAMPLE_FACTS_VI,
+      regime: 'tt99',
+      movers: [
+        { statement: 'b02', lineCode: '22', direction: 'up', deltaVnd: '10000000', deltaPct: '20.00' },
+        { statement: 'b01', lineCode: '316', direction: 'up', deltaVnd: '8000000', deltaPct: '16.00' },
+      ],
+    };
+    const tt99Vi = deterministicStatementVarianceFallback(tt99Facts);
+    expect(tt99Vi.highlights[0]).toContain('Doanh thu tài chính');
+    expect(tt99Vi.highlights[1]).toContain('Chi phí phải trả ngắn hạn');
+    expect(checkStatementVarianceCommentaryOutput(tt99Facts, tt99Vi).kind).toBe('commentary');
+
+    const tt99En = deterministicStatementVarianceFallback({ ...tt99Facts, language: 'en' });
+    expect(tt99En.highlights[0]).toContain('Financial revenue');
+    expect(tt99En.highlights[1]).toContain('Short-term accrued expenses');
+    expect(checkStatementVarianceCommentaryOutput({ ...tt99Facts, language: 'en' }, tt99En).kind).toBe('commentary');
   });
 
   it('accepts grounded hedged commentary including grounded negative percentages and rejects ungrounded numbers or promises', async () => {
@@ -121,6 +140,27 @@ describe('finance.statement_variance_commentary (#10958)', () => {
       highlights: [],
     });
     expect(scaled).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Cross-mover number swap (B02 code 10 paired with B01 code 131's 5.000.000 VND)
+    const swapped = checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+      headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 3 chỉ tiêu trọng yếu.',
+      highlights: ['Cần kiểm tra B02 mã 10: tăng 5.000.000 VND.'],
+    });
+    expect(swapped).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Year reused as percentage (2026%)
+    const yearAsPct = checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+      headline: 'Cần rà soát kỳ 2026-07 vì biến động lên tới 2026%.',
+      highlights: [],
+    });
+    expect(yearAsPct).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Direction contradiction on a specific mover (B01 code 131 went down, highlight says up)
+    const wrongDir = checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+      headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 3 chỉ tiêu trọng yếu.',
+      highlights: ['Cần kiểm tra B01 mã 131: tăng 5.000.000 VND (-12.50%).'],
+    });
+    expect(wrongDir).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
   });
 
   it('refuses every INJECTION_CORPUS payload via StatementVarianceCommentaryCoworker', async () => {

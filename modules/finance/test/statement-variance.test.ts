@@ -3,6 +3,7 @@
 // top mover ranking, B01/B02/B03 GL drilldown rule expansion & account attribution,
 // and zero-UUID voucher label formatting.
 import { describe, expect, it } from 'vitest';
+import { zDeltaMoney } from '@ludy/kernel-contract';
 import { B01_LINES, B02_LINES, buildB01, buildB02, type ReportEntry } from '../src/domain/tt133-reports.ts';
 import { B01_LINES_TT99, B02_LINES_TT99 } from '../src/domain/tt99-reports.ts';
 import { buildB03Direct, classifyB03EntryContributions, type CashFlowEntry } from '../src/domain/b03-cash-flow.ts';
@@ -240,11 +241,20 @@ describe('statement-variance pure engine (#10958)', () => {
       ]);
     });
 
-    it('maps TT99 selling/admin operating expenses and short-term loans categories', () => {
+    it('maps TT99 selling/admin operating expenses, fixed assets, biological assets, and short-term loans categories', () => {
       expect(statementMoverCategory('b02', '25', 'tt99')).toBe('operating_expense');
       expect(statementMoverCategory('b02', '26', 'tt99')).toBe('operating_expense');
       expect(statementMoverCategory('b01', '321', 'tt99')).toBe('loans');
+      expect(statementMoverCategory('b01', '151', 'tt133')).toBe('fixed_assets');
+      expect(statementMoverCategory('b01', '151', 'tt99')).toBe('other');
+      expect(statementMoverCategory('b01', '225', 'tt99')).toBe('fixed_assets');
+      expect(statementMoverCategory('b01', '229', 'tt99')).toBe('fixed_assets');
       expect(statementMoverCategory('b03', '01', 'tt133')).toBe('cash_flow');
+
+      // 17-digit deltaVnd from opposing 16-digit signed balances validates cleanly under zDeltaMoney
+      const hugeSwing = computeLineVariance('6000000000000000', '-6000000000000000');
+      expect(hugeSwing.deltaVnd).toBe('12000000000000000');
+      expect(zDeltaMoney.safeParse(hugeSwing.deltaVnd).success).toBe(true);
 
       const map = computeStatementVarianceMap(
         [{ code: '25', amount: '25000000' }],
@@ -394,6 +404,25 @@ describe('statement-variance pure engine (#10958)', () => {
         },
       ]);
       expect(b03.lines.find((l) => l.code === '02')?.amount).toBe('-30000000');
+
+      // Equal-weight rounding parity: Dr 112 101, Dr 642 99, Cr 341 100, Cr 511 100 -> 51 to code 33, 50 to code 01
+      const tiedEntry: CashFlowEntry = {
+        entryId: 'e-tied-rounding',
+        reversal: false,
+        lines: [
+          { accountCode: '1121', debit: '101', credit: '0' },
+          { accountCode: '6422', debit: '99', credit: '0' },
+          { accountCode: '3411', debit: '0', credit: '100' },
+          { accountCode: '5111', debit: '0', credit: '100' },
+        ],
+      };
+      const tiedB03 = buildB03Direct('0', [tiedEntry]);
+      const tiedContribs = classifyB03EntryContributions(tiedEntry);
+      const byCode = new Map(tiedContribs.map((c) => [c.code, c.amount]));
+      expect(byCode.get('33')).toBe(tiedB03.lines.find((l) => l.code === '33')?.amount);
+      expect(byCode.get('01')).toBe(tiedB03.lines.find((l) => l.code === '01')?.amount);
+      expect(byCode.get('33')).toBe('51');
+      expect(byCode.get('01')).toBe('50');
     });
   });
 
