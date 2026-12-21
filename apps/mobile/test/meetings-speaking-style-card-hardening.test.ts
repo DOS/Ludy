@@ -17,7 +17,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionState } from '../src/auth/session.ts';
 import { createTranslator } from '../src/i18n.ts';
 import type { SharePort } from '../src/platform/share.ts';
-import type { MeetingActionFailureReason } from '../src/screens/meetings/actions.ts';
+import type {
+  loadMeetingSpeakingStyle,
+  MeetingActionFailureReason,
+} from '../src/screens/meetings/actions.ts';
 import { safeMeetingErrorKey } from '../src/screens/meetings/model.ts';
 import type { SpeakerStyle, SpeakingStyle } from '../src/screens/meetings/slice3y-model.ts';
 import { SERVER } from './helpers.ts';
@@ -143,7 +146,9 @@ const queryHarness = vi.hoisted(() => ({
 }));
 
 const actionsOverride = vi.hoisted(() => ({
-  loadMeetingSpeakingStyle: null as ((...args: unknown[]) => unknown) | null,
+  loadMeetingSpeakingStyle: null as
+    | ((...args: Parameters<typeof loadMeetingSpeakingStyle>) => unknown)
+    | null,
 }));
 
 const stubComponents = vi.hoisted(() => {
@@ -751,9 +756,9 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     };
     expect(staleDriver.render(makeCardProps())).toBeNull();
 
-    // Error from an older epoch suppresses danger banner
-    const oldEpochErr: MockQueryError = Object.assign(new Error('network'), {
-      reason: 'network' as const,
+    // Error from an older epoch with a real reason still shows error + Retry (not blanked)
+    const oldEpochErr: MockQueryError = Object.assign(new Error('refused'), {
+      reason: 'refused' as const,
       epoch: 1,
     });
     runtimeHarness.epoch = 2;
@@ -761,9 +766,29 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
       ...queryHarness.state,
       error: oldEpochErr,
     };
-    expect(staleDriver.render(makeCardProps())).toBeNull();
+    const oldEpochTree = staleDriver.render(makeCardProps());
+    expect(findBannerTextsByTone(oldEpochTree, 'danger')).toContain(
+      trVi(safeMeetingErrorKey('refused')),
+    );
+
+    // Same-tenant epoch bump via session.subscribe purges and invalidates for clean recovery
+    queryClientHarness.removeQueries.mockClear();
+    queryClientHarness.invalidateQueries.mockClear();
+    runtimeHarness.epoch = 3;
+    runtimeHarness.emitSessionChange();
+    staleDriver.flushDirty();
+    const expectedRecoveryKey = ['meetings', 'speaking-style', SERVER, ORG_A, USER_1, MEETING_1];
+    expect(queryClientHarness.removeQueries).toHaveBeenCalledWith({
+      queryKey: expectedRecoveryKey,
+      exact: true,
+    });
+    expect(queryClientHarness.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: expectedRecoveryKey,
+      exact: true,
+    });
 
     // Deduplication per (org, user, meeting, epoch) across queryFn + error effect + repeat Error instance
+    // plus local block disables useQuery (enabled=false) after qc.removeQueries to prevent refetch loops
     resetHarness();
     const onScopeRevoked = vi.fn();
     const onMeetingNotFound = vi.fn();
@@ -782,6 +807,11 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     }
     expect(caughtErr?.reason).toBe('auth');
     expect(onScopeRevoked).toHaveBeenCalledTimes(1);
+
+    // Local block disables query and returns null immediately so TanStack Query v5 cannot refetch-loop
+    const blockedTree = driver.flushDirty();
+    expect(blockedTree).toBeNull();
+    expect(queryHarness.registered?.enabled).toBe(false);
 
     // Same error surfaced to useQuery.error effect -> still 1 call
     queryHarness.state = {
@@ -804,7 +834,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     driver.render(makeCardProps({ onScopeRevoked, onMeetingNotFound }));
     expect(onScopeRevoked).toHaveBeenCalledTimes(1);
 
-    // Bumping epoch -> fires once for the new epoch
+    // Bumping epoch clears local block and fires once for the new epoch
     runtimeHarness.epoch = 2;
     queryHarness.state = {
       ...queryHarness.state,
@@ -813,6 +843,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     };
     driver.render(makeCardProps({ onScopeRevoked, onMeetingNotFound }));
     expect(onScopeRevoked).toHaveBeenCalledTimes(2);
+    expect(queryHarness.registered?.enabled).toBe(false);
 
     // Not-found deduplication per (org, user, meeting, epoch)
     queryHarness.state = {
@@ -982,8 +1013,8 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
   it('2b. guards Retry button synchronously against double-tap, disables while isFetching, and releases on rejection', async () => {
     const refetchDeferred = createDeferred<void>();
     const refetch = vi.fn(() => refetchDeferred.promise);
-    const networkErr: MockQueryError = Object.assign(new Error('network'), {
-      reason: 'network' as const,
+    const refusedErr: MockQueryError = Object.assign(new Error('refused'), {
+      reason: 'refused' as const,
       epoch: 1,
     });
     queryHarness.state = {
@@ -991,14 +1022,14 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
       isPending: false,
       isFetching: false,
       isError: true,
-      error: networkErr,
+      error: refusedErr,
       refetch,
     };
 
     const driver = createCardDriver();
     let tree = driver.render(makeCardProps());
     expect(findBannerTextsByTone(tree, 'danger')).toContain(
-      trVi(safeMeetingErrorKey('network')),
+      trVi(safeMeetingErrorKey('refused')),
     );
 
     const retryBtn = findButtonByLabel(tree, trVi('meetings.prep.retry'));
@@ -1134,6 +1165,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     expect(clampSpeakingNonNegInt(Number.NaN)).toBeNull();
     expect(clampSpeakingNonNegInt(Number.POSITIVE_INFINITY)).toBeNull();
     expect(clampSpeakingNonNegInt(-10)).toBeNull();
+    expect(Object.is(clampSpeakingNonNegInt(-0), 0)).toBe(true);
     expect(clampSpeakingNonNegInt(124.9)).toBe(124);
 
     // Component render with dirty/corrupt speaker metrics
@@ -1178,7 +1210,19 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     };
 
     const driver = createCardDriver();
-    const tree = driver.render(makeCardProps());
+    const copiedTexts: string[] = [];
+    const copyCapturePort = makeSharePort({
+      copyText: vi.fn(async (text: string) => {
+        copiedTexts.push(text);
+        return true;
+      }),
+    });
+    const tree = driver.render(
+      makeCardProps({
+        meetingTitle: 'Họp\u202E tuần\u{E0041}\uD800',
+        sharePort: copyCapturePort,
+      }),
+    );
     const texts = findTextStrings(tree);
 
     // Sanitized NFC speaker name and localized fallback for invisible-only speaker
@@ -1227,6 +1271,16 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     expect(progressBars[2]?.props['accessibilityValue']).toEqual({ min: 0, max: 100, now: 0 });
     const bar2Fill = findElementsByType(progressBars[2], stubComponents.View)[1];
     expect((bar2Fill?.props['style'] as Record<string, unknown> | undefined)?.['width']).toBe('0%');
+
+    // Copy action also exports sanitized, finite-clamped plain text (zero bidi/tags/surrogates/NaN)
+    pressElement(findButtonByLabel(tree, trVi('meetings.detail.speakingStyle.copyButton')));
+    expect(copiedTexts).toHaveLength(1);
+    expect(copiedTexts[0]).toContain('Nguyễn An');
+    expect(copiedTexts[0]).not.toContain('\u202E');
+    expect(copiedTexts[0]).not.toContain('\u{E0041}');
+    expect(copiedTexts[0]).not.toContain('\uD800');
+    expect(copiedTexts[0]).not.toContain('NaN');
+    expect(copiedTexts[0]).not.toContain('Infinity');
   });
 
   it('5. exposes live regions, alert semantics, radiogroup role + label on sort chips, and preserves source hygiene', async () => {
@@ -1254,7 +1308,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
       isPending: false,
       isFetching: false,
       isError: true,
-      error: Object.assign(new Error('network'), { reason: 'network' as const, epoch: 1 }),
+      error: Object.assign(new Error('refused'), { reason: 'refused' as const, epoch: 1 }),
       refetch: vi.fn(async () => undefined),
     };
     tree = driver.render(makeCardProps());
@@ -1262,7 +1316,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
       (el) =>
         el.props['accessibilityRole'] === 'alert' &&
         el.props['accessibilityLiveRegion'] === 'assertive' &&
-        findBannerTextsByTone(el, 'danger').includes(trVi(safeMeetingErrorKey('network'))),
+        findBannerTextsByTone(el, 'danger').includes(trVi(safeMeetingErrorKey('refused'))),
     );
     expect(errorRegion).toBeDefined();
 

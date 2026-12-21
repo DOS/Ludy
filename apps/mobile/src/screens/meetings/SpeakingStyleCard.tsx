@@ -84,7 +84,8 @@ export function clampSpeakingUnitShare(value: unknown): number {
 
 export function clampSpeakingNonNegInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
-  return Math.floor(value);
+  const floored = Math.floor(value);
+  return floored === 0 ? 0 : floored;
 }
 
 function sortLabelKey(sort: SpeakingStyleSort) {
@@ -128,12 +129,18 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   const [sortBy, setSortBy] = useState<SpeakingStyleSort>('talkTime');
   const [shareBusyMode, setShareBusyMode] = useState<'copy' | 'share' | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
+  const [blockedKey, setBlockedKey] = useState<string | null>(null);
+  const [sessionEpoch, setSessionEpoch] = useState<number>(() => meetingsCache.epoch());
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
   } | null>(null);
 
   const shareBusy = shareBusyMode !== null;
+  const currentEpoch = meetingsCache.epoch();
+  const effectiveEpoch = sessionEpoch === currentEpoch ? sessionEpoch : currentEpoch;
+  const isLocallyBlocked =
+    blockedKey !== null && blockedKey === callbackDedupeKey(effectiveEpoch);
 
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
@@ -216,15 +223,20 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     setSortBy('talkTime');
     setShareBusyMode(null);
     setRetryBusy(false);
+    setBlockedKey(null);
+    setSessionEpoch(meetingsCache.epoch());
     setShareFeedback(null);
   }, [currentScope]);
 
   useEffect(() => {
     if (accessRevoked || isReadOnly) {
       resetActionGuards();
+      revokedKeyRef.current = null;
+      notFoundKeyRef.current = null;
       qc.removeQueries({ queryKey: styleQueryKey, exact: true });
       setShareBusyMode(null);
       setRetryBusy(false);
+      setBlockedKey(null);
       setShareFeedback(null);
     }
   }, [accessRevoked, isReadOnly, qc, styleQueryKey]);
@@ -237,8 +249,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       const curEpoch = meetingsCache.epoch();
       const epochChanged = curEpoch !== observedEpoch;
       observedEpoch = curEpoch;
-      const sameOnlineTenant =
-        !epochChanged &&
+      const matchesOnlineTenant =
         cur.status === 'active' &&
         !cur.readOnly &&
         serverUrl.trim() !== '' &&
@@ -250,13 +261,31 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
         userId !== null &&
         userId.trim() !== '' &&
         bound === userId;
-      if (!sameOnlineTenant) {
+      if (!matchesOnlineTenant) {
+        resetActionGuards();
+        revokedKeyRef.current = null;
+        notFoundKeyRef.current = null;
+        qc.removeQueries({ queryKey: styleQueryKey, exact: true });
+        if (mountedRef.current) {
+          setShareBusyMode(null);
+          setRetryBusy(false);
+          setBlockedKey(null);
+          setShareFeedback(null);
+        }
+        return;
+      }
+      if (epochChanged) {
         resetActionGuards();
         qc.removeQueries({ queryKey: styleQueryKey, exact: true });
         if (mountedRef.current) {
           setShareBusyMode(null);
           setRetryBusy(false);
+          setBlockedKey(null);
           setShareFeedback(null);
+          setSessionEpoch(curEpoch);
+          if (eligibleRef.current && !accessRevokedRef.current && !isReadOnlyRef.current) {
+            void qc.invalidateQueries({ queryKey: styleQueryKey, exact: true });
+          }
         }
       }
     });
@@ -341,18 +370,24 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
         err.reason = outcome.reason;
         err.epoch = startEpoch;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          const dedupeKey = callbackDedupeKey(startEpoch);
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setBlockedKey(dedupeKey);
+          }
           qc.removeQueries({ queryKey: activeQueryKey, exact: true });
           if (mountedRef.current && !accessRevokedRef.current && scopeRef.current === activeScope) {
-            const dedupeKey = callbackDedupeKey(startEpoch);
             if (revokedKeyRef.current !== dedupeKey) {
               revokedKeyRef.current = dedupeKey;
               onScopeRevokedRef.current();
             }
           }
         } else if (outcome.reason === 'not-found') {
+          const dedupeKey = callbackDedupeKey(startEpoch);
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setBlockedKey(dedupeKey);
+          }
           qc.removeQueries({ queryKey: activeQueryKey, exact: true });
           if (mountedRef.current && !accessRevokedRef.current && scopeRef.current === activeScope) {
-            const dedupeKey = callbackDedupeKey(startEpoch);
             if (notFoundKeyRef.current !== dedupeKey) {
               notFoundKeyRef.current = dedupeKey;
               onMeetingNotFoundRef.current();
@@ -363,7 +398,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       }
       return outcome.value;
     },
-    enabled: eligible && hasLiveDetail && !isReadOnly && hasNonEmptyIds,
+    enabled: eligible && hasLiveDetail && !isReadOnly && hasNonEmptyIds && !isLocallyBlocked,
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -384,12 +419,14 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     }
     const dedupeKey = callbackDedupeKey(errEpoch);
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
+      setBlockedKey(dedupeKey);
       qc.removeQueries({ queryKey: styleQueryKey, exact: true });
       if (revokedKeyRef.current !== dedupeKey) {
         revokedKeyRef.current = dedupeKey;
         onScopeRevokedRef.current();
       }
     } else if (err.reason === 'not-found') {
+      setBlockedKey(dedupeKey);
       qc.removeQueries({ queryKey: styleQueryKey, exact: true });
       if (notFoundKeyRef.current !== dedupeKey) {
         notFoundKeyRef.current = dedupeKey;
@@ -497,9 +534,33 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     if (scopeRef.current !== activeScope || !isSameOnlineTenantEpoch(startEpoch)) {
       return;
     }
+    const sanitizedStyle: SpeakingStyle = {
+      meetingId: data.meetingId,
+      stage: data.stage,
+      speakers: data.speakers.map((s) => ({
+        speaker: sanitizeSpeakingDisplayText(s.speaker),
+        seconds: Number.isFinite(s.seconds) && s.seconds >= 0 ? s.seconds : 0,
+        words: clampSpeakingNonNegInt(s.words) ?? 0,
+        wordsPerMinute: clampSpeakingNonNegInt(s.wordsPerMinute),
+        fillerWords: clampSpeakingNonNegInt(s.fillerWords) ?? 0,
+        fillerShare: clampSpeakingUnitShare(s.fillerShare),
+        fillerTop: Array.isArray(s.fillerTop)
+          ? s.fillerTop.flatMap((entry) => {
+              const word = sanitizeSpeakingDisplayText(entry?.word);
+              const count = clampSpeakingNonNegInt(entry?.count);
+              if (word === '' || count === null || count < 1) return [];
+              return [{ word, count }];
+            })
+          : [],
+        longestStretchSeconds:
+          Number.isFinite(s.longestStretchSeconds) && s.longestStretchSeconds >= 0
+            ? s.longestStretchSeconds
+            : 0,
+      })),
+    };
     const text = formatSpeakingStylePlainText({
-      meetingTitle,
-      style: data,
+      meetingTitle: sanitizeSpeakingDisplayText(meetingTitle),
+      style: sanitizedStyle,
       locale,
       sortBy,
     });
@@ -563,11 +624,16 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     styleQuery.isError &&
     (styleQuery.error.stale === true ||
       styleQuery.error.message === 'stale-session' ||
-      styleQuery.error.name === 'AbortError' ||
-      (typeof styleQuery.error.epoch === 'number' &&
-        !isSameOnlineTenantEpoch(styleQuery.error.epoch)));
+      styleQuery.error.name === 'AbortError');
 
-  if (!eligible || accessRevoked || isReadOnly || !hasLiveDetail || !hasNonEmptyIds) {
+  if (
+    !eligible ||
+    accessRevoked ||
+    isReadOnly ||
+    !hasLiveDetail ||
+    !hasNonEmptyIds ||
+    isLocallyBlocked
+  ) {
     return null;
   }
   if (
