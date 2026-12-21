@@ -194,6 +194,87 @@ import {
   type VoiceCueDraftedResult,
 } from './model.ts';
 
+function isShareTitleWhitespaceControl(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isShareTitleStrippedInvisible(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x061c ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isShareTitleStrippedSurrogatePair(high: number, low: number): boolean {
+  if (high === 0xdb40) {
+    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
+  }
+  if (high === 0xd834) {
+    return low >= 0xdd73 && low <= 0xdd7a;
+  }
+  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
+}
+
+export function sanitizeMeetingShareTitle(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (!isShareTitleStrippedSurrogatePair(code, next)) {
+            out += raw.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isShareTitleWhitespaceControl(code)) {
+      out += ' ';
+      continue;
+    }
+    if (isShareTitleStrippedInvisible(code)) {
+      continue;
+    }
+    out += raw.charAt(i);
+  }
+  return out
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
 interface MeetingDetailScreenProps {
   meetingId: string;
   initialMeeting?: MeetingListItem | null;
@@ -717,9 +798,14 @@ function ActionItemCard(props: {
       )}
 
       {feedback ? (
-        <Banner tone={feedback.tone === 'danger' ? 'danger' : 'info'}>
-          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-        </Banner>
+        <View
+          accessibilityLiveRegion={feedback.tone === 'danger' ? 'assertive' : 'polite'}
+          {...(feedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+        >
+          <Banner tone={feedback.tone === 'danger' ? 'danger' : 'info'}>
+            <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+          </Banner>
+        </View>
       ) : null}
     </View>
   );
@@ -747,6 +833,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const hasUserId = Boolean(userId && userId.trim().length > 0);
 
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
@@ -861,7 +948,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   const mountedRef = useRef(true);
   const acceptingItemRef = useRef<string | null>(null);
+  const acceptingSeqRef = useRef(0);
   const deletingItemRef = useRef<string | null>(null);
+  const openWebActingRef = useRef(false);
+  const openWebSeqRef = useRef(0);
+  const shareMinutesActingRef = useRef(false);
+  const shareMinutesSeqRef = useRef(0);
+  const confirmAlertOpenRef = useRef(false);
+  const confirmAlertSeqRef = useRef(0);
+  const latestActionCallbacksRef = useRef<{
+    executeBulkAccept: () => Promise<void>;
+    executeDeleteActionItem: (item: MeetingActionItem) => Promise<void>;
+  }>({
+    executeBulkAccept: async () => undefined,
+    executeDeleteActionItem: async () => undefined,
+  });
   const renameActingRef = useRef(false);
   const renameSeqRef = useRef(0);
   const placeActingRef = useRef(false);
@@ -927,8 +1028,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     mountedRef.current = true;
+    openWebActingRef.current = false;
+    shareMinutesActingRef.current = false;
+    confirmAlertOpenRef.current = false;
     return () => {
       mountedRef.current = false;
+      acceptingSeqRef.current += 1;
+      openWebActingRef.current = false;
+      openWebSeqRef.current += 1;
+      shareMinutesActingRef.current = false;
+      shareMinutesSeqRef.current += 1;
+      confirmAlertOpenRef.current = false;
+      confirmAlertSeqRef.current += 1;
       if (copiedQuoteTimerRef.current !== null) {
         clearTimeout(copiedQuoteTimerRef.current);
         copiedQuoteTimerRef.current = null;
@@ -946,6 +1057,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   useEffect(() => {
     let cancelled = false;
     acceptingItemRef.current = null;
+    acceptingSeqRef.current += 1;
+    openWebActingRef.current = false;
+    openWebSeqRef.current += 1;
+    shareMinutesActingRef.current = false;
+    shareMinutesSeqRef.current += 1;
+    confirmAlertOpenRef.current = false;
+    confirmAlertSeqRef.current += 1;
     transcriptCardYRef.current = null;
     segmentListYRef.current = null;
     focusedSegmentYRef.current = null;
@@ -1010,7 +1128,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     resetVoiceCueState();
     resetActionEditors();
 
-    if (!userId) {
+    if (!hasUserId || !userId) {
       setCacheLoaded(true);
       return () => {
         cancelled = true;
@@ -1052,18 +1170,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, { signal }),
         },
         { meetingId },
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
+        hasUserId &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
+        bound === userId &&
         meetingsCache.epoch() === startEpoch;
 
       if (!stillActive) {
@@ -1087,7 +1208,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }
 
-      if (userId) {
+      if (hasUserId && userId) {
         void meetingsCache
           .upsertDetail({
             serverUrl,
@@ -1100,12 +1221,20 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             signal,
             isSessionStillActive: () => {
               const s = session.state();
-              return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
+              const currentBound = session.boundUserId();
+              return (
+                hasUserId &&
+                s.status === 'active' &&
+                !s.readOnly &&
+                s.serverUrl === serverUrl &&
+                s.orgSlug === orgSlug &&
+                currentBound === userId
+              );
             },
           })
           .then((saved) => {
             const nextDetail = saved?.details[meetingId] ?? null;
-            if (nextDetail && mountedRef.current && scopeRef.current === activeScope) {
+            if (nextDetail && isSameTenantEpoch(activeScope, startEpoch)) {
               setCachedDetail(nextDetail);
             }
           })
@@ -1114,29 +1243,51 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       return outcome.value;
     },
-    enabled: !isReadOnly && cacheLoaded,
+    enabled: !isReadOnly && cacheLoaded && hasUserId,
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   });
 
   async function handleOpenWeb() {
+    if (!mountedRef.current || openWebActingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++openWebSeqRef.current;
+    openWebActingRef.current = true;
     setWebFeedback(null);
-    const path = buildMeetingWebPath(meetingId);
-    const url = path ? buildWebUrl(serverUrl, orgSlug, path, SERVER_POLICY) : null;
-    const allowedOrigin = normalizeServerUrl(serverUrl);
-    if (!url || !allowedOrigin) {
-      setWebFeedback(t('approvals.outcome.webError'));
-      return;
+    try {
+      const path = buildMeetingWebPath(meetingId);
+      const url = path ? buildWebUrl(serverUrl, orgSlug, path, SERVER_POLICY) : null;
+      const allowedOrigin = normalizeServerUrl(serverUrl);
+      if (!url || !allowedOrigin) {
+        setWebFeedback(t('approvals.outcome.webError'));
+        return;
+      }
+      const ok = await externalBrowser.openWeb(url, allowedOrigin);
+      if (!isSameReadableTenantEpoch(activeScope, startEpoch) || openWebSeqRef.current !== seq) {
+        return;
+      }
+      if (!ok) setWebFeedback(t('approvals.outcome.webError'));
+    } catch {
+      if (isSameReadableTenantEpoch(activeScope, startEpoch) && openWebSeqRef.current === seq) {
+        setWebFeedback(t('approvals.outcome.webError'));
+      }
+    } finally {
+      if (scopeRef.current === activeScope && openWebSeqRef.current === seq) {
+        openWebActingRef.current = false;
+      }
     }
-    const ok = await externalBrowser.openWeb(url, allowedOrigin);
-    if (!ok) setWebFeedback(t('approvals.outcome.webError'));
   }
 
   async function handleAcceptItem(item: MeetingActionItem, positionId: string | null) {
     if (acceptingItemRef.current !== null) return;
+    if (!mountedRef.current || accessRevoked || deletingItemRef.current !== null) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++acceptingSeqRef.current;
     acceptingItemRef.current = item.id;
     setAcceptingItemId(item.id);
     setItemFeedback((prev) => {
@@ -1149,8 +1300,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await acceptMeetingActionItem(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => acceptingSeqRef.current === seq,
+          }),
         },
         {
           item,
@@ -1160,20 +1313,34 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         },
       );
 
-      if (!mountedRef.current || scopeRef.current !== activeScope || meetingsCache.epoch() !== startEpoch) {
+      if (!isSameTenantEpoch(activeScope, startEpoch) || acceptingSeqRef.current !== seq) {
         return;
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found' && outcome.code !== 'ACTION_ITEM_NOT_FOUND') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
         const message =
-          outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
-            ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
-            : t(safeMeetingErrorKey(outcome.reason));
+          outcome.code === 'ACTION_ITEM_NOT_FOUND'
+            ? t('meetings.detail.actionItem.error.deletedOnServer')
+            : outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
+              ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+              : t(safeMeetingErrorKey(outcome.reason));
         setItemFeedback((prev) => ({
           ...prev,
           [item.id]: { tone: 'danger', text: message },
         }));
-        if (outcome.reason === 'already-accepted' || outcome.reason === 'stale') {
+        if (
+          outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
+          outcome.reason === 'already-accepted' ||
+          outcome.reason === 'stale'
+        ) {
           await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
         }
         return;
@@ -1184,7 +1351,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         [item.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
       }));
 
-      if (userId) {
+      if (hasUserId && userId) {
         void meetingsCache
           .markActionItemAccepted({
             serverUrl,
@@ -1198,7 +1365,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           })
           .then((saved) => {
             const updated = saved?.details[meetingId] ?? null;
-            if (updated && mountedRef.current && scopeRef.current === activeScope) {
+            if (updated && isSameTenantEpoch(activeScope, startEpoch)) {
               setCachedDetail(updated);
             }
           })
@@ -1216,7 +1383,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         }),
       ]);
     } finally {
-      if (acceptingItemRef.current === item.id) {
+      if (acceptingItemRef.current === item.id && acceptingSeqRef.current === seq) {
         acceptingItemRef.current = null;
         if (mountedRef.current && scopeRef.current === activeScope) {
           setAcceptingItemId(null);
@@ -1264,6 +1431,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const shouldLoadTranscript =
     !isReadOnly &&
     cacheLoaded &&
+    hasUserId &&
     role !== 'viewer' &&
     !detailModuleDisabled &&
     !detailNotFound &&
@@ -1283,18 +1451,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, { signal }),
         },
         { meetingId, role },
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
+        hasUserId &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
+        bound === userId &&
         meetingsCache.epoch() === startEpoch;
 
       if (!stillActive) {
@@ -1341,6 +1512,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     role !== 'viewer' &&
     !effectiveReadOnly &&
     !accessRevoked &&
+    hasUserId &&
     Boolean(liveData?.meeting) &&
     Boolean(meeting?.hasTranscript || transcriptSegments.length > 0);
   const highlightsQuery = useQuery<
@@ -1350,11 +1522,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     queryKey: highlightsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingHighlights(
         {
           client,
           isOffline: effectiveReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, { signal }),
         },
         { meetingId, role },
       );
@@ -1602,19 +1775,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const cur = session.state();
       const bound = session.boundUserId();
       const stillValid =
+        hasUserId &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        bound === userId;
       if (!stillValid && mountedRef.current) {
+        confirmAlertOpenRef.current = false;
+        confirmAlertSeqRef.current += 1;
         resetRenameEditor();
         resetPlaceEditor();
         resetVoiceCueState();
         resetActionEditors();
       }
     });
-  }, [serverUrl, orgSlug, userId, resetRenameEditor, resetPlaceEditor, resetVoiceCueState, resetActionEditors]);
+  }, [serverUrl, orgSlug, userId, hasUserId, resetRenameEditor, resetPlaceEditor, resetVoiceCueState, resetActionEditors]);
 
   const orgMembersQueryKey = useMemo(
     () => ['meetings', 'org-members', serverUrl, orgSlug, userId ?? ''] as const,
@@ -1625,16 +1801,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     !accessRevoked &&
     role !== 'viewer' &&
     cacheLoaded &&
+    hasUserId &&
     (effectiveIsRecorder || meeting?.visibility === 'attendees');
   const orgMembersQuery = useQuery<OrgMemberSummary[]>({
     queryKey: orgMembersQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const members = await loadMeetingOrgMembers(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, { signal }),
         },
         {
           role,
@@ -1643,12 +1821,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         },
       );
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
+        hasUserId &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
+        bound === userId &&
         meetingsCache.epoch() === startEpoch;
       if (!stillActive) {
         throw new Error('stale-session');
@@ -1834,6 +2015,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   ]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    if (!hasUserId) return false;
     const cur = session.state();
     const bound = session.boundUserId();
     return (
@@ -1842,11 +2024,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      bound === userId
     );
   }
 
   function isSameReadableTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    if (!hasUserId) return false;
     const cur = session.state();
     const bound = session.boundUserId();
     return (
@@ -1856,7 +2039,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       cur.status === 'active' &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      bound === userId
     );
   }
 
@@ -1866,6 +2049,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       scopeRef.current === activeScope &&
       isSameTenantSessionEpoch(startEpoch)
     );
+  }
+
+  function createFencedKernelErrorReporter(
+    activeScope: string,
+    startEpoch: number,
+    options?: { signal?: AbortSignal; isFresh?: () => boolean },
+  ): (err: unknown) => void {
+    return (err) => {
+      if (options?.signal?.aborted) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (options?.isFresh && !options.isFresh()) return;
+      void session.reportKernelError(err);
+    };
   }
 
   function handleAudioActionOutcome(
@@ -2230,7 +2426,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     const quote = formatTranscriptQuote(segment);
     const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
-    const outcome = await copyOrShareQuoteText(quote, activeSharePort, meeting?.title ?? undefined);
+    const sanitizedTitle = sanitizeMeetingShareTitle(meeting?.title);
+    const outcome = await copyOrShareQuoteText(quote, activeSharePort, sanitizedTitle || undefined);
     if (!isSameReadableTenantEpoch(activeScope, startEpoch)) {
       return;
     }
@@ -2294,7 +2491,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             {
               client,
               isOffline: effectiveReadOnly,
-              onKernelError: (err) => void session.reportKernelError(err),
+              onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch),
             },
             {
               meetingId,
@@ -2308,7 +2505,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             {
               client,
               isOffline: effectiveReadOnly,
-              onKernelError: (err) => void session.reportKernelError(err),
+              onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch),
             },
             {
               meetingId,
@@ -2318,7 +2515,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             },
           );
 
-      if (!isSameTenantSessionEpoch(startEpoch)) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
@@ -2424,7 +2621,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         {
           client,
           isOffline: effectiveReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch),
         },
         {
           meetingId,
@@ -2456,7 +2653,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const sharePayload = buildTranscriptSharePayload({
         text: outcome.value.text,
         filename: outcome.value.filename,
-        meetingTitle: meeting?.title ?? null,
+        meetingTitle: sanitizeMeetingShareTitle(meeting?.title) || null,
       });
       const shared = await activeSharePort.shareText(sharePayload);
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
@@ -2851,14 +3048,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setCitationNotice(null);
       setCachedDetail(null);
     }
-    void detailQuery.refetch();
+    if (!isReadOnly && hasUserId) {
+      void detailQuery.refetch();
+    }
   }
 
   function handleMeetingNotFoundFromDraft() {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     handleMeetingNotFoundFromQuery(detailQueryKey, startEpoch, activeScope);
-    void detailQuery.refetch();
+    if (!isReadOnly && hasUserId) {
+      void detailQuery.refetch();
+    }
   }
 
   async function handleRefreshMeetingResults(): Promise<RefreshedMeetingDraftState | null> {
@@ -2918,6 +3119,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   async function handleAfterPublish() {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     qc.removeQueries({
       queryKey: ['meetings', 'redact-candidates', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
@@ -2964,7 +3170,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
     setFollowupModalOpen(false);
-    await detailQuery.refetch();
+    const refreshed = await detailQuery.refetch();
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const refreshedReason = refreshed?.isError ? (refreshed.error?.reason ?? null) : null;
+    if (
+      refreshedReason === 'auth' ||
+      refreshedReason === 'module-disabled' ||
+      refreshedReason === 'not-found'
+    ) {
+      return;
+    }
     if (shouldLoadTranscript) {
       void transcriptQuery.refetch();
     }
@@ -3000,6 +3217,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleRefreshAll() {
+    if (isReadOnly || !hasUserId) return;
     qc.removeQueries({
       queryKey: ['meetings', 'redact-candidates', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
@@ -3193,8 +3411,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await renameMeetingTitle(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => renameSeqRef.current === seq,
+          }),
         },
         {
           meetingId,
@@ -3342,7 +3562,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         {
           client,
           isOffline: effectiveReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => placeSeqRef.current === seq,
+          }),
         },
         {
           meetingId,
@@ -3469,7 +3691,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         {
           client,
           isOffline: effectiveReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => voiceCueSeqRef.current === seq,
+          }),
         },
         {
           meetingId,
@@ -3564,8 +3788,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await createMeetingActionItem(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => createSeqRef.current === seq,
+          }),
         },
         {
           meetingId,
@@ -3635,7 +3861,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       {
         client,
         isOffline: isReadOnly,
-        onKernelError: (err) => void session.reportKernelError(err),
+        onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch),
       },
       {
         item,
@@ -3747,8 +3973,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await deleteMeetingActionItem(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch),
         },
         {
           item,
@@ -3825,7 +4051,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleConfirmDeleteActionItem(item: MeetingActionItem) {
     if (
+      !mountedRef.current ||
       effectiveReadOnly ||
+      accessRevoked ||
       !canDeleteActionItem({
         isRecorder: effectiveIsRecorder,
         role,
@@ -3835,29 +4063,63 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }) ||
       deletingItemRef.current !== null ||
       acceptingItemRef.current !== null ||
-      bulkAccepting
+      bulkAccepting ||
+      confirmAlertOpenRef.current
     ) {
       return;
     }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
-    Alert.alert(
-      t('meetings.detail.actionItem.deleteConfirmTitle'),
-      t('meetings.detail.actionItem.deleteConfirmBody', { title: item.title }),
-      [
-        { text: t('meetings.detail.actionItem.deleteCancel'), style: 'cancel' },
+    if (!isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
+    const alertSeq = ++confirmAlertSeqRef.current;
+    confirmAlertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (confirmAlertSeqRef.current === alertSeq) {
+        confirmAlertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.detail.actionItem.deleteConfirmTitle'),
+        t('meetings.detail.actionItem.deleteConfirmBody', { title: item.title }),
+        [
+          {
+            text: t('meetings.detail.actionItem.deleteCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.actionItem.deleteConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = confirmAlertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              if (!stillCurrentAlert || !isSameTenantEpoch(targetScope, startEpoch)) {
+                return;
+              }
+              void latestActionCallbacksRef.current.executeDeleteActionItem(item);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.actionItem.deleteConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            if (!isSameTenantEpoch(targetScope, startEpoch)) {
-              return;
-            }
-            void handleExecuteDeleteActionItem(item);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
   const shareText = useMemo(
     () =>
@@ -3973,28 +4235,64 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   async function handleCopyPublishedMinutes() {
-    if (!shareText) return;
+    if (!shareText || !mountedRef.current || shareMinutesActingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const copied = await activeSharePort.copyText(shareText);
-    if (!mountedRef.current || scopeRef.current !== activeScope) return;
-    setShareFeedback(
-      copied
-        ? { tone: 'info', text: t('meetings.detail.copiedSuccess') }
-        : { tone: 'danger', text: t('meetings.detail.shareUnavailable') },
-    );
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++shareMinutesSeqRef.current;
+    shareMinutesActingRef.current = true;
+    try {
+      const copied = await activeSharePort.copyText(shareText);
+      if (!isSameReadableTenantEpoch(activeScope, startEpoch) || shareMinutesSeqRef.current !== seq) {
+        return;
+      }
+      setShareFeedback(
+        copied
+          ? { tone: 'info', text: t('meetings.detail.copiedSuccess') }
+          : { tone: 'danger', text: t('meetings.detail.shareUnavailable') },
+      );
+    } catch {
+      if (isSameReadableTenantEpoch(activeScope, startEpoch) && shareMinutesSeqRef.current === seq) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareMinutesSeqRef.current === seq) {
+        shareMinutesActingRef.current = false;
+      }
+    }
   }
 
   async function handleSharePublishedMinutes() {
-    if (!shareText || !meeting) return;
+    if (!shareText || !meeting || !mountedRef.current || shareMinutesActingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const result = await activeSharePort.shareText({ title: meeting.title, message: shareText });
-    if (!mountedRef.current || scopeRef.current !== activeScope) return;
-    if (result === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.sharedSuccess') });
-    } else if (result === 'dismissed') {
-      setShareFeedback(null);
-    } else {
-      setShareFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++shareMinutesSeqRef.current;
+    shareMinutesActingRef.current = true;
+    try {
+      const sanitizedTitle = sanitizeMeetingShareTitle(meeting.title);
+      const result = await activeSharePort.shareText({
+        title: sanitizedTitle || undefined,
+        message: shareText,
+      });
+      if (!isSameReadableTenantEpoch(activeScope, startEpoch) || shareMinutesSeqRef.current !== seq) {
+        return;
+      }
+      if (result === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.sharedSuccess') });
+      } else if (result === 'dismissed') {
+        setShareFeedback(null);
+      } else {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+      }
+    } catch {
+      if (isSameReadableTenantEpoch(activeScope, startEpoch) && shareMinutesSeqRef.current === seq) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareMinutesSeqRef.current === seq) {
+        shareMinutesActingRef.current = false;
+      }
     }
   }
 
@@ -4002,8 +4300,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     if (
       !mountedRef.current ||
       effectiveReadOnly ||
+      accessRevoked ||
       role === 'viewer' ||
       acceptingItemRef.current !== null ||
+      deletingItemRef.current !== null ||
       hasActionItemMutationLock ||
       cleanItems.length === 0
     ) {
@@ -4011,6 +4311,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++acceptingSeqRef.current;
     acceptingItemRef.current = '__bulk__';
     setBulkAccepting(true);
     setBulkFeedback(null);
@@ -4019,8 +4323,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await acceptCleanMeetingActionItems(
         {
           client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          isOffline: effectiveReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, {
+            isFresh: () => acceptingSeqRef.current === seq,
+          }),
         },
         {
           meetingId,
@@ -4030,11 +4336,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         },
       );
 
-      if (!mountedRef.current || scopeRef.current !== activeScope || meetingsCache.epoch() !== startEpoch) {
+      if (!isSameTenantEpoch(activeScope, startEpoch) || acceptingSeqRef.current !== seq) {
         return;
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
         const message =
           outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
             ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
@@ -4051,6 +4365,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       const { accepted, skippedCount, failed } = outcome.value;
+      if (failed.some((entry) => entry.reason === 'module-disabled' || entry.reason === 'auth')) {
+        handleScopeRevokedFromDraft();
+        return;
+      }
       if (failed.length > 0) {
         const details = failed
           .map((entry) => `${entry.title}: ${t(safeMeetingErrorKey(entry.reason))}`)
@@ -4091,7 +4409,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         ]);
       }
     } finally {
-      if (acceptingItemRef.current === '__bulk__') {
+      if (acceptingItemRef.current === '__bulk__' && acceptingSeqRef.current === seq) {
         acceptingItemRef.current = null;
         if (mountedRef.current && scopeRef.current === activeScope) {
           setBulkAccepting(false);
@@ -4100,25 +4418,77 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  latestActionCallbacksRef.current = {
+    executeBulkAccept: handleExecuteBulkAccept,
+    executeDeleteActionItem: handleExecuteDeleteActionItem,
+  };
+
   function handleConfirmBulkAccept() {
     if (
+      !mountedRef.current ||
       effectiveReadOnly ||
+      accessRevoked ||
       role === 'viewer' ||
       cleanItems.length === 0 ||
       acceptingItemRef.current !== null ||
-      hasActionItemMutationLock
+      deletingItemRef.current !== null ||
+      hasActionItemMutationLock ||
+      confirmAlertOpenRef.current
     ) {
       return;
     }
+    const targetScope = scopeRef.current;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
+    const alertSeq = ++confirmAlertSeqRef.current;
+    confirmAlertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (confirmAlertSeqRef.current === alertSeq) {
+        confirmAlertOpenRef.current = false;
+      }
+    };
     const countText = String(cleanItems.length);
-    Alert.alert(
-      t('meetings.detail.bulkAcceptConfirmTitle', { count: countText }),
-      t('meetings.detail.bulkAcceptConfirmBody', { count: countText }),
-      [
-        { text: t('meetings.detail.bulkAcceptCancel'), style: 'cancel' },
-        { text: t('meetings.detail.bulkAcceptConfirmAction'), onPress: () => void handleExecuteBulkAccept() },
-      ],
-    );
+    try {
+      Alert.alert(
+        t('meetings.detail.bulkAcceptConfirmTitle', { count: countText }),
+        t('meetings.detail.bulkAcceptConfirmBody', { count: countText }),
+        [
+          {
+            text: t('meetings.detail.bulkAcceptCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.bulkAcceptConfirmAction'),
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = confirmAlertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              if (!stillCurrentAlert || !isSameTenantEpoch(targetScope, startEpoch)) {
+                return;
+              }
+              void latestActionCallbacksRef.current.executeBulkAccept();
+            },
+          },
+        ],
+        {
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
+          },
+        },
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
 
   return (
@@ -4169,9 +4539,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       </View>
 
       {webFeedback ? (
-        <Banner tone="danger">
-          <Body tone="danger">{webFeedback}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Banner tone="danger">
+            <Body tone="danger">{webFeedback}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {isModuleDisabled ? (
@@ -4179,20 +4551,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           <Body tone="warning">{t('meetings.moduleDisabled')}</Body>
         </Banner>
       ) : isNotFound ? (
-        <Banner tone="danger">
-          <Body tone="danger">{t('meetings.detail.notFound')}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Banner tone="danger">
+            <Body tone="danger">{t('meetings.detail.notFound')}</Body>
+          </Banner>
+        </View>
       ) : detailQuery.isError && !isOffline ? (
-        <Banner tone="danger">
-          <Body tone="danger">
-            {errorReason === 'auth' ||
-            errorReason === 'kernel-step-up' ||
-            errorReason === 'rate-limited' ||
-            errorReason === 'refused'
-              ? t(safeMeetingErrorKey(errorReason))
-              : t('meetings.detail.loadError')}
-          </Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Banner tone="danger">
+            <Body tone="danger">
+              {errorReason === 'auth' ||
+              errorReason === 'kernel-step-up' ||
+              errorReason === 'rate-limited' ||
+              errorReason === 'refused'
+                ? t(safeMeetingErrorKey(errorReason))
+                : t('meetings.detail.loadError')}
+            </Body>
+          </Banner>
+        </View>
       ) : null}
 
       {isOffline && cachedDetail ? (
@@ -4205,7 +4581,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         </Banner>
       ) : null}
 
-      {detailQuery.isPending && !isReadOnly && !meeting ? (
+      {detailQuery.isPending && !isReadOnly && hasUserId && !meeting ? (
         <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.loading')} />
           <Body tone="muted">{t('meetings.detail.loading')}</Body>
@@ -4243,9 +4619,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   ]}
                 />
                 {renameErrorText ? (
-                  <Banner tone="danger">
-                    <Body tone="danger">{renameErrorText}</Body>
-                  </Banner>
+                  <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                    <Banner tone="danger">
+                      <Body tone="danger">{renameErrorText}</Body>
+                    </Banner>
+                  </View>
                 ) : null}
                 <View style={styles.actionsRow}>
                   <PrimaryButton
@@ -4281,9 +4659,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
             {renameSuccessNotice && !renamingTitle ? (
-              <Banner tone="info">
-                <Body>{renameSuccessNotice}</Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body>{renameSuccessNotice}</Body>
+                </Banner>
+              </View>
             ) : null}
             <View style={styles.actionsRow}>
               <Badge label={t(meetingVisibilityLabelKey(meeting.visibility))} tone="info" />
@@ -4327,20 +4707,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   ]}
                 />
                 {placeErrorText ? (
-                  <Banner tone="danger">
-                    <View style={{ gap: 8 }}>
-                      <Body tone="danger">{placeErrorText}</Body>
-                      {placeStaleError ? (
-                        <View style={{ alignSelf: 'flex-start' }}>
-                          <SecondaryButton
-                            label={t('meetings.detail.place.reloadButton')}
-                            disabled={placePending}
-                            onPress={() => void handleReloadForStalePlace()}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  </Banner>
+                  <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                    <Banner tone="danger">
+                      <View style={{ gap: 8 }}>
+                        <Body tone="danger">{placeErrorText}</Body>
+                        {placeStaleError ? (
+                          <View style={{ alignSelf: 'flex-start' }}>
+                            <SecondaryButton
+                              label={t('meetings.detail.place.reloadButton')}
+                              disabled={placePending}
+                              onPress={() => void handleReloadForStalePlace()}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    </Banner>
+                  </View>
                 ) : null}
                 <View style={styles.actionsRow}>
                   <PrimaryButton
@@ -4391,9 +4773,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
             {placeSuccessNotice && !editingPlace ? (
-              <Banner tone="info">
-                <Body>{placeSuccessNotice}</Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body>{placeSuccessNotice}</Body>
+                </Banner>
+              </View>
             ) : null}
           </View>
 
@@ -4507,16 +4891,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       <Body tone="muted">{t('meetings.detail.shareExternalNotice')}</Body>
                     ) : null}
                     {followupSentNotice ? (
-                      <Banner tone="info">
-                        <Body>{followupSentNotice}</Body>
-                      </Banner>
+                      <View accessibilityLiveRegion="polite">
+                        <Banner tone="info">
+                          <Body>{followupSentNotice}</Body>
+                        </Banner>
+                      </View>
                     ) : null}
                     {shareFeedback ? (
-                      <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
-                        <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                          {shareFeedback.text}
-                        </Body>
-                      </Banner>
+                      <View
+                        accessibilityLiveRegion={shareFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                        {...(shareFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                      >
+                        <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                          <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                            {shareFeedback.text}
+                          </Body>
+                        </Banner>
+                      </View>
                     ) : null}
                   </View>
                 ) : null}
@@ -4845,11 +5236,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 ) : null}
 
                 {actionSectionNotice ? (
-                  <Banner tone={actionSectionNotice.tone}>
-                    <Body tone={actionSectionNotice.tone === 'danger' ? 'danger' : 'normal'}>
-                      {actionSectionNotice.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={actionSectionNotice.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(actionSectionNotice.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={actionSectionNotice.tone}>
+                      <Body tone={actionSectionNotice.tone === 'danger' ? 'danger' : 'normal'}>
+                        {actionSectionNotice.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {!shouldCloseActionEditors && createItemOpen ? (
@@ -4891,19 +5287,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 ) : null}
 
                 {bulkFeedback ? (
-                  <Banner tone={bulkFeedback.tone}>
-                    <Body
-                      tone={
-                        bulkFeedback.tone === 'danger'
-                          ? 'danger'
-                          : bulkFeedback.tone === 'warn'
-                            ? 'warning'
-                            : 'normal'
-                      }
-                    >
-                      {bulkFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={bulkFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(bulkFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={bulkFeedback.tone}>
+                      <Body
+                        tone={
+                          bulkFeedback.tone === 'danger'
+                            ? 'danger'
+                            : bulkFeedback.tone === 'warn'
+                              ? 'warning'
+                              : 'normal'
+                        }
+                      >
+                        {bulkFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {allActionItems.length === 0 ? (
@@ -5086,6 +5487,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 setCitationNotice(null);
               }}
               onRetryTranscript={() => {
+                if (isReadOnly || !hasUserId) return;
                 if (lastUnavailableCitationRef.current) {
                   setPendingCitation(lastUnavailableCitationRef.current);
                 }
@@ -5213,20 +5615,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             ) : transcriptQuery.isError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">
-                    {transcriptErrorReason === 'rate-limited' && transcriptQuery.error.retryAfterSeconds
-                      ? t('meetings.detail.error.rateLimitedWait', {
-                          seconds: String(transcriptQuery.error.retryAfterSeconds),
-                        })
-                      : transcriptErrorReason === 'rate-limited' || transcriptErrorReason === 'kernel-step-up'
-                        ? t(safeMeetingErrorKey(transcriptErrorReason))
-                        : t('meetings.detail.transcriptError')}
-                  </Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                  <Banner tone="danger">
+                    <Body tone="danger">
+                      {transcriptErrorReason === 'rate-limited' && transcriptQuery.error.retryAfterSeconds
+                        ? t('meetings.detail.error.rateLimitedWait', {
+                            seconds: String(transcriptQuery.error.retryAfterSeconds),
+                          })
+                        : transcriptErrorReason === 'rate-limited' || transcriptErrorReason === 'kernel-step-up'
+                          ? t(safeMeetingErrorKey(transcriptErrorReason))
+                          : t('meetings.detail.transcriptError')}
+                    </Body>
+                  </Banner>
+                </View>
                 <SecondaryButton
                   label={t('meetings.prep.retry')}
-                  onPress={() => void transcriptQuery.refetch()}
+                  onPress={() => {
+                    if (isReadOnly || !hasUserId) return;
+                    void transcriptQuery.refetch();
+                  }}
                 />
               </View>
             ) : transcriptSegments.length === 0 ? (
@@ -5293,11 +5700,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       />
                     </View>
                     {voiceCueFeedback ? (
-                      <Banner tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'info'}>
-                        <Body tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                          {voiceCueFeedback.text}
-                        </Body>
-                      </Banner>
+                      <View
+                        accessibilityLiveRegion={voiceCueFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                        {...(voiceCueFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                      >
+                        <Banner tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                          <Body tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                            {voiceCueFeedback.text}
+                          </Body>
+                        </Banner>
+                      </View>
                     ) : null}
                   </View>
                 ) : null}
@@ -5455,19 +5867,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 </View>
 
                 {transcriptQuoteFeedback ? (
-                  <Banner tone={transcriptQuoteFeedback.tone}>
-                    <Body tone={transcriptQuoteFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                      {transcriptQuoteFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={transcriptQuoteFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(transcriptQuoteFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={transcriptQuoteFeedback.tone}>
+                      <Body tone={transcriptQuoteFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                        {transcriptQuoteFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {highlightFeedback ? (
-                  <Banner tone={highlightFeedback.tone}>
-                    <Body tone={highlightFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                      {highlightFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={highlightFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(highlightFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={highlightFeedback.tone}>
+                      <Body tone={highlightFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                        {highlightFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {canExportTranscript ? (
@@ -5516,39 +5938,59 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       {t('meetings.detail.transcript.export.note')}
                     </Text>
                     {transcriptExportFeedback ? (
-                      <Banner tone={transcriptExportFeedback.tone}>
-                        <Body
-                          tone={transcriptExportFeedback.tone === 'danger' ? 'danger' : 'normal'}
-                        >
-                          {transcriptExportFeedback.text}
-                        </Body>
-                      </Banner>
+                      <View
+                        accessibilityLiveRegion={transcriptExportFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                        {...(transcriptExportFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                      >
+                        <Banner tone={transcriptExportFeedback.tone}>
+                          <Body
+                            tone={transcriptExportFeedback.tone === 'danger' ? 'danger' : 'normal'}
+                          >
+                            {transcriptExportFeedback.text}
+                          </Body>
+                        </Banner>
+                      </View>
                     ) : null}
                   </View>
                 ) : null}
 
                 {speakerFeedback ? (
-                  <Banner tone={speakerFeedback.tone}>
-                    <Body tone={speakerFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                      {speakerFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={speakerFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(speakerFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={speakerFeedback.tone}>
+                      <Body tone={speakerFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                        {speakerFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {lineEditFeedback ? (
-                  <Banner tone={lineEditFeedback.tone}>
-                    <Body tone={lineEditFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                      {lineEditFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={lineEditFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(lineEditFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={lineEditFeedback.tone}>
+                      <Body tone={lineEditFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                        {lineEditFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {wordReplaceFeedback ? (
-                  <Banner tone={wordReplaceFeedback.tone}>
-                    <Body tone={wordReplaceFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                      {wordReplaceFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion={wordReplaceFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                    {...(wordReplaceFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={wordReplaceFeedback.tone}>
+                      <Body tone={wordReplaceFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                        {wordReplaceFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {transcriptWindow.hiddenBefore > 0 ? (
