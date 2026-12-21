@@ -7,7 +7,7 @@
 // (a voucher takes whole dong only), so the lines add up to the total.
 import { BAD_DEBT_KINDS, type BadDebtOverride, type BadDebtProvision, type BadDebtRow, type ReceivableReview } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
-import { canonical } from './money.ts';
+import { canonical, minorUnits } from './money.ts';
 import { REFERENCE_PERCENT } from './receivable-review.ts';
 
 export const BAD_DEBT_RATE_RULE = {
@@ -34,14 +34,20 @@ export function overrideProblem(documentIds: readonly string[], overrides: reado
   return null;
 }
 
-const whole = (value: InstanceType<typeof Decimal>): InstanceType<typeof Decimal> => value.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+const roundToScale = (value: InstanceType<typeof Decimal>, scale: number): InstanceType<typeof Decimal> => value.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
 
 // A percent as it is shown: no trailing zeros ("30", "12.5").
 const percentText = (value: string): string => canonical(new Decimal(value));
 
 type Built = Pick<BadDebtProvision, 'rows' | 'required' | 'existing' | 'difference' | 'kind' | 'overrideCount'>;
 
-export function buildBadDebtProvision(invoices: ReceivableReview['invoices'], overrides: readonly BadDebtOverride[], existing: string): Built {
+export function buildBadDebtProvision(
+  invoices: ReceivableReview['invoices'],
+  overrides: readonly BadDebtOverride[],
+  existing: string,
+  bookCurrency = 'VND',
+): Built {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const byDocument = new Map(overrides.map((o) => [o.documentId, o.percent]));
   let required = new Decimal(0);
   let overrideCount = 0;
@@ -51,7 +57,7 @@ export function buildBadDebtProvision(invoices: ReceivableReview['invoices'], ov
     const overridden = typed !== undefined;
     if (overridden) overrideCount += 1;
     const percent = overridden ? percentText(typed) : (tablePercent ?? '0');
-    const provision = whole(new Decimal(invoice.amountDue).times(percent).dividedBy(100));
+    const provision = roundToScale(new Decimal(invoice.amountDue).times(percent).dividedBy(100), scale);
     required = required.plus(provision);
     return {
       documentId: invoice.documentId,

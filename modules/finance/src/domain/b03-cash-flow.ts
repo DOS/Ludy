@@ -4,7 +4,7 @@
 // Line codes, labels, and formulas match HTKK form 683 XML v2.3.2 (133_B01A_DNN_BCTC_232.xsd).
 // Pending partner accountant confirmation (#61) on line mapping and method selection (issue #967).
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
-import { canonical, parseDecimal } from './money.ts';
+import { canonical, minorUnits, parseDecimal } from './money.ts';
 import type { ReportLine, ReportLineDef } from './tt133-reports.ts';
 
 export const B03_DIRECT_CODES = [
@@ -146,14 +146,15 @@ function allocateSide(
   totalWeight: DecimalValue,
   signedCashAmount: DecimalValue,
   fallbackCode: B03DirectCode,
+  scale = 0,
 ): void {
-  const allocated = allocateWeights(weights, signedCashAmount, fallbackCode, totalWeight);
+  const allocated = allocateWeights(weights, signedCashAmount, fallbackCode, totalWeight, scale);
   for (const [code, amount] of allocated) {
     addToBucket(buckets, code, amount);
   }
 }
 
-function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, DecimalValue>): void {
+function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, DecimalValue>, scale = 0): void {
   let origCashInflow = money(0);
   let origCashOutflow = money(0);
   const nonCash: Array<{ accountCode: string; origDebit: DecimalValue; origCredit: DecimalValue }> = [];
@@ -200,8 +201,8 @@ function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, Decim
   const outflowAmount = Decimal.min(origCashOutflow, totalNonCashDebit);
   const revSign = entry.reversal ? -1 : 1;
 
-  allocateSide(buckets, creditWeights, totalNonCashCredit, inflowAmount.times(revSign), '06');
-  allocateSide(buckets, debitWeights, totalNonCashDebit, outflowAmount.times(-revSign), '07');
+  allocateSide(buckets, creditWeights, totalNonCashCredit, inflowAmount.times(revSign), '06', scale);
+  allocateSide(buckets, debitWeights, totalNonCashDebit, outflowAmount.times(-revSign), '07', scale);
 }
 
 export interface B03EntryAccountContribution {
@@ -220,6 +221,7 @@ function allocateWeights<K extends string>(
   signedAmount: DecimalValue,
   fallbackKey?: K,
   precomputedTotal?: DecimalValue,
+  scale = 0,
 ): Map<K, DecimalValue> {
   const result = new Map<K, DecimalValue>();
   if (signedAmount.isZero()) return result;
@@ -257,7 +259,7 @@ function allocateWeights<K extends string>(
     if (i === entries.length - 1) {
       result.set(k, signedAmount.minus(allocated));
     } else {
-      const share = signedAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      const share = signedAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
       allocated = allocated.plus(share);
       result.set(k, share);
     }
@@ -269,7 +271,8 @@ function allocateWeights<K extends string>(
  * Attributes a single cash journal entry to its exact B03-DNN line codes and counterpart GL accounts,
  * matching buildB03Direct() allocations to the dong for line-item GL drilldown (#10958).
  */
-export function classifyB03EntryContributions(entry: CashFlowEntry): B03EntryLineContribution[] {
+export function classifyB03EntryContributions(entry: CashFlowEntry, bookCurrency = 'VND'): B03EntryLineContribution[] {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   let origCashInflow = money(0);
   let origCashOutflow = money(0);
   const nonCash: Array<{ accountCode: string; origDebit: DecimalValue; origCredit: DecimalValue }> = [];
@@ -339,7 +342,7 @@ export function classifyB03EntryContributions(entry: CashFlowEntry): B03EntryLin
       if (amount.isZero()) continue;
       byCode.set(code, (byCode.get(code) ?? money(0)).plus(amount));
       const acctWeights = acctWeightsByCode.get(code) ?? new Map<string, DecimalValue>();
-      const acctAlloc = allocateWeights(acctWeights, amount);
+      const acctAlloc = allocateWeights(acctWeights, amount, undefined, undefined, scale);
       let target = byCodeAccount.get(code);
       if (!target) {
         target = new Map<string, DecimalValue>();
@@ -353,8 +356,8 @@ export function classifyB03EntryContributions(entry: CashFlowEntry): B03EntryLin
     }
   };
 
-  mergeSide(allocateWeights(creditWeights, inflowAmount.times(revSign), '06'), creditByAccount);
-  mergeSide(allocateWeights(debitWeights, outflowAmount.times(-revSign), '07'), debitByAccount);
+  mergeSide(allocateWeights(creditWeights, inflowAmount.times(revSign), '06', undefined, scale), creditByAccount);
+  mergeSide(allocateWeights(debitWeights, outflowAmount.times(-revSign), '07', undefined, scale), debitByAccount);
 
   const out: B03EntryLineContribution[] = [];
   for (const [code, total] of byCode) {
@@ -377,12 +380,17 @@ export function classifyB03EntryContributions(entry: CashFlowEntry): B03EntryLin
  * Computes TT133 B03-DNN (Direct method) cash flows from opening cash (111 + 112 net debit before the period) and
  * the period's journal entries that touch 111 or 112. Outflows are negative so section subtotals add linearly.
  */
-export function buildB03Direct(openingCash: Money, entries: ReadonlyArray<CashFlowEntry>): B03DirectReport {
+export function buildB03Direct(
+  openingCash: Money,
+  entries: ReadonlyArray<CashFlowEntry>,
+  bookCurrency = 'VND',
+): B03DirectReport {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const buckets = new Map<B03DirectCode, DecimalValue>();
   buckets.set('60', parseDecimal(openingCash));
 
   for (const entry of entries) {
-    accumulateEntry(entry, buckets);
+    accumulateEntry(entry, buckets, scale);
   }
 
   const computed = new Map<string, DecimalValue>();

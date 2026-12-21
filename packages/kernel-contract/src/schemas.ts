@@ -811,14 +811,15 @@ export type VoucherType = z.infer<typeof zVoucherType>;
 
 export const VOUCHER_MAX_LINES = 20;
 
-// A whole number of VND above zero, at most 15 digits (the money columns hold 16 integer digits).
+// A positive book-currency amount, at most 15 integer digits and up to 4 decimals (numeric(20,4)).
+// Per-currency minor-unit scale (e.g. whole VND) is enforced in handlers via checkAmount(amt, bookCurrency).
 export const zVoucherAmount = z
   .string()
-  .regex(/^\d{1,15}$/, 'whole VND amount')
+  .regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount')
   .refine((v) => /[1-9]/.test(v), 'amount above zero');
 
-// A whole number of VND, at most 15 digits; 0 allowed.
-export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
+// A non-negative book-currency amount, at most 15 integer digits and up to 4 decimals; 0 allowed.
+export const zJournalAmount = z.string().regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount');
 
 // ISO 4217 minor units matching ludy_kernel.currency (#963, #11155). VND, JPY and KRW have none.
 export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
@@ -1226,7 +1227,7 @@ export const zInboxAdvanceRequestPreview = z.object({
   dueDate: zLocalDate.nullable(),
   amount: zMoney,
   total: zMoney,
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().min(1).max(500),
 });
@@ -2207,6 +2208,7 @@ const zStatementsVarianceInline = z.object({
 });
 export const zFinancialStatements = z.object({
   legalEntityId: zId.optional(),
+  currency: zBaseCurrency.optional(),
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),

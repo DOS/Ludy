@@ -10,6 +10,7 @@ import { uploaderEntity, type UsageReserveResult } from '@ludy/kernel';
 import { defineQuery, readVerified, sha256Hex, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, AiNotConfiguredError, AmountFormatError, aiCost, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { journalMemo } from './memo.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { BOOK_CURRENCY, convertInvoice, type ForeignAmounts } from './domain/foreign-currency.ts';
 
 // A decimal string a lookup is given to compare amounts with (#2320): the money helpers parse it, so it is refused here when it is not one.
@@ -36,7 +37,7 @@ import {
   money,
   parseTaxCode,
   readLookupHints,
-  roundInvoiceToDong,
+  roundInvoiceToBookCurrency,
   type InvoiceCheck,
   type LearnedRule,
   type ParsedInvoice,
@@ -127,6 +128,8 @@ export interface InvoiceLookup {
   // What the books remember of the vendor of a purchase, for the anomaly flags (#2380); null for a sale, for a vendor not
   // in the books yet, or when withHistory is false (#2427).
   history?: VendorHistory | null;
+  // The organization's book currency (ludy_kernel.tenant.base_currency); defaults to 'VND' when omitted by mock lookups.
+  bookCurrency?: string;
 }
 
 // The invoices of the vendor's history the anomaly rules read.
@@ -233,6 +236,7 @@ export const purchaseLookup = defineQuery({
     // entity (#2502); issued as another entity of the org it is never a purchase from a supplier: a sale of that entity
     // (refused where it would be booked), or a purchase when this entity is its buyer.
     const entityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const bookCurrency = await orgBookCurrency(ctx);
     const own = await loadOwnTaxCodes(ctx);
     const ownTaxCode = ownTaxCodeForEntity(entityId, own);
     const reading = readSeller({ seller: input.sellerTaxCode, buyer: input.buyerTaxCode, entityId }, own);
@@ -364,23 +368,26 @@ export const purchaseLookup = defineQuery({
         (duplicate.method === 'pdf_text_ai' || duplicate.method === 'image_ai') &&
         document !== undefined &&
         document.proposal_id === duplicate.id,
-      attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals) : false,
+      attachDiffers: document !== undefined && input.totals !== undefined ? amountsDiffer(document, input.totals, bookCurrency) : false,
       relatedDocumentId: original?.id ?? null,
       history: input.withHistory !== false && !sale && ruleParty ? await vendorHistory(ctx, ruleParty.id, entityId, { series: input.series, number: input.number }) : null,
+      bookCurrency,
     };
   },
 });
 
 // Whether the amounts an original reads are not the posted document's (#2320): the currency, then the three totals, in the
-// invoice's own currency for a foreign one (its dong amounts depend on the rate each side used) and in dong otherwise.
+// invoice's own currency for a foreign one (its book amounts depend on the rate each side used) and in book currency otherwise.
 function amountsDiffer(
   document: { currency: string; subtotal: string; vat_amount: string; total: string; foreign_subtotal: string | null; foreign_vat_amount: string | null; foreign_total: string | null },
   totals: { currency: string; subtotal: string; vatTotal: string; total: string },
+  bookCurrency: string = BOOK_CURRENCY,
 ): boolean {
   const currency = document.currency.trim().toUpperCase();
+  const book = bookCurrency.trim().toUpperCase();
   if (currency !== totals.currency.trim().toUpperCase()) return true;
   const posted =
-    currency === BOOK_CURRENCY
+    currency === book
       ? [document.subtotal, document.vat_amount, document.total]
       : [document.foreign_subtotal, document.foreign_vat_amount, document.foreign_total];
   const read = [totals.subtotal, totals.vatTotal, totals.total];
@@ -565,9 +572,13 @@ async function readInvoice(
 // The invoice's own VAT table (#685), from e-invoice XML only: the VAT working splits the invoice by rate with it. A
 // table the proposal cannot hold (a rate longer than a line's, an amount out of range) is left out rather than failing
 // the extraction; the VAT working then estimates the split from the lines, as for a PDF.
-// The invoice in VND when it is in another currency with its own exchange rate (#918), else null.
-function bookedInVnd(invoice: ParsedInvoice): { invoice: ParsedInvoice; foreign: ForeignAmounts } | null {
-  if (invoice.currency.toUpperCase() === BOOK_CURRENCY) return null;
+// The invoice in the org's book currency when it is in another currency with its own exchange rate (#918, #11182), else null.
+// Note: Vietnamese e-invoice XML <TGia> is always VND per foreign unit, so only auto-apply it for VND books;
+// non-VND books leave the invoice unconverted so the approver enters the rate into the org's book currency.
+function bookedInVnd(invoice: ParsedInvoice, bookCurrency: string = BOOK_CURRENCY): { invoice: ParsedInvoice; foreign: ForeignAmounts } | null {
+  const book = bookCurrency.trim().toUpperCase();
+  if (invoice.currency.trim().toUpperCase() === book) return null;
+  if (book !== BOOK_CURRENCY) return null;
   const rate = invoiceExchangeRate(invoice);
   if (!rate) return null;
   // A discount line carries a positive amount that counts negatively (lineContribution): it is converted by what it
@@ -578,6 +589,7 @@ function bookedInVnd(invoice: ParsedInvoice): { invoice: ParsedInvoice; foreign:
     rate,
     (l) => lineContribution(l),
     (l, amount) => ({ ...l, amount: flipped(l) ? money(amount).negated().toFixed() : amount }),
+    book,
   );
 }
 
@@ -745,11 +757,12 @@ export async function extractAndPropose(
   };
   const lookup = await deps.runtime.query<InvoiceLookup>('finance.extraction.lookup', { fileId, ...lookupInput }, { actor, orgId });
 
-  const checks = checkInvoice(invoice, deps.today?.());
-  // A foreign-currency e-invoice with its own rate is proposed in VND (#918); the checks above read it as issued.
-  const converted = bookedInVnd(invoice);
-  // A VND invoice with amounts below one dong is proposed rounded to the dong (#2235); checkInvoice has warned about it.
-  const booked = converted?.invoice ?? roundInvoiceToDong(invoice).invoice;
+  const bookCurrency = (lookup.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
+  const checks = checkInvoice(invoice, deps.today?.(), bookCurrency);
+  // A foreign-currency e-invoice with its own rate is proposed in book currency (#918, #11182); the checks above read it as issued.
+  const converted = bookedInVnd(invoice, bookCurrency);
+  // A book-currency invoice with amounts below its minor unit is proposed rounded (#2235, #11182); checkInvoice has warned about it.
+  const booked = converted?.invoice ?? roundInvoiceToBookCurrency(invoice, bookCurrency).invoice;
   // An original (XML) of an invoice whose PDF or photo reading is still pending takes that proposal's place (#2269): it is
   // not a duplicate of it. The kernel decides again under its lock (the guard below) and flags it after all if the
   // proposal can no longer be revised.
@@ -775,7 +788,7 @@ export async function extractAndPropose(
   // Anomaly flags against the vendor's own history (#2380): warnings a person sees before approving, never blocking.
   // The amount and price rules compare with history booked in dong: a foreign-currency invoice still waiting for its rate
   // has no amount in dong to judge, so only the bank account is compared.
-  const inDong = converted !== null || booked.currency.toUpperCase() === BOOK_CURRENCY;
+  const inDong = converted !== null || booked.currency.trim().toUpperCase() === bookCurrency;
   // A bank account longer than the proposal's field allows (several accounts or a bank name in one tag) is dropped, never
   // allowed to make the whole reading invalid.
   const { bankAccount: sellerAccount, ...sellerRest } = invoice.seller;

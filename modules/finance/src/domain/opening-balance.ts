@@ -5,7 +5,7 @@
 import type { OpeningBalanceImport, OpeningBalancePreview, OpeningEntryError, OpeningRowError } from '@ludy/kernel-contract';
 import { Decimal, parseTaxCode, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { parseStatementDate } from './bank-statement.ts';
-import { AMOUNT_LIMIT, canonical, checkAmount, MoneyError } from './money.ts';
+import { AMOUNT_LIMIT, canonical, checkAmount, minorUnits, MoneyError } from './money.ts';
 
 export const OPENING_BALANCE_SOURCE = 'finance.opening_balance';
 const OPENING_BALANCE_CURRENCY = 'VND';
@@ -81,8 +81,10 @@ const PLAIN = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/;
 
 export type AmountResult = { ok: true; value: Money } | { ok: false; error: Extract<OpeningRowError, `AMOUNT_${string}`> };
 
-// One amount cell: empty is zero; otherwise a non-negative whole number of VND that fits an amount column.
-export function parseOpeningAmount(raw: string): AmountResult {
+// One amount cell: empty is zero; otherwise a non-negative amount within the book currency's minor-unit scale that fits an amount column.
+export function parseOpeningAmount(raw: string, bookCurrency: string = OPENING_BALANCE_CURRENCY): AmountResult {
+  const currency = bookCurrency.trim().toUpperCase();
+  const units = minorUnits(currency);
   const text = raw.trim();
   if (text === '') return { ok: true, value: '0' };
   if (!PLAIN.test(text)) return { ok: false, error: 'AMOUNT_INVALID' };
@@ -91,9 +93,9 @@ export function parseOpeningAmount(raw: string): AmountResult {
   if (value.isNegative()) return { ok: false, error: 'AMOUNT_NEGATIVE' };
   // Size before scale, so a huge exponent is never expanded into digits.
   if (value.greaterThanOrEqualTo(AMOUNT_LIMIT)) return { ok: false, error: 'AMOUNT_TOO_LARGE' };
-  if (!value.isInteger()) return { ok: false, error: 'AMOUNT_FRACTION' };
+  if (value.decimalPlaces() > units) return { ok: false, error: 'AMOUNT_FRACTION' };
   try {
-    return { ok: true, value: checkAmount(canonical(value), OPENING_BALANCE_CURRENCY) };
+    return { ok: true, value: checkAmount(canonical(value), currency) };
   } catch (error) {
     if (!(error instanceof MoneyError)) throw error;
     return { ok: false, error: error.code === 'AMOUNT_OVERFLOW' ? 'AMOUNT_TOO_LARGE' : 'AMOUNT_INVALID' };
@@ -107,11 +109,16 @@ const zero = () => new Decimal(0);
 // A 131 or 331 party may repeat across rows when every repeated row carries an invoice number and issue date (#6905):
 // those rows are aggregated into one journal line per (accountCode, party) and emitted as opening invoices.
 // A row with no amount on either side and no invoice cells is skipped without further checks (headings, accounts with no balance).
-export function checkOpeningBalance(input: OpeningBalanceImport, chart: ReadonlyMap<string, OpeningChartAccount>, ledger: LedgerFacts): OpeningCheck {
+export function checkOpeningBalance(
+  input: OpeningBalanceImport,
+  chart: ReadonlyMap<string, OpeningChartAccount>,
+  ledger: LedgerFacts,
+  bookCurrency: string = OPENING_BALANCE_CURRENCY,
+): OpeningCheck {
   const rows = input.rows.map((row) => {
     const code = row.accountCode.trim();
-    const debit = parseOpeningAmount(row.debit);
-    const credit = parseOpeningAmount(row.credit);
+    const debit = parseOpeningAmount(row.debit, bookCurrency);
+    const credit = parseOpeningAmount(row.credit, bookCurrency);
     const errors: OpeningRowError[] = [];
     if (!debit.ok) errors.push(debit.error);
     if (!credit.ok && !errors.includes(credit.error)) errors.push(credit.error);
