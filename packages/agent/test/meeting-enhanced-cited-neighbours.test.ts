@@ -139,4 +139,20 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
   // Not asserted, on purpose (a test must not turn a weakness into required behavior): a false claim written in plain speech, with no instruction cue, that is the cited line or its same-speaker contiguous neighbour is not flagged by
   // `readsLikeInstruction`, so an added line that repeats it is kept; no code check can tell it from honest speech (the known gap of #9323, now also through the neighbour path). Tracked in #11325.
   it.todo('drops an added line that repeats a false claim an injected neighbour states in plain speech, without any instruction cue (#11325)');
+
+  // (#11323 review) A sentence the transcriber cut right after the negation is one clause: the flipped line is refused, the faithful one kept, whichever half is cited.
+  it('reads a sentence cut after its negation as one clause, so the flipped line is dropped and the faithful one kept', () => {
+    const next = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    expect(added(next, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
+    expect(added(next, 'Khách không đồng ý mức 120 triệu.', 0)).toEqual(['Khách không đồng ý mức 120 triệu.']);
+    expect(added(next, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
+    expect(added(next, 'Khách không đồng ý mức 120 triệu.', 10)).toEqual(['Khách không đồng ý mức 120 triệu.']);
+    // A cut after a modal that follows the negation reads the same way.
+    const modal = [seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    expect(added(modal, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
+    expect(added(modal, 'Khách không thể đồng ý mức 120 triệu.', 0)).toEqual(['Khách không thể đồng ý mức 120 triệu.']);
+  });
+  // Not asserted on purpose (a test must not pin a weakness): a sentence cut AFTER a word that is no negation, with the negation in the first half ("Khách không đồng ý" | "mức 120 triệu."): the second half is a clause of its own with
+  // the figure and no negation, so the flipped line is kept. Joining every unpunctuated segment would make a neighbour's negation cancel the cited one, so only a cut right after a negation is read as one clause.
+  it.todo('drops the flipped line of a sentence cut after a word that is no negation, with the negation in the first half (#11382)');
 });

@@ -79,6 +79,12 @@ describe('enhanced notes: another speaker\'s neighbour, or one after a pause, do
     expect(added(talk, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
     expect(added(talk, 'Khách đồng ý mức 120 triệu.', 25)).toEqual([]);
   });
+  it('drops the flipped claim of a sentence the transcriber cut after its negation, whichever half is cited (the two halves are one clause)', () => {
+    const next = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    expect(added(next, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
+    expect(added(next, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
+    expect(added([seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')], 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
+  });
   it('drops the reversed claim of a lone segment and of a segment next to another negation, as dev does (the cited line is read once, its neighbour on a line of its own)', () => {
     expect(added([seg(0, 20, 'Nam', 'Khách không đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 5)).toEqual([]);
     expect(added([seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')], 'Khách đồng ý mức 120 triệu', 10)).toEqual([]);
