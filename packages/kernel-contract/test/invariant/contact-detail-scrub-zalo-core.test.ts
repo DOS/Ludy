@@ -491,9 +491,9 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
   });
 });
 
-describe('scrubContactDetails: a list of times whose figures are all hours and minutes is still held after a figure above 59 stopped being read as a time (#11307)', () => {
-  it('holds the lists with a g, an h, a "giờ" or a stamp, in front of the link and behind it', () => {
-    for (const text of ['zalo.me 9 g 08 g 15 g 55 g 16', 'zalo.me 9 h 08 h 15 h 55 h 16', '9 g 08 g 15 g 55 g 16 zalo.me', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51', 'zalo.me 7:09, 2:37, 2:35', 'zalo.me 8h15, 9h30, 9h45, 10h00, 11h00']) {
+describe('scrubContactDetails: a list of times with a g, an h, a "giờ" or a stamp is held whatever its figures (#11307)', () => {
+  it('holds a number written in groups with a figure above 59, in front of the link and behind it', () => {
+    for (const text of ['zalo.me 9 g 08 g 15 g 55 g 76', 'zalo.me 9 g 08 g 15 g 55 g 78', 'zalo.me 9 h 08 h 15 h 55 h 76', 'https://shop.vn 05 ph 20 g 77 phút 50 g 48', 'zalo.me 9 giờ 12 phút 34 giờ 56 phút 78', 'zalo.me 0 giờ 9 phút 12 giờ 34 phút 56 giờ 78', 'zalo.me 81 g 9 g 08 g 15 g 55 g 16', 'zalo.me 99, 7h09, 2h37, 2h35', 'zalo.me 99 giờ, 7:09, 2:37, 2:35', 'zalo.me 9 h 08 h 15 h 55 h 16', '9 g 08 g 15 g 55 g 16 zalo.me', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51', 'zalo.me 7:09, 2:37, 2:35', 'zalo.me 8h15, 9h30, 9h45, 10h00, 11h00']) {
       expect(scrubContactDetails(text, 300), text).toBe('');
     }
   });

@@ -1120,6 +1120,8 @@ function scheduleShaped(chain: readonly string[]): boolean {
 // ("7:09", "9h08") or a word of time ("giờ", "phút") in it is read; it only adds holds, and a range that dev holds already is left to dev.
 const TIME_STAMP = /^(\d{1,2})(?::|[hg])(\d{2})$/iu;
 const SMALL_NUMBER = /^\d{1,2}$/u;
+// (#11307, limit 14 of #9346) A list of quantities written with a g or an h after each figure ("zalo.me 81 g 59 g 30 g 94 g 5 g bột", grams) joins to an assigned mobile number as a list of times does, and is held with it: a false hold, and it fails
+// closed. It is accepted on purpose: no rule on the figures (a bare figure above 59 is no hour) separates it from a number written in groups ("zalo.me 9 g 08 g 15 g 55 g 76") without letting that number through next to a link.
 const TIME_MARK_WORDS: ReadonlySet<string> = new Set(['giờ', 'gio', 'h', 'g', 'phút', 'phut', 'p', 'ph']);
 const TIME_OTHER_WORDS: ReadonlySet<string> = new Set(['lúc', 'luc', 'và', 'va', 'đến', 'den', 'tới', 'toi', 'sáng', 'sang', 'chiều', 'chieu', 'tối', 'trưa', 'trua', 'đêm', 'dem', 'to', 'and', 'or', 'hoặc', 'hoac', 'rồi', 'roi', 'then', 'am', 'pm']);
 function assignedMobileShape(digits: string): boolean {
@@ -1161,9 +1163,6 @@ function timeListNumber(tokens: readonly string[], removed: readonly boolean[], 
           marked = true;
         }
       } else if (SMALL_NUMBER.test(piece)) {
-        // A bare number above 59 is no hour and no minute: "81 g 59 g 30 g 94 g 5 g" is a list of grams, not a list of times, and no number is read from it (#11307). The walk is given up, not cut short: cut short it would read a
-        // stamps-only run out of what stood before the figure, and hold the schedules that a figure in the middle used to leave alone.
-        if (Number(piece) > 59) return null;
         parts.push(piece);
         spans.push(i);
         glued = false;
@@ -1443,8 +1442,10 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
         // The tokens a number of dev covers, as running counts: whether a range meets one of them is read in constant time (#11307), not by a scan of every number for every candidate.
         const covered = new Int32Array(tokens.length + 1);
         for (const number of numbers) {
-          covered[Math.max(0, number.first)] += 1;
-          covered[Math.min(tokens.length, number.last + 1)] -= 1;
+          const from = Math.max(0, number.first);
+          const to = Math.min(tokens.length, number.last + 1);
+          covered[from] = (covered[from] as number) + 1;
+          covered[to] = (covered[to] as number) - 1;
         }
         const before = new Int32Array(tokens.length + 1);
         let running = 0;
