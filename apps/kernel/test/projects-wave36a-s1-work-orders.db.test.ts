@@ -9,7 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES,
   PROJECT_WORK_ORDER_PAGE_PREFIX,
@@ -123,10 +123,10 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
   let db: Db;
   let workerDb: Db;
   let rt: Runtime;
+  let rtUnentitled: Runtime;
   let rtNoFinance: Runtime;
   let workerRt: Runtime;
   let app: ReturnType<typeof createHttpApp>;
-  let entitledModules: string[] = ['full'];
   const store = new MemoryStore();
 
   type Person = { id: string; subject: string; email: string };
@@ -210,6 +210,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     workOrderTokenUploadsPerMin?: number;
     corsAllowedOrigins?: string;
     targetStore?: BlobStore;
+    targetRuntime?: Runtime;
   }) {
     const config = loadConfig({
       DATABASE_URL: appUrl,
@@ -224,7 +225,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     });
     return createHttpApp({
       config,
-      runtime: rt,
+      runtime: over?.targetRuntime ?? rt,
       store: over?.targetStore ?? store,
       authenticate: createAuthenticator(config, db),
       pool: appPool,
@@ -357,13 +358,36 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     db = createDb(appPool);
     workerDb = createDb(workerPool);
 
+    const shippedFull = ['kernel', 'projects', 'finance'] as const;
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
       stepUp: 'required',
-      entitlements: async () => entitledModules,
+      entitlements: async () => ['full'],
     }).register({
-      commands: [...kernelCommands, ...financeCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: 'in.w36a.test' }), ...financeQueries, ...projectsQueries],
+      commands: [...buildKernelCommands({ shippedModules: shippedFull }), ...financeCommands, ...projectsCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: 'in.w36a.test',
+          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
+        }),
+        ...financeQueries,
+        ...projectsQueries,
+      ],
+    });
+    rtUnentitled = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      stepUp: 'required',
+      entitlements: async () => [],
+    }).register({
+      commands: [...buildKernelCommands({ shippedModules: shippedFull }), ...financeCommands, ...projectsCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: 'in.w36a.test',
+          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => [] },
+        }),
+        ...financeQueries,
+        ...projectsQueries,
+      ],
     });
     rtNoFinance = new Runtime(db, {
       manifests: TEST_MANIFESTS.filter((t) => t !== financeManifest.tables),
@@ -468,7 +492,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     taskId = (
       await rt.execute<{ taskId: string }>(
         'projects.task.create',
-        { projectId, title: 'Thiet ke Landing Page' },
+        { projectId, title: 'Thiet ke Landing Page', assigneePositionId: null },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).taskId;
@@ -681,6 +705,25 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
       'PROJECT_WORK_ORDER_LOCKED',
     );
 
+    // Removing the linked task and deleting the linked milestone cleanly NULL-out FKs under #1710 writes.
+    await rt.execute(
+      'projects.task.remove',
+      { projectId, taskId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'projects.milestone.delete',
+      { projectId, milestoneId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const afterUnlink = await rt.query<ProjectWorkOrderGetResult>(
+      'projects.work_order.get',
+      { projectId, workOrderId: draftCreated.workOrder.id },
+      { actor: asUser(owner), orgId },
+    );
+    expect(afterUnlink.workOrder.taskId).toBeNull();
+    expect(afterUnlink.workOrder.milestoneId).toBeNull();
+
     // Archiving a project auto-revokes any live work-order magic links.
     const archWo = await rt.execute<ProjectWorkOrderCreateResult>(
       'projects.work_order.create',
@@ -759,7 +802,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     expect(zProjectWorkOrderPublicViewResult.safeParse(viewBody).success).toBe(true);
     expect(viewBody.orgName).toBe('Cong ty Agency Wave 36A');
     expect(viewBody.projectName).toBe('Website Rebrand 2026');
-    expect(viewBody.canSubmit).toBe(true);
+    expect(viewBody.workOrder.canSubmit).toBe(true);
     expect('orgId' in viewBody).toBe(false);
     expect('tokenHash' in viewBody).toBe(false);
     expect('token_hash' in viewBody).toBe(false);
@@ -780,32 +823,24 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
       WORK_ORDER_TOKEN_HEADER,
     );
 
-    // Unentitled org -> opaque 404.
-    entitledModules = [];
-    try {
-      expect((await postWorkOrderView(app, { headerToken: token })).status).toBe(404);
-    } finally {
-      entitledModules = ['full'];
-    }
+    // Unentitled org (dedicated runtime avoiding 60s entitlement cache) -> opaque 404.
+    const unentitledApp = buildHttpApp({ targetRuntime: rtUnentitled });
+    expect((await postWorkOrderView(unentitledApp, { headerToken: token })).status).toBe(404);
 
-    // Projects app switched off -> opaque 404.
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app, enabled)
-         VALUES ($1, 'projects', false)
-         ON CONFLICT (org_id, app) DO UPDATE SET enabled = false`,
-        [orgId],
-      );
-    });
+    // Projects app switched off via kernel.org.set_app -> opaque 404.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'projects', enabled: false },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
     try {
       expect((await postWorkOrderView(app, { headerToken: token })).status).toBe(404);
     } finally {
-      await admin(async (c) => {
-        await c.query(
-          `UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'projects'`,
-          [orgId],
-        );
-      });
+      await rt.execute(
+        'kernel.org.set_app',
+        { module: 'projects', enabled: true },
+        { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+      );
     }
 
     // Disabled creator -> opaque 404.
@@ -993,12 +1028,14 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     expect(submit1Body.submission.roundNo).toBe(1);
     expect(submit1Body.linkedAttachmentIds).toHaveLength(2);
 
-    // Public view after submit hides raw bank_info and sets canSubmit=false.
+    // Public view after submit hides raw bank_info and sets workOrder.canSubmit=false.
     const viewAfterSub = await (await postWorkOrderView(app, { headerToken: token })).json();
-    expect(viewAfterSub.canSubmit).toBe(false);
-    expect(viewAfterSub.latestSubmission.roundNo).toBe(1);
-    expect('bankInfo' in viewAfterSub.latestSubmission).toBe(false);
-    expect('bank_info' in viewAfterSub.latestSubmission).toBe(false);
+    expect(zProjectWorkOrderPublicViewResult.safeParse(viewAfterSub).success).toBe(true);
+    expect(viewAfterSub.workOrder.canSubmit).toBe(false);
+    expect(viewAfterSub.submissions).toHaveLength(1);
+    expect(viewAfterSub.submissions[0].roundNo).toBe(1);
+    expect('bankInfo' in viewAfterSub.submissions[0]).toBe(false);
+    expect('bank_info' in viewAfterSub.submissions[0]).toBe(false);
 
     // Second submit while already submitted returns 409 conflict.
     const dupSubmitRes = await postWorkOrderSubmit(app, {
@@ -1019,6 +1056,13 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     );
     expect(revRes.workOrder.status).toBe('revision_requested');
 
+    // Public submit rejects >4 decimal places (0.00001) cleanly with 422 instead of SQL 23514.
+    const badDecimalRes = await postWorkOrderSubmit(app, {
+      headerToken: token,
+      body: { claimedAmount: '0.00001' },
+    });
+    expect(badDecimalRes.status).toBe(422);
+
     const submit2Res = await postWorkOrderSubmit(app, {
       headerToken: token,
       body: {
@@ -1030,6 +1074,16 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     expect(submit2Res.status).toBe(201);
     const submit2Body = await submit2Res.json();
     expect(submit2Body.submission.roundNo).toBe(2);
+
+    // Omitting acceptedAmount when pending tainted claimedAmount (4.2M) differs from agreedAmount (4.0M) is refused 422.
+    await expectErrorCode(
+      rt.execute(
+        'projects.work_order.accept',
+        { projectId, workOrderId: woId, createFinancePayableProposal: false },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+    );
 
     // Tight per-token rate limit on submit returns 429 + retry-after.
     const tightApp = buildHttpApp({ workOrderSubmitsPerMin: 100, workOrderTokenSubmitsPerMin: 1 });
@@ -1054,7 +1108,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
       {
         projectId,
         vendorName: 'Cong ty TNHH Studio Media',
-        vendorKind: 'organization',
+        vendorKind: 'company',
         vendorTaxCode: '0312345678',
         title: 'Quay dung TVC 30 giay',
         agreedAmount: '10000000',
@@ -1302,7 +1356,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
       {
         projectId,
         vendorName: 'Cong ty Test Books',
-        vendorKind: 'organization',
+        vendorKind: 'company',
         title: 'Dich vu tu van',
         agreedAmount: '3000000',
         currency: 'VND',

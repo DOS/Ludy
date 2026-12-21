@@ -9,7 +9,13 @@ import {
   PROJECT_WORK_ORDER_ATTACHMENT_MIME_TYPES,
   PROJECT_WORK_ORDER_FILENAME_MAX,
   PROJECT_WORK_ORDER_MAX_ATTACHMENT_BYTES,
+  PROJECT_WORK_ORDER_SUBMITS_PER_MINUTE,
   PROJECT_WORK_ORDER_TOKEN_PATTERN,
+  PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE,
+  PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE,
+  PROJECT_WORK_ORDER_TOKEN_VIEWS_PER_MINUTE,
+  PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE,
+  PROJECT_WORK_ORDER_VIEWS_PER_MINUTE,
   zProjectWorkOrderPublicAttachmentResult,
   zProjectWorkOrderPublicSubmitRequest,
   zProjectWorkOrderPublicSubmitResult,
@@ -36,12 +42,12 @@ import { publicPageAllowed } from './public-page-gate.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 import { sniffType } from './sniff.ts';
 
-export const WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE = 60;
-export const WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE = 30;
-export const WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE = 10;
-export const WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE = 10;
-export const WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE = 20;
-export const WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE = 20;
+export const WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE = PROJECT_WORK_ORDER_VIEWS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE = PROJECT_WORK_ORDER_TOKEN_VIEWS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE = PROJECT_WORK_ORDER_SUBMITS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE = PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE = PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE;
+export const WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE = PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE;
 export const WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT = 4;
 export const WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT = 2;
 
@@ -292,7 +298,8 @@ export async function workOrderPublicAttachmentUpload(
     attachment: recorded.attachment,
   });
   if (!parsed.success) {
-    return { status: 'validation_error', code: 'VALIDATION', message: 'Không thể lưu tệp đính kèm' };
+    console.error('work_order_public_attachment: unexpected SQL payload shape', parsed.error.issues[0]?.path);
+    throw new DomainError('INTERNAL', 500, 'Lỗi xử lý dữ liệu tệp đính kèm');
   }
   return { status: 'ok', result: parsed.data };
 }
@@ -372,7 +379,8 @@ export async function workOrderPublicSubmit(
 
   const parsedResult = zProjectWorkOrderPublicSubmitResult.safeParse(res);
   if (!parsedResult.success) {
-    return { status: 'validation_error', code: 'VALIDATION', message: 'Không thể gửi bàn giao' };
+    console.error('work_order_public_submit: unexpected SQL payload shape', parsedResult.error.issues[0]?.path);
+    throw new DomainError('INTERNAL', 500, 'Lỗi xử lý dữ liệu bàn giao');
   }
   return { status: 'ok', result: parsedResult.data };
 }

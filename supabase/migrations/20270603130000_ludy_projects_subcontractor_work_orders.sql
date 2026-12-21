@@ -1009,7 +1009,10 @@ BEGIN
       'dueOn', CASE WHEN v_wo.due_on IS NULL THEN NULL ELSE pg_catalog.to_char(v_wo.due_on, 'YYYY-MM-DD') END,
       'status', v_wo.status,
       'linkExpiresAt', v_wo.link_expires_at,
-      'canSubmit', (v_wo.status IN ('sent', 'revision_requested'))
+      'canSubmit', (
+        v_wo.status IN ('sent', 'revision_requested')
+        AND COALESCE((v_submissions->0->>'roundNo')::integer, 0) < 20
+      )
     ),
     'submissions', v_submissions,
     'attachments', v_attachments
@@ -1479,13 +1482,17 @@ BEGIN
     );
   END IF;
 
-  IF p_claimed_amount IS NULL OR p_claimed_amount <= 0 OR p_claimed_amount > 999999999999.9999 THEN
+  IF p_claimed_amount IS NULL
+     OR p_claimed_amount <= 0
+     OR p_claimed_amount > 999999999999.9999
+     OR pg_catalog.round(p_claimed_amount, 4) <= 0
+     OR p_claimed_amount <> pg_catalog.round(p_claimed_amount, 4) THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_wo.org_id,
       'status', 'error',
       'code', 'VALIDATION',
       'httpStatus', 422,
-      'message', 'Số tiền đề nghị thanh toán phải lớn hơn 0'
+      'message', 'Số tiền đề nghị thanh toán phải lớn hơn 0 và tối đa 4 chữ số thập phân'
     );
   END IF;
 

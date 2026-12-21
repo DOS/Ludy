@@ -9,11 +9,13 @@ import { Decimal } from '@ludy/l10n-vn';
 import {
   JOURNAL_VOUCHER_COMMAND,
   PROJECT_WORK_ORDER_DEFAULT_TTL_DAYS,
+  PROJECT_WORK_ORDER_MAX_ROUNDS,
   PROJECT_WORK_ORDER_PAGE_PREFIX,
   PROJECT_WORK_ORDER_PIT_THRESHOLD_VND,
   auditValue,
   normalizeTaxCode,
   tableWrite,
+  vietnamToday,
   zProjectWorkOrderAcceptInput,
   zProjectWorkOrderAttachmentDownloadMetaInput,
   zProjectWorkOrderCancelInput,
@@ -421,12 +423,16 @@ async function assertProjectTaskExists(
   projectId: string,
   taskId: string,
 ): Promise<void> {
+  // Join ludy_kernel.task so caller le_scope RLS enforces visibility on legal-entity-scoped tasks.
   const found = await trx
-    .selectFrom('ludy_projects.project_task')
-    .select('task_id')
-    .where('org_id', '=', orgId)
-    .where('project_id', '=', projectId)
-    .where('task_id', '=', taskId)
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) =>
+      join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
+    )
+    .select('pt.task_id')
+    .where('pt.org_id', '=', orgId)
+    .where('pt.project_id', '=', projectId)
+    .where('pt.task_id', '=', taskId)
     .executeTakeFirst();
   if (!found) {
     throw new DomainError(
@@ -435,6 +441,22 @@ async function assertProjectTaskExists(
       'Không tìm thấy công việc được chọn trong dự án này',
     );
   }
+}
+
+async function fetchVisibleTaskIds(
+  trx: Trx,
+  orgId: string,
+  taskIds: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(taskIds)];
+  if (unique.length === 0) return new Set();
+  const visible = await trx
+    .selectFrom('ludy_kernel.task')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('id', 'in', unique)
+    .execute();
+  return new Set(visible.map((r) => r.id));
 }
 
 async function assertProjectMilestoneExists(
@@ -549,6 +571,11 @@ export const projectWorkOrderList = defineQuery({
       project.id,
       rows.map((r) => r.id),
     );
+    const visibleTasks = await fetchVisibleTaskIds(
+      ctx.trx,
+      ctx.orgId,
+      rows.flatMap((r) => (r.task_id ? [r.task_id] : [])),
+    );
 
     const agreedTotalByCurrency: Record<string, string> = {};
     for (const [cur, dec] of agreedByCur) {
@@ -561,7 +588,13 @@ export const projectWorkOrderList = defineQuery({
 
     return {
       projectId: project.id,
-      items: rows.map((r) => hydrateWorkOrder(r, latestMap.get(r.id), now)),
+      items: rows.map((r) =>
+        hydrateWorkOrder(
+          r.task_id && !visibleTasks.has(r.task_id) ? { ...r, task_id: null } : r,
+          latestMap.get(r.id),
+          now,
+        ),
+      ),
       total,
       summary: {
         totalCount,
@@ -590,7 +623,7 @@ export const projectWorkOrderGet = defineQuery({
       throw new DomainError('PROJECT_WORK_ORDER_NOT_FOUND', 404, 'Không tìm thấy lệnh giao việc này');
     }
 
-    const [subRows, attRows, financeEnabled, financeProposalLive] = await Promise.all([
+    const [subRows, attRows, financeEnabled, linkedExpense, visibleTasks] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_projects.project_work_order_submission')
         .selectAll()
@@ -609,10 +642,23 @@ export const projectWorkOrderGet = defineQuery({
         .orderBy('id', 'asc')
         .execute() as Promise<RawAttachmentRow[]>,
       isFinanceActive(ctx),
-      row.finance_proposal_id
-        ? loadLiveFinanceProposal(ctx.trx, ctx.orgId, row.finance_proposal_id)
-        : Promise.resolve(null),
+      row.expense_id
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_expense')
+            .select('finance_voucher_proposal_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', '=', row.expense_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+      row.task_id ? fetchVisibleTaskIds(ctx.trx, ctx.orgId, [row.task_id]) : Promise.resolve(new Set<string>()),
     ]);
+
+    const effectiveProposalId =
+      linkedExpense?.finance_voucher_proposal_id ?? row.finance_proposal_id;
+    const financeProposalLive = effectiveProposalId
+      ? await loadLiveFinanceProposal(ctx.trx, ctx.orgId, effectiveProposalId)
+      : null;
 
     const attBySubmission = new Map<string, ProjectWorkOrderAttachmentItem[]>();
     const unattachedAttachments: ProjectWorkOrderAttachmentItem[] = [];
@@ -649,7 +695,9 @@ export const projectWorkOrderGet = defineQuery({
     const latestSub = subRows[0]
       ? { roundNo: subRows[0].round_no, claimedAmount: subRows[0].claimed_amount }
       : undefined;
-    const base = hydrateWorkOrder(row, latestSub, new Date());
+    const visibleRow =
+      row.task_id && !visibleTasks.has(row.task_id) ? { ...row, task_id: null } : row;
+    const base = hydrateWorkOrder(visibleRow, latestSub, new Date());
 
     const detail: ProjectWorkOrderDetail = {
       ...base,
@@ -866,11 +914,28 @@ export const projectWorkOrderUpdate = defineCommand({
     if (!existing) {
       throw new DomainError('PROJECT_WORK_ORDER_NOT_FOUND', 404, 'Không tìm thấy lệnh giao việc này');
     }
-    if (existing.status === 'accepted' || existing.status === 'cancelled') {
+    if (
+      existing.status === 'submitted' ||
+      existing.status === 'accepted' ||
+      existing.status === 'cancelled'
+    ) {
       throw new DomainError(
         'PROJECT_WORK_ORDER_LOCKED',
         409,
-        'Lệnh giao việc đã nghiệm thu hoặc đã hủy nên không thể chỉnh sửa',
+        'Lệnh giao việc đang chờ duyệt, đã nghiệm thu hoặc đã hủy nên không thể chỉnh sửa',
+      );
+    }
+    const vendorFieldTouched =
+      input.vendorPartyId !== undefined ||
+      input.vendorName !== undefined ||
+      input.vendorKind !== undefined ||
+      input.vendorContact !== undefined ||
+      input.vendorTaxCode !== undefined;
+    if (existing.status !== 'draft' && vendorFieldTouched) {
+      throw new DomainError(
+        'PROJECT_WORK_ORDER_LOCKED',
+        409,
+        'Không thể đổi nhà cung cấp sau khi lệnh giao việc đã phát hành; hãy hủy lệnh này và tạo lệnh mới',
       );
     }
 
@@ -962,6 +1027,7 @@ export const projectWorkOrderRotateLink = defineCommand({
       'token_hash',
       'link_expires_at',
       'link_revoked_at',
+      'created_by',
       'updated_at',
     ]),
   ],
@@ -990,6 +1056,25 @@ export const projectWorkOrderRotateLink = defineCommand({
     const nextStatus: ProjectWorkOrderStatus =
       existing.status === 'draft' ? 'sent' : (existing.status as ProjectWorkOrderStatus);
 
+    // Ensure the active link issuer is a valid, non-disabled member with project access so rotating
+    // a link after the original creator left or was disabled yields a working magic link.
+    let nextCreatedBy = existing.created_by;
+    if (nextCreatedBy === null) {
+      nextCreatedBy = userId;
+    } else if (nextCreatedBy !== userId) {
+      const { rows: activeCreator } = await sql<{ ok: number }>`
+        SELECT 1 AS ok
+        FROM ludy_kernel.tenant_member tm
+        JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
+        WHERE tm.org_id = ${ctx.orgId}::uuid
+          AND tm.user_id = ${nextCreatedBy}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      if (activeCreator.length === 0) {
+        nextCreatedBy = userId;
+      }
+    }
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_work_order')
       .set({
@@ -997,6 +1082,7 @@ export const projectWorkOrderRotateLink = defineCommand({
         token_hash: minted.tokenHash,
         link_expires_at: linkExpiresAt,
         link_revoked_at: null,
+        created_by: nextCreatedBy,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1046,12 +1132,23 @@ export const projectWorkOrderRevokeLink = defineCommand({
     if (!existing) {
       throw new DomainError('PROJECT_WORK_ORDER_NOT_FOUND', 404, 'Không tìm thấy lệnh giao việc này');
     }
+    if (existing.status === 'accepted' || existing.status === 'cancelled') {
+      throw new DomainError(
+        'PROJECT_WORK_ORDER_LOCKED',
+        409,
+        'Lệnh giao việc đã nghiệm thu hoặc đã hủy nên không cần thu hồi thêm liên kết',
+      );
+    }
 
-    const revokedAt = existing.link_revoked_at ?? ctx.now;
+    if (existing.link_revoked_at !== null) {
+      const latestMap = await fetchLatestSubmissionsMap(ctx.trx, ctx.orgId, project.id, [existing.id]);
+      return { workOrder: hydrateWorkOrder(existing, latestMap.get(existing.id), ctx.now) };
+    }
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_work_order')
       .set({
-        link_revoked_at: revokedAt instanceof Date ? revokedAt : new Date(revokedAt),
+        link_revoked_at: ctx.now,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1191,6 +1288,14 @@ export const projectWorkOrderRequestRevision = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
+    if (latestPending && latestPending.round_no >= PROJECT_WORK_ORDER_MAX_ROUNDS) {
+      throw new DomainError(
+        'PROJECT_WORK_ORDER_LOCKED',
+        409,
+        `Lệnh giao việc đã đạt giới hạn tối đa ${PROJECT_WORK_ORDER_MAX_ROUNDS} vòng bàn giao nên không thể yêu cầu chỉnh sửa thêm`,
+      );
+    }
+
     const note = input.decisionNote.trim();
     if (latestPending) {
       await ctx.trx
@@ -1301,9 +1406,27 @@ export const projectWorkOrderAccept = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    const rawAccepted =
-      input.acceptedAmount ?? latestSub?.claimed_amount ?? existing.agreed_amount;
-    const netDecimal = new Decimal(rawAccepted).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const pendingSub = latestSub && latestSub.decision === 'pending' ? latestSub : undefined;
+
+    // Never silently accept an unconfirmed tainted claimed_amount that differs from agreed_amount.
+    let rawAccepted: string;
+    if (input.acceptedAmount !== undefined) {
+      rawAccepted = input.acceptedAmount;
+    } else if (
+      pendingSub &&
+      !new Decimal(pendingSub.claimed_amount).eq(new Decimal(existing.agreed_amount))
+    ) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Số tiền đối tác đề nghị khác với giá thỏa thuận; vui lòng xác nhận rõ số tiền nghiệm thu',
+      );
+    } else {
+      rawAccepted = existing.agreed_amount;
+    }
+
+    const netScale = currency === 'VND' ? 0 : 4;
+    const netDecimal = new Decimal(rawAccepted).toDecimalPlaces(netScale, Decimal.ROUND_HALF_UP);
     if (!netDecimal.isFinite() || netDecimal.lte(0)) {
       throw new DomainError('VALIDATION', 422, 'Số tiền nghiệm thu phải lớn hơn 0');
     }
@@ -1318,7 +1441,7 @@ export const projectWorkOrderAccept = defineCommand({
 
     const expenseAmountDecimal =
       input.deductibleVat && vatDecimal.gt(0) ? netDecimal : grossDecimal;
-    const incurredOn = input.incurredOn ?? toDateString(ctx.now);
+    const incurredOn = input.incurredOn ?? vietnamToday(ctx.now);
     const decisionNote = normalizeOptionalText(input.decisionNote) ?? null;
     const expenseNote = sliceUtf16Safe(
       decisionNote
@@ -1358,8 +1481,9 @@ export const projectWorkOrderAccept = defineCommand({
         }
       }
       if (resolvedVendorPartyId === null) {
+        const partyKind = existing.vendor_kind === 'company' ? 'organization' : 'person';
         const createdParty = await ctx.run<{ partyId: string }>('kernel.party.create', {
-          kind: existing.vendor_kind as ProjectWorkOrderVendorKind,
+          kind: partyKind,
           name: existing.vendor_name,
           ...(normalizedTaxCode ? { taxCode: normalizedTaxCode } : {}),
         });
@@ -1381,7 +1505,7 @@ export const projectWorkOrderAccept = defineCommand({
         currency,
         billable: input.billable,
         billed_at: null,
-        invoice_ref: latestSub?.invoice_ref ?? null,
+        invoice_ref: pendingSub?.invoice_ref ?? null,
         note: expenseNote,
         created_by: userId,
         created_at: ctx.now,

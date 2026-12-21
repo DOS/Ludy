@@ -533,6 +533,8 @@ export const projectSetStatus = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project', ['status', 'cost_alert_tier', 'margin_negative_alerted', 'updated_at']),
     TIME_ENTRY_STOP_WRITE,
+    // Archiving a project auto-revokes live subcontractor work-order magic links via trigger.
+    tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['link_revoked_at', 'updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; status: ProjectStatus }> => {
@@ -568,7 +570,12 @@ export const projectArchive = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project', ['status', 'updated_at']), TIME_ENTRY_STOP_WRITE],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project', ['status', 'updated_at']),
+    TIME_ENTRY_STOP_WRITE,
+    // Archiving a project auto-revokes live subcontractor work-order magic links via trigger.
+    tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['link_revoked_at', 'updated_at']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; status: 'archived' }> => {
     const userId = userOf(ctx.actor);
@@ -812,9 +819,10 @@ export const projectTaskRemove = defineCommand({
     // Cascading DELETE on task_attachment fires task_attachment_enqueue_cleanup into task_attachment_blob_cleanup.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
     // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry
-    // and clears linked_task_id via ON DELETE SET NULL (linked_task_id) on ludy_projects.portal_feedback.
+    // and ludy_projects.project_work_order, and clears linked_task_id on ludy_projects.portal_feedback.
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'portal_feedback', ['linked_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {

@@ -106,7 +106,8 @@ export const zProjectWorkOrderFinanceProposalStatus = z.enum(
 
 const noNul = (s: string) => !s.includes('\u0000');
 
-const POSITIVE_DECIMAL_4_RE = /^(?:0\.(?:0*[1-9]\d{0,3})|[1-9]\d{0,11}(?:\.\d{1,4})?)$/;
+const POSITIVE_DECIMAL_4_RE =
+  /^(?:0\.(?:[1-9]\d{0,3}|0[1-9]\d{0,2}|00[1-9]\d?|000[1-9])|[1-9]\d{0,11}(?:\.\d{1,4})?)$/;
 
 export const zProjectWorkOrderAmount = z
   .string()
