@@ -1682,11 +1682,16 @@ async function loadReadOnlyFinanceBridge(
 ): Promise<ResolvedFinanceData> {
   const tenant = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
-    .select(['status', 'apps_off'])
+    .select(['status', 'apps_off', 'base_currency'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
 
-  if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('finance')) {
+  if (
+    !tenant ||
+    tenant.status !== 'active' ||
+    tenant.apps_off.includes('finance') ||
+    tenant.base_currency !== 'VND'
+  ) {
     return {
       financeAppEnabled: false,
       cashBalanceVnd: null,
@@ -2171,7 +2176,6 @@ async function computeBudgetForecastSnapshotInner(
     probationReviewsRaw,
     addendaRaw,
     payrollLinesRaw,
-    latestLockedPieceLinesRaw,
   ] = await Promise.all([
     employeeIds.length > 0
       ? ctx.trx
@@ -2280,8 +2284,14 @@ async function computeBudgetForecastSnapshotInner(
           .where('pl.status', '!=', 'refused')
           .execute()
       : Promise.resolve([]),
-    employeeIds.length > 0
-      ? ctx.trx
+  ]);
+
+  const pieceRateEmployeeIds = [
+    ...new Set(employmentsRaw.filter((e) => e.pay_basis === 'piece_rate').map((e) => e.employee_id)),
+  ];
+  const latestLockedPieceLinesRaw =
+    pieceRateEmployeeIds.length > 0
+      ? await ctx.trx
           .selectFrom('ludy_hr.payroll_line as pl')
           .innerJoin('ludy_hr.payroll_run as pr', (j) =>
             j.onRef('pr.org_id', '=', 'pl.org_id').onRef('pr.id', '=', 'pl.run_id'),
@@ -2297,7 +2307,7 @@ async function computeBudgetForecastSnapshotInner(
           ])
           .where('pl.org_id', '=', ctx.orgId)
           .where('pl.legal_entity_id', '=', legalEntityId)
-          .where('pl.employee_id', 'in', employeeIds)
+          .where('pl.employee_id', 'in', pieceRateEmployeeIds)
           .where('pl.kind', '=', 'pay')
           .where('pl.status', '!=', 'refused')
           .where('pr.status', 'in', ['approved', 'paid', 'closed'])
@@ -2305,8 +2315,7 @@ async function computeBudgetForecastSnapshotInner(
           .orderBy('pr.month', 'desc')
           .orderBy('pl.id', 'desc')
           .execute()
-      : Promise.resolve([]),
-  ]);
+      : [];
 
   const latestLockedLineByEmp = new Map<
     string,
@@ -3660,6 +3669,7 @@ export const budgetSimulateHire = defineQuery({
   name: 'hr.budget.simulate_hire',
   input: zHrBudgetSimulateHire,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrBudgetSimulateHireResult> => {
     userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
@@ -3795,6 +3805,7 @@ export const budgetAdvisoryCheck = defineQuery({
   name: 'hr.budget.advisory_check',
   input: zHrBudgetAdvisoryCheck,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrBudgetAdvisoryCheckResult> => {
     userOf(ctx.actor);
     let legalEntityId = await resolveEntity(ctx, input.legalEntityId);
@@ -3938,7 +3949,38 @@ export const budgetAdvisoryCheck = defineQuery({
         openingRow?.budget_min_wage ??
         '0';
       const unitGross = money(unitGrossRaw).toDecimalPlaces(0);
-      if (unitGross.greaterThan(ZERO)) {
+      // Avoid double-counting candidates on this opening who already have a counted live offer in currentCommittedPayroll.
+      let alreadyCountedOffersForOpening = 0;
+      if (openingRow) {
+        const offerAgg = await ctx.trx
+          .selectFrom('ludy_hr.job_offer as jo')
+          .innerJoin('ludy_hr.candidate as c', (j) =>
+            j.onRef('c.org_id', '=', 'jo.org_id').onRef('c.id', '=', 'jo.candidate_id'),
+          )
+          .select(sql<number>`COUNT(DISTINCT jo.candidate_id)::int`.as('total'))
+          .where('jo.org_id', '=', ctx.orgId)
+          .where('jo.legal_entity_id', '=', legalEntityId)
+          .where('jo.opening_id', '=', openingRow.id)
+          .where('jo.status', 'in', ['accepted', 'approved', 'sent'])
+          .where((eb) =>
+            eb.or([
+              eb('jo.status', '=', 'accepted'),
+              eb('jo.expires_on', 'is', null),
+              eb('jo.expires_on', '>=', vietnamToday()),
+            ]),
+          )
+          .where('jo.start_on', '<=', monthEndDate(month))
+          .where('c.hired_employee_id', 'is', null)
+          .where('c.stage', 'not in', ['rejected', 'hired'])
+          .where('c.erased_at', 'is', null)
+          .executeTakeFirst();
+        alreadyCountedOffersForOpening = Number(offerAgg?.total ?? 0);
+      }
+      const incrementalHeadcountForCost = Math.max(
+        0,
+        input.proposedHeadcount - alreadyCountedOffersForOpening,
+      );
+      if (unitGross.greaterThan(ZERO) && incrementalHeadcountForCost > 0) {
         let unitCost = unitGross;
         if (effectivePlan.employerBurdenIncluded) {
           try {
@@ -3955,7 +3997,7 @@ export const budgetAdvisoryCheck = defineQuery({
             throw error;
           }
         }
-        proposedIncrementalCost = unitCost.times(input.proposedHeadcount);
+        proposedIncrementalCost = unitCost.times(incrementalHeadcountForCost);
       }
       // Avoid double-counting an already-open job opening row when checking headcount slots.
       proposedHeadcountDelta =
