@@ -61,7 +61,7 @@ describe('shareCheckBoundDecisions', () => {
     expect(cut.lines.map((line) => line.text)).toEqual(['Soạn hợp đồng']);
     expect(cut.skipped).toBe(2);
     // An item the guard held itself does not use up the two: the next live ones are held.
-    const chain = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, items: ['mail a@b.com', '234 567', 'Chốt lịch họp', 'Soạn hợp đồng'] });
+    const chain = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, items: ['mail nam@example.com', '234 567', 'Chốt lịch họp', 'Soạn hợp đồng'] });
     expect(chain.lines.map((line) => line.text)).toEqual(['Soạn hợp đồng']);
     const uncut = shareCheckLines({ summary: '', decisions: [], items });
     expect(uncut.lines.map((line) => line.text)).toEqual(items);

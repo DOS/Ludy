@@ -60,11 +60,11 @@ describe('the decisions the share check reads are bounded and fail closed', () =
   it('keeps a contact detail out of every line when the guard holds the first action item and the second would join the last decision (the reviewer case)', () => {
     // The last decision is "Gọi Nam 0901 234", item 1 is held by the guard (an address), so item 2 ("567 xong") is its next live neighbour on the whole minutes: "0901 234 567".
     for (const last of [['Gọi Nam 0901 234'], ['Gọi Nam 0901 234', 'Quyết định kế tiếp.']]) {
-      const lines = linesOf(afterBlanks('Quyết định trong giới hạn.', ordinary(3), last), ['mail a@b.com', '567 xong', 'Gửi báo giá khác']);
-      for (const line of lines) expect(line, last.join(' | ')).not.toMatch(/0901|234|567|a@b/u);
+      const lines = linesOf(afterBlanks('Quyết định trong giới hạn.', ordinary(3), last), ['mail nam@example.com', '567 xong', 'Gửi báo giá khác']);
+      for (const line of lines) expect(line, last.join(' | ')).not.toMatch(/0901|234|567|nam@example/u);
     }
-    const shownLast = linesOf([...Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK), 'Gọi Nam 0901 234', ...ordinary(3)], ['mail a@b.com', '567 xong', 'Gửi báo giá khác']);
-    for (const line of shownLast) expect(line).not.toMatch(/0901|234|567|a@b/u);
+    const shownLast = linesOf([...Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK), 'Gọi Nam 0901 234', ...ordinary(3)], ['mail nam@example.com', '567 xong', 'Gửi báo giá khác']);
+    for (const line of shownLast) expect(line).not.toMatch(/0901|234|567|nam@example/u);
   });
 
   it('keeps a number broken over the last decision (never read) and two action items out of every line', () => {
