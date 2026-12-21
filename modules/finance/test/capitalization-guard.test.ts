@@ -454,6 +454,52 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
     expect(candB?.reclassificationProposal.originalExpenseAccount).toBe('642');
     expect(candB?.reclassificationProposal.input.lines[1]?.account).toBe('642');
     expect(candB?.pendingProposalId).toBeNull();
+
+    // Cross-regime bare invoice number collision: TT133 6421 and TT99 641 with the same invoice number & amount
+    // must treat the bare invoice number as ambiguous so an untagged Cr 641 voucher does not exclude both.
+    const crossCollision = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt99',
+      chartVersion: '2026.1',
+      fromDate: '2025-12-01',
+      toDate: '2026-01-31',
+      lockedThrough: '2025-12-31',
+      openFallbackDate: '2026-01-15',
+      booksRows: [
+        { regime: 'tt99', version: '2026.1', effectiveFrom: '2026-01-01' },
+        { regime: 'tt133', version: '2026.1', effectiveFrom: '2025-01-01' },
+      ],
+      lines: [
+        makeLine({
+          entryId: ENTRY_A,
+          entryDate: '2025-12-20',
+          accountCode: '6421',
+          invoiceSeries: '1C25TAA',
+          invoiceNumber: '0000555',
+          debitAmount: '40000000',
+        }),
+        makeLine({
+          entryId: ENTRY_B,
+          entryDate: '2026-01-10',
+          accountCode: '641',
+          invoiceSeries: '1C26TBB',
+          invoiceNumber: '0000555',
+          debitAmount: '40000000',
+        }),
+      ],
+      priorReclassifications: [
+        {
+          entryId: ENTRY_RECLASS,
+          entryDate: '2026-01-20',
+          creditAccountCode: '641',
+          creditAmount: '40000000',
+          hasAssetDebit: true,
+          description: 'Kết chuyển TSCĐ cho HĐ 0000555',
+          memo: null,
+        },
+      ],
+    });
+    expect(crossCollision.candidates).toHaveLength(2);
   });
 
   it('uses dominantItemDescription on mixed purchase invoices and requires series/tag when invoice numbers collide across suppliers', () => {

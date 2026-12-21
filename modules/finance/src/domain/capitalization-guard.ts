@@ -614,8 +614,8 @@ export function detectCapitalizationCandidates(
     const keys = new Set<string>([`${line.accountCode}|${netWhole}|${ref}`]);
     const tt99Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt133', 'tt99');
     const tt133Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt99', 'tt133');
-    if (tt99Mapped !== line.accountCode) keys.add(`map:${tt99Mapped}|${netWhole}|${ref}`);
-    if (tt133Mapped !== line.accountCode) keys.add(`map:${tt133Mapped}|${netWhole}|${ref}`);
+    if (tt99Mapped !== line.accountCode) keys.add(`${tt99Mapped}|${netWhole}|${ref}`);
+    if (tt133Mapped !== line.accountCode) keys.add(`${tt133Mapped}|${netWhole}|${ref}`);
     return [...keys];
   };
   for (const line of input.lines) {

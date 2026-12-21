@@ -205,8 +205,17 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
         await client.query(
           `INSERT INTO ludy_finance.purchase_line
              (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
-           VALUES ($1::uuid, $2::uuid, 1, $3, 'goi', 1, $4, $4, $5, $6, $7::uuid)`,
-          [org.orgId, docId, opts.lineDescription, opts.subtotal, opts.vatAmount, debitAccount, entityId],
+           VALUES ($1::uuid, $2::uuid, 1, $3, 'goi', 1, $4::numeric, $5::numeric, $6::numeric, $7, $8::uuid)`,
+          [
+            org.orgId,
+            docId,
+            opts.lineDescription,
+            opts.subtotal,
+            opts.subtotal,
+            opts.vatAmount,
+            debitAccount,
+            entityId,
+          ],
         );
       }
       await client.query(
@@ -300,20 +309,20 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     const cust = await seedParty(org, 'Khach hang chinh');
     const custDup = await seedParty(org, 'Khach hang trung', { duplicateOf: cust });
 
-    // TT99 2026-Q3: sale 50M, deduction Dr 5211 5M, closing entry Dr 5111 5M / Cr 5211 5M, direct return Dr 5111 1M
+    // TT99 2026-Q3: sale 50M, deduction Dr 521 5M, closing entry Dr 511 5M / Cr 521 5M, direct return Dr 511 1M
     await seedEntry(org, tt99Entity, {
       date: '2026-07-10',
       description: 'Ban hang Q3',
       lines: [
         { account: '131', debit: '50000000', credit: '0', partyId: custDup },
-        { account: '5111', debit: '0', credit: '50000000' },
+        { account: '511', debit: '0', credit: '50000000' },
       ],
     });
     await seedEntry(org, tt99Entity, {
       date: '2026-08-01',
-      description: 'Chiet khau thuong mai 5211',
+      description: 'Chiet khau thuong mai 521',
       lines: [
-        { account: '5211', debit: '5000000', credit: '0' },
+        { account: '521', debit: '5000000', credit: '0' },
         { account: '131', debit: '0', credit: '5000000', partyId: cust },
       ],
     });
@@ -321,15 +330,15 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
       date: '2026-09-30',
       description: 'Ket chuyen giam tru doanh thu 521 sang 511',
       lines: [
-        { account: '5111', debit: '5000000', credit: '0' },
-        { account: '5211', debit: '0', credit: '5000000' },
+        { account: '511', debit: '5000000', credit: '0' },
+        { account: '521', debit: '0', credit: '5000000' },
       ],
     });
     await seedEntry(org, tt99Entity, {
       date: '2026-08-15',
-      description: 'Hang ban bi tra lai ghi truc tiep 5111',
+      description: 'Hang ban bi tra lai ghi truc tiep 511',
       lines: [
-        { account: '5111', debit: '1000000', credit: '0' },
+        { account: '511', debit: '1000000', credit: '0' },
         { account: '131', debit: '0', credit: '1000000', partyId: cust },
       ],
     });
