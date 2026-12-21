@@ -1,8 +1,16 @@
 // Org-less identity operations: sign-in bookkeeping, listing orgs, creating an org.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import type { Db, MemberRole } from '@ludy/db';
-import { isReservedOrgSlug, ORG_KINDS, ORG_KIND_APPS_OFF, type OrgKind } from '@ludy/kernel-contract';
+import type { Db, LocalizationPack, MemberRole } from '@ludy/db';
+import {
+  isReservedOrgSlug,
+  ORG_KINDS,
+  ORG_KIND_APPS_OFF,
+  zBaseCurrency,
+  zCountryCode,
+  zLocalizationPack,
+  type OrgKind,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 
 export interface VerifiedIdentity {
@@ -41,12 +49,31 @@ export interface OrgSummary {
   slug: string;
   name: string;
   role: MemberRole;
+  countryCode: string;
+  localizationPack: LocalizationPack;
+  baseCurrency: string;
 }
 
 export async function myOrgs(db: Db, userId: string): Promise<OrgSummary[]> {
-  const { rows } = await sql<{ org_id: string; slug: string; name: string; role: MemberRole }>`
-    SELECT org_id, slug, name, role FROM ludy_kernel.my_orgs(${userId}::uuid)`.execute(db);
-  return rows.map((r) => ({ orgId: r.org_id, slug: r.slug, name: r.name, role: r.role }));
+  const { rows } = await sql<{
+    org_id: string;
+    slug: string;
+    name: string;
+    role: MemberRole;
+    country_code: string;
+    localization_pack: LocalizationPack;
+    base_currency: string;
+  }>`
+    SELECT org_id, slug, name, role, country_code, localization_pack, base_currency FROM ludy_kernel.my_orgs(${userId}::uuid)`.execute(db);
+  return rows.map((r) => ({
+    orgId: r.org_id,
+    slug: r.slug,
+    name: r.name,
+    role: r.role,
+    countryCode: r.country_code,
+    localizationPack: r.localization_pack,
+    baseCurrency: r.base_currency,
+  }));
 }
 
 function trimDashes(value: string): string {
@@ -108,7 +135,13 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
   assertLimit('total', limits.total);
   return defineCommand({
     name: 'kernel.org.create',
-    input: z.object({ name: z.string().trim().min(1).max(200), kind: z.enum(ORG_KINDS).optional() }),
+    input: z.object({
+      name: z.string().trim().min(1).max(200),
+      kind: z.enum(ORG_KINDS).optional(),
+      countryCode: zCountryCode.optional(),
+      localizationPack: zLocalizationPack.optional(),
+      baseCurrency: zBaseCurrency.optional(),
+    }),
     risk: 'R1',
     sideEffect: 'internal',
     access: ['owner'],
@@ -125,9 +158,44 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
     handler: async (ctx, input): Promise<OrgSummary> => {
       const tenant = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['org_id', 'slug', 'name'])
+        .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow();
+
+      let countryCode = tenant.country_code;
+      let localizationPack: LocalizationPack = tenant.localization_pack;
+      let baseCurrency = tenant.base_currency;
+
+      const nextCountryCode = input.countryCode ?? countryCode;
+      const nextLocalizationPack: LocalizationPack = input.localizationPack ?? localizationPack;
+      const nextBaseCurrency = input.baseCurrency ?? baseCurrency;
+
+      if (nextBaseCurrency !== baseCurrency) {
+        const currencyRow = await ctx.trx
+          .selectFrom('ludy_kernel.currency')
+          .select('code')
+          .where('code', '=', nextBaseCurrency)
+          .executeTakeFirst();
+        if (!currencyRow) {
+          throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
+        }
+      }
+
+      if (nextCountryCode !== countryCode || nextLocalizationPack !== localizationPack || nextBaseCurrency !== baseCurrency) {
+        await ctx.trx
+          .updateTable('ludy_kernel.tenant')
+          .set({
+            country_code: nextCountryCode,
+            localization_pack: nextLocalizationPack,
+            base_currency: nextBaseCurrency,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .execute();
+        countryCode = nextCountryCode;
+        localizationPack = nextLocalizationPack;
+        baseCurrency = nextBaseCurrency;
+      }
+
       // The modules this type switches off that the build ships. With no type, or a type that switches nothing (team), nothing more is read: the old query only.
       const wanted = (input.kind ? ORG_KIND_APPS_OFF[input.kind] : []).filter((module) => !options.shipped || options.shipped.includes(module));
       // Only an org whose apps nobody has ever changed (version 1, as the INSERT leaves it): a replay that reached an org already changed by its owner switches nothing.
@@ -137,14 +205,51 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
         if (apps.apps_version === 1) off = wanted;
       }
       for (const module of off) await ctx.run('kernel.org.set_app', { module, enabled: false });
-      ctx.audit({ slug: tenant.slug, ...(input.kind ? { kind: input.kind, appsOff: off } : {}) });
-      return { orgId: tenant.org_id, slug: tenant.slug, name: tenant.name, role: 'owner' };
+      ctx.audit({
+        slug: tenant.slug,
+        countryCode,
+        localizationPack,
+        baseCurrency,
+        ...(input.kind ? { kind: input.kind, appsOff: off } : {}),
+      });
+      return {
+        orgId: tenant.org_id,
+        slug: tenant.slug,
+        name: tenant.name,
+        role: 'owner',
+        countryCode,
+        localizationPack,
+        baseCurrency,
+      };
     },
   });
 }
 
 export const createOrgCommand = orgCreateCommand();
 
-export function createOrg(runtime: Runtime, actor: UserActor, name: string, idempotencyKey?: string, kind?: OrgKind): Promise<OrgSummary> {
-  return runtime.executeOrgless<OrgSummary>('kernel.org.create', { name, ...(kind ? { kind } : {}) }, { actor, ...(idempotencyKey ? { idempotencyKey } : {}) });
+export interface CreateOrgLocaleOptions {
+  countryCode?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
+  baseCurrency?: string | undefined;
+}
+
+export function createOrg(
+  runtime: Runtime,
+  actor: UserActor,
+  name: string,
+  idempotencyKey?: string,
+  kind?: OrgKind,
+  locale?: CreateOrgLocaleOptions,
+): Promise<OrgSummary> {
+  return runtime.executeOrgless<OrgSummary>(
+    'kernel.org.create',
+    {
+      name,
+      ...(kind ? { kind } : {}),
+      ...(locale?.countryCode !== undefined ? { countryCode: locale.countryCode } : {}),
+      ...(locale?.localizationPack !== undefined ? { localizationPack: locale.localizationPack } : {}),
+      ...(locale?.baseCurrency !== undefined ? { baseCurrency: locale.baseCurrency } : {}),
+    },
+    { actor, ...(idempotencyKey ? { idempotencyKey } : {}) },
+  );
 }

@@ -472,7 +472,7 @@ export const acceptInvite = defineCommand({
       .executeTakeFirstOrThrow();
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['org_id', 'slug', 'name'])
+      .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
     // A department role (#2611) was granted by invite_accept under the rules of role.assign; the database does not know which
@@ -526,7 +526,15 @@ export const acceptInvite = defineCommand({
           ? `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}, kèm vai trò ${ROLE_LABELS[invite.role_key as keyof typeof ROLE_LABELS] ?? invite.role_key}`
           : `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}`,
     );
-    return { orgId: tenant.org_id, slug: tenant.slug, name: tenant.name, role: membership.role };
+    return {
+      orgId: tenant.org_id,
+      slug: tenant.slug,
+      name: tenant.name,
+      role: membership.role,
+      countryCode: tenant.country_code,
+      localizationPack: tenant.localization_pack,
+      baseCurrency: tenant.base_currency,
+    };
   },
 });
 

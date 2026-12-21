@@ -3231,12 +3231,19 @@ export function createRpcHandler(
       create: os.org.create.handler(({ context, input }) =>
         guard(async () => {
           const actor = actorOf(context.user);
-          const created = await createOrg(runtime, actor, input.name, input.idempotencyKey, input.kind);
+          const created = await createOrg(runtime, actor, input.name, input.idempotencyKey, input.kind, {
+            countryCode: input.countryCode,
+            localizationPack: input.localizationPack,
+            baseCurrency: input.baseCurrency,
+          });
           await maybeEnqueueWelcomeMail(runtime, actor, created.orgId, input.kind ?? null, context.acceptLanguage);
           return created;
         }),
       ),
       get: os.org.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.get', {}, { actor, orgId }))),
+      setLocale: os.org.setLocale.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_locale', input, { actor, orgId })),
+      ),
       apps: os.org.apps.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.apps', {}, { actor, orgId }))),
       setApp: os.org.setApp.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_app', input, { actor, orgId }))),
       // The org's overview (#1249): the figures the multi-client home screen reads for each org, for this one.

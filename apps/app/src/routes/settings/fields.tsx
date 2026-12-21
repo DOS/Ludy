@@ -2,7 +2,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
@@ -11,10 +11,12 @@ import {
   normalizeOrgSlug,
   normalizeTaxCode,
   PROFILE_OBLIGATIONS,
+  type LocalizationPack,
   type TaxProfile,
 } from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ORG_BASE_CURRENCIES, ORG_COUNTRIES, countryLabel } from '../../lib/org-locale.ts';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
@@ -761,5 +763,195 @@ export function OrgSlugField({ slug }: { slug: string }) {
         {rename.error && <ErrorText>{errorMessage(rename.error)}</ErrorText>}
       </form>
     </dd>
+  );
+}
+
+// Org region/pack, ISO-2 country, and base currency (Global Mode v1 Slice 1, #11155).
+// Owners and admins can update these settings; all members can inspect them.
+export function OrgLocaleField({
+  countryCode,
+  localizationPack,
+  baseCurrency,
+  canManage,
+}: {
+  countryCode: string;
+  localizationPack: LocalizationPack;
+  baseCurrency: string;
+  canManage: boolean;
+}) {
+  const t = useTranslations('settings');
+  const tc = useTranslations('common');
+  const locale = useLocale();
+  const packId = useId();
+  const countryId = useId();
+  const currencyId = useId();
+  const [editing, setEditing] = useState(false);
+  const [nextPack, setNextPack] = useState<LocalizationPack>(localizationPack);
+  const [nextCountry, setNextCountry] = useState(countryCode);
+  const [nextCurrency, setNextCurrency] = useState(baseCurrency);
+
+  const save = useMutation(
+    orpc.org.setLocale.mutationOptions({
+      onSuccess: async () => {
+        setEditing(false);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
+          queryClient.invalidateQueries({ queryKey: orpc.me.get.key() }),
+        ]);
+      },
+    }),
+  );
+
+  const unchanged =
+    nextPack === localizationPack &&
+    nextCountry === countryCode &&
+    nextCurrency === baseCurrency;
+
+  const countryOptions = ORG_COUNTRIES.some((c) => c.code === nextCountry)
+    ? ORG_COUNTRIES
+    : [{ code: nextCountry, labelEn: nextCountry, labelVi: nextCountry }, ...ORG_COUNTRIES];
+
+  const currencyOptions = ORG_BASE_CURRENCIES.includes(nextCurrency)
+    ? ORG_BASE_CURRENCIES
+    : [nextCurrency, ...ORG_BASE_CURRENCIES];
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (unchanged || save.isPending) return;
+    save.mutate({
+      localizationPack: nextPack,
+      countryCode: nextCountry,
+      baseCurrency: nextCurrency,
+    });
+  };
+
+  return (
+    <div data-testid="org-locale-field">
+      <dt className="text-subtle-foreground">{t('orgLocale')}</dt>
+      {editing ? (
+        <dd className="mt-1">
+          <form onSubmit={submit} aria-label={t('orgLocale')} className="space-y-3">
+            <div className="grid max-w-xl grid-cols-1 gap-2 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label htmlFor={packId} className="block text-xs text-muted-foreground">
+                  {t('orgLocalePack')}
+                </label>
+                <NativeSelect
+                  id={packId}
+                  size="sm"
+                  value={nextPack}
+                  disabled={save.isPending}
+                  onChange={(e) => setNextPack(e.target.value === 'global' ? 'global' : 'vn')}
+                  className="min-h-11 w-full sm:min-h-9"
+                  data-testid="org-locale-pack-select"
+                >
+                  <NativeSelectOption value="vn">{t('orgLocalePackVn')}</NativeSelectOption>
+                  <NativeSelectOption value="global">{t('orgLocalePackGlobal')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={countryId} className="block text-xs text-muted-foreground">
+                  {t('orgLocaleCountry')}
+                </label>
+                <NativeSelect
+                  id={countryId}
+                  size="sm"
+                  value={nextCountry}
+                  disabled={save.isPending}
+                  onChange={(e) => setNextCountry(e.target.value)}
+                  className="min-h-11 w-full sm:min-h-9"
+                  data-testid="org-locale-country-select"
+                >
+                  {countryOptions.map((c) => (
+                    <NativeSelectOption key={c.code} value={c.code}>
+                      {countryLabel(c.code, locale)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={currencyId} className="block text-xs text-muted-foreground">
+                  {t('orgLocaleCurrency')}
+                </label>
+                <NativeSelect
+                  id={currencyId}
+                  size="sm"
+                  value={nextCurrency}
+                  disabled={save.isPending}
+                  onChange={(e) => setNextCurrency(e.target.value)}
+                  className="min-h-11 w-full sm:min-h-9"
+                  data-testid="org-locale-currency-select"
+                >
+                  {currencyOptions.map((code) => (
+                    <NativeSelectOption key={code} value={code}>
+                      {code}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                className="min-h-11 sm:min-h-8"
+                loading={save.isPending}
+                disabled={unchanged || save.isPending}
+                data-testid="org-locale-save"
+              >
+                {t('orgLocaleSave')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-8"
+                disabled={save.isPending}
+                onClick={() => {
+                  setEditing(false);
+                  setNextPack(localizationPack);
+                  setNextCountry(countryCode);
+                  setNextCurrency(baseCurrency);
+                  save.reset();
+                }}
+              >
+                {tc('cancel')}
+              </Button>
+            </div>
+            {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+          </form>
+        </dd>
+      ) : (
+        <dd className="mt-1 flex flex-wrap items-center gap-2">
+          <span className="text-foreground" data-testid="org-locale-value">
+            {localizationPack === 'global' ? t('orgLocalePackGlobal') : t('orgLocalePackVn')}
+            {' · '}
+            {countryLabel(countryCode, locale)}
+            {' · '}
+            <span className="font-mono">{baseCurrency}</span>
+          </span>
+          {canManage && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 sm:min-h-8"
+              aria-label={`${t('edit')}: ${t('orgLocale')}`}
+              data-testid="org-locale-edit"
+              onClick={() => {
+                setNextPack(localizationPack);
+                setNextCountry(countryCode);
+                setNextCurrency(baseCurrency);
+                save.reset();
+                setEditing(true);
+              }}
+            >
+              {t('edit')}
+            </Button>
+          )}
+        </dd>
+      )}
+      <dd className="mt-1 text-xs text-subtle-foreground">{t('orgLocaleHint')}</dd>
+    </div>
   );
 }

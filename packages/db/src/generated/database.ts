@@ -7309,6 +7309,8 @@ export interface KernelTenantTable {
   hr_advance_cap_mode: Generated<string>;
   hr_overtime_annual_cap_hours: Generated<number>;
   projects_goals_enabled: Generated<boolean>;
+  country_code: Generated<string>;
+  localization_pack: Generated<string>;
 }
 
 /** ludy_kernel.today_mail */
