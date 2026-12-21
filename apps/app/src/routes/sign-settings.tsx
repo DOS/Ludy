@@ -34,6 +34,7 @@ import { SignApprovalThresholdCard } from '../components/sign/sign-approval-thre
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
 import { SignMessagingSettingsCard } from '../components/sign/sign-messaging-settings-card.tsx';
+import { SignTemplateCatalogSettingsCard } from '../components/sign/sign-template-catalog-settings-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
 import { SignReminderTemplatesCard } from '../components/sign/sign-reminder-templates-card.tsx';
 import { SignSealConfigCard } from '../components/sign/sign-seal-config-card.tsx';
@@ -2512,6 +2513,7 @@ export function SignSettingsPage() {
                 <div className="space-y-6">
                   <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
                   <SignMessagingSettingsCard slug={slug} role={orgQuery.data?.role} />
+                  <SignTemplateCatalogSettingsCard slug={slug} role={orgQuery.data?.role} />
                   <SignApprovalThresholdCard slug={slug} role={orgQuery.data?.role} />
                   <SignReminderTemplatesCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
                 </div>

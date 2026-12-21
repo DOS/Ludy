@@ -34,6 +34,7 @@ import {
   buildDeterministicStarterVariables,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
+  normalizeCatalogBaseUrl,
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
@@ -75,6 +76,11 @@ import {
   sealOrgSealCredential,
   validatePkcs12Bundle,
 } from './sign-seal-config.ts';
+import {
+  importExternalCatalogItem,
+  sealSignTemplateCatalogApiKey,
+  searchExternalCatalog,
+} from './sign-template-catalog.ts';
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
@@ -17410,6 +17416,103 @@ export function createRpcHandler(
               throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
             }
             return handleSignDriveImportStatus({ runtime, store, orgId, actor, jobId: input.jobId });
+          }),
+        ),
+      },
+      templateCatalog: {
+        list: os.sign.templateCatalog.list.handler(signQuery('sign.template_catalog.list')),
+        upsert: os.sign.templateCatalog.upsert.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được nguồn mẫu hợp đồng ngoài',
+            );
+            const normalizedUrl = normalizeCatalogBaseUrl(input.baseUrl);
+            await assertWakeHostPublic(normalizedUrl, channels?.wakeResolve);
+            const { apiKey, idempotencyKey, ...rest } = input;
+            let sealedPatch: {
+              credentialKeyId?: string;
+              credentialEnvelopeBase64?: string;
+              credentialHint?: string;
+            } = {};
+            if (apiKey) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              const sealed = sealSignTemplateCatalogApiKey(broker, orgId, normalizedUrl, apiKey);
+              sealedPatch = {
+                credentialKeyId: sealed.keyId,
+                credentialEnvelopeBase64: sealed.envelopeBase64,
+                credentialHint: sealed.hint,
+              };
+            }
+            return runtime.execute(
+              'sign.template_catalog.upsert',
+              {
+                ...rest,
+                baseUrl: normalizedUrl,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        delete: os.sign.templateCatalog.delete.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được nguồn mẫu hợp đồng ngoài',
+            );
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute(
+              'sign.template_catalog.delete',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        search: os.sign.templateCatalog.search.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            searchExternalCatalog({
+              runtime,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              q: input.q,
+              category: input.category,
+            }),
+          ),
+        ),
+        import_item: os.sign.templateCatalog.import_item.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+            }
+            const orgInfo = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+            if (orgInfo.role !== 'owner' && orgInfo.role !== 'admin' && orgInfo.role !== 'member') {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Chỉ chủ sở hữu, quản trị viên hoặc thành viên mới được nhập mẫu hợp đồng',
+              );
+            }
+            return importExternalCatalogItem({
+              runtime,
+              store,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              itemId: input.itemId,
+              titleOverride: input.titleOverride,
+              idempotencyKey: input.idempotencyKey,
+            });
           }),
         ),
       },

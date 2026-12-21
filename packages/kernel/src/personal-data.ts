@@ -2153,6 +2153,11 @@ export const PERSONAL_DATA_COLUMNS = {
     machinery: true,
     reason: 'The sealed HMAC signing secret of an org eSign webhook endpoint (sealed with CredentialBroker, bound to org, provider, and webhook id); never readable by the tenant and deleted with the webhook or org',
   },
+  'ludy_sign.template_catalog_source.credential_ciphertext': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'The sealed optional bearer API key of an org external template catalog source (sealed with CredentialBroker, bound to org and base_url); never returned in API responses and deleted with the source or org',
+  },
   'ludy_sign.webhook.previous_secret_envelope': {
     kind: 'other',
     handling: 'keep_org',

@@ -443,6 +443,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_portal_notifications.sql',
       // #11285 (eSign Wave 37C Slice 105): org_purge restates the full table list adding ludy_sign.signer_page_view ahead of ludy_sign.signer, preserving the meetings translation policy intact.
       'ludy_sign_page_engagement.sql',
+      // #11284 (eSign Wave 37A-2 Slice 103 Part 2): org_purge restates the full table list adding ludy_sign.template_catalog_source ahead of ludy_sign.template_direct_link, preserving the meetings translation policy intact.
+      'ludy_sign_template_catalog_source.sql',
       // #11286 (eSign Wave 37D Slice 106): org_purge restates the full table list adding ludy_sign.org_seal_config next to ludy_sign.messaging_settings, preserving the meetings translation policy intact.
       'ludy_sign_org_seal_config.sql',
     ]);

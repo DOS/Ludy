@@ -517,6 +517,7 @@ export const EXPORT_TABLES = {
   'sign.messaging_delivery': { from: 'ludy_sign.messaging_delivery', omit: [] },
   'sign.messaging_settings': { from: 'ludy_sign.messaging_settings', omit: ['sms_credential_ciphertext'] },
   'sign.org_seal_config': { from: 'ludy_sign.org_seal_config', omit: ['credential_ciphertext'] },
+  'sign.template_catalog_source': { from: 'ludy_sign.template_catalog_source', omit: ['credential_ciphertext'] },
   'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {

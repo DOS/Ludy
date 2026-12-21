@@ -125,6 +125,7 @@ import { resolveSealedContractValueFromFields, signObligationCommands } from './
 import { signPlaybookCommands } from './playbook.ts';
 import { signMessagingCommands } from './messaging.ts';
 import { signSealConfigCommands } from './seal-config.ts';
+import { signTemplateCatalogCommands } from './template-catalog.ts';
 import { signProfileCommands } from './profiles.ts';
 import {
   envelopeCadenceColumnsOf,
@@ -4250,6 +4251,7 @@ export const signCommands: SignCommandList = [
   ...signClauseSnippetCommands,
   ...signMessagingCommands,
   ...signSealConfigCommands,
+  ...signTemplateCatalogCommands,
   ...signReminderCommands,
   ...signScheduledSendCommands,
   ...signNotificationCommands,
