@@ -30,15 +30,15 @@ import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft
 
 export { apiFetch, getCurrentOrg, setCurrentOrg };
 
-export const client: LudyClient = createLudyClient({ origin: serverOrigin(), headers: () => orgHeaders() });
+export const client: LudyClient = createLudyClient({ origin: serverOrigin(true), headers: () => orgHeaders() });
 export const orpc = createTanstackQueryUtils(client);
 
 // The same API without the org header, whatever page this is: the user's own sign-out revoke (issue #247).
-export const orglessClient: LudyClient = createLudyClient({ origin: serverOrigin(), headers: async () => requestHeaders(await accessToken(), null) });
+export const orglessClient: LudyClient = createLudyClient({ origin: serverOrigin(true), headers: async () => requestHeaders(await accessToken(), null) });
 
 // The API for one org named here rather than by the page: onboarding sets up the org it has just created (issue #324).
 export function clientForOrg(slug: string): LudyClient {
-  return createLudyClient({ origin: serverOrigin(), headers: async () => requestHeaders(await accessToken(), slug) });
+  return createLudyClient({ origin: serverOrigin(true), headers: async () => requestHeaders(await accessToken(), slug) });
 }
 
 export { ClientError, isStepUpRequired, isUnauthenticated } from './errors.ts';
@@ -126,8 +126,8 @@ export async function fetchVideoTicket(meetingId: string): Promise<{ ticket: str
 
 export function isTrustedEmailPreviewUrl(rawUrl: string): boolean {
   const pageOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://ludy.local';
-  const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
-  const canonicalOrigin = typeof window !== 'undefined' ? serverOrigin(true) : pageOrigin;
+  const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin(true) : pageOrigin;
+  const canonicalOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
   return isAllowedEmailPreviewOriginUrl(rawUrl, {
     userContentUrl: getConfig().userContentUrl,
     serverOrigin: resolvedServerOrigin,

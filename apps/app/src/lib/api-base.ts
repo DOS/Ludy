@@ -83,9 +83,11 @@ export function apiUrl(path: string, origin: string = resolveApiBase()): string 
   return `${origin}${path}`;
 }
 
-// The origin of what the kernel itself serves to browsers: link-in-bio pages, calendar feeds and the status page. The API's
-// origin when it is separate, else this page's own. Pass `canonical = true` for long-lived webhook URLs and canonical
-// kernel-minted URLs that must stay anchored on VITE_API_URL (PUBLIC_URL) rather than a per-domain alias (#11158).
-export function serverOrigin(canonical = false): string {
-  return (canonical ? base : resolveApiBase()) || window.location.origin;
+// The canonical origin of what the kernel itself serves to external callers and long-lived links: webhooks (Tingee,
+// bank feeds, social listening), link-in-bio pages, calendar feeds, signup embeds, API snippets, handover verification
+// links, and the status page. Always resolves to VITE_API_URL (PUBLIC_URL), never a per-domain alias, so rollback of an
+// alias domain never breaks registered webhooks or distributed links (#11158).
+// Pass `useAlias = true` only for live browser API/RPC/auth calls that should route through VITE_API_URL_ALIASES.
+export function serverOrigin(useAlias = false): string {
+  return (useAlias ? resolveApiBase() : base) || window.location.origin;
 }

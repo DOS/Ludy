@@ -599,7 +599,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       { connectionId: connection.id },
       {
         onSuccess: (made) => {
-          dispatch({ type: 'made', address: hookAddress(serverOrigin(true), made.provider, made.key), created: made.created });
+          dispatch({ type: 'made', address: hookAddress(serverOrigin(), made.provider, made.key), created: made.created });
           make.reset();
         },
       },

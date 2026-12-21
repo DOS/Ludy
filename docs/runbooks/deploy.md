@@ -451,5 +451,5 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
   1. Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`.
   2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS` on the kernel (and from object storage bucket CORS if `S3_PRESIGNED_URLS=true`) and restart the kernel.
   3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
-  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress.
+  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`; if any external caller was manually given `https://api.ludy.so`, migrate it to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
 

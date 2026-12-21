@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Where the API is (#2261, #11158): the same origin by default, the build's VITE_API_URL when the app is served apart,
 // and optional per-origin overrides via VITE_API_URL_ALIASES for dual-domain deployments.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { apiUrl, normalizeApiBase, parseApiUrlAliases, resolveApiBase } from '../src/lib/api-base.ts';
+import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
 
 describe('normalizeApiBase', () => {
   it('is the same origin (empty) when unset or blank', () => {
@@ -96,5 +97,36 @@ describe('apiUrl', () => {
 
   it('is the same-origin path in the test build, where VITE_API_URL is unset', () => {
     expect(apiUrl('/api/config')).toBe('/api/config');
+  });
+});
+
+describe('dual-domain canonical serverOrigin vs alias live API origin (#11158)', () => {
+  it('keeps serverOrigin() canonical for webhooks and long-lived links while serverOrigin(true) and apiUrl() route through VITE_API_URL_ALIASES', async () => {
+    vi.resetModules();
+    vi.stubEnv('VITE_API_URL', 'https://api.ludy.vn');
+    vi.stubEnv('VITE_API_URL_ALIASES', 'https://app.ludy.so=https://api.ludy.so');
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: { location: { origin: 'https://app.ludy.so' } },
+      configurable: true,
+    });
+    try {
+      const mod = await import('../src/lib/api-base.ts');
+      expect(mod.serverOrigin()).toBe('https://api.ludy.vn');
+      expect(mod.serverOrigin(true)).toBe('https://api.ludy.so');
+      expect(mod.apiUrl('/api/config')).toBe('https://api.ludy.so/api/config');
+      expect(
+        isAllowedEmailPreviewOriginUrl('https://api.ludy.vn/api/email/preview?ticket=abc', {
+          userContentUrl: null,
+          serverOrigin: mod.serverOrigin(true),
+          pageOrigin: 'https://app.ludy.so',
+          extraAllowedOrigins: [mod.serverOrigin()],
+        }),
+      ).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });

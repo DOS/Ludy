@@ -963,7 +963,7 @@ export async function fetchUserScopeForSession(
   if (expectedSessionId && before.sessionId !== expectedSessionId) {
     return null;
   }
-  const rpcUrl = `${serverOrigin()}/api/rpc`;
+  const rpcUrl = `${serverOrigin(true)}/api/rpc`;
   const meClient = createORPCClient<ContractRouterClient<typeof contract>>(
     new RPCLink({ url: rpcUrl, headers: () => requestHeaders(before.token, null) }),
   );
@@ -1247,7 +1247,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )
@@ -1358,7 +1358,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )
@@ -1395,7 +1395,7 @@ export const signApi = {
       expectedSessionId !== undefined
         ? createORPCClient<ContractRouterClient<typeof contract>>(
             new RPCLink({
-              url: `${serverOrigin()}/api/rpc`,
+              url: `${serverOrigin(true)}/api/rpc`,
               headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
             }),
           )

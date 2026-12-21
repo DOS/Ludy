@@ -295,7 +295,7 @@ function SourceRow({
       invalidateListening();
       onRevealSecret({
         sourceName: res.source.name,
-        webhookUrl: `${serverOrigin(true)}${res.webhookPath}`,
+        webhookUrl: `${serverOrigin()}${res.webhookPath}`,
         signingSecret: res.signingSecret,
         rotated: true,
       });
@@ -546,7 +546,7 @@ export function SocialListeningSourcesPanel({
       if (res.webhookPath && res.signingSecret) {
         setReveal({
           sourceName: res.source.name,
-          webhookUrl: `${serverOrigin(true)}${res.webhookPath}`,
+          webhookUrl: `${serverOrigin()}${res.webhookPath}`,
           signingSecret: res.signingSecret,
           rotated: false,
         });
