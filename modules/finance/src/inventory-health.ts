@@ -736,6 +736,7 @@ export async function financeInventoryHealthWorkbench(
         const foldedUnclosed = foldOpenMonthsWithLayers(ownMoves, lastUnclosedMonth, {
           scale: bookScale,
           method: effectiveMethod,
+          includeLayers: false,
           ...(opening ? { opening } : {}),
           ...(openingLayers ? { openingLayers } : {}),
         });

@@ -270,6 +270,21 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       }
     }
 
+    // includeLayers: false omits intermediate FIFO layer snapshots while preserving identical figures & unpricedMove
+    const noLayers = foldOpenMonthsWithLayers(moves, '2026-06', {
+      scale: 0,
+      method: 'fifo',
+      includeLayers: false,
+      opening,
+      openingLayers,
+    });
+    for (const m of [...monthsWithMoves, '2026-06']) {
+      const ref = monthFiguresWithLayers(moves, m, { scale: 0, method: 'fifo', opening, openingLayers });
+      expect(noLayers.get(m)?.figures).toEqual(ref?.figures);
+      expect(noLayers.get(m)?.unpricedMove).toEqual(ref?.unpricedMove);
+      expect(noLayers.get(m)?.layers).toEqual([]);
+    }
+
     // Empty moves without opening balance -> empty map
     expect(foldOpenMonthsWithLayers([], '2026-06').size).toBe(0);
   });
