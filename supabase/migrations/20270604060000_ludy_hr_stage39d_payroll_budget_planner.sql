@@ -806,7 +806,7 @@ GRANT EXECUTE ON FUNCTION ludy_hr.manager_headcount_budget_slots(uuid, integer) 
 -- ============================================================================
 -- 4. Restate ludy_kernel.org_purge(integer) to purge Stage 39D payroll budget tables in FK-safe order
 -- ============================================================================
--- migration-lint: cross-module #11135 org_purge restates the full cross-module table list from 20270604020000_ludy_sign_page_engagement.sql to delete ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan inside the ludy.org_purge window ahead of ludy_hr.department and ludy_hr.work_location
+-- migration-lint: cross-module #11135 org_purge restates the full cross-module table list from 20270604030000_ludy_sign_template_catalog_source.sql to delete ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan inside the ludy.org_purge window ahead of ludy_hr.department and ludy_hr.work_location
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -858,7 +858,7 @@ DECLARE
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
-    'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
+    'ludy_sign.template_catalog_source', 'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
     'ludy_sign.envelope_anchor_receipt', 'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_comment', 'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer_page_view', 'ludy_sign.signer', 'ludy_sign.envelope_page_text', 'ludy_sign.envelope_document', 'ludy_sign.envelope_installment', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope_star', 'ludy_sign.envelope_folder', 'ludy_sign.folder', 'ludy_sign.clause_snippet', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
     'ludy_hr.preboarding_invite', 'ludy_hr.record_minutes', 'ludy_hr.interview_booking_link', 'ludy_hr.interview_scorecard', 'ludy_hr.job_offer', 'ludy_hr.candidate', 'ludy_hr.job_opening',

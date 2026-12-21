@@ -4787,6 +4787,7 @@ type Refined = Tables<{
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
+  'ludy_sign.template_catalog_source': G.SignTemplateCatalogSourceTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
