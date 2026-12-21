@@ -183,14 +183,18 @@ export function Badge(props: { label: string; tone?: 'info' | 'warn' | 'danger' 
 export function Banner(props: {
   tone: 'info' | 'warn' | 'danger';
   children: ReactNode;
+  accessibilityRole?: 'summary' | 'alert';
+  accessibilityLiveRegion?: 'polite' | 'assertive';
 }) {
   const palette = usePalette();
   const borderColor = props.tone === 'danger' ? palette.danger : props.tone === 'warn' ? palette.warning : palette.border;
   const backgroundColor = props.tone === 'warn' ? palette.warningBg : palette.surface;
   return (
     <View
-      accessibilityRole="summary"
-      accessibilityLiveRegion={props.tone === 'danger' ? 'assertive' : 'polite'}
+      accessibilityRole={props.accessibilityRole ?? 'summary'}
+      accessibilityLiveRegion={
+        props.accessibilityLiveRegion ?? (props.tone === 'danger' ? 'assertive' : 'polite')
+      }
       style={[styles.banner, { borderColor, backgroundColor }]}
     >
       {props.children}
