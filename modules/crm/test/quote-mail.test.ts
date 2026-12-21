@@ -42,8 +42,39 @@ describe('renderQuoteMail', () => {
     expect(mail.text).toContain('A <b>"B"</b> & C D gửi Quý khách');
   });
 
+  it('renders an English quote email with USD formatting for global orgs (#11194)', () => {
+    const enData = {
+      ...data,
+      lang: 'en',
+      currency: 'USD',
+      org: 'Acme Global LLC',
+      total: '1250.50',
+    };
+    const mail = renderQuoteMail(enData, {
+      publicUrl: 'https://app.example.test',
+      replyTo: 'sales@acme.test',
+      brand: 'Ludy',
+      token: TOKEN,
+      pdfAttached: true,
+    });
+    expect(mail.text).toContain('Acme Global LLC sent you quote BG-2026-0007, total USD 1,250.50, valid until 2026-12-01.');
+    expect(mail.text).toContain('A PDF copy of this quote is attached to this email.');
+    expect(mail.text).toContain(`https://app.example.test/-/quote#${TOKEN}`);
+    expect(mail.html).toContain('View quote');
+    expect(mail.html).toContain(`href="https://app.example.test/-/quote#${TOKEN}"`);
+    expect(mail.replyTo).toBe('sales@acme.test');
+
+    const withoutPdf = renderQuoteMail(enData, {
+      publicUrl: 'https://app.example.test',
+      replyTo: null,
+      token: TOKEN,
+    });
+    expect(withoutPdf.text).toContain('print or save it as PDF');
+    expect(withoutPdf.text).not.toContain('attached');
+  });
+
   it('refuses merge data that is not a quote mail: another language, a token or any extra field, a number that is not an amount', () => {
-    for (const bad of [{ ...data, lang: 'en' }, { ...data, token: TOKEN }, { ...data, quoteId: 'nope' }, { ...data, total: '12.34567' }, { ...data, validUntil: '1/12/2026' }, { ...data, extra: 1 }, { ...data, org: '' }]) {
+    for (const bad of [{ ...data, lang: 'fr' }, { ...data, token: TOKEN }, { ...data, quoteId: 'nope' }, { ...data, total: '12.34567' }, { ...data, validUntil: '1/12/2026' }, { ...data, extra: 1 }, { ...data, org: '' }]) {
       expect(zQuoteMail.safeParse(bad).success).toBe(false);
       expect(() => renderQuoteMail(bad, { publicUrl: 'https://app.example.test', replyTo: null, token: TOKEN })).toThrow();
     }

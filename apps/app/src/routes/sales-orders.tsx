@@ -28,6 +28,7 @@ import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSke
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { foldWord } from '../lib/search-fold.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -39,6 +40,19 @@ export interface SalesOrdersKpi {
   confirmedTotal: string;
   cancelledCount: number;
   cancelledTotal: string;
+}
+
+export interface SalesOrderCurrencyBucket {
+  currency: string;
+  count: number;
+  total: string;
+}
+
+export interface SalesOrdersMultiCurrencyKpi {
+  confirmedCount: number;
+  confirmedByCurrency: SalesOrderCurrencyBucket[];
+  cancelledCount: number;
+  cancelledByCurrency: SalesOrderCurrencyBucket[];
 }
 
 export type OrderInvoiceSummaryState = 'none' | 'draft' | 'partial' | 'issued';
@@ -90,6 +104,59 @@ export function summarizeSalesOrders(items: readonly SalesOrderSummary[]): Sales
     cancelledCount,
     cancelledTotal: cancelledTotal.toFixed(),
   };
+}
+
+/** Aggregates confirmed and cancelled sales orders per currency using Decimal (never sums mixed currencies). */
+export function summarizeSalesOrdersByCurrency(
+  items: readonly SalesOrderSummary[],
+  fallbackCurrency = 'VND',
+): SalesOrdersMultiCurrencyKpi {
+  const confirmed = new Map<string, { count: number; total: InstanceType<typeof Decimal> }>();
+  const cancelled = new Map<string, { count: number; total: InstanceType<typeof Decimal> }>();
+  let confirmedCount = 0;
+  let cancelledCount = 0;
+
+  for (const order of items) {
+    const currency = order.currency ?? fallbackCurrency;
+    let amount: InstanceType<typeof Decimal> | null = null;
+    try {
+      const parsed = new Decimal(order.total);
+      if (parsed.isFinite()) amount = parsed;
+    } catch {
+      amount = null;
+    }
+    if (order.status === 'confirmed') {
+      confirmedCount += 1;
+      const entry = confirmed.get(currency) ?? { count: 0, total: new Decimal(0) };
+      entry.count += 1;
+      if (amount !== null) entry.total = entry.total.plus(amount);
+      confirmed.set(currency, entry);
+    } else if (order.status === 'cancelled') {
+      cancelledCount += 1;
+      const entry = cancelled.get(currency) ?? { count: 0, total: new Decimal(0) };
+      entry.count += 1;
+      if (amount !== null) entry.total = entry.total.plus(amount);
+      cancelled.set(currency, entry);
+    }
+  }
+
+  const toBuckets = (map: Map<string, { count: number; total: InstanceType<typeof Decimal> }>): SalesOrderCurrencyBucket[] => {
+    if (map.size === 0) return [{ currency: fallbackCurrency, count: 0, total: '0' }];
+    return [...map.entries()]
+      .sort(([a], [b]) => (a === fallbackCurrency ? -1 : b === fallbackCurrency ? 1 : a.localeCompare(b)))
+      .map(([currency, entry]) => ({ currency, count: entry.count, total: entry.total.toFixed() }));
+  };
+
+  return {
+    confirmedCount,
+    confirmedByCurrency: toBuckets(confirmed),
+    cancelledCount,
+    cancelledByCurrency: toBuckets(cancelled),
+  };
+}
+
+function formatOrderCurrencyBuckets(buckets: readonly SalesOrderCurrencyBucket[], locale: Locale): string {
+  return buckets.map((b) => formatMoney(b.total, locale, b.currency)).join(' · ');
 }
 
 /** Filters loaded sales orders by status and accent-insensitive text across order number, quote number, deal title, and customer name. */
@@ -153,6 +220,8 @@ export function SalesOrdersPage() {
 
   useModulesVersion();
   const withFinance = financeModuleEnabled();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
 
   const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
     input: (cursor: SalesOrderCursor | undefined) => ({
@@ -218,7 +287,7 @@ export function SalesOrdersPage() {
     );
   const activeUnfiltered = currentUnfiltered ?? (snapshotFresh ? unfilteredSnapshot : null);
   const kpiSource = activeUnfiltered ? activeUnfiltered.items : loadedRows;
-  const kpi = useMemo(() => summarizeSalesOrders(kpiSource), [kpiSource]);
+  const kpi = useMemo(() => summarizeSalesOrdersByCurrency(kpiSource, orgBaseCurrency), [kpiSource, orgBaseCurrency]);
   const confirmedComplete = activeUnfiltered
     ? !activeUnfiltered.hasMore
     : statusFilter === 'confirmed' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
@@ -297,7 +366,7 @@ export function SalesOrdersPage() {
             !confirmedKnown ? (
               t('ordersWorkspace.notLoaded')
             ) : confirmedComplete ? (
-              <MoneyText>{formatMoney(kpi.confirmedTotal, locale, 'VND')}</MoneyText>
+              <MoneyText>{formatOrderCurrencyBuckets(kpi.confirmedByCurrency, locale)}</MoneyText>
             ) : (
               t('ordersWorkspace.loadedCountPlus', { count: String(kpi.confirmedCount) })
             )
@@ -327,7 +396,7 @@ export function SalesOrdersPage() {
             !cancelledKnown
               ? t('ordersWorkspace.selectAllToView')
               : cancelledComplete
-                ? formatMoney(kpi.cancelledTotal, locale, 'VND')
+                ? formatOrderCurrencyBuckets(kpi.cancelledByCurrency, locale)
                 : t('ordersWorkspace.loadAllForTotal')
           }
           active={statusFilter === 'cancelled'}
@@ -505,7 +574,7 @@ export function SalesOrdersPage() {
                   <TableCell data-label={t('ordersWorkspace.columns.total')} className="text-right text-sm">
                     <div className="flex flex-col sm:items-end">
                       <MoneyText className="font-semibold text-foreground">
-                        {formatMoney(order.total, locale, 'VND')}
+                        {formatMoney(order.total, locale, order.currency ?? orgBaseCurrency)}
                       </MoneyText>
                       <span className="text-xs text-muted-foreground tabular-nums">
                         {t('workspace.lineCount', { count: String(order.lineCount) })}

@@ -266,6 +266,41 @@ describe('the report panels', () => {
     expect(html).not.toContain('<dl');
   });
 
+  it('renders QuotesPanel per currency without summing mixed currencies (#11194)', () => {
+    client.current.setQueryData(['org', 'get', null], { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' });
+    client.current.setQueryData(['crm', 'quotes', 'report', { days: 90 }], {
+      days: 90,
+      currency: null,
+      mixedCurrencies: true,
+      sent: { count: 2, total: '0' },
+      byStatus: [
+        { status: 'sent', count: 2, total: '0' },
+        { status: 'accepted', count: 1, total: '0' },
+      ],
+      byCurrency: [
+        {
+          currency: 'USD',
+          sent: { count: 1, total: '1250.50' },
+          byStatus: [
+            { status: 'sent', count: 1, total: '1250.50' },
+            { status: 'accepted', count: 1, total: '1250.50' },
+          ],
+        },
+        {
+          currency: 'EUR',
+          sent: { count: 1, total: '800.00' },
+          byStatus: [{ status: 'sent', count: 1, total: '800.00' }],
+        },
+      ],
+    });
+    const html = render(<QuotesPanel slug="acme" />);
+    expect(html).toContain(formatMoney('1250.50', activeLocale(), 'USD'));
+    expect(html).toContain(formatMoney('800.00', activeLocale(), 'EUR'));
+    expect(html).toContain(' · ');
+    expect(html).not.toContain('2.050');
+    expect(html).not.toContain('2,050');
+  });
+
   it('says no ad account is connected yet', () => {
     client.current.setQueryData(['ads', 'accounts', null], []);
     expect(render(<AdsPanel slug="acme" />)).toContain(T.ads.empty);

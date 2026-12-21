@@ -222,12 +222,13 @@ await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
-const { QuotesPage, filterQuotes, summarizeQuoteReport } = await import('../src/routes/quotes.tsx');
+const { QuotesPage, filterQuotes, summarizeQuoteReport, summarizeQuoteReportByCurrency } = await import('../src/routes/quotes.tsx');
 const {
   SalesOrdersPage,
   filterSalesOrders,
   summarizeOrderInvoiceState,
   summarizeSalesOrders,
+  summarizeSalesOrdersByCurrency,
 } = await import('../src/routes/sales-orders.tsx');
 
 function makeQuote(id: string, over: Partial<QuoteSummary> = {}): QuoteSummary {
@@ -885,5 +886,120 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(deniedMount.container.querySelector('[data-testid="order-workspace-invoice-badge"]')).toBeNull();
     expect(deniedMount.container.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
     expect(deniedMount.container.textContent).not.toContain('FORBIDDEN');
+  });
+
+  it('groups mixed currencies cleanly without summing them on QuotesPage and SalesOrdersPage (#11194)', () => {
+    const mixedReport: QuoteReport = {
+      days: null,
+      currency: null,
+      mixedCurrencies: true,
+      sent: { count: 2, total: '0' },
+      byStatus: [
+        { status: 'sent', count: 2, total: '0' },
+        { status: 'accepted', count: 2, total: '0' },
+      ],
+      byCurrency: [
+        {
+          currency: 'USD',
+          sent: { count: 1, total: '1250.50' },
+          byStatus: [
+            { status: 'sent', count: 1, total: '1250.50' },
+            { status: 'accepted', count: 1, total: '500.00' },
+          ],
+        },
+        {
+          currency: 'EUR',
+          sent: { count: 1, total: '800.00' },
+          byStatus: [
+            { status: 'sent', count: 1, total: '800.00' },
+            { status: 'accepted', count: 1, total: '400.00' },
+          ],
+        },
+      ],
+    };
+
+    const groupedQuotes = summarizeQuoteReportByCurrency(mixedReport, 'USD');
+    expect(groupedQuotes.sent).toEqual({
+      count: 2,
+      byCurrency: [
+        { currency: 'USD', count: 1, total: '1250.50' },
+        { currency: 'EUR', count: 1, total: '800.00' },
+      ],
+    });
+    expect(groupedQuotes.accepted).toEqual({
+      count: 2,
+      byCurrency: [
+        { currency: 'USD', count: 1, total: '500.00' },
+        { currency: 'EUR', count: 1, total: '400.00' },
+      ],
+    });
+
+    const groupedOrders = summarizeSalesOrdersByCurrency(
+      [
+        makeOrder(ORDER_1_ID, { status: 'confirmed', total: '1250.50', currency: 'USD' }),
+        makeOrder(ORDER_2_ID, { status: 'confirmed', total: '800.00', currency: 'EUR' }),
+        makeOrder(ORDER_3_ID, { status: 'confirmed', total: '249.50', currency: 'USD' }),
+      ],
+      'USD',
+    );
+    expect(groupedOrders).toEqual({
+      confirmedCount: 3,
+      confirmedByCurrency: [
+        { currency: 'USD', count: 2, total: '1500' },
+        { currency: 'EUR', count: 1, total: '800' },
+      ],
+      cancelledCount: 0,
+      cancelledByCurrency: [],
+    });
+
+    setActiveLocale('en');
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' });
+    testState.queryClient.setQueryData(['crm', 'quotes', 'report', { days: null }, 'acme'], mixedReport);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'list', {}, 'acme'], {
+      pages: [
+        {
+          items: [
+            makeQuote(QUOTE_1_ID, { status: 'sent', total: '1250.50', currency: 'USD' }),
+            makeQuote(QUOTE_2_ID, { status: 'accepted', total: '800.00', currency: 'EUR' }),
+          ],
+          next: null,
+        },
+      ],
+      pageParams: [undefined],
+    });
+
+    const quotesHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuotesPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(quotesHtml).toContain('$1,250.50 · €800.00');
+    expect(quotesHtml).not.toContain('2,050.50');
+    expect(quotesHtml).not.toContain('₫');
+
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'list', {}, 'acme'], {
+      pages: [
+        {
+          items: [
+            makeOrder(ORDER_1_ID, { status: 'confirmed', total: '1250.50', currency: 'USD' }),
+            makeOrder(ORDER_2_ID, { status: 'confirmed', total: '800.00', currency: 'EUR' }),
+          ],
+          next: null,
+        },
+      ],
+      pageParams: [undefined],
+    });
+    const ordersHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <SalesOrdersPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(ordersHtml).toContain('$1,250.50 · €800.00');
+    expect(ordersHtml).not.toContain('2,050.50');
+    expect(ordersHtml).not.toContain('₫');
   });
 });

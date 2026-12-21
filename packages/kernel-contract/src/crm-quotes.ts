@@ -4,7 +4,7 @@
 // uses), never taken from the caller.
 import { z } from 'zod';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
-import { zId } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.quote say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
@@ -88,6 +88,7 @@ export const zQuoteSave = z
     dealId: zId.optional(),
     version: z.number().int().min(1).optional(),
     validUntil: zDate.optional(),
+    currency: zBaseCurrency.optional(),
     notes: zText.nullable().optional(),
     terms: zText.nullable().optional(),
     lines: z.array(zQuoteLineInput).max(QUOTE_LINES_MAX),
@@ -157,6 +158,7 @@ export const zQuoteSummary = z.strictObject({
   status: z.enum(QUOTE_STATUSES),
   expired: z.boolean(),
   validUntil: z.string(),
+  currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
@@ -219,6 +221,8 @@ export const zQuoteDefaults = z.strictObject({
   validDays: z.number().int(),
   defaultVat: z.string(),
   defaultTerms: z.string().nullable(),
+  baseCurrency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   hints: z.array(zQuoteHint),
 });
 export type QuoteDefaults = z.infer<typeof zQuoteDefaults>;
@@ -265,6 +269,8 @@ export interface QuoteDocument {
   sentAt: string;
   notes: string | null;
   terms: string | null;
+  currency?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -359,10 +365,19 @@ export const QUOTE_REPORT_DAYS = [30, 90, 365] as const;
 export const zQuoteReportQuery = z.strictObject({ days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional() });
 export type QuoteReportQuery = z.infer<typeof zQuoteReportQuery>;
 export const zQuoteReportFigure = z.strictObject({ count: z.number().int(), total: z.string() });
-export const zQuoteReport = z.strictObject({
-  days: z.number().int().nullable(),
+export const zQuoteReportCurrencyGroup = z.strictObject({
+  currency: z.string(),
   sent: zQuoteReportFigure,
   byStatus: z.array(zQuoteReportFigure.extend({ status: z.enum(QUOTE_STATUSES) })),
+});
+export type QuoteReportCurrencyGroup = z.infer<typeof zQuoteReportCurrencyGroup>;
+export const zQuoteReport = z.strictObject({
+  days: z.number().int().nullable(),
+  currency: z.string().nullable().optional(),
+  mixedCurrencies: z.boolean().optional(),
+  sent: zQuoteReportFigure,
+  byStatus: z.array(zQuoteReportFigure.extend({ status: z.enum(QUOTE_STATUSES) })),
+  byCurrency: z.array(zQuoteReportCurrencyGroup).optional(),
 });
 export type QuoteReport = z.infer<typeof zQuoteReport>;
 

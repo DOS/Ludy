@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import {
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
+  CURRENCY_MINOR_UNITS,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
   zId,
@@ -79,6 +80,7 @@ interface QuoteForDecision {
   status: string;
   version: number;
   valid_until: Date | string;
+  currency: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -96,7 +98,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -248,6 +250,7 @@ export const quoteAccept = defineCommand({
         issuer_entity_id: quote.issuer_entity_id,
         number,
         order_date: acceptedOn,
+        currency: quote.currency,
         buyer_name: quote.buyer_name,
         buyer_tax_code: quote.buyer_tax_code,
         buyer_address: quote.buyer_address,
@@ -359,6 +362,7 @@ interface SelfAcceptedQuoteRow {
   buyer_tax_code: string | null;
   buyer_address: string | null;
   buyer_email: string | null;
+  currency: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -465,6 +469,7 @@ async function ensurePublicAcceptedSalesOrder(
       issuer_entity_id: quote.issuer_entity_id,
       number: orderNumber,
       order_date: acceptedOn,
+      currency: quote.currency,
       buyer_name: quote.buyer_name,
       buyer_tax_code: quote.buyer_tax_code,
       buyer_address: quote.buyer_address,
@@ -549,6 +554,7 @@ export const quotePublicAcceptFinalize = defineCommand({
         'buyer_tax_code',
         'buyer_address',
         'buyer_email',
+        'currency',
         'subtotal',
         'vat_amount',
         'total',
@@ -633,6 +639,7 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.buyer_tax_code',
         'q.buyer_address',
         'q.buyer_email',
+        'q.currency',
         'q.subtotal',
         'q.vat_amount',
         'q.total',
@@ -691,6 +698,7 @@ interface OrderRow {
   party_id: string;
   buyer_name: string;
   order_date: Date | string;
+  currency: string;
   status: string;
   subtotal: string;
   vat_amount: string;
@@ -718,6 +726,7 @@ function base(ctx: Reader) {
       'o.party_id',
       'o.buyer_name',
       'o.order_date',
+      'o.currency',
       'o.status',
       'o.subtotal',
       'o.vat_amount',
@@ -745,6 +754,7 @@ function summary(r: OrderRow): SalesOrderSummary {
     partyId: r.party_id,
     buyerName: r.buyer_name,
     orderDate: day(r.order_date),
+    currency: r.currency,
     status: r.status as SalesOrderStatus,
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
@@ -816,7 +826,7 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   return {
     ...summary(row),
     issuerEntityId: extra.issuer_entity_id,
-    currency: 'VND',
+    currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
     acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
     cancelReason: extra.cancel_reason,
@@ -870,12 +880,13 @@ export const salesOrderHandoff = defineQuery({
   handler: async (ctx, input): Promise<SalesOrderHandoff> => {
     const order = await loadOrder(ctx, input.orderId);
     if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
+    const minorUnits = CURRENCY_MINOR_UNITS[order.currency] ?? 0;
     return {
       orderId: order.id,
       orderNumber: order.number,
       orderDate: order.orderDate,
       legalEntityId: order.issuerEntityId,
-      currency: 'VND',
+      currency: order.currency,
       buyer: order.buyer,
       lines: order.lines.map((l) => ({
         lineNo: l.lineNo,
@@ -888,7 +899,7 @@ export const salesOrderHandoff = defineQuery({
         discountPercent: l.discountPercent,
         discountAmount:
           l.kind === 'item' && l.quantity !== null && l.unitPrice !== null
-            ? money(l.quantity).times(money(l.unitPrice)).times(money(l.discountPercent)).dividedBy(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed()
+            ? money(l.quantity).times(money(l.unitPrice)).times(money(l.discountPercent)).dividedBy(100).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP).toFixed()
             : '0',
         amount: l.amount,
         vatRate: l.vatRate,

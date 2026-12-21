@@ -1646,6 +1646,7 @@ export interface CrmQuoteTable {
   accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
   accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  currency: Generated<string>;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1758,6 +1759,7 @@ export interface CrmSalesOrderTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.sales_target */

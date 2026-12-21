@@ -384,7 +384,9 @@ export function QuotesPanel({ slug }: { slug: string }) {
   const f = useFormat();
   const [period, setPeriod] = useState<(typeof QUOTE_PERIODS)[number]>('90');
   const days = period === 'all' ? null : (Number(period) as 30 | 90 | 365);
+  const org = useQuery(orpc.org.get.queryOptions());
   const report = useQuery(orpc.crm.quotes.report.queryOptions({ input: { days } }));
+  const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
   const link = (
     <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
       {t('open')}
@@ -392,6 +394,23 @@ export function QuotesPanel({ slug }: { slug: string }) {
   );
   const of = (status: string) => report.data?.byStatus.find((s) => s.status === status);
   const total = report.data ? report.data.byStatus.reduce((n, s) => n + s.count, 0) : 0;
+  const reportCurrency = report.data?.currency ?? orgBaseCurrency;
+  const currencyGroups = report.data?.byCurrency ?? [];
+  const isMixedCurrencies = Boolean(report.data?.mixedCurrencies && currencyGroups.length > 1);
+  const formatSentTotal = (): string => {
+    if (!report.data) return f.money('0', reportCurrency);
+    if (!isMixedCurrencies) return f.money(report.data.sent.total, reportCurrency);
+    const parts = currencyGroups.filter((g) => g.sent.count > 0).map((g) => f.money(g.sent.total, g.currency));
+    return parts.length > 0 ? parts.join(' · ') : f.money('0', orgBaseCurrency);
+  };
+  const formatStatusTotal = (status: string, singleTotal: string): string => {
+    if (!isMixedCurrencies) return f.money(singleTotal, reportCurrency);
+    const parts = currencyGroups
+      .map((g) => ({ currency: g.currency, row: g.byStatus.find((s) => s.status === status) }))
+      .filter((entry): entry is { currency: string; row: NonNullable<typeof entry.row> } => Boolean(entry.row && entry.row.count > 0))
+      .map((entry) => f.money(entry.row.total, entry.currency));
+    return parts.length > 0 ? parts.join(' · ') : f.money('0', orgBaseCurrency);
+  };
   return (
     <section aria-label={t('title')}>
       <ReportSectionHeader title={t('title')} hint={t('hint')} info={t('note')} link={link} />
@@ -422,25 +441,25 @@ export function QuotesPanel({ slug }: { slug: string }) {
             <StatCard
               density="compact"
               label={t('sent')}
-              value={<MoneyText>{f.money(report.data.sent.total)}</MoneyText>}
+              value={<MoneyText>{formatSentTotal()}</MoneyText>}
               hint={t('count', { count: report.data.sent.count })}
             />
             <StatCard
               density="compact"
               label={t('waiting')}
-              value={<MoneyText>{f.money(of('sent')?.total ?? '0')}</MoneyText>}
+              value={<MoneyText>{formatStatusTotal('sent', of('sent')?.total ?? '0')}</MoneyText>}
               hint={t('count', { count: of('sent')?.count ?? 0 })}
             />
             <StatCard
               density="compact"
               label={t('accepted')}
-              value={<MoneyText>{f.money(of('accepted')?.total ?? '0')}</MoneyText>}
+              value={<MoneyText>{formatStatusTotal('accepted', of('accepted')?.total ?? '0')}</MoneyText>}
               hint={t('count', { count: of('accepted')?.count ?? 0 })}
             />
             <StatCard
               density="compact"
               label={t('declined')}
-              value={<MoneyText>{f.money(of('declined')?.total ?? '0')}</MoneyText>}
+              value={<MoneyText>{formatStatusTotal('declined', of('declined')?.total ?? '0')}</MoneyText>}
               hint={t('count', { count: of('declined')?.count ?? 0 })}
             />
           </StatStrip>
@@ -449,7 +468,7 @@ export function QuotesPanel({ slug }: { slug: string }) {
               <TableRow key={s.status}>
                 <TableCell className="text-sm">{t(`statuses.${s.status}`)}</TableCell>
                 <TableCell className="text-right text-sm tabular-nums">{f.number(s.count)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.money(s.total)}</TableCell>
+                <TableCell className="text-right text-sm tabular-nums">{formatStatusTotal(s.status, s.total)}</TableCell>
               </TableRow>
             ))}
           </DataTable>
