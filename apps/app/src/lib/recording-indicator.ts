@@ -21,10 +21,19 @@ const listeners = new Set<() => void>();
 
 export function setLocalRecording(next: LocalRecording | null): void {
   current = next;
-  for (const listener of listeners) listener();
+  const snapshot = [...listeners];
+  for (const listener of snapshot) {
+    if (!listeners.has(listener)) continue;
+    try {
+      listener();
+    } catch {
+      // One failing subscriber must not abort notifications to later listeners or callers such as syncSideEffects().
+    }
+  }
 }
 
 export const subscribeLocalRecording = (listener: () => void): (() => void) => {
+  if (typeof listener !== 'function') return () => undefined;
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
