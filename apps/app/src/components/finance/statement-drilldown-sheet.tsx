@@ -20,6 +20,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
+import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
 import {
@@ -218,7 +219,10 @@ export function StatementDrilldownSheet({
               params={{ slug }}
               search={{ from: target.fromDate, to: target.toDate }}
               onClick={onClose}
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'sm' }),
+                'h-auto min-h-11 max-w-full whitespace-normal py-2',
+              )}
               data-testid="statement-drilldown-open-journal"
             >
               {t('drilldown.openPeriodJournal')}
@@ -496,6 +500,7 @@ export function StatementVarianceCommentaryCard({
   const t = useTranslations('ledger');
   const f = useFormat();
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+  const ai = useAiAvailability('finance');
   const [requestedFingerprint, setRequestedFingerprint] = useState<string | null>(null);
 
   const movers = useMemo(() => (variance?.topMovers.combined ?? []).slice(0, 5), [variance]);
@@ -504,10 +509,10 @@ export function StatementVarianceCommentaryCard({
 
   const basisSummary = useMemo(() => {
     const parts: string[] = [];
-    if (compareB01AsOf) parts.push(`B01 vs ${f.date(compareB01AsOf)}`);
-    if (compareB02Period) parts.push(`B02 vs ${compareB02Period}`);
+    if (compareB01AsOf) parts.push(t('commentary.basisB01', { date: f.date(compareB01AsOf) }));
+    if (compareB02Period) parts.push(t('commentary.basisB02', { period: compareB02Period }));
     return parts.length > 0 ? parts.join(' · ') : null;
-  }, [compareB01AsOf, compareB02Period, f]);
+  }, [compareB01AsOf, compareB02Period, f, t]);
 
   const fingerprint = useMemo(
     () =>
@@ -577,6 +582,7 @@ export function StatementVarianceCommentaryCard({
   }, [optedInForScope, commentaryQuery.isFetching, commentaryQuery.isError, activeData, t]);
 
   const canTriggerAi =
+    ai.status === 'ready' &&
     hasMovers &&
     !aiUsed &&
     !(optedInForScope && (activeData?.ai === 'off' || activeData?.ai === 'quiet'));
@@ -603,7 +609,7 @@ export function StatementVarianceCommentaryCard({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 max-w-full whitespace-normal text-left"
+              className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
               loading={commentaryQuery.isFetching}
               onClick={() => {
                 if (optedInForScope) {

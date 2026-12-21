@@ -57,6 +57,7 @@ import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
@@ -158,22 +159,22 @@ export function StatementImportPreview({
           data-testid="bank-import-verification-bar"
         >
           {pdfMeta && (
-            <Badge variant="outline" className="max-w-full whitespace-normal text-left" data-testid="bank-detected-badge">
+            <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-detected-badge">
               {t('pdfBankDetected', { bank: t(`pdfBankNames.${pdfMeta.bankCode}`) })}
             </Badge>
           )}
           {pdfMeta?.accountNumberMask && (
-            <Badge variant="secondary" className="max-w-full font-mono whitespace-normal text-left" data-testid="bank-pdf-account-mask">
+            <Badge variant="secondary" className="h-auto max-w-full font-mono whitespace-normal text-left leading-snug" data-testid="bank-pdf-account-mask">
               {t('pdfAccountMask', { mask: pdfMeta.accountNumberMask })}
             </Badge>
           )}
           {verification.status === 'verified' && (
-            <Badge variant="success" className="max-w-full whitespace-normal text-left" data-testid="bank-balance-verification-badge">
+            <Badge variant="success" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-balance-verification-badge">
               {t('balanceVerifiedBadge')}
             </Badge>
           )}
           {verification.status === 'mismatch' && (
-            <Badge variant="warning" className="max-w-full whitespace-normal text-left" data-testid="bank-balance-verification-badge">
+            <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="bank-balance-verification-badge">
               {t('balanceMismatchBadge')}
             </Badge>
           )}
@@ -472,7 +473,7 @@ export function StatementImport({
           type="button"
           variant="outline"
           loading={file.status === 'reading' || file.status === 'reading_pdf'}
-          className="min-h-11 max-w-full whitespace-normal"
+          className="h-auto min-h-11 max-w-full whitespace-normal py-2"
           onClick={() => inputRef.current?.click()}
           data-testid="bank-statement-pick-button"
         >
@@ -1075,7 +1076,7 @@ export function BankPage() {
   }, [account, month, entity.legalEntityId]);
   useEffect(() => {
     if (rotatedLink) {
-      rotatedLinkBannerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      rotatedLinkBannerRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
     }
   }, [rotatedLink]);
   const openBankLineIdSet = useMemo(() => new Set(openBankLines.map((l) => l.id)), [openBankLines]);
@@ -1116,10 +1117,22 @@ export function BankPage() {
   const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
   const bankShortcutEntries = useMemo(
     () =>
-      BANK_SHORTCUT_ENTRIES.map((entry) =>
+      BANK_SHORTCUT_ENTRIES.filter((entry) => canImport || entry.id !== 'preview').map((entry) =>
         entry.id === 'preview' ? { ...entry, label: tShortcuts('bankPreviewLabel') } : entry,
       ),
-    [tShortcuts],
+    [canImport, tShortcuts],
+  );
+  const handleBankPreviewShortcut = useCallback(
+    (lineId: string) => {
+      if (!canImport) return;
+      const found = visibleBankLines.find((l) => l.id === lineId);
+      if (!found || found.state.status !== 'open') return;
+      setEnteringDeposit(null);
+      setEnteringTransfer(null);
+      setLinking(null);
+      setEntering(found);
+    },
+    [canImport, visibleBankLines],
   );
   const {
     legendOpen: bankLegendOpen,
@@ -1128,18 +1141,7 @@ export function BankPage() {
     getRowProps: getBankRowProps,
   } = useKeyboardBatchGrid({
     rowIds: visibleBankLineIds,
-    onPreview: useCallback(
-      (lineId: string) => {
-        if (!canImport) return;
-        const found = visibleBankLines.find((l) => l.id === lineId);
-        if (!found || found.state.status !== 'open') return;
-        setEnteringDeposit(null);
-        setEnteringTransfer(null);
-        setLinking(null);
-        setEntering(found);
-      },
-      [canImport, visibleBankLines],
-    ),
+    onPreview: canImport ? handleBankPreviewShortcut : undefined,
     onEscape: useCallback(() => {
       if (entering) {
         setEntering(null);
@@ -1184,7 +1186,7 @@ export function BankPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-11"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                 data-testid="bank-open-doc-requests-panel"
                 onClick={() => setDocRequestsPanelOpen(true)}
               >
@@ -1259,7 +1261,9 @@ export function BankPage() {
             <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
               <div className="min-w-0">
                 <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
-                <p className="hidden text-xs text-subtle-foreground sm:block">{tShortcuts('bankInlineHint')}</p>
+                <p className="hidden text-xs text-subtle-foreground sm:block">
+                  {canImport ? tShortcuts('bankInlineHint') : tShortcuts('bankInlineHintReadOnly')}
+                </p>
               </div>
               <Button
                 ref={bankLegendTriggerRef}
@@ -1783,7 +1787,7 @@ export function BankPage() {
         return (
           <>
             <StickyActionBar>
-              <Button className="min-h-11" onClick={() => setDocumentRequestDrawerOpen(true)}>
+              <Button className="h-auto min-h-11 max-w-full whitespace-normal py-2" onClick={() => setDocumentRequestDrawerOpen(true)}>
                 {t('document_request_action', { count: String(selectedOpenLines.length), max: '50' })}
               </Button>
             </StickyActionBar>

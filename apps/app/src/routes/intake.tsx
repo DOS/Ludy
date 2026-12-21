@@ -21,6 +21,7 @@ import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
+  DEFAULT_SHORTCUT_ENTRIES,
   ShortcutLegendDialog,
   SpotCheckConfirmDialog,
   type SpotCheckItem,
@@ -95,6 +96,7 @@ export function IntakePage() {
   // Fail-closed RBAC matching modules/finance/src/intake.ts EDITORS (owner, admin, member).
   const canApproveBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
+  const isReadOnlyViewer = !orgQuery.isPending && orgQuery.data !== undefined && !canApproveBatch;
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -152,7 +154,7 @@ export function IntakePage() {
 
   const handleFiles = useCallback(
     async (files: File[]) => {
-      if (files.length === 0 || uploadingRef.current) return;
+      if (!canApproveBatch || files.length === 0 || uploadingRef.current) return;
       uploadingRef.current = true;
       setUploadError(null);
       setUploadProgress({ completed: 0, total: files.length });
@@ -205,7 +207,7 @@ export function IntakePage() {
         setUploadProgress(null);
       }
     },
-    [selectedBatchId, legalEntityId, refreshIntake, t],
+    [canApproveBatch, selectedBatchId, legalEntityId, refreshIntake, t],
   );
 
   const onDrop = useCallback(
@@ -336,6 +338,23 @@ export function IntakePage() {
   }, [canApproveBatch, selectedBatchId, approveBatchMutation.isPending, cleanHighItems, cleanHighIds, t]);
 
   const rowIds = useMemo(() => items.map((item) => item.id), [items]);
+  const intakeShortcutEntries = useMemo(
+    () =>
+      canApproveBatch
+        ? DEFAULT_SHORTCUT_ENTRIES
+        : DEFAULT_SHORTCUT_ENTRIES.filter((entry) => entry.id !== 'edit' && entry.id !== 'approve'),
+    [canApproveBatch],
+  );
+  const handleEditShortcut = useCallback(
+    (rowId: string) => {
+      if (!canApproveBatch) return;
+      const found = items.find((item) => item.id === rowId);
+      if (found && found.status !== 'approved') {
+        startEditingItem(found);
+      }
+    },
+    [canApproveBatch, items, startEditingItem],
+  );
   const { legendOpen, setLegendOpen, legendTriggerRef, getRowProps } = useKeyboardBatchGrid({
     rowIds,
     onPreview: useCallback(
@@ -345,17 +364,8 @@ export function IntakePage() {
       },
       [items],
     ),
-    onEdit: useCallback(
-      (rowId: string) => {
-        if (!canApproveBatch) return;
-        const found = items.find((item) => item.id === rowId);
-        if (found && found.status !== 'approved') {
-          startEditingItem(found);
-        }
-      },
-      [canApproveBatch, items, startEditingItem],
-    ),
-    onApproveBatch: openBatchApprove,
+    onEdit: canApproveBatch ? handleEditShortcut : undefined,
+    onApproveBatch: canApproveBatch ? openBatchApprove : undefined,
     onEscape: useCallback(() => {
       if (editingItemId) {
         setEditingItemId(null);
@@ -386,97 +396,109 @@ export function IntakePage() {
             >
               {t('shortcuts.buttonLabel')}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              loading={createBatchMutation.isPending}
-              disabled={createBatchMutation.isPending}
-              data-testid="new-batch-btn"
-              onClick={() => {
-                if (!createBatchMutation.isPending) {
-                  createBatchMutation.mutate(legalEntityId);
-                }
-              }}
-            >
-              {t('newBatch')}
-            </Button>
+            {canApproveBatch ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                loading={createBatchMutation.isPending}
+                disabled={createBatchMutation.isPending}
+                data-testid="new-batch-btn"
+                onClick={() => {
+                  if (canApproveBatch && !createBatchMutation.isPending) {
+                    createBatchMutation.mutate(legalEntityId);
+                  }
+                }}
+              >
+                {t('newBatch')}
+              </Button>
+            ) : null}
           </div>
         }
       />
 
       <AiEfficiencyStrip legalEntityId={legalEntityId} />
 
-      <Card>
-        <CardContent className="pt-6">
-          <div
-            role="button"
-            tabIndex={0}
-            aria-label={t('dropzoneAria')}
-            data-testid="universal-intake-dropzone"
-            onClick={() => fileInputRef.current?.click()}
-            onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) {
-                e.preventDefault();
-                fileInputRef.current?.click();
-              }
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
-            className={
-              dragging
-                ? 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-primary bg-muted/60 p-6 text-center transition-colors'
-                : 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-card p-6 text-center transition-colors hover:border-primary/60'
-            }
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={UNIVERSAL_ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                const picked = Array.from(e.target.files ?? []);
-                e.target.value = '';
-                void handleFiles(picked);
+      {canApproveBatch ? (
+        <Card>
+          <CardContent className="pt-6">
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label={t('dropzoneAria')}
+              data-testid="universal-intake-dropzone"
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
               }}
-            />
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+              className={
+                dragging
+                  ? 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-primary bg-muted/60 p-6 text-center transition-colors'
+                  : 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-card p-6 text-center transition-colors hover:border-primary/60'
+              }
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={UNIVERSAL_ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  void handleFiles(picked);
+                }}
+              />
+              {uploadProgress ? (
+                <div className="flex items-center gap-2 text-sm text-foreground" aria-hidden="true">
+                  <Spinner />{' '}
+                  <span>
+                    {t('uploadingFiles', {
+                      completed: String(uploadProgress.completed),
+                      total: String(uploadProgress.total),
+                    })}
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground">{t('dropzoneTitle')}</p>
+                  <p className="text-xs text-subtle-foreground">{t('dropzoneHint')}</p>
+                </div>
+              )}
+            </div>
             {uploadProgress ? (
-              <div className="flex items-center gap-2 text-sm text-foreground" aria-hidden="true">
-                <Spinner />{' '}
-                <span>
-                  {t('uploadingFiles', {
-                    completed: String(uploadProgress.completed),
-                    total: String(uploadProgress.total),
-                  })}
-                </span>
+              <div role="status" aria-live="polite" className="sr-only">
+                {t('uploadingFiles', {
+                  completed: String(uploadProgress.completed),
+                  total: String(uploadProgress.total),
+                })}
               </div>
-            ) : (
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">{t('dropzoneTitle')}</p>
-                <p className="text-xs text-subtle-foreground">{t('dropzoneHint')}</p>
+            ) : null}
+            {uploadError ? (
+              <div className="mt-3">
+                <ErrorText>{uploadError}</ErrorText>
               </div>
-            )}
-          </div>
-          {uploadProgress ? (
-            <div role="status" aria-live="polite" className="sr-only">
-              {t('uploadingFiles', {
-                completed: String(uploadProgress.completed),
-                total: String(uploadProgress.total),
-              })}
-            </div>
-          ) : null}
-          {uploadError ? (
-            <div className="mt-3">
-              <ErrorText>{uploadError}</ErrorText>
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : isReadOnlyViewer ? (
+        <Card>
+          <CardContent className="py-4">
+            <p className="text-xs text-muted-foreground" role="status" data-testid="intake-readonly-notice">
+              {t('readOnlyNotice')}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {selectedBatchId && cleanHighCount > 0 && canApproveBatch ? (
         <Card>
@@ -540,7 +562,9 @@ export function IntakePage() {
       <Card>
         <CardHeader className="space-y-1">
           <CardTitle>{t('queueTitle')}</CardTitle>
-          <p className="hidden text-xs text-subtle-foreground sm:block">{t('shortcuts.inlineHint')}</p>
+          <p className="hidden text-xs text-subtle-foreground sm:block">
+            {canApproveBatch ? t('shortcuts.inlineHint') : t('shortcuts.inlineHintReadOnly')}
+          </p>
         </CardHeader>
         <CardContent>
           {batchDetailQuery.isError ? (
@@ -812,6 +836,7 @@ export function IntakePage() {
       <ShortcutLegendDialog
         open={legendOpen}
         onOpenChange={setLegendOpen}
+        shortcuts={intakeShortcutEntries}
         finalFocus={() => (legendTriggerRef.current?.isConnected ? legendTriggerRef.current : true)}
       />
     </div>

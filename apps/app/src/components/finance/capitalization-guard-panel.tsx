@@ -10,20 +10,16 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   JOURNAL_VOUCHER_COMMAND,
-  vietnamToday,
   type CapitalizationAiVerdict,
   type CapitalizationGuardCandidate,
   type CapitalizationGuardReport,
-  type CapitalizationLegalRefId,
   type CapitalizationReclassificationProposal,
   type CapitalizationSeverity,
 } from '@ludy/kernel-contract';
 import {
   money,
-  resolveLegalCitation,
   sum,
-  type LegalCitationStatus,
-  type ResolvedLegalCitation,
+  type LegalCitationId,
 } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -45,7 +41,9 @@ import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { FixedAssetKind } from '../../lib/fixed-assets.ts';
 import { formatDate, formatMoney } from '../../lib/format.ts';
+import { scrollBehavior } from '../../lib/media.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
+import { LegalArticleDrawer, LegalCitationBadge } from './legal-article-drawer.tsx';
 
 export const CAPITALIZATION_GUARD_ANCHOR_ID = 'capitalization-guard';
 
@@ -137,32 +135,55 @@ export function computeProposalTotals(
   }
 }
 
-/** Compact display reference for the underlying source document or journal line. */
+/** Compact display reference for the underlying source document or journal line (never exposes raw UUIDs). */
 export function formatCandidateDocumentRef(
-  candidate: Pick<CapitalizationGuardCandidate, 'invoiceSeries' | 'invoiceNumber' | 'entryId' | 'lineNo'>,
+  candidate: Pick<CapitalizationGuardCandidate, 'invoiceSeries' | 'invoiceNumber' | 'lineNo'>,
+  journalLineFallback?: string,
 ): string {
   const num = candidate.invoiceNumber?.trim() ?? '';
   if (num !== '') {
     const series = candidate.invoiceSeries?.trim() ?? '';
     return series !== '' ? `${series}-${num}` : num;
   }
-  return `${candidate.entryId.slice(0, 8)}#L${candidate.lineNo}`;
+  return journalLineFallback ?? `#${candidate.lineNo}`;
 }
 
-/** Safely resolves a bitemporal Vietnamese tax-law citation as of the candidate's posting date. */
-export function resolveCandidateLegalCitation(
-  legalRefId: CapitalizationLegalRefId,
-  entryDate: string,
-): ResolvedLegalCitation | null {
-  try {
-    return resolveLegalCitation(legalRefId, entryDate);
-  } catch {
-    try {
-      return resolveLegalCitation(legalRefId, vietnamToday());
-    } catch {
-      return null;
-    }
+function fnv1a32(input: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
   }
+  return hash >>> 0;
+}
+
+/** Deterministic RFC-4122 v5-formatted UUID scoped to (legalEntityId, candidateKey, reclassificationDate) so retries never duplicate proposals. */
+export function buildReclassificationIdempotencyKey(
+  legalEntityId: string | null | undefined,
+  candidateKey: string,
+  reclassificationDate: string,
+): string {
+  const seed = `cap-reclass:${legalEntityId?.trim() || 'org'}:${candidateKey.trim()}:${reclassificationDate.trim()}`;
+  const h1 = fnv1a32(`a:${seed}`, 0x811c9dc5);
+  const h2 = fnv1a32(`b:${seed}`, 0x9e3779b9);
+  const h3 = fnv1a32(`c:${seed}`, 0x85ebca6b);
+  const h4 = fnv1a32(`d:${seed}`, 0xc2b2ae35);
+
+  const p1 = h1.toString(16).padStart(8, '0');
+  const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
+  const p3 = (0x5000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
+  const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
+  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0')).slice(0, 12);
+  return `${p1}-${p2}-${p3}-${p4}-${p5}`;
+}
+
+/** Safely reads optional backend-surfaced pendingProposalId without coupling to contract rollouts. */
+export function candidatePendingProposalId(candidate: CapitalizationGuardCandidate): string | null {
+  if ('pendingProposalId' in candidate && typeof candidate.pendingProposalId === 'string') {
+    const trimmed = candidate.pendingProposalId.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
 }
 
 /** Builds a reviewable prefill payload for AssetFormPanel from a capitalization candidate. */
@@ -208,15 +229,6 @@ export function filterCandidatesBySeverity(
   return candidates.filter((c) => c.severity === filter);
 }
 
-function legalStatusVariant(
-  status: LegalCitationStatus,
-): 'success' | 'brand' | 'warning' | 'secondary' {
-  if (status === 'effective') return 'success';
-  if (status === 'amended') return 'brand';
-  if (status === 'superseded') return 'warning';
-  return 'secondary';
-}
-
 function verdictBadgeVariant(
   verdict: CapitalizationAiVerdict,
   isAi: boolean,
@@ -229,9 +241,8 @@ function verdictBadgeVariant(
 
 interface ActiveLegalDrawerState {
   readonly candidateKey: string;
-  readonly legalRefId: CapitalizationLegalRefId;
-  readonly entryDate: string;
-  readonly resolved: ResolvedLegalCitation;
+  readonly legalRefId: LegalCitationId;
+  readonly asOfDate: string;
 }
 
 interface ActiveReclassDrawerState {
@@ -349,10 +360,29 @@ export function CapitalizationGuardPanel({
       ? aiQuery.data
       : baseReport;
 
+  const baseCandidateByKey = useMemo(
+    () => new Map((baseReport?.candidates ?? []).map((c) => [c.candidateKey, c])),
+    [baseReport],
+  );
+
+  const resolvePendingProposalId = (candidate: CapitalizationGuardCandidate): string | null => {
+    const local = submittedProposals[candidate.candidateKey];
+    if (local) return local;
+    const baseCandidate = baseCandidateByKey.get(candidate.candidateKey);
+    if (baseCandidate && 'pendingProposalId' in baseCandidate) {
+      return candidatePendingProposalId(baseCandidate);
+    }
+    return candidatePendingProposalId(candidate);
+  };
+
   const requestMutation = useMutation(
     orpc.inbox.request.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: orpc.fixedAssets.capitalizationGuard.key() });
+        void queryClient.invalidateQueries({
+          queryKey: orpc.fixedAssets.capitalizationGuard.key(),
+          predicate: (query) =>
+            (query.queryKey[1] as { input?: { includeAi?: unknown } } | undefined)?.input?.includeAi !== true,
+        });
         void queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() });
       },
     }),
@@ -373,23 +403,22 @@ export function CapitalizationGuardPanel({
   useEffect(() => {
     if (!highlighted) return;
     if (typeof sectionRef.current?.scrollIntoView === 'function') {
-      sectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      sectionRef.current.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
     }
   }, [highlighted]);
 
   const openLegalSheet = (
-    candidate: CapitalizationGuardCandidate,
+    candidateKey: string,
+    legalRefId: LegalCitationId,
+    asOfDate: string,
     trigger: HTMLButtonElement | null,
   ) => {
-    const resolved = resolveCandidateLegalCitation(candidate.legalRefId, candidate.entryDate);
-    if (!resolved) return;
     setReclassDrawer(null);
     legalTriggerRef.current = trigger;
     setLegalDrawer({
-      candidateKey: candidate.candidateKey,
-      legalRefId: candidate.legalRefId,
-      entryDate: candidate.entryDate,
-      resolved,
+      candidateKey,
+      legalRefId,
+      asOfDate,
     });
   };
 
@@ -398,18 +427,25 @@ export function CapitalizationGuardPanel({
     trigger: HTMLButtonElement | null,
   ) => {
     if (!canReclassify) return;
+    if (resolvePendingProposalId(candidate)) return;
     setLegalDrawer(null);
     reclassTriggerRef.current = trigger;
     requestMutation.reset();
+    const scopedEntityId = candidate.reclassificationProposal.input.legalEntityId ?? entity.legalEntityId;
     setReclassDrawer({
       candidate,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey: buildReclassificationIdempotencyKey(
+        scopedEntityId,
+        candidate.candidateKey,
+        candidate.reclassificationProposal.input.date,
+      ),
     });
   };
 
   const handleSubmitReclassification = () => {
     if (!reclassDrawer || !canReclassify || !entity.ready) return;
     const candidateKey = reclassDrawer.candidate.candidateKey;
+    if (resolvePendingProposalId(reclassDrawer.candidate)) return;
     const proposal = reclassDrawer.candidate.reclassificationProposal;
     if (!isBalancedReclassificationDraft(proposal)) return;
     const submittedScope = activeScopeRef.current;
@@ -493,7 +529,7 @@ export function CapitalizationGuardPanel({
     ? computeProposalTotals(activeReclassProposal)
     : null;
   const activeCreatedProposalId = reclassDrawer
-    ? (submittedProposals[reclassDrawer.candidate.candidateKey] ?? null)
+    ? resolvePendingProposalId(reclassDrawer.candidate)
     : null;
 
   return (
@@ -520,13 +556,13 @@ export function CapitalizationGuardPanel({
             <h2 id={headingId} className="text-sm font-semibold text-foreground">
               {t('title')}
             </h2>
-            <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left">
+            <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug">
               {report.regime.toUpperCase()}
             </Badge>
             {hasCandidates && report.summary.tscdCount > 0 && (
               <Badge
                 variant="destructive"
-                className="h-auto max-w-full whitespace-normal text-left tabular-nums"
+                className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                 data-testid="cap-guard-high-count"
               >
                 {t('badges.highCount', { count: String(report.summary.tscdCount) })}
@@ -535,7 +571,7 @@ export function CapitalizationGuardPanel({
             {hasCandidates && report.summary.prepaidCount > 0 && (
               <Badge
                 variant="warning"
-                className="h-auto max-w-full whitespace-normal text-left tabular-nums"
+                className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                 data-testid="cap-guard-medium-count"
               >
                 {t('badges.mediumCount', { count: String(report.summary.prepaidCount) })}
@@ -554,7 +590,7 @@ export function CapitalizationGuardPanel({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11 max-w-full whitespace-normal"
+            className="h-auto min-h-11 max-w-full whitespace-normal py-2"
             onClick={onClearPeriod}
             data-testid="cap-guard-clear-period"
           >
@@ -638,7 +674,7 @@ export function CapitalizationGuardPanel({
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
                   disabled={!active && item.count === 0}
-                  className="min-h-11 max-w-full whitespace-normal"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                   onClick={() => setSeverityFilter(item.key)}
                   data-testid={`cap-guard-filter-${item.key}`}
                 >
@@ -656,13 +692,12 @@ export function CapitalizationGuardPanel({
 
           <ul className="space-y-2.5" data-testid="cap-guard-candidate-list">
             {visibleCandidates.map((candidate) => {
-              const resolvedCitation = resolveCandidateLegalCitation(
-                candidate.legalRefId,
-                candidate.entryDate,
-              );
               const isAiClassification = candidate.classification.source === 'ai';
-              const createdProposalId = submittedProposals[candidate.candidateKey] ?? null;
-              const docRef = formatCandidateDocumentRef(candidate);
+              const createdProposalId = resolvePendingProposalId(candidate);
+              const docRef = formatCandidateDocumentRef(
+                candidate,
+                t('journalLineRef', { line: String(candidate.lineNo) }),
+              );
               const legalExpanded = legalDrawer?.candidateKey === candidate.candidateKey;
               const reclassExpanded =
                 reclassDrawer?.candidate.candidateKey === candidate.candidateKey;
@@ -679,7 +714,7 @@ export function CapitalizationGuardPanel({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant={candidate.severity === 'high' ? 'destructive' : 'warning'}
-                          className="h-auto max-w-full whitespace-normal text-left"
+                          className="h-auto max-w-full whitespace-normal text-left leading-snug"
                         >
                           {candidate.severity === 'high' ? t('severity.high') : t('severity.medium')}
                         </Badge>
@@ -688,7 +723,7 @@ export function CapitalizationGuardPanel({
                             candidate.classification.verdict,
                             isAiClassification,
                           )}
-                          className="h-auto max-w-full whitespace-normal text-left"
+                          className="h-auto max-w-full whitespace-normal text-left leading-snug"
                           data-testid={`cap-guard-verdict-${candidate.candidateKey}`}
                           data-classification-source={candidate.classification.source}
                         >
@@ -701,7 +736,7 @@ export function CapitalizationGuardPanel({
                         {candidate.classification.usefulLifeMonths !== null && (
                           <Badge
                             variant="outline"
-                            className="h-auto max-w-full whitespace-normal text-left tabular-nums"
+                            className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                             data-testid={`cap-guard-months-${candidate.candidateKey}`}
                           >
                             {t('suggestedMonths', {
@@ -752,24 +787,22 @@ export function CapitalizationGuardPanel({
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-                    {resolvedCitation ? (
-                      <button
-                        type="button"
-                        aria-expanded={legalExpanded}
-                        aria-controls={legalExpanded ? legalSheetId : undefined}
-                        onClick={(event) => openLegalSheet(candidate, event.currentTarget)}
-                        data-testid={`cap-guard-legal-btn-${candidate.candidateKey}`}
-                        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-left text-xs font-medium text-foreground whitespace-normal break-words transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                      >
-                        <span>{resolvedCitation.citation.shortCode}</span>
-                        <span className="sr-only">
-                          {' '}
-                          ({t('legalCitationInspectHint')})
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">{candidate.legalRefId}</span>
-                    )}
+                    <LegalCitationBadge
+                      legalRefId={candidate.legalRefId}
+                      asOfDate={candidate.entryDate}
+                      compact
+                      isOpen={legalExpanded}
+                      drawerId={legalSheetId}
+                      onOpen={(resolved, triggerEl) =>
+                        openLegalSheet(
+                          candidate.candidateKey,
+                          resolved.citation.id,
+                          candidate.entryDate,
+                          triggerEl,
+                        )
+                      }
+                      data-testid={`cap-guard-legal-btn-${candidate.candidateKey}`}
+                    />
 
                     <div className="flex flex-wrap items-center gap-2">
                       {createdProposalId && (
@@ -790,7 +823,7 @@ export function CapitalizationGuardPanel({
                               type="button"
                               size="sm"
                               variant="outline"
-                              className="min-h-11 max-w-full whitespace-normal"
+                              className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                               onClick={() => handleAssetHandoff(candidate, createdProposalId)}
                               data-testid={`cap-guard-row-handoff-${candidate.candidateKey}`}
                             >
@@ -807,7 +840,7 @@ export function CapitalizationGuardPanel({
                           variant="default"
                           aria-expanded={reclassExpanded}
                           aria-controls={reclassExpanded ? reclassSheetId : undefined}
-                          className="min-h-11 max-w-full whitespace-normal"
+                          className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                           onClick={(event) => openReclassSheet(candidate, event.currentTarget)}
                           data-testid={`cap-guard-reclass-btn-${candidate.candidateKey}`}
                         >
@@ -829,98 +862,19 @@ export function CapitalizationGuardPanel({
         </div>
       )}
 
-      {/* Bitemporal Legal Citation Inspection PeekSheet */}
-      <PeekSheet
+      {/* Shared Offline Bitemporal Legal Citation Drawer */}
+      <LegalArticleDrawer
         open={legalDrawer !== null}
         onClose={() => setLegalDrawer(null)}
-        peekId="capitalization-legal-citation"
-        title={legalDrawer ? legalDrawer.resolved.citation.shortCode : t('legalDrawerTitle')}
-        description={
-          legalDrawer
-            ? locale === 'en'
-              ? legalDrawer.resolved.citation.titleEn
-              : legalDrawer.resolved.citation.titleVi
-            : undefined
-        }
-        badges={
-          legalDrawer ? (
-            <Badge variant={legalStatusVariant(legalDrawer.resolved.status)}>
-              {t(`legalStatus.${legalDrawer.resolved.status}`)}
-            </Badge>
-          ) : undefined
-        }
-        closeLabel={root('common.close')}
+        legalRefId={legalDrawer?.legalRefId ?? null}
+        asOfDate={legalDrawer?.asOfDate ?? ''}
+        drawerId={legalSheetId}
         finalFocus={() => (legalTriggerRef.current?.isConnected ? legalTriggerRef.current : true)}
+        onSelectCitation={(nextId) =>
+          setLegalDrawer((prev) => (prev ? { ...prev, legalRefId: nextId } : prev))
+        }
         data-testid="cap-guard-legal-sheet"
-      >
-        {legalDrawer && (
-          <div id={legalSheetId} className="space-y-4 text-sm">
-            <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('legalAsOfDate')}</span>
-                <span className="font-mono font-medium text-foreground tabular-nums">
-                  {formatDate(legalDrawer.entryDate, locale)}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('legalEffectiveRange')}</span>
-                <span className="font-mono text-foreground tabular-nums">
-                  {formatDate(legalDrawer.resolved.citation.effectiveFrom, locale)}
-                  {' - '}
-                  {legalDrawer.resolved.citation.effectiveTo
-                    ? formatDate(legalDrawer.resolved.citation.effectiveTo, locale)
-                    : t('legalEffectiveOpen')}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t('legalOfficialSource')}</span>
-                <span className="text-right text-foreground">
-                  {legalDrawer.resolved.citation.officialSourceLabel}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <h3 className="text-xs font-semibold text-muted-foreground">{t('legalSummaryHeading')}</h3>
-              <p className="leading-relaxed text-foreground">
-                {locale === 'en'
-                  ? legalDrawer.resolved.citation.summaryEn
-                  : legalDrawer.resolved.citation.summaryVi}
-              </p>
-            </div>
-
-            {(locale === 'en'
-              ? legalDrawer.resolved.citation.amendedNoteEn
-              : legalDrawer.resolved.citation.amendedNoteVi) && (
-              <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground">
-                <p className="font-medium text-warning">{t('legalAmendedHeading')}</p>
-                <p className="mt-1 leading-relaxed">
-                  {locale === 'en'
-                    ? legalDrawer.resolved.citation.amendedNoteEn
-                    : legalDrawer.resolved.citation.amendedNoteVi}
-                </p>
-              </div>
-            )}
-
-            {legalDrawer.resolved.activeCitation &&
-              legalDrawer.resolved.activeCitation.id !== legalDrawer.resolved.citation.id && (
-                <div className="rounded-lg border border-border bg-card p-3 text-xs">
-                  <p className="font-medium text-foreground">{t('legalActiveReplacement')}</p>
-                  <p className="mt-1 font-mono text-foreground">
-                    {legalDrawer.resolved.activeCitation.shortCode}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    {locale === 'en'
-                      ? legalDrawer.resolved.activeCitation.summaryEn
-                      : legalDrawer.resolved.activeCitation.summaryVi}
-                  </p>
-                </div>
-              )}
-
-            <p className="text-xs text-muted-foreground">{t('legalOfflineProvenance')}</p>
-          </div>
-        )}
-      </PeekSheet>
+      />
 
       {/* Human-Approved 1-Click Reclassification Proposal PeekSheet */}
       <PeekSheet
@@ -947,7 +901,7 @@ export function CapitalizationGuardPanel({
               <Button
                 type="button"
                 variant="default"
-                className="min-h-11 max-w-full whitespace-normal"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                 loading={requestMutation.isPending}
                 disabled={
                   !canReclassify ||
@@ -967,7 +921,7 @@ export function CapitalizationGuardPanel({
                 <Button
                   type="button"
                   variant="default"
-                  className="min-h-11 max-w-full whitespace-normal"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                   onClick={() => handleAssetHandoff(reclassDrawer.candidate, activeCreatedProposalId)}
                   data-testid="cap-guard-handoff-asset-btn"
                 >

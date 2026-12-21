@@ -171,7 +171,7 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
     expect(htmlVi).toContain('whitespace-normal');
     expect(htmlVi).toContain('motion-reduce:transition-none');
     expect(htmlVi).toContain('aria-expanded="false"');
-    expect(htmlVi).toContain('aria-controls="legal-drawer-');
+    expect(htmlVi).not.toContain('aria-controls=');
 
     const htmlUnknown = renderSsr(
       <LegalCitationBadge legalRefId="does/not/exist" asOfDate="2026-08-31" />,
@@ -201,8 +201,7 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
     const trigger = container.querySelector('[data-testid="test-legal-badge"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.getAttribute('aria-expanded')).toBe('false');
-    const controlsId = trigger?.getAttribute('aria-controls');
-    expect(controlsId).toBeTruthy();
+    expect(trigger?.getAttribute('aria-controls')).toBeNull();
 
     // Open drawer by clicking the citation chip.
     await act(async () => {
@@ -211,6 +210,8 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
 
     expect(sheetState.lastOpen).toBe(true);
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    const controlsId = trigger?.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
     expect(sheetState.lastId).toBe(controlsId);
     expect((sheetState.lastFinalFocus as { current?: unknown } | undefined)?.current).toBe(trigger);
 
@@ -240,6 +241,7 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
 
     expect(sheetState.lastOpen).toBe(false);
     expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger?.getAttribute('aria-controls')).toBeNull();
 
     await act(async () => {
       root.unmount();

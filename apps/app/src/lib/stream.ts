@@ -19,6 +19,11 @@ function inputId(query: Query): unknown {
   return options?.input?.id;
 }
 
+function isCapitalizationGuardBaseQuery(query: Query): boolean {
+  const options = query.queryKey[1] as { input?: { includeAi?: unknown } } | undefined;
+  return options?.input?.includeAi !== true;
+}
+
 interface InboxDetailData {
   file?: { id?: unknown } | null;
   readFromFile?: { id?: unknown } | null;
@@ -77,7 +82,19 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       // files.batch: the intake list's files whose proposal still waits (#2009), so their chips follow its decision.
       // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out (its explain note follows the forecast facts fingerprint, #10782); financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
       // today.contactAttention: Home's contact attention block (#5264) is read again with Home's own list, so it never lags the list it sits beside.
-      return path === 'inbox.list' || path === 'today.list' || path === 'today.contactAttention' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || path === 'financeCashForecast.get' || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
+      // fixedAssets.capitalizationGuard (base scan only): pending reclassification proposals update the candidate status without re-running includeAi (#11045).
+      return (
+        path === 'inbox.list' ||
+        path === 'today.list' ||
+        path === 'today.contactAttention' ||
+        path === 'files.recent' ||
+        path === 'files.batch' ||
+        (path === 'inbox.get' && inputId(query) === id) ||
+        path === 'financeCashForecast.get' ||
+        path === 'financeMonthClose.get' ||
+        path === 'financeMonthClose.explain' ||
+        (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
+      );
     case 'file':
     case 'extraction':
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
@@ -94,8 +111,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'documents.listPage' ||
         path === 'ledger.period' ||
         path === 'ledger.account' ||
-        // The statements (B01, B02 and the like) and the HTKK check read the same entries too (#8172).
+        // The statements (B01, B02 and the like), line drilldown, and the HTKK check read the same entries too (#8172, #11045).
         path === 'ledger.statements' ||
+        path === 'ledger.statementLineDrilldown' ||
         path === 'ledger.statementsHtkkCheck' ||
         path === 'vouchers.list' ||
         // The print view of one voucher (#6814) shows it as reversed once its entry is.
@@ -108,6 +126,10 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeHomeMoney.get' ||
         // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
         path === 'financeSalesOrders.settlement' ||
+        // Wave 7C-2B (#11011, #11045) working capital workbench and Wave 7A supplier risk / cross-audit read posted entries.
+        path === 'financeWorkingCapital.workbench' ||
+        path === 'financeMonthEnd.supplierRisk' ||
+        path === 'financeMonthEnd.crossAudit' ||
         // The cash forecast reads the same entries (cash, receivables, payables), and its explain note follows the forecast facts fingerprint (#10782); the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
         path === 'financeMonthClose.get' ||
@@ -115,8 +137,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         // The year-end checklist reads the same entries (balances, depreciation, the closing entry, the lock).
         path === 'financeYearEnd.get' ||
         path === 'financeYearEnd.explain' ||
-        // Circular 45 capitalization guard scans posted expense lines and reclassification entries (#10817).
-        path === 'fixedAssets.capitalizationGuard'
+        // Circular 45 capitalization guard base scan only (includeAi: true follows candidateFingerprint, #10817, #11045).
+        (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
       )
         return true;
       if (path === 'journal.get') return inputId(query) === id;
@@ -124,8 +146,22 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       return path === 'inbox.get' && (result?.journalEntryId === id || result?.reversedEntryId === id);
     }
     case 'document': {
-      // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps' || path === 'financeSalesOrders.settlement') return true;
+      // The sales invoice number gaps (#2140), statement drilldown, working capital workbench, and supplier risk / cross-audit scans read recorded documents (#11045).
+      if (
+        path === 'documents.list' ||
+        path === 'documents.listPage' ||
+        path === 'parties.list' ||
+        path === 'parties.vendors' ||
+        path === 'parties.pick' ||
+        path === 'parties.customers' ||
+        path === 'vat.salesNumberGaps' ||
+        path === 'financeSalesOrders.settlement' ||
+        path === 'ledger.statementLineDrilldown' ||
+        path === 'financeWorkingCapital.workbench' ||
+        path === 'financeMonthEnd.supplierRisk' ||
+        path === 'financeMonthEnd.crossAudit'
+      )
+        return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }

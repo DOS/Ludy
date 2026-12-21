@@ -378,7 +378,7 @@ export function LegalCitationBadge({
         type="button"
         onClick={handleClick}
         aria-expanded={expanded}
-        aria-controls={resolvedDrawerId}
+        aria-controls={expanded ? resolvedDrawerId : undefined}
         data-legal-ref-id={resolved.citation.id}
         data-legal-status={resolved.status}
         data-testid={testId ?? `legal-citation-badge-${resolved.citation.id}`}

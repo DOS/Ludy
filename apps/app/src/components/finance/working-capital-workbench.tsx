@@ -39,6 +39,7 @@ import type { Locale } from '../../i18n/locale.ts';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, LoadError, MoneyText } from '../ui.tsx';
 
@@ -603,9 +604,11 @@ export function WorkingCapitalWorkbench({
     [selectedPeriod, legalEntityId],
   );
 
+  const live = useStreamLive();
   const workbenchQuery = useQuery<FinanceWorkingCapitalOut>({
     ...orpc.financeWorkingCapital.workbench.queryOptions({ input: queryInput }),
     enabled: ready,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const data = workbenchQuery.data;

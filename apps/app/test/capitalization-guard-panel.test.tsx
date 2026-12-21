@@ -140,7 +140,8 @@ vi.mock('@ludy/ui/components/sheet', () => ({
     closeLabel?: string;
     'data-peek-sheet'?: string;
   } & Record<string, unknown>) => {
-    if (peekId) state.sheets.set(peekId, { finalFocus });
+    const key = peekId ?? (typeof rest['data-testid'] === 'string' ? rest['data-testid'] : undefined);
+    if (key) state.sheets.set(key, { finalFocus });
     return (
       <div data-peek-sheet={peekId} {...rest}>
         {children}
@@ -172,12 +173,13 @@ await bootstrapDom.teardownScopedDom();
 const {
   CapitalizationGuardPanel,
   buildAssetPrefillFromCandidate,
+  buildReclassificationIdempotencyKey,
+  candidatePendingProposalId,
   computeCandidateFingerprint,
   filterCandidatesBySeverity,
   formatCandidateDocumentRef,
   isAuthorizedForReclassification,
   isBalancedReclassificationDraft,
-  resolveCandidateLegalCitation,
 } = await import('../src/components/finance/capitalization-guard-panel.tsx');
 
 function sampleCandidate(
@@ -463,29 +465,49 @@ describe('capitalization-guard-panel pure helpers (#10817)', () => {
     });
   });
 
-  it('resolves bitemporal legal citations safely for TT45/2013 Art. 3 and TT96/2015 Art. 4', () => {
-    const tt45 = resolveCandidateLegalCitation(LEGAL_REF_TT45_ART3, '2026-10-15');
-    expect(tt45?.citation.shortCode).toBe('TT 45/2013/TT-BTC Điều 3');
-    expect(tt45?.status).toBe('amended');
+  it('builds deterministic RFC-4122 UUID idempotency keys scoped to (legalEntityId, candidateKey, reclassificationDate)', () => {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const key1 = buildReclassificationIdempotencyKey(ORG_ENTITY_ID, `${ENTRY_HIGH_ID}:1`, '2026-10-15');
+    const key2 = buildReclassificationIdempotencyKey(ORG_ENTITY_ID, `${ENTRY_HIGH_ID}:1`, '2026-10-15');
+    const diffDate = buildReclassificationIdempotencyKey(ORG_ENTITY_ID, `${ENTRY_HIGH_ID}:1`, '2026-10-16');
+    const diffCandidate = buildReclassificationIdempotencyKey(ORG_ENTITY_ID, `${ENTRY_MED_ID}:2`, '2026-10-15');
+    const diffEntity = buildReclassificationIdempotencyKey('0195a000-0000-7000-8000-0000000000e2', `${ENTRY_HIGH_ID}:1`, '2026-10-15');
 
-    const tt45Early = resolveCandidateLegalCitation(LEGAL_REF_TT45_ART3, '2014-05-01');
-    expect(tt45Early?.status).toBe('effective');
-
-    const tt96 = resolveCandidateLegalCitation(LEGAL_REF_TT96_ART4, '2026-10-18');
-    expect(tt96?.citation.shortCode).toBe('TT 96/2015/TT-BTC Điều 4');
-    expect(tt96?.status).toBe('effective');
-
-    // Never throws on malformed date.
-    const fallback = resolveCandidateLegalCitation(LEGAL_REF_TT45_ART3, '2026-02-30');
-    expect(fallback?.citation.id).toBe(LEGAL_REF_TT45_ART3);
+    expect(key1).toMatch(UUID_RE);
+    expect(key1).toBe(key2);
+    expect(key1).not.toBe(diffDate);
+    expect(key1).not.toBe(diffCandidate);
+    expect(key1).not.toBe(diffEntity);
   });
 
-  it('formats document references and computes deterministic report fingerprints', () => {
+  it('reads optional backend pendingProposalId defensively without leaking empty values', () => {
+    expect(candidatePendingProposalId(sampleCandidate())).toBeNull();
+    expect(
+      candidatePendingProposalId({
+        ...sampleCandidate(),
+        pendingProposalId: PROPOSAL_ID,
+      } as CapitalizationGuardCandidate),
+    ).toBe(PROPOSAL_ID);
+    expect(
+      candidatePendingProposalId({
+        ...sampleCandidate(),
+        pendingProposalId: '   ',
+      } as CapitalizationGuardCandidate),
+    ).toBeNull();
+  });
+
+  it('formats document references without UUID prefixes and computes deterministic report fingerprints', () => {
     expect(formatCandidateDocumentRef(sampleCandidate())).toBe('1C26TAA-0000456');
     expect(formatCandidateDocumentRef(sampleMediumCandidate())).toBe('0000789');
     expect(
+      formatCandidateDocumentRef(
+        sampleCandidate({ invoiceNumber: null, invoiceSeries: null }),
+        'Bút toán dòng #1',
+      ),
+    ).toBe('Bút toán dòng #1');
+    expect(
       formatCandidateDocumentRef(sampleCandidate({ invoiceNumber: null, invoiceSeries: null })),
-    ).toBe(`${ENTRY_HIGH_ID.slice(0, 8)}#L1`);
+    ).not.toContain(ENTRY_HIGH_ID.slice(0, 8));
 
     const r1 = sampleReport();
     const r2 = sampleReport();
@@ -518,9 +540,34 @@ describe('CapitalizationGuardPanel SSR & i18n compliance (#10817)', () => {
     expect(html).toContain('Gợi ý 24 tháng (TT45)');
     expect(html).toContain('1C26TAA-0000456');
     expect(html).toContain('Tạo đề xuất chuyển loại');
-    // Touch target >= 44px and mobile 360px wrapping classes present.
+    // Touch target >= 44px and mobile 360px wrapping classes present (h-auto py-2 prevents 2-3 line clipping).
     expect(html).toContain('min-h-11');
     expect(html).toContain('max-w-full');
+    expect(html).toContain('h-auto');
+    expect(html).toContain('py-2');
+    // Uses shared LegalCitationBadge instead of a custom legal button.
+    expect(html).toContain('data-legal-ref-id="vn/tt/45-2013-btc/art-3"');
+    expect(html).not.toContain(ENTRY_HIGH_ID.slice(0, 8) + '#L');
+  });
+
+  it('honors backend pendingProposalId to prevent duplicate reclassification submission and renders human-readable line label when invoiceNumber is missing', () => {
+    const html = renderPanelSsr({
+      report: sampleReport({
+        candidates: [
+          {
+            ...sampleCandidate({ invoiceNumber: null, invoiceSeries: null }),
+            pendingProposalId: PROPOSAL_ID,
+          } as CapitalizationGuardCandidate,
+        ],
+      }),
+      locale: 'vi',
+      canReclassify: true,
+    });
+    expect(html).toContain('Bút toán dòng #1');
+    expect(html).not.toContain(`${ENTRY_HIGH_ID.slice(0, 8)}#L1`);
+    expect(html).toContain(`data-testid="cap-guard-proposed-badge-${ENTRY_HIGH_ID}:1"`);
+    expect(html).toContain(`/demo/inbox/${PROPOSAL_ID}`);
+    expect(html).not.toContain(`data-testid="cap-guard-reclass-btn-${ENTRY_HIGH_ID}:1"`);
   });
 
   it('renders Ly autonomous classification badges when AI is on and never adds "Hỏi Ly" or assistant copy', () => {
@@ -688,20 +735,22 @@ describe('CapitalizationGuardPanel interactive DOM flows (#10817)', () => {
       ),
     ).toHaveLength(0);
 
-    // 1. Open inline legal citation button -> PeekSheet displays TT45/2013 Art. 3 and wires finalFocus.
+    // 1. Open shared LegalCitationBadge -> shared LegalArticleDrawer displays TT45/2013 Art. 3, conditional aria-controls, and wires finalFocus.
     const legalBtn = container.querySelector(
       `[data-testid="cap-guard-legal-btn-${ENTRY_HIGH_ID}:1"]`,
     )!;
     expect(legalBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(legalBtn.getAttribute('aria-controls')).toBeNull();
     await act(async () => {
       clickNode(legalBtn);
       await Promise.resolve();
     });
     expect(legalBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(legalBtn.getAttribute('aria-controls')).toBeTruthy();
     const legalSheet = container.querySelector('[data-testid="cap-guard-legal-sheet"]');
     expect(legalSheet).not.toBeNull();
     expect(legalSheet?.textContent).toContain('TT 45/2013/TT-BTC Điều 3');
-    const legalFinalFocus = state.sheets.get('capitalization-legal-citation')?.finalFocus as
+    const legalFinalFocus = state.sheets.get('cap-guard-legal-sheet')?.finalFocus as
       | (() => unknown)
       | undefined;
     expect(typeof legalFinalFocus).toBe('function');
@@ -736,7 +785,9 @@ describe('CapitalizationGuardPanel interactive DOM flows (#10817)', () => {
       input: { lines: Array<{ account: string; debit: string; credit: string }> };
     };
     expect(payload.command).toBe(JOURNAL_VOUCHER_COMMAND);
-    expect(payload.idempotencyKey.length).toBeGreaterThan(10);
+    expect(payload.idempotencyKey).toBe(
+      buildReclassificationIdempotencyKey(ORG_ENTITY_ID, `${ENTRY_HIGH_ID}:1`, '2026-10-15'),
+    );
     expect(payload.input.lines).toHaveLength(2);
     expect(payload.input.lines[0]?.debit).toBe('45000000');
     expect(payload.input.lines[1]?.credit).toBe('45000000');

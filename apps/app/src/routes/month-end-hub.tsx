@@ -1424,24 +1424,24 @@ export function TaxFilingReceiptsPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileSeqRef = useRef(0);
+  const defaultSubmittedOnRef = useRef(vietnamToday(today));
+  defaultSubmittedOnRef.current = vietnamToday(today);
 
-  // Sync receiptPeriod only when the selected hub month changes (never clobber manual edits on gntParsed changes).
-  useEffect(() => {
-    setReceiptPeriod(month);
-  }, [month]);
-
-  // Clear uploaded/prefilled receipt state and cancel pending hashes when switching legal entity.
+  // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
   useEffect(() => {
     fileSeqRef.current += 1;
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
     setGntParsed(null);
+    setReceiptNumber('');
+    setSubmittedOn(defaultSubmittedOnRef.current);
+    setReceiptPeriod(month);
     setHashing(false);
     setFileError(null);
     setUploadNotice(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [legalEntityId]);
+  }, [month, legalEntityId]);
 
   const handleFileChange = async (file: File | null) => {
     const seq = ++fileSeqRef.current;

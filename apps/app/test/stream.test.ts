@@ -149,6 +149,55 @@ describe('invalidateHint', () => {
     expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps', 'vendors']);
   });
 
+  it('journal_entry and document: invalidate Wave 7 statement drilldown, working capital, supplier risk, and cross-audit queries (#11045, #11011)', async () => {
+    for (const type of ['journal_entry', 'document'] as const) {
+      const qc = new QueryClient();
+      const drilldownKey = orpc.ledger.statementLineDrilldown.queryKey({
+        input: { statement: 'b02', lineCode: '01', fromDate: '2026-09-01', toDate: '2026-09-30', limit: 50 },
+      });
+      const workingCapitalKey = orpc.financeWorkingCapital.workbench.queryKey({ input: { period: '2026-09' } });
+      const supplierRiskKey = orpc.financeMonthEnd.supplierRisk.queryKey({ input: { month: '2026-09' } });
+      const crossAuditKey = orpc.financeMonthEnd.crossAudit.queryKey({ input: { month: '2026-09' } });
+      const meKey = orpc.me.get.queryKey();
+      for (const key of [drilldownKey, workingCapitalKey, supplierRiskKey, crossAuditKey, meKey]) {
+        qc.setQueryData(key, {});
+      }
+
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : DOC });
+      expect(qc.getQueryState(drilldownKey)?.isInvalidated, `${type} statementLineDrilldown`).toBe(true);
+      expect(qc.getQueryState(workingCapitalKey)?.isInvalidated, `${type} workingCapital`).toBe(true);
+      expect(qc.getQueryState(supplierRiskKey)?.isInvalidated, `${type} supplierRisk`).toBe(true);
+      expect(qc.getQueryState(crossAuditKey)?.isInvalidated, `${type} crossAudit`).toBe(true);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
+  it('journal_entry and proposal: invalidate fixedAssets.capitalizationGuard base queries only, never includeAi: true (#11045)', async () => {
+    for (const type of ['journal_entry', 'proposal'] as const) {
+      const qc = new QueryClient();
+      const baseExplicitKey = orpc.fixedAssets.capitalizationGuard.queryKey({
+        input: { period: '2026-10', includeAi: false, language: 'vi' },
+      });
+      const baseDefaultKey = orpc.fixedAssets.capitalizationGuard.queryKey({
+        input: { period: '2026-10', language: 'vi' },
+      });
+      const aiKey = [
+        ...orpc.fixedAssets.capitalizationGuard.queryKey({
+          input: { period: '2026-10', includeAi: true, language: 'vi' },
+        }),
+        'fp-1',
+      ] as const;
+      for (const key of [baseExplicitKey, baseDefaultKey, aiKey]) {
+        qc.setQueryData(key, {});
+      }
+
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : P1 });
+      expect(qc.getQueryState(baseExplicitKey)?.isInvalidated, `${type} baseExplicit`).toBe(true);
+      expect(qc.getQueryState(baseDefaultKey)?.isInvalidated, `${type} baseDefault`).toBe(true);
+      expect(qc.getQueryState(aiKey)?.isInvalidated, `${type} includeAi:true`).toBe(false);
+    }
+  });
+
   it('journal_entry and document: invalidate financeSalesOrders.settlement for live order chips (#9223)', async () => {
     for (const type of ['journal_entry', 'document'] as const) {
       const qc = new QueryClient();

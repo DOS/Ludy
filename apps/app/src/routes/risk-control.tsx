@@ -52,6 +52,7 @@ import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
 const LINK_CLASS = 'inline-flex min-h-11 max-w-full items-center text-sm font-medium text-link whitespace-normal break-words hover:underline';
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
@@ -228,14 +229,17 @@ export function RiskControlView({ slug }: { slug: string }) {
     [month, entity.legalEntityId],
   );
 
+  const live = useStreamLive();
   const summaryQuery = useQuery<FinanceRiskControlSummary>({
     ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
     enabled: entity.ready,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const crossAuditQuery = useQuery<TaxRiskAuditOut>({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input: queryInput }),
     enabled: entity.ready,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const summary = summaryQuery.data;

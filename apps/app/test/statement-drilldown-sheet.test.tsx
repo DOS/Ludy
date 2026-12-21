@@ -29,6 +29,7 @@ const testState = vi.hoisted(() => ({
   drilldownHandler: null as null | ((input: Record<string, unknown>) => Promise<StatementLineDrilldown>),
   commentaryCalls: [] as Array<Record<string, unknown>>,
   commentaryHandler: null as null | ((input: Record<string, unknown>) => Promise<StatementVarianceCommentaryOut>),
+  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null },
   sheetFinalFocus: undefined as unknown,
   sheetOpenStates: [] as boolean[],
 }));
@@ -80,6 +81,12 @@ vi.mock('../src/lib/api.ts', async () => {
           return (opts?: { input?: Record<string, unknown> }) => {
             const key = [...path, opts?.input ?? null];
             const route = path.join('.');
+            if (route === 'ai.meter') {
+              return {
+                queryKey: key,
+                queryFn: async () => testState.aiMeter,
+              };
+            }
             if (route === 'ledger.statementLineDrilldown') {
               return {
                 queryKey: key,
@@ -531,6 +538,7 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     testState.drilldownHandler = null;
     testState.commentaryCalls = [];
     testState.commentaryHandler = null;
+    testState.aiMeter = { aiOn: true, state: 'ok', resetAt: null };
     testState.sheetFinalFocus = undefined;
     testState.sheetOpenStates = [];
     setActiveLocale('vi');
@@ -653,7 +661,10 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     const initialText = collectVisibleText(container);
     expect(initialText).toContain('Điểm biến động chính kỳ này');
     expect(initialText).toContain('Cơ sở so sánh:');
-    expect(initialText).toContain('B02 vs 2025-09');
+    expect(initialText).toContain('B01 so với');
+    expect(initialText).toContain('B02 so với 2025-09');
+    expect(initialText).not.toContain('B01 vs');
+    expect(initialText).not.toContain('B02 vs');
     expect(initialText).toContain('Ly');
     expect(initialText).toContain('Doanh thu bán hàng và cung cấp dịch vụ');
     expect(initialText).not.toMatch(/Hỏi Ly|Hoi Ly|Ask Ly|trợ lý|assistant/i);
@@ -727,6 +738,92 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     expect(container.querySelector('[data-testid="statement-variance-commentary"]')?.getAttribute('data-ai-mode')).toBe('fallback');
     expect(collectVisibleText(container)).toContain('AI đang tắt');
     expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).toBeNull();
+  });
+
+  it('hides AI trigger button when useAiAvailability("finance") is off or budget-stopped while rendering localized deterministic fallback (#11045)', async () => {
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    // AI off
+    testState.aiMeter = { aiOn: false, state: 'ok', resetAt: null };
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <StatementVarianceCommentaryCard
+              period="2026-09"
+              legalEntityId={ENTITY_A}
+              regime="tt133"
+              b01Balanced
+              compareB02Period="2025-09"
+              compareB01AsOf="2025-12-31"
+              variance={SAMPLE_VARIANCE}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).toBeNull();
+    expect(testState.commentaryCalls).toHaveLength(0);
+    expect(collectVisibleText(container)).toContain('B02 so với 2025-09');
+
+    // Budget stop
+    testState.queryClient.clear();
+    testState.aiMeter = { aiOn: true, state: 'stop', resetAt: '2026-10-01T00:00:00Z' };
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <StatementVarianceCommentaryCard
+              period="2026-09"
+              legalEntityId={ENTITY_A}
+              regime="tt133"
+              b01Balanced
+              compareB02Period="2025-09"
+              compareB01AsOf="2025-12-31"
+              variance={SAMPLE_VARIANCE}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).toBeNull();
+
+    // English locale localizes basis summary with "vs"
+    testState.queryClient.clear();
+    testState.aiMeter = { aiOn: true, state: 'ok', resetAt: null };
+    await act(async () => {
+      setActiveLocale('en');
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <StatementVarianceCommentaryCard
+              period="2026-09"
+              legalEntityId={ENTITY_A}
+              regime="tt133"
+              b01Balanced
+              compareB02Period="2025-09"
+              compareB01AsOf="2025-12-31"
+              variance={SAMPLE_VARIANCE}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(collectVisibleText(container)).toContain('B02 vs 2025-09');
+    const enTrigger = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
+    expect(enTrigger).not.toBeNull();
+    expect(enTrigger?.getAttribute('class') ?? '').toContain('h-auto');
+    expect(enTrigger?.getAttribute('class') ?? '').toContain('py-2');
   });
 
   it('supports B01 drilldown with compareToDate only (start-of-year balance) and renders prior & delta KPIs', async () => {
