@@ -522,7 +522,7 @@ describe('createVideoTicketPlayer', () => {
     // 2. Non-positive/non-finite currentTime is not assigned back on loadedmetadata.
     for (const initialTime of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       let currentTimeWrites = 0;
-      let listener: (() => void) | null = null;
+      const listeners: Array<() => void> = [];
       const el: VideoElementLike = {
         src: '',
         get currentTime() {
@@ -535,10 +535,11 @@ describe('createVideoTicketPlayer', () => {
         ended: false,
         play: () => undefined,
         addEventListener(_type, fn) {
-          listener = fn;
+          listeners.push(fn);
         },
         removeEventListener(_type, fn) {
-          if (listener === fn) listener = null;
+          const idx = listeners.indexOf(fn);
+          if (idx >= 0) listeners.splice(idx, 1);
         },
       };
       const playerZero = createVideoTicketPlayer({
@@ -549,13 +550,14 @@ describe('createVideoTicketPlayer', () => {
       });
       playerZero.mediaError();
       await vi.advanceTimersByTimeAsync(0);
-      listener?.();
+      expect(listeners).toHaveLength(1);
+      listeners[0]!();
       expect(currentTimeWrites, `initialTime=${String(initialTime)}`).toBe(0);
       playerZero.stop();
     }
 
     // 3. Synchronous errors in currentTime setter and play() are caught cleanly.
-    let listenerThrow: (() => void) | null = null;
+    const throwListeners: Array<() => void> = [];
     let playAttempts = 0;
     const throwingEl: VideoElementLike = {
       src: '',
@@ -572,10 +574,11 @@ describe('createVideoTicketPlayer', () => {
         throw new Error('NotAllowedError');
       },
       addEventListener(_type, fn) {
-        listenerThrow = fn;
+        throwListeners.push(fn);
       },
       removeEventListener(_type, fn) {
-        if (listenerThrow === fn) listenerThrow = null;
+        const idx = throwListeners.indexOf(fn);
+        if (idx >= 0) throwListeners.splice(idx, 1);
       },
     };
     const playerThrow = createVideoTicketPlayer({
@@ -586,7 +589,8 @@ describe('createVideoTicketPlayer', () => {
     });
     playerThrow.mediaError();
     await vi.advanceTimersByTimeAsync(0);
-    expect(() => listenerThrow?.()).not.toThrow();
+    expect(throwListeners).toHaveLength(1);
+    expect(() => throwListeners[0]!()).not.toThrow();
     expect(playAttempts).toBe(1);
     playerThrow.stop();
   });
