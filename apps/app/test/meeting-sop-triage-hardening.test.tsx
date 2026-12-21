@@ -345,7 +345,7 @@ describe('Results triage bar hardening (#11339)', () => {
     expect(hasVisibleText('- [ ] Gửi báo giá')).toBe(true);
     expect(hasVisibleText('')).toBe(false);
     expect(hasVisibleText(' \n\t ')).toBe(false);
-    expect(hasVisibleText('​‌‍⁠﻿­‮')).toBe(false);
+    expect(hasVisibleText('\u200B\u200C\u200D\u2060\uFEFF\u00AD\u202E')).toBe(false);
     expect(hasVisibleText(undefined)).toBe(false);
     expect(safeCount(3)).toBe(3);
     expect(safeCount(2.7)).toBe(2);
@@ -385,7 +385,7 @@ describe('Results triage bar hardening (#11339)', () => {
     expect(html).not.toContain('Infinity');
     expect(html).not.toContain('data-testid="action-items-progress-overdue"');
     // NaN item count disables the checklist copy.
-    expect(html).toMatch(/disabled=""[^>]*data-testid="results-copy-checklist"|data-testid="results-copy-checklist"[^>]*disabled=""/);
+    expect(html).toMatch(/\sdisabled=""[^>]*data-testid="results-copy-checklist"|data-testid="results-copy-checklist"[^>]*\sdisabled=""/);
 
     const negative = wrap(
       <MeetingResultsTriageBar
@@ -402,13 +402,13 @@ describe('Results triage bar hardening (#11339)', () => {
   });
 
   it('hides minutes copy and disables checklist copy for invisible-only text', () => {
-    expect(wrap(<MeetingResultsCopyMinutesButton meetingId="m1" minutesPlainText={'​ \n'} />)).toBe('');
+    expect(wrap(<MeetingResultsCopyMinutesButton meetingId="m1" minutesPlainText={'\u200B \n'} />)).toBe('');
     expect(wrap(<MeetingResultsCopyMinutesButton meetingId="m1" minutesPlainText="Minutes" />)).toContain(
       'data-testid="results-copy-minutes"',
     );
     const html = wrap(
       <ResultsCopyButton
-        text={'﻿⁠'}
+        text={'\uFEFF\u2060'}
         label="Copy"
         copiedLabel="Copied"
         copiedAnnouncement="Copied."
@@ -416,7 +416,7 @@ describe('Results triage bar hardening (#11339)', () => {
         testId="invisible-copy"
       />,
     );
-    expect(html).toMatch(/disabled=""[^>]*data-testid="invisible-copy"|data-testid="invisible-copy"[^>]*disabled=""/);
+    expect(html).toMatch(/\sdisabled=""[^>]*data-testid="invisible-copy"|data-testid="invisible-copy"[^>]*\sdisabled=""/);
   });
 
   it('announces the empty filter result politely and keeps the 44 px phone target', () => {

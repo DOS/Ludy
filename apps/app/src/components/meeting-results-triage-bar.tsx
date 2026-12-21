@@ -16,11 +16,11 @@ const COPY_RESET_MS = 2000;
 
 // Whitespace, separators, controls, format characters (zero-width, bidi marks, soft hyphen) and the
 // Hangul fillers render nothing, so a payload made only of them has nothing worth copying (#11339).
-const INVISIBLE_RE = /[\s\p{Z}\p{Cc}\p{Cf}\u034F\u115F\u1160\u3164\uFFA0]/gu;
+const VISIBLE_CHAR_RE = /[^\s\p{Z}\p{Cc}\p{Cf}\u034F\u115F\u1160\u3164\uFFA0]/u;
 
 /** True when `text` has at least one character a reader would see once pasted. */
 export function hasVisibleText(text: unknown): text is string {
-  return typeof text === 'string' && text.replace(INVISIBLE_RE, '') !== '';
+  return typeof text === 'string' && VISIBLE_CHAR_RE.test(text);
 }
 
 /** A count fit to show: a finite non-negative integer, else 0. */

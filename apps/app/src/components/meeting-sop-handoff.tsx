@@ -98,13 +98,13 @@ export function MeetingSopVyDialogHost({
   const mountedRef = useRef(true);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
-  const applyingRef = useRef<{ scope: string } | null>(null);
+  const applyingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      applyingRef.current = null;
+      applyingRef.current = new Set();
     };
   }, []);
 
@@ -130,9 +130,9 @@ export function MeetingSopVyDialogHost({
       onOpenChange={onOpenChange}
       onApplied={async (nextRevision, { suggestedReviewDays }) => {
         const applyScope = scope;
-        if (!isCurrent(applyScope) || applyingRef.current?.scope === applyScope) return;
-        const token = { scope: applyScope };
-        applyingRef.current = token;
+        if (!isCurrent(applyScope) || applyingRef.current.has(applyScope)) return;
+        const inFlight = applyingRef.current;
+        inFlight.add(applyScope);
         try {
           const sopStatus: NoteSopStatus = currentSopStatus ?? 'draft';
           const savedReviewDueOn = normalizeReviewDueOn(currentReviewDueOn);
@@ -171,7 +171,7 @@ export function MeetingSopVyDialogHost({
           });
           toast(successToast);
         } finally {
-          if (applyingRef.current === token) applyingRef.current = null;
+          inFlight.delete(applyScope);
         }
       }}
     />
