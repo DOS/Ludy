@@ -83,6 +83,17 @@ describe('meeting grounding checks', () => {
       ['Cọc hai trăm nghìn.', 'Cọc hai trăm ngàn.'],
       // a lone "tư" and "đầu tư" that both sides write
       ['Khoản đầu tư năm ngoái đã xong.', 'Khoản đầu tư năm ngoái đã xong.'],
+      // "tỉ" and "tư" are spelled as a number where the number ends: a mark, the end, a digit, another number word, a unit of a count or of money
+      ['Chi hai tỷ đồng.', 'Chi hai tỉ đồng.'],
+      ['Chi ba tỷ rưỡi.', 'Chi ba tỉ rưỡi.'],
+      ['Giá một nghìn tỷ.', 'Giá một nghìn tỉ.'],
+      ['Doanh thu ba tỷ, lãi cao.', 'Doanh thu ba tỉ, lãi cao.'],
+      ['Chi 3 tỷ VND.', 'Chi 3 tỉ vnd.'],
+      ['Có hai mươi bốn người.', 'Có hai mươi tư người.'],
+      ['Giảm hai mươi bốn phần trăm.', 'Giảm hai mươi tư phần trăm.'],
+      // both sides write the same words after "tỉ" and "tư": no number is spelled, and the sentence is kept
+      ['Thứ năm tỉ giá tăng.', 'Thứ năm tỉ giá tăng.'],
+      ['Có hai mươi tư vấn viên.', 'Có hai mươi tư vấn viên.'],
     ];
     for (const [sentence, cited] of same) expect(numberWordsGrounded(sentence, cited), `${sentence} | ${cited}`).toBe(true);
     expect(spokenNumbersIn('Hai mươi\u3164triệu')).toEqual(['hai mươi triệu']);
@@ -96,7 +107,9 @@ describe('meeting grounding checks', () => {
     // a lone "tư" or "mốt" is not a count; "tư" and "mốt" after "mươi" are; "tỉ" is "tỷ" after a number only; "lăm" stays "lăm"
     expect(spokenNumbersIn('Họp thứ tư ngày 5, tháng tư năm nay, quý tư, đầu tư năm ngoái, trường tư ngày mai.')).toEqual(['tư năm', 'tư năm']);
     expect(spokenNumbersIn('Hai mươi tư ngày, hai mươi mốt người, hai mươi lăm triệu.')).toEqual(['hai mươi bốn', 'hai mươi một', 'hai mươi lăm triệu']);
-    expect(spokenNumbersIn('Tỉ lệ chốt đơn, làm việc tỉ mỉ, làm năm tỉ mỉ, chi hai tỉ.')).toEqual(['hai tỷ']);
+    expect(spokenNumbersIn('Tỉ lệ chốt đơn, làm việc tỉ mỉ, làm năm tỉ mỉ, làm năm tỉ, mỉ, chi hai tỉ.')).toEqual(['hai tỷ']);
+    // "tỉ" and "tư" after a number are a number only where it ends: before "giá", "lệ", "vấn" or "nhân" they are not
+    expect(spokenNumbersIn('Thứ năm tỉ giá, hai mươi tư vấn, hai mươi tư nhân, hai mươi tư người, ba tỉ.')).toEqual(['năm tỉ', 'hai mươi tư', 'hai mươi tư', 'hai mươi bốn', 'ba tỷ']);
     const drop: ReadonlyArray<readonly [string, string]> = [
       ['Việc này mất bốn ngày.', 'Họp thứ tư ngày 5 tháng 12.'],
       ['Dự án kéo dài bốn tuần.', 'Họp lại vào thứ tư tuần sau.'],

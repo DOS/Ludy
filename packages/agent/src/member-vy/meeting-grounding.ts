@@ -397,10 +397,15 @@ const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bố
 const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
 const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
 const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
-// Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic).
-const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?!\\s+mỉ)`, 'giu');
-const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ\s+mỉ(?![\p{L}\p{N}])/giu;
-// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number).
+// A number ENDS where the text ends, at a mark, at a digit, at another number word or at a unit of a count or of money. "tỉ" is "tỷ", and "tư" or "mốt" after "mươi" is "bốn" or "một", only when the word ends the number: the
+// same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
+// follows, never a list of the words that must not.
+const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p{L}\\p{N}])`;
+const NUMBER_ENDS_RE = new RegExp(`^\\s*(?:$|[^\\p{L}\\p{N}\\s]|\\p{N}|${NUMBER_END})`, 'iu');
+// Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]|\\p{N}|${NUMBER_END}))`, 'giu');
+const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ[\s,]+mỉ(?![\p{L}\p{N}])/giu;
+// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number and where it ends the number).
 const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
 // What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
 const UNIT_WINDOW = 40;
@@ -429,12 +434,16 @@ export function spokenNumbersIn(text: string): string[] {
     let to = raw.length;
     while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
     if (to <= from) continue;
+    const end = (m.index ?? 0) + m[0].length;
+    // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
+    const endsHere = to < raw.length || NUMBER_ENDS_RE.test(read.slice(end, end + UNIT_WINDOW));
     const words = raw.slice(from, to).map((word, i, all) => {
+      const last = i === all.length - 1;
+      if (last && !endsHere && (word === 'tỉ' || AFTER_TEN[word] !== undefined)) return word;
       if (word === 'tỉ') return 'tỷ';
       const afterTen = i > 0 && all[i - 1] === 'mươi' ? AFTER_TEN[word] : undefined;
       return afterTen ?? ALWAYS_SPELLED[word] ?? word;
     });
-    const end = (m.index ?? 0) + m[0].length;
     const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
     if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
       out.push(words.join(' '));

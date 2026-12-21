@@ -42,6 +42,20 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Mất bốn giờ.', 'Gặp nhau thứ tư giờ nào cũng được.'],
   ['Cần năm tỷ.', 'Làm năm tỉ mỉ.'],
   ['Giá hai mươi lăm triệu.', 'Sau hai mươi năm triệu người biết.'],
+  // "tỉ" starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số") and "tư" starts "tư vấn", "tư nhân", "tư liệu": a word after it that is no unit says no number, so it is not "tỷ" or "bốn"
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ giá tăng mạnh.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ lệ chốt đơn tăng.'],
+  ['Doanh thu 5 tỷ.', 'Ngày 5 tỉ giá tăng.'],
+  ['Doanh thu 5 tỷ.', 'Ngày 5 tỉ lệ tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ trọng hàng nhập tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ số bán hàng tăng.'],
+  ['Lợi nhuận ba tỷ.', 'Quý ba tỉ suất lợi nhuận giảm.'],
+  ['Doanh thu sáu tỷ.', 'Thứ sáu tỉ lệ chốt đơn tăng.'],
+  ['Doanh thu 12 tỷ.', 'Tháng 12 tỉ lệ hoàn hàng giảm.'],
+  ['Cần năm tỷ.', 'Làm năm tỉ, mỉ.'],
+  ['Có hai mươi bốn người.', 'Có hai mươi tư vấn viên.'],
+  ['Có ba mươi bốn người.', 'Có ba mươi tư nhân.'],
+  ['Có năm mươi bốn người.', 'Có năm mươi tư liệu.'],
   // a long row of invisible fillers, or a braille blank, between a digit word and its unit
   [`Giảm sáu${'\u3164'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
   [`Giảm sáu${'\uffa0'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
@@ -90,6 +104,9 @@ describe('numberWordsGrounded: a number written in Vietnamese words', () => {
     `hai${' '.repeat(N)}tỉ`,
     'hai tỉ '.repeat(N / 7),
     'tỉ '.repeat(N / 3),
+    `hai tỉ${' '.repeat(N)}giá`,
+    'hai tỉ giá '.repeat(N / 11),
+    'ba mươi tư '.repeat(N / 11),
     `sáu${'\u3164'.repeat(N)}phần trăm`,
   ];
   it.each(SHAPES.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 16))}`, text] as const))('stays linear: a text of 400000 characters of the shape %s takes well under a second', (name, text) => {
