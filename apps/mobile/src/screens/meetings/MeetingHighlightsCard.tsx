@@ -23,6 +23,7 @@ import {
   countOwnHighlights,
   formatHighlightRangeLabel,
   HIGHLIGHT_PREVIEW_LINES_MAX,
+  HIGHLIGHT_SECOND_MAX,
   HIGHLIGHTS_PER_MEMBER_MAX,
   linesOf,
   type MeetingHighlight,
@@ -30,6 +31,157 @@ import {
 } from './highlights.ts';
 import { safeMeetingErrorKey, type MeetingTranscriptSegment } from './model.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
+
+export const HIGHLIGHT_MARKED_BY_MAX = 120;
+export const HIGHLIGHT_SPEAKER_LABEL_MAX = 120;
+export const HIGHLIGHT_LINE_TEXT_MAX = 500;
+export const HIGHLIGHT_MEETING_TITLE_MAX = 200;
+
+const BIND_WAIT_INTERVAL_MS = 250;
+const BIND_WAIT_ATTEMPTS = 40;
+
+/** Normalizes a user ID prop to a trimmed non-empty string, or null when missing/blank (#11049). */
+export function normalizeHighlightUserId(userId: unknown): string | null {
+  if (typeof userId !== 'string') return null;
+  const trimmed = userId.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+/** Fail-closed binding: session must be bound to the exact trimmed non-empty userId (#11049). */
+export function isStrictlyBoundHighlightUser(bound: unknown, userId: unknown): boolean {
+  const normalizedUserId = normalizeHighlightUserId(userId);
+  return normalizedUserId !== null && typeof bound === 'string' && bound === normalizedUserId;
+}
+
+/** Builds a collision-free NUL-delimited scope key for highlights state and guards (#11049). */
+export function buildHighlightScopeKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  meetingId: string,
+): string {
+  const normalizedUserId = normalizeHighlightUserId(userId) ?? '';
+  return `${serverUrl}\0${orgSlug}\0${normalizedUserId}\0${meetingId}`;
+}
+
+/** Clamps a rate-limit wait value to a finite positive whole number of seconds, else null (#11049). */
+export function safeRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return Math.max(1, Math.ceil(value));
+}
+
+/** Clamps a highlight seek timestamp to a finite whole second in [0, HIGHLIGHT_SECOND_MAX] (#11049). */
+export function clampHighlightSeekSeconds(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(HIGHLIGHT_SECOND_MAX, Math.floor(value));
+}
+
+/** True when an error represents an aborted/superseded session transition rather than a user-facing load failure (#11049). */
+export function isStaleSessionHighlightError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as Partial<QueryReasonError>;
+  return (
+    candidate.stale === true ||
+    candidate.reason === 'stale-session' ||
+    candidate.message === 'stale-session'
+  );
+}
+
+function isWhitespaceControl(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isStrippedInvisibleOrControl(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x061c ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isStrippedSurrogatePair(high: number, low: number): boolean {
+  // Unicode Tags (U+E0000..U+E007F), Variation Selectors Supplement (U+E0100..U+E01EF),
+  // Musical Symbol format controls (U+1D173..U+1D17A), and Shorthand format controls (U+1BCA0..U+1BCA3).
+  if (high === 0xdb40) {
+    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
+  }
+  if (high === 0xd834) {
+    return low >= 0xdd73 && low <= 0xdd7a;
+  }
+  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
+}
+
+/**
+ * Strips C0/C1 controls, bidi/invisible/format chars, Unicode tags, and lone UTF-16 surrogates
+ * using a Hermes-safe UTF-16 code-unit loop (no lookbehind regexes), NFC-normalizes Vietnamese
+ * diacritics, folds whitespace, and caps length by Unicode code points (#11049).
+ */
+export function sanitizeHighlightDisplayText(raw: unknown, maxCodePoints: number): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const limit =
+    typeof maxCodePoints === 'number' && Number.isFinite(maxCodePoints) && maxCodePoints > 0
+      ? Math.floor(maxCodePoints)
+      : 0;
+  if (limit <= 0) return '';
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (!isStrippedSurrogatePair(code, next)) {
+            out += raw.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      out += ' ';
+      continue;
+    }
+    if (isStrippedInvisibleOrControl(code)) {
+      continue;
+    }
+    out += raw.charAt(i);
+  }
+  const cleaned = out
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned === '') return '';
+  const points = Array.from(cleaned);
+  return points.length > limit ? points.slice(0, limit).join('').trim() : cleaned;
+}
 
 export interface MeetingHighlightsCardProps {
   meetingId: string;
@@ -51,9 +203,19 @@ export interface MeetingHighlightsCardProps {
 }
 
 type QueryReasonError = Error & {
-  reason?: MeetingActionFailureReason;
+  reason?: MeetingActionFailureReason | 'stale-session';
   retryAfterSeconds?: number | null;
+  scope?: string;
+  epoch?: number;
+  stale?: boolean;
 };
+
+function createStaleSessionError(): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    reason: 'stale-session' as const,
+    stale: true,
+  });
+}
 
 interface LatestMeetingHighlightsContext {
   role: OrgRole;
@@ -97,36 +259,93 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   const [copyingId, setCopyingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  // Re-render trigger once session.bindUser settles (bindUser does not notify subscribers) or
+  // when session.subscribe detects a tenant/session validity transition (#11049).
+  const [, setBindingTick] = useState(0);
+
+  const normalizedUserId = normalizeHighlightUserId(userId);
+  const hasNonEmptyIds =
+    normalizedUserId !== null &&
+    serverUrl.trim() !== '' &&
+    orgSlug.trim() !== '' &&
+    meetingId.trim() !== '';
+  const currentScope = buildHighlightScopeKey(serverUrl, orgSlug, normalizedUserId, meetingId);
+  const tenantKey = `${serverUrl}\0${orgSlug}\0${normalizedUserId ?? ''}`;
+  const canView = canViewMeetingHighlights({ role });
+
+  const currentSession = session.state();
+  const currentBoundUserId = session.boundUserId();
+  const matchesCurrentTenant =
+    hasNonEmptyIds &&
+    currentSession.status === 'active' &&
+    !currentSession.readOnly &&
+    currentSession.serverUrl === serverUrl &&
+    currentSession.orgSlug === orgSlug;
+  const hasValidBoundSession =
+    matchesCurrentTenant && isStrictlyBoundHighlightUser(currentBoundUserId, normalizedUserId);
+  const awaitingBind =
+    canView &&
+    !isReadOnly &&
+    hasLiveDetail &&
+    hasTranscript &&
+    matchesCurrentTenant &&
+    !hasValidBoundSession;
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const copyingRef = useRef(false);
+  const retryingRef = useRef(false);
   const alertOpenRef = useRef(false);
   const removeSeqRef = useRef(0);
   const copySeqRef = useRef(0);
+  const retrySeqRef = useRef(0);
   const alertSeqRef = useRef(0);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  const wasValidRef = useRef(hasValidBoundSession);
+  const wasTenantMatchRef = useRef(matchesCurrentTenant);
+  const prevTenantRef = useRef<{
+    tenantKey: string;
+    queryKey: readonly ['meetings', 'highlights', string, string, string, string];
+  } | null>(null);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const latestRef = useRef<LatestMeetingHighlightsContext | null>(null);
+
+  const highlightsQueryKey = useMemo(
+    () =>
+      ['meetings', 'highlights', serverUrl, orgSlug, normalizedUserId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, normalizedUserId, meetingId],
+  );
+
+  function purgeHighlightsCache() {
+    try {
+      qc.removeQueries({ queryKey: highlightsQueryKey, exact: true });
+    } catch {
+      // A cache purge failure must never block revocation or session-drift teardown.
+    }
+  }
 
   useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
     onMeetingNotFoundRef.current = onMeetingNotFound;
   }, [onScopeRevoked, onMeetingNotFound]);
 
-  const canView = canViewMeetingHighlights({ role });
+  useEffect(() => {
+    wasValidRef.current = hasValidBoundSession;
+    wasTenantMatchRef.current = matchesCurrentTenant;
+  }, [hasValidBoundSession, matchesCurrentTenant]);
 
   function resetInteractiveState() {
     removeSeqRef.current += 1;
     copySeqRef.current += 1;
+    retrySeqRef.current += 1;
     alertSeqRef.current += 1;
     actingRef.current = false;
     copyingRef.current = false;
+    retryingRef.current = false;
     alertOpenRef.current = false;
     if (copiedTimerRef.current !== null) {
       clearTimeout(copiedTimerRef.current);
@@ -155,42 +374,101 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   }, [currentScope]);
 
   useEffect(() => {
-    if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript) {
+    const prev = prevTenantRef.current;
+    if (prev && prev.tenantKey !== tenantKey) {
+      try {
+        qc.removeQueries({ queryKey: prev.queryKey, exact: true });
+      } catch {
+        // Never block tenant scope transition cleanup.
+      }
+    }
+    prevTenantRef.current = { tenantKey, queryKey: highlightsQueryKey };
+  }, [tenantKey, highlightsQueryKey, qc]);
+
+  useEffect(() => {
+    if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript || !hasValidBoundSession) {
       resetInteractiveState();
     }
-  }, [canView, isReadOnly, hasLiveDetail, hasTranscript]);
+  }, [canView, isReadOnly, hasLiveDetail, hasTranscript, hasValidBoundSession]);
+
+  useEffect(() => {
+    if (!awaitingBind || normalizedUserId === null) return;
+    const activeScope = currentScope;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      timer = null;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
+      if (isStrictlyBoundHighlightUser(session.boundUserId(), normalizedUserId)) {
+        setBindingTick((n) => n + 1);
+        return;
+      }
+      attempts += 1;
+      if (attempts < BIND_WAIT_ATTEMPTS) {
+        timer = setTimeout(check, BIND_WAIT_INTERVAL_MS);
+      }
+    };
+    timer = setTimeout(check, 0);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [awaitingBind, normalizedUserId, currentScope]);
 
   useEffect(() => {
     let observedEpoch = meetingsCache.epoch();
+    const initialSession = session.state();
+    const initialTenantMatch =
+      hasNonEmptyIds &&
+      initialSession.status === 'active' &&
+      !initialSession.readOnly &&
+      initialSession.serverUrl === serverUrl &&
+      initialSession.orgSlug === orgSlug;
+    wasTenantMatchRef.current = initialTenantMatch;
+    wasValidRef.current =
+      initialTenantMatch && isStrictlyBoundHighlightUser(session.boundUserId(), normalizedUserId);
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
       const curEpoch = meetingsCache.epoch();
       const epochChanged = curEpoch !== observedEpoch;
       observedEpoch = curEpoch;
-      const stillValid =
-        !epochChanged &&
+      const matchesTenant =
+        hasNonEmptyIds &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        cur.orgSlug === orgSlug;
+      const matchesBoundTenant =
+        matchesTenant && isStrictlyBoundHighlightUser(bound, normalizedUserId);
+      const stillValid = !epochChanged && matchesBoundTenant;
       if (!stillValid) {
         resetInteractiveState();
+        purgeHighlightsCache();
+        if (
+          mountedRef.current &&
+          (wasValidRef.current || epochChanged || (!wasTenantMatchRef.current && matchesTenant))
+        ) {
+          setBindingTick((n) => n + 1);
+        }
+      } else if (!wasValidRef.current && mountedRef.current) {
+        setBindingTick((n) => n + 1);
       }
+      wasValidRef.current = matchesBoundTenant;
+      wasTenantMatchRef.current = matchesTenant;
     });
-  }, [serverUrl, orgSlug, userId, meetingId]);
+  }, [serverUrl, orgSlug, normalizedUserId, meetingId, hasNonEmptyIds, qc, highlightsQueryKey]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
     return (
+      hasNonEmptyIds &&
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictlyBoundHighlightUser(bound, normalizedUserId)
     );
   }
 
@@ -206,70 +484,109 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     reason: MeetingActionFailureReason;
     retryAfterSeconds?: number | null;
   }): string {
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+    const wait =
+      outcome.reason === 'rate-limited' ? safeRetryAfterSeconds(outcome.retryAfterSeconds) : null;
+    if (wait !== null) {
       return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(wait),
       });
     }
     return t(safeMeetingErrorKey(outcome.reason));
   }
 
-  const highlightsQueryKey = useMemo(
-    () => ['meetings', 'highlights', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
   const highlightsQuery = useQuery<MeetingHighlights, QueryReasonError>({
     queryKey: highlightsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw createStaleSessionError();
+      }
       const outcome = await loadMeetingHighlights(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              isSameTenantSessionEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, role },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw createStaleSessionError();
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          retryAfterSeconds: safeRetryAfterSeconds(outcome.retryAfterSeconds),
+          scope: activeScope,
+          epoch: startEpoch,
         });
       }
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && hasLiveDetail && hasTranscript,
+    enabled: canView && !isReadOnly && hasLiveDetail && hasTranscript && hasValidBoundSession,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
-    const err = highlightsQuery.error;
-    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
+    const err = highlightsQuery.isError ? highlightsQuery.error : null;
+    if (!err || isStaleSessionHighlightError(err)) {
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      return;
+    }
+    if (!mountedRef.current || scopeRef.current !== currentScope) {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (
+      (err.scope !== undefined && err.scope !== currentScope) ||
+      !isSameTenantSessionEpoch(errEpoch)
+    ) {
+      return;
+    }
+    if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (err !== revokedErrRef.current) {
         revokedErrRef.current = err;
+        purgeHighlightsCache();
         onScopeRevokedRef.current();
       }
     } else {
       revokedErrRef.current = null;
     }
-    if (err && err.reason === 'not-found') {
+    if (err.reason === 'not-found') {
       if (err !== notFoundErrRef.current) {
         notFoundErrRef.current = err;
+        purgeHighlightsCache();
         onMeetingNotFoundRef.current();
       }
     } else {
       notFoundErrRef.current = null;
     }
-  }, [highlightsQuery.error]);
+  }, [highlightsQuery.isError, highlightsQuery.error, currentScope, qc, highlightsQueryKey]);
 
   const highlights = useMemo(
     () => highlightsQuery.data?.highlights ?? [],
@@ -298,10 +615,15 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     ) {
       return;
     }
-    const text = copyHighlightText(lines);
+    const sanitizedLines = lines.map((line) => ({
+      startSeconds: clampHighlightSeekSeconds(line.startSeconds),
+      speakerLabel: sanitizeHighlightDisplayText(line.speakerLabel, HIGHLIGHT_SPEAKER_LABEL_MAX),
+      text: sanitizeHighlightDisplayText(line.text, HIGHLIGHT_LINE_TEXT_MAX),
+    }));
+    const text = copyHighlightText(sanitizedLines);
     if (!text) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
+    const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) {
       return;
     }
@@ -316,8 +638,16 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
 
     try {
       let result: 'copied' | 'shared' | 'dismissed' | 'unavailable';
+      const sanitizedTitle = sanitizeHighlightDisplayText(
+        meetingTitle,
+        HIGHLIGHT_MEETING_TITLE_MAX,
+      );
       try {
-        result = await copyOrShareQuoteText(text, sharePort, meetingTitle);
+        result = await copyOrShareQuoteText(
+          text,
+          sharePort,
+          sanitizedTitle === '' ? undefined : sanitizedTitle,
+        );
       } catch {
         result = 'unavailable';
       }
@@ -373,7 +703,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
     if (!canRemoveMeetingHighlight({ role, isRecorder, mine: item.mine, isReadOnly })) return;
     const startEpoch = expectedEpoch ?? meetingsCache.epoch();
-    const activeScope = expectedScope ?? scopeRef.current;
+    const activeScope = expectedScope ?? currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) {
       return;
     }
@@ -387,7 +717,11 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (removeSeqRef.current === reqSeq && isSameTenantEpoch(activeScope, startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -420,10 +754,12 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
           return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeHighlightsCache();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeHighlightsCache();
           onMeetingNotFoundRef.current();
           return;
         }
@@ -454,6 +790,46 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
         }
       }
     }
+  }
+
+  function handleRetryLoad() {
+    if (
+      !mountedRef.current ||
+      retryingRef.current ||
+      highlightsQuery.isFetching ||
+      actingRef.current ||
+      copyingRef.current ||
+      alertOpenRef.current ||
+      isReadOnly ||
+      !canView ||
+      !hasLiveDetail ||
+      !hasTranscript
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++retrySeqRef.current;
+    retryingRef.current = true;
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(highlightsQuery.refetch());
+    } catch {
+      if (retrySeqRef.current === seq && scopeRef.current === activeScope) {
+        retryingRef.current = false;
+      }
+      return;
+    }
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        if (retrySeqRef.current === seq && scopeRef.current === activeScope) {
+          retryingRef.current = false;
+        }
+      });
   }
 
   useEffect(() => {
@@ -494,15 +870,16 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     ) {
       return;
     }
-    const targetScope = scopeRef.current;
+    const targetScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
       return;
     }
     const timeLabel = formatHighlightRangeLabel(item);
+    const sanitizedMarkedBy = sanitizeHighlightDisplayText(item.markedBy, HIGHLIGHT_MARKED_BY_MAX);
     const who = item.mine
       ? t('meetings.detail.highlights.you')
-      : (item.markedBy ?? t('meetings.detail.highlights.aMember'));
+      : sanitizedMarkedBy || t('meetings.detail.highlights.aMember');
     const alertSeq = ++alertSeqRef.current;
     alertOpenRef.current = true;
     let handled = false;
@@ -570,12 +947,20 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
   }
 
-  if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript) {
+  if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript || !hasValidBoundSession) {
     return null;
   }
 
-  const errorReason = highlightsQuery.isError ? (highlightsQuery.error.reason ?? null) : null;
-  if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
+  const isStaleError =
+    highlightsQuery.isError && isStaleSessionHighlightError(highlightsQuery.error);
+  const errorReason =
+    highlightsQuery.isError && !isStaleError ? (highlightsQuery.error.reason ?? null) : null;
+  if (
+    isStaleError ||
+    errorReason === 'module-disabled' ||
+    errorReason === 'auth' ||
+    errorReason === 'not-found'
+  ) {
     return null;
   }
 
@@ -586,6 +971,11 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   if (!highlightsQuery.isError && highlights.length === 0) {
     return null;
   }
+
+  const loadRetryAfter =
+    errorReason === 'rate-limited'
+      ? safeRetryAfterSeconds(highlightsQuery.error?.retryAfterSeconds)
+      : null;
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -601,25 +991,24 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
 
       {highlightsQuery.isError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {errorReason === 'rate-limited' && highlightsQuery.error.retryAfterSeconds
-                ? t('meetings.detail.error.rateLimitedWait', {
-                    seconds: String(highlightsQuery.error.retryAfterSeconds),
-                  })
-                : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
-                  ? t(safeMeetingErrorKey(errorReason))
-                  : t('meetings.detail.highlights.loadError')}
-            </Body>
-          </Banner>
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Banner tone="danger">
+              <Body tone="danger">
+                {loadRetryAfter !== null
+                  ? t('meetings.detail.error.rateLimitedWait', {
+                      seconds: String(loadRetryAfter),
+                    })
+                  : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
+                    ? t(safeMeetingErrorKey(errorReason))
+                    : t('meetings.detail.highlights.loadError')}
+              </Body>
+            </Banner>
+          </View>
           <SecondaryButton
             label={t('meetings.prep.retry')}
             busy={highlightsQuery.isFetching}
-            disabled={highlightsQuery.isFetching}
-            onPress={() => {
-              if (highlightsQuery.isFetching) return;
-              void highlightsQuery.refetch();
-            }}
+            disabled={highlightsQuery.isFetching || removingId !== null || copyingId !== null}
+            onPress={handleRetryLoad}
           />
         </View>
       ) : (
@@ -627,19 +1016,26 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
           <Body tone="muted">{t('meetings.detail.highlights.desc')}</Body>
 
           {ownCount >= HIGHLIGHTS_PER_MEMBER_MAX ? (
-            <Banner tone="warn">
-              <Body tone="warning">
-                {t('meetings.detail.highlights.limitBanner', {
-                  max: String(HIGHLIGHTS_PER_MEMBER_MAX),
-                })}
-              </Body>
-            </Banner>
+            <View accessibilityLiveRegion="polite">
+              <Banner tone="warn">
+                <Body tone="warning">
+                  {t('meetings.detail.highlights.limitBanner', {
+                    max: String(HIGHLIGHTS_PER_MEMBER_MAX),
+                  })}
+                </Body>
+              </Banner>
+            </View>
           ) : null}
 
           {feedback ? (
-            <Banner tone={feedback.tone}>
-              <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-            </Banner>
+            <View
+              accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}
+              accessibilityLiveRegion="polite"
+            >
+              <Banner tone={feedback.tone}>
+                <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+              </Banner>
+            </View>
           ) : null}
 
           <View style={{ gap: 8 }}>
@@ -647,9 +1043,13 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
               const lines = linesOf(item, safeSegments);
               const shown = lines.slice(0, HIGHLIGHT_PREVIEW_LINES_MAX);
               const timeLabel = formatHighlightRangeLabel(item);
+              const sanitizedMarkedBy = sanitizeHighlightDisplayText(
+                item.markedBy,
+                HIGHLIGHT_MARKED_BY_MAX,
+              );
               const who = item.mine
                 ? t('meetings.detail.highlights.you')
-                : (item.markedBy ?? t('meetings.detail.highlights.aMember'));
+                : sanitizedMarkedBy || t('meetings.detail.highlights.aMember');
               const canRemove = canRemoveMeetingHighlight({
                 role,
                 isRecorder,
@@ -679,7 +1079,15 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                       accessibilityLabel={t('meetings.detail.highlights.jumpA11y', {
                         time: timeLabel,
                       })}
-                      onPress={() => onJumpToHighlight(item.startSeconds)}
+                      onPress={() => {
+                        if (
+                          !mountedRef.current ||
+                          !isSameTenantEpoch(currentScope, meetingsCache.epoch())
+                        ) {
+                          return;
+                        }
+                        onJumpToHighlight(clampHighlightSeekSeconds(item.startSeconds));
+                      }}
                       style={{
                         minHeight: 44,
                         minWidth: 44,
@@ -712,12 +1120,24 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                     <Body tone="muted">{t('meetings.detail.highlights.noLines')}</Body>
                   ) : (
                     <View style={{ gap: 4 }}>
-                      {shown.map((line) => (
-                        <Text key={line.id} style={[styles.body, { color: palette.text }]}>
-                          <Text style={{ fontWeight: '700' }}>{`${line.speakerLabel}: `}</Text>
-                          {line.text}
-                        </Text>
-                      ))}
+                      {shown.map((line) => {
+                        const speaker = sanitizeHighlightDisplayText(
+                          line.speakerLabel,
+                          HIGHLIGHT_SPEAKER_LABEL_MAX,
+                        );
+                        const lineText = sanitizeHighlightDisplayText(
+                          line.text,
+                          HIGHLIGHT_LINE_TEXT_MAX,
+                        );
+                        return (
+                          <Text key={line.id} style={[styles.body, { color: palette.text }]}>
+                            {speaker !== '' ? (
+                              <Text style={{ fontWeight: '700' }}>{`${speaker}: `}</Text>
+                            ) : null}
+                            {lineText}
+                          </Text>
+                        );
+                      })}
                       {lines.length > shown.length ? (
                         <Text style={[styles.meta, { color: palette.muted }]}>
                           {t('meetings.detail.highlights.moreLines', {
