@@ -109,7 +109,7 @@ export function parseRetryAfterSeconds(response: Response, nowMs: number = Date.
     seconds = Number(value);
   } else {
     // An HTTP-date always names a weekday and a time; anything else (a signed or hex number) is refused.
-    if (!/^[A-Za-z]{3},? /.test(value) || !value.includes(':')) return null;
+    if (!/^[A-Za-z]{3,9},? /.test(value) || !value.includes(':')) return null;
     const dateMs = Date.parse(value);
     if (!Number.isFinite(dateMs) || !Number.isFinite(nowMs)) return null;
     seconds = (dateMs - nowMs) / 1000;
