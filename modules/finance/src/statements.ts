@@ -1033,7 +1033,7 @@ async function queryB01OrB02Drilldown(
   const defs = statement === 'b01' ? b01For(regime).defs : b02LinesFor(regime);
   const expanded = expandStatementLineRules(defs, lineCode);
   if (!expanded) {
-    throw new DomainError('LINE_CODE_NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo tài chính');
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo tài chính');
   }
 
   const prefixes = collectDisjointPrefixes(expanded.rules);
@@ -1268,7 +1268,7 @@ async function queryB03Drilldown(
 ): Promise<StatementLineDrilldown> {
   const def = B03_DIRECT_LINES.find((d) => d.code === lineCode);
   if (!def) {
-    throw new DomainError('LINE_CODE_NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo lưu chuyển tiền tệ');
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy chỉ tiêu báo cáo lưu chuyển tiền tệ');
   }
 
   const hasComparison = compareFromDate !== null && compareToDate !== null;
@@ -1543,7 +1543,7 @@ export const statementLineDrilldownQuery = defineQuery({
 
     if (input.statement === 'b03') {
       if (books.regime !== 'tt133') {
-        throw new DomainError('UNSUPPORTED_REGIME', 422, 'Báo cáo lưu chuyển tiền tệ B03 hiện chỉ hỗ trợ chế độ kế toán TT133');
+        throw new DomainError('INVALID', 422, 'Báo cáo lưu chuyển tiền tệ B03 hiện chỉ hỗ trợ chế độ kế toán TT133');
       }
       if (
         dateSpanDays(input.fromDate, input.toDate) > B03_DRILLDOWN_MAX_SPAN_DAYS ||

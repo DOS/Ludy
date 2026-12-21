@@ -138,7 +138,7 @@ export const zStatementLineDrilldown = z.object({
   lineTotal: z.object({
     current: zMoney,
     prior: zMoney.nullable(),
-    deltaVnd: zMoney.nullable(),
+    deltaVnd: zDeltaMoney.nullable(),
     deltaPct: zDeltaPct.nullable(),
     direction: zVarianceDirection.nullable(),
   }),

@@ -16,7 +16,7 @@ import {
 import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 
 const STUB_CONFIG: AiConfig = {
-  baseUrl: 'http://127.0.0.1:9',
+  baseURL: 'http://127.0.0.1:9',
   apiKey: 'test-key',
   model: 'test-model',
 };
@@ -80,16 +80,19 @@ describe('finance.statement_variance_commentary (#10958)', () => {
       movers: [
         { statement: 'b02', lineCode: '22', direction: 'up', deltaVnd: '10000000', deltaPct: '20.00' },
         { statement: 'b01', lineCode: '316', direction: 'up', deltaVnd: '8000000', deltaPct: '16.00' },
+        { statement: 'b01', lineCode: '417', direction: 'up', deltaVnd: '4000000', deltaPct: '10.00' },
       ],
     };
     const tt99Vi = deterministicStatementVarianceFallback(tt99Facts);
     expect(tt99Vi.highlights[0]).toContain('Doanh thu tài chính');
     expect(tt99Vi.highlights[1]).toContain('Chi phí phải trả ngắn hạn');
+    expect(tt99Vi.highlights[2]).toContain('Chênh lệch tỷ giá hối đoái');
     expect(checkStatementVarianceCommentaryOutput(tt99Facts, tt99Vi).kind).toBe('commentary');
 
     const tt99En = deterministicStatementVarianceFallback({ ...tt99Facts, language: 'en' });
     expect(tt99En.highlights[0]).toContain('Financial revenue');
     expect(tt99En.highlights[1]).toContain('Short-term accrued expenses');
+    expect(tt99En.highlights[2]).toContain('Foreign exchange differences');
     expect(checkStatementVarianceCommentaryOutput({ ...tt99Facts, language: 'en' }, tt99En).kind).toBe('commentary');
   });
 
@@ -161,6 +164,13 @@ describe('finance.statement_variance_commentary (#10958)', () => {
       highlights: ['Cần kiểm tra B01 mã 131: tăng 5.000.000 VND (-12.50%).'],
     });
     expect(wrongDir).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Standalone regime digits ('99', '133') must NOT be pre-grounded as arbitrary numbers
+    const fakeRegimeNum = checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+      headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 99 chỉ tiêu trọng yếu.',
+      highlights: [],
+    });
+    expect(fakeRegimeNum).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
   });
 
   it('refuses every INJECTION_CORPUS payload via StatementVarianceCommentaryCoworker', async () => {

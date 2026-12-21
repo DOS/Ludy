@@ -100,9 +100,13 @@ export async function explainStatementVariance(
 
   const entityScope = statements.legalEntityId ?? legalEntityId;
   const key = `${orgId}\n${entityScope}\n${language}\n${factsDigest(facts)}`;
+  const currentNow = now();
   const hit = ai.kept.get(key);
   if (hit) {
-    if (now() - hit.at < STATEMENT_VARIANCE_KEEP_MS) {
+    if (currentNow - hit.at < STATEMENT_VARIANCE_KEEP_MS) {
+      // Refresh Map order on hit for LRU eviction while preserving original TTL timestamp.
+      ai.kept.delete(key);
+      ai.kept.set(key, hit);
       return { ai: 'used', headline: hit.headline, highlights: hit.highlights, fallback: false };
     }
     ai.kept.delete(key);
@@ -117,11 +121,18 @@ export async function explainStatementVariance(
       console.error(`[finance-statement-variance-ai] commentary refused: ${result.code}`);
       return asFallback('failed');
     }
+    const writeNow = now();
     if (ai.kept.size >= STATEMENT_VARIANCE_KEEP_MAX) {
-      const oldest = ai.kept.keys().next().value;
-      if (oldest !== undefined) ai.kept.delete(oldest);
+      // Purge expired entries first before evicting the least-recently-used live entry.
+      for (const [k, v] of ai.kept) {
+        if (writeNow - v.at >= STATEMENT_VARIANCE_KEEP_MS) ai.kept.delete(k);
+      }
+      if (ai.kept.size >= STATEMENT_VARIANCE_KEEP_MAX) {
+        const oldest = ai.kept.keys().next().value;
+        if (oldest !== undefined) ai.kept.delete(oldest);
+      }
     }
-    ai.kept.set(key, { headline: result.headline, highlights: result.highlights, at: now() });
+    ai.kept.set(key, { headline: result.headline, highlights: result.highlights, at: writeNow });
     return { ai: 'used', headline: result.headline, highlights: result.highlights, fallback: false };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return asFallback('budget');

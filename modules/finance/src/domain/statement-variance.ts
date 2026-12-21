@@ -479,7 +479,10 @@ export function evaluateRulesByAccount(
       sourceBuckets = rule.byParty ? perParty : perAccount;
     } else if (rule.skipEntriesTouching && skippedRowsByKey) {
       const skipKey = JSON.stringify(rule.skipEntriesTouching);
-      const filtered = skippedRowsByKey.get(skipKey) ?? rows;
+      const filtered = skippedRowsByKey.get(skipKey);
+      if (filtered === undefined) {
+        throw new Error(`missing skippedRowsByKey entry for skipEntriesTouching=${skipKey}`);
+      }
       sourceBuckets = aggregateBalanceRows(filtered, false);
     } else {
       sourceBuckets = perAccount;

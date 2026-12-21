@@ -144,6 +144,7 @@ const LINE_LABEL_TT99_VI: Record<string, string> = {
   'b01:320': 'Phải trả ngắn hạn khác',
   'b01:321': 'Vay và nợ thuê tài chính ngắn hạn',
   'b01:339': 'Vay và nợ thuê tài chính dài hạn',
+  'b01:417': 'Chênh lệch tỷ giá hối đoái',
   'b01:420a': 'LNST chưa phân phối kỳ trước',
   'b01:420b': 'LNST chưa phân phối kỳ này',
 };
@@ -207,6 +208,7 @@ const LINE_LABEL_TT99_EN: Record<string, string> = {
   'b01:320': 'Other short-term payables',
   'b01:321': 'Short-term loans and borrowings',
   'b01:339': 'Long-term loans and borrowings',
+  'b01:417': 'Foreign exchange differences',
   'b01:420a': 'Prior-period retained earnings',
   'b01:420b': 'Current-period retained earnings',
 };
@@ -267,7 +269,9 @@ interface GroundedSets {
 }
 
 function collectGroundedNumbers(facts: StatementVarianceCommentaryFacts): GroundedSets {
-  const unsigned = new Set<string>(['0', '1', '2', '3', '01', '02', '03', '99', '133']);
+  // Only '0' is pre-seeded; tokens inside alphanumeric identifiers like B01/B02/B03/TT133/TT99 are
+  // excluded by the (?<![A-Za-z0-9]) lookbehind, so '99' and '133' are never accepted as standalone numbers.
+  const unsigned = new Set<string>(['0']);
   const negative = new Set<string>();
   const allVndUnsigned = new Set<string>();
   const allVndNegative = new Set<string>();

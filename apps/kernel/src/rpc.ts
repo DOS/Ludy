@@ -1450,6 +1450,9 @@ export function createRpcHandler(
       ? {
           workingCapitalCommentary: conversationReader.workingCapitalCommentary.bind(conversationReader),
         }
+      : null,
+    suggestionBudget(),
+  );
   const financeStatementVarianceAi = statementVarianceAi(
     conversationReader?.statementVarianceCommentary
       ? { statementVarianceCommentary: conversationReader.statementVarianceCommentary.bind(conversationReader) }

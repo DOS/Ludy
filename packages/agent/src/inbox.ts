@@ -116,6 +116,7 @@ import {
   type WorkingCapitalCommentaryFacts,
   type WorkingCapitalCommentaryResult,
 } from './working-capital-commentary.ts';
+import {
   StatementVarianceCommentaryCoworker,
   type StatementVarianceCommentaryFacts,
   type StatementVarianceCommentaryResult,
@@ -3059,6 +3060,8 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<WorkingCapitalCommentaryResult> {
     return this.workingCapitalCommentaryCoworker.draft(facts, onUsage);
+  }
+
   /** Ly coworker's metered PII-free Comparative Financial Statement Variance commentary (Wave 7C-1A, #10958). */
   statementVarianceCommentary(
     facts: StatementVarianceCommentaryFacts,

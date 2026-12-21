@@ -1818,6 +1818,9 @@ function createStubRuntime() {
       output: {
         summary:
           'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
     statementVarianceCommentary: new StatementVarianceCommentaryCoworker(STUB_CONFIG, async () => ({
       output: {
         headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 2 chỉ tiêu biến động trọng yếu trên B02 và B01.',
