@@ -221,7 +221,7 @@ export function HrSelfCommissionStatementCard({
   }
 
   // Avoid layout flash on zero-setup orgs where sales commission is unused.
-  if (q.isPending && dataOverride === undefined && !monthTouched) {
+  if (q.isLoading && !data && dataOverride === undefined && !monthTouched) {
     return null;
   }
 
@@ -353,7 +353,7 @@ export function HrSelfCommissionStatementCard({
         </div>
       )}
 
-      {!data && q.isPending ? (
+      {!data && q.isLoading ? (
         <p className="text-xs text-muted-foreground">{t('loading')}</p>
       ) : items.length === 0 ? (
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} compact />

@@ -4,7 +4,7 @@
 // Includes VN SME presets, Plans CRUD drawer, CRM/Finance 131 attribution preview/generate with apps_off manual
 // batch fallback, human-approved clawbacks with Art. 102 0-VND floor & carryover, single-shot draft payroll sync,
 // formula-safe XLSX export, and Ly deterministic 3-check badges + optional metered brief (#1210 Vy-only compliant).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -703,6 +703,7 @@ export function HrSalesCommissionWorkbench({
       },
     }),
     enabled: listOverride === undefined && (trimmedMonth === '' || validMonth),
+    placeholderData: keepPreviousData,
     ...(mode === 'department_self' ? { retry: false } : {}),
     ...ONCE,
   });
@@ -1264,12 +1265,13 @@ export function HrSalesCommissionWorkbench({
     }
   };
 
-  // In department_self mode, silently hide if caller is not a department manager (403).
+  // In department_self mode, silently hide if caller is not a department manager (403)
+  // or during initial load before any data resolves (never unmount on partial month input).
   if (mode === 'department_self' && listOverride === undefined) {
     if (statementListQuery.isError && isForbiddenQueryError(statementListQuery.error)) {
       return null;
     }
-    if (statementListQuery.isPending) {
+    if (!listData && statementListQuery.isLoading) {
       return null;
     }
   }
@@ -2990,7 +2992,11 @@ export function HrSalesCommissionWorkbench({
       {cancelMut.error && <ErrorText>{renderDomainError(cancelMut.error)}</ErrorText>}
 
       {/* Statement Lines Table */}
-      {statementListQuery.isPending && listOverride === undefined ? (
+      {trimmedMonth !== '' && !validMonth ? (
+        <p className="text-xs text-warning" role="status" data-testid="hr-commission-invalid-month-hint">
+          {t('manualValidation.monthRequired')}
+        </p>
+      ) : statementListQuery.isLoading && !listData && listOverride === undefined ? (
         <p className="text-xs text-muted-foreground">{t('loading')}</p>
       ) : statementListQuery.error && listOverride === undefined ? (
         <LoadError
