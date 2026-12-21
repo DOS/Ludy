@@ -52857,7 +52857,7 @@ export const en = {
       intakeCheckTitle: 'Check intake form setup',
       directIntake: {
         title: 'Self-service intake form (Intake-to-Sign)',
-        hint: 'Collect structured counterparty details before generating the contract and filling {{key}} placeholders.',
+        hint: 'Collect structured counterparty details before generating the contract and filling template placeholders.',
         fieldCountBadge: '{count} fields',
         presetsHeading: 'Vietnam B2B quick presets',
         presetAllB2b: 'Add Vietnam B2B preset set',

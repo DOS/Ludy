@@ -114,7 +114,6 @@ suite('eSign Wave 37B Direct Link Intake-to-Sign on PostgreSQL 17 (#11264)', () 
       'sign.template.roles_set',
       {
         templateId: created.templateId,
-        expectedVersion: 1,
         roles: [
           {
             roleKey: 'customer',
@@ -133,7 +132,6 @@ suite('eSign Wave 37B Direct Link Intake-to-Sign on PostgreSQL 17 (#11264)', () 
       'sign.template.fields_set',
       {
         templateId: created.templateId,
-        expectedVersion: 2,
         fields: [
           {
             roleKey: 'customer',
@@ -163,8 +161,8 @@ suite('eSign Wave 37B Direct Link Intake-to-Sign on PostgreSQL 17 (#11264)', () 
       { actor: asUser(ownerId), orgId },
     );
     await runtime.execute(
-      'sign.template.activate',
-      { templateId: created.templateId, expectedVersion: 3 },
+      'sign.template.update',
+      { templateId: created.templateId, status: 'active' },
       { actor: asUser(ownerId), orgId },
     );
     return { templateId: created.templateId, roleId };
@@ -376,13 +374,13 @@ suite('eSign Wave 37B Direct Link Intake-to-Sign on PostgreSQL 17 (#11264)', () 
       {
         token: enabled.token,
         name: 'Nguyễn Văn A',
-        email: 'a@saomai.vn',
+        email: 'a@example.com',
         intakeValues: {
           company_name: 'Công ty Sao Mai {{tax_code}}',
           tax_code: '0123456789-001',
           billing_address: '123 Lê Lợi, Q1, TP.HCM',
           representative_name: 'Nguyễn Văn A',
-          contact_email: 'ketoan@saomai.vn',
+          contact_email: 'ketoan@example.com',
         },
       },
       reqMeta,

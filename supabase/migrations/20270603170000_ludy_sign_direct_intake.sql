@@ -1484,13 +1484,32 @@ BEGIN
             'httpStatus', 422,
             'message', 'Intake number field must be a valid decimal number'
           );
-        ELSIF v_if_type = 'date' AND v_ival !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
-          RETURN pg_catalog.jsonb_build_object(
-            'status', 'error',
-            'code', 'SIGN_INVALID_INTAKE_VALUE',
-            'httpStatus', 422,
-            'message', 'Intake date field must use YYYY-MM-DD format'
-          );
+        ELSIF v_if_type = 'date' THEN
+          IF v_ival !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+            RETURN pg_catalog.jsonb_build_object(
+              'status', 'error',
+              'code', 'SIGN_INVALID_INTAKE_VALUE',
+              'httpStatus', 422,
+              'message', 'Intake date field must use YYYY-MM-DD format'
+            );
+          END IF;
+          BEGIN
+            IF pg_catalog.to_char(v_ival::date, 'YYYY-MM-DD') <> v_ival THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_INTAKE_VALUE',
+                'httpStatus', 422,
+                'message', 'Intake date field must be a valid calendar date'
+              );
+            END IF;
+          EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN
+            RETURN pg_catalog.jsonb_build_object(
+              'status', 'error',
+              'code', 'SIGN_INVALID_INTAKE_VALUE',
+              'httpStatus', 422,
+              'message', 'Intake date field must be a valid calendar date'
+            );
+          END;
         END IF;
 
         v_clean_intake_values := v_clean_intake_values || pg_catalog.jsonb_build_object(v_if_key, v_ival);
@@ -1539,7 +1558,23 @@ BEGIN
       END IF;
     END IF;
 
-    v_effective_merge_input := COALESCE(v_clean_intake_values, '{}'::jsonb) || COALESCE(p_merge_values, '{}'::jsonb);
+    IF p_merge_values IS NOT NULL AND v_clean_intake_values IS NOT NULL THEN
+      IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.jsonb_each_text(p_merge_values) e(k, v)
+        WHERE (v_clean_intake_values ? e.k)
+          AND pg_catalog.btrim(e.v) IS DISTINCT FROM (v_clean_intake_values ->> e.k)
+      ) THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'status', 'error',
+          'code', 'SIGN_INVALID_INTAKE_VALUE',
+          'httpStatus', 422,
+          'message', 'Conflicting merge and intake values for the same variable key'
+        );
+      END IF;
+    END IF;
+
+    v_effective_merge_input := COALESCE(p_merge_values, '{}'::jsonb) || COALESCE(v_clean_intake_values, '{}'::jsonb);
 
     SELECT pg_catalog.count(*)::integer
     INTO v_missing_merge_count
@@ -1619,7 +1654,7 @@ BEGIN
       v_clean_field_values := '{}'::jsonb;
 
       FOR v_tf IN
-        SELECT tf.id, tf.field_type, tf.required, tf.options_json
+        SELECT tf.id, tf.field_key, tf.field_type, tf.required, tf.options_json
         FROM ludy_sign.template_field tf
         WHERE tf.org_id = v_lookup.org_id
           AND tf.template_id = v_tpl.id
@@ -1699,6 +1734,20 @@ BEGIN
                 'message', 'Field text value exceeds 2000 character limit'
               );
             END IF;
+          END IF;
+
+          IF v_val_text IS NULL
+             AND v_clean_intake_values IS NOT NULL
+             AND v_tf.field_key IS NOT NULL
+             AND (v_clean_intake_values ? v_tf.field_key)
+             AND (
+               v_tf.field_type IN ('text', 'date')
+               OR (
+                 v_tf.field_type = 'number'
+                 AND (v_clean_intake_values ->> v_tf.field_key) ~ '^[0-9]+(\.[0-9]+)?$'
+               )
+             ) THEN
+            v_val_text := v_clean_intake_values ->> v_tf.field_key;
           END IF;
 
           IF v_tf.required AND v_val_text IS NULL THEN
@@ -1888,7 +1937,7 @@ BEGIN
   END;
   v_env_message := CASE
     WHEN v_clean_intake_values IS NOT NULL AND v_tpl.message IS NOT NULL
-      THEN ludy_sign.substitute_intake_placeholders(v_tpl.message, v_clean_intake_values, 4000)
+      THEN ludy_sign.substitute_intake_placeholders(v_tpl.message, v_clean_intake_values, 5000)
     ELSE v_tpl.message
   END;
 

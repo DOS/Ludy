@@ -133,6 +133,18 @@ const DIRECT_INTAKE_NUMBER_RE = /^-?[0-9]+(?:\.[0-9]+)?$/;
 const DIRECT_INTAKE_PHONE_RE = /^[+0-9][0-9 \-().]{6,19}$/;
 const DIRECT_INTAKE_DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
+function isValidCalendarDate(value: string): boolean {
+  if (!DIRECT_INTAKE_DATE_RE.test(value)) return false;
+  const [yStr, mStr, dStr] = value.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 export type DirectStartValidationErrorKey =
   | 'nameRequiredError'
   | 'emailRequiredError'
@@ -187,6 +199,7 @@ export function validateDirectStartForm(input: {
 
   let normalizedIntakeValues: Record<string, string> | undefined;
   const intakeKeys = new Set<string>();
+  const mergeVarSet = new Set<string>(input.mergeVariables ?? []);
   if (input.intakeSchema && input.intakeSchema.length > 0) {
     const rawIntakeValues = input.intakeValues;
     const out = Object.create(null) as Record<string, string>;
@@ -196,8 +209,9 @@ export function validateDirectStartForm(input: {
         rawIntakeValues && Object.hasOwn(rawIntakeValues, field.key) ? rawIntakeValues[field.key] : '';
       const val = (typeof rawVal === 'string' ? rawVal : '').trim();
       const maxLen = field.maxLength ?? 200;
+      const effectivelyRequired = field.required || mergeVarSet.has(field.key);
       if (!val) {
-        if (field.required) {
+        if (effectivelyRequired) {
           return { ok: false, errorKey: 'intakeRequiredError', errorFieldKey: field.key };
         }
         continue;
@@ -217,7 +231,7 @@ export function validateDirectStartForm(input: {
       if (field.type === 'number' && !DIRECT_INTAKE_NUMBER_RE.test(val)) {
         return { ok: false, errorKey: 'intakeNumberError', errorFieldKey: field.key };
       }
-      if (field.type === 'date' && !DIRECT_INTAKE_DATE_RE.test(val)) {
+      if (field.type === 'date' && !isValidCalendarDate(val)) {
         return { ok: false, errorKey: 'intakeDateError', errorFieldKey: field.key };
       }
       Object.defineProperty(out, field.key, {
@@ -515,8 +529,14 @@ export function SignDirectReadyView({
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const intakeSchema = viewState.intakeSchema ?? [];
   const intakeKeySet = new Set(intakeSchema.map((f) => f.key));
+  const mergeVarSet = new Set(viewState.mergeVariables ?? []);
   const mergeVars = (viewState.mergeVariables ?? []).filter((varKey) => !intakeKeySet.has(varKey));
-  const formFields = (viewState.mergeVariables ?? []).length === 0 ? (viewState.formFields ?? []) : [];
+  const formFields =
+    (viewState.mergeVariables ?? []).length === 0
+      ? (viewState.formFields ?? []).filter(
+          (f) => f.fieldType === 'checkbox' || !f.fieldKey || !intakeKeySet.has(f.fieldKey),
+        )
+      : [];
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [mobilePdfOpen, setMobilePdfOpen] = useState(false);
@@ -711,7 +731,9 @@ export function SignDirectReadyView({
                         >
                           <Label htmlFor={inputId}>
                             {field.label}
-                            {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                            {field.required || mergeVarSet.has(field.key) ? (
+                              <span className="ml-0.5 text-destructive">*</span>
+                            ) : null}
                           </Label>
                           <Input
                             id={inputId}

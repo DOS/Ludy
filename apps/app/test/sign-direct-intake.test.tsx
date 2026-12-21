@@ -120,26 +120,26 @@ describe('eSign Wave 37B Direct Link Intake-to-Sign UI (#11264)', () => {
 
     const ok = validateDirectStartForm({
       name: 'Nguyễn Văn A',
-      email: 'a@abc.vn',
+      email: 'a@example.com',
       emailRequired: false,
       intakeSchema: SAMPLE_SCHEMA,
       intakeValues: {
         company_name: '  Công ty ABC  ',
         tax_code: '0123456789-001',
         billing_address: '123 Lê Lợi, Q1',
-        contact_email: 'ketoan@abc.vn',
+        contact_email: 'ketoan@example.com',
         contract_date: '2026-12-21',
       },
     });
     expect(ok).toEqual({
       ok: true,
       name: 'Nguyễn Văn A',
-      email: 'a@abc.vn',
+      email: 'a@example.com',
       intakeValues: {
         company_name: 'Công ty ABC',
         tax_code: '0123456789-001',
         billing_address: '123 Lê Lợi, Q1',
-        contact_email: 'ketoan@abc.vn',
+        contact_email: 'ketoan@example.com',
         contract_date: '2026-12-21',
       },
     });

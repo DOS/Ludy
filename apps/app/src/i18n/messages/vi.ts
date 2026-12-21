@@ -52881,7 +52881,7 @@ export const vi = {
       intakeCheckTitle: 'Kiểm tra biểu mẫu đầu vào',
       directIntake: {
         title: 'Biểu mẫu thông tin đầu vào (Intake-to-Sign)',
-        hint: 'Thu thập thông tin công ty/đối tác trước khi tạo hợp đồng và điền tự động các biến {{key}}.',
+        hint: 'Thu thập thông tin công ty/đối tác trước khi tạo hợp đồng và điền tự động các biến mẫu.',
         fieldCountBadge: '{count} trường',
         presetsHeading: 'Mẫu nhanh doanh nghiệp Việt Nam',
         presetAllB2b: 'Thêm bộ B2B Việt Nam',
