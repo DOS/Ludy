@@ -35320,7 +35320,7 @@ export const vi = {
       settlementClaimRejectedNotice: 'Đề xuất quyết toán TK 141 trước đó đã bị từ chối hoặc hủy. Hãy gỡ liên kết để gửi lại.',
       settlementClaimRejectedWithNote: 'Đề xuất quyết toán TK 141 bị từ chối: {note}',
       keepOpenReturnHint: 'Lưu ý: Nếu chọn giữ số dư TK 141 mở, khoản hoàn tiền mặt không kèm chứng từ chi phí phát sinh sau đó sẽ cần lập phiếu thu hoàn ứng (Nợ 111/112, Có 141) tại Tài chính.',
-      returnFinanceGuidanceHint: 'Khoản tạm ứng này đã liên kết TK 141 bên Tài chính. Nếu có chứng từ chi phí, hãy ghi nhận chứng từ trước rồi gửi đề xuất quyết toán kèm hoàn quỹ (refund_now) để tất toán tự động; nếu chỉ hoàn tiền mặt không có chứng từ, cần lập thêm phiếu thu (Nợ 111/112, Có 141) tại Tài chính.',
+      returnFinanceGuidanceHint: 'Khoản tạm ứng này đã liên kết TK 141 bên Tài chính. Nếu còn chứng từ chi phí, hãy ghi nhận đủ chứng từ rồi gửi đề xuất quyết toán kèm hoàn quỹ (refund_now) để tất toán tự động; không lập phiếu thu thủ công khi vẫn còn chứng từ chi phí sẽ ghi nhận sau.',
       unreconciledCashReturnNotice: 'Khoản hoàn tiền mặt không kèm chứng từ chưa thể tự động đóng TK 141 bên Tài chính. Vui lòng lập phiếu thu hoàn ứng (Nợ 111/112, Có 141) trực tiếp tại Tài chính để đối chiếu sổ cái.',
       showHistoryBtn: 'Lịch sử',
       hideHistoryBtn: 'Ẩn lịch sử',

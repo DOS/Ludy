@@ -1051,6 +1051,9 @@ export function ProjectCashAdvancesCard({
               effectiveFinanceEnabled &&
               (advance.financeAdvanceId !== null || advance.financeAdvanceProposalId !== null) &&
               liveItem !== null &&
+              (advance.financeAdvanceId === null ||
+                liveItem.financeAdvanceStatus === 'draft' ||
+                liveItem.financeAdvanceStatus === 'cancelled') &&
               (proposalStatus === 'rejected' ||
                 proposalStatus === 'cancelled' ||
                 proposalStatus === 'failed' ||
@@ -1086,14 +1089,26 @@ export function ProjectCashAdvancesCard({
               effectiveCanManage && effectiveFinanceEnabled && rejectedOrFailedClaims.length > 0;
             const firstClaimDecisionNote =
               rejectedOrFailedClaims.find((c) => c.financeClaimDecisionNote !== null)?.financeClaimDecisionNote ?? null;
+            const hasPendingOrResettableSettlementClaim =
+              rejectedOrFailedClaims.length > 0 ||
+              settlementClaims.some(
+                (c) =>
+                  c.financeClaimStatus === 'draft' ||
+                  c.financeClaimStatus === 'pending_approval' ||
+                  c.financeClaimProposalStatus === 'pending' ||
+                  c.financeClaimProposalStatus === 'approved' ||
+                  c.financeClaimProposalStatus === 'expired',
+              );
             const hasUnreconciledCashReturnInFinance =
               effectiveFinanceEnabled &&
               advance.financeAdvanceId !== null &&
+              advance.status === 'settled' &&
               advance.unbridgedReceiptCount === 0 &&
-              money(advance.returnedCashAmount).greaterThan(ZERO) &&
-              (liveItem === null ||
-                liveItem.financeAdvanceStatus === 'disbursed' ||
-                liveItem.financeAdvanceStatus === 'partially_settled');
+              advance.unbridgedCashReturnCount > 0 &&
+              liveItem !== null &&
+              (liveItem.financeAdvanceStatus === 'disbursed' ||
+                liveItem.financeAdvanceStatus === 'partially_settled') &&
+              !hasPendingOrResettableSettlementClaim;
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
             const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
 

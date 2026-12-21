@@ -35296,7 +35296,7 @@ export const en = {
       settlementClaimRejectedNotice: 'A previous TK 141 settlement proposal was rejected or cancelled. Reset it to re-propose.',
       settlementClaimRejectedWithNote: 'TK 141 settlement proposal rejected: {note}',
       keepOpenReturnHint: 'Note: Keeping the TK 141 balance open means any later cash-only refund without an expense receipt requires a Finance Receipt Voucher (Dr 111/112, Cr 141).',
-      returnFinanceGuidanceHint: 'This advance is linked to TK 141 in Finance. When expense receipts exist, record receipts and propose settlement with refund_now to close TK 141 automatically; for cash-only refunds with no receipts, post a Receipt Voucher (Dr 111/112, Cr 141) directly in Finance.',
+      returnFinanceGuidanceHint: 'This advance is linked to TK 141 in Finance. If expense receipts exist or will follow, record all receipts first and propose settlement with refund_now so TK 141 closes automatically; do not post a manual receipt voucher while receipts may still follow.',
       unreconciledCashReturnNotice: 'This cash-only project return cannot automatically close TK 141 in Finance yet. Post a Finance Receipt Voucher (Dr 111/112, Cr 141) directly in Finance to reconcile the ledger.',
       showHistoryBtn: 'History',
       hideHistoryBtn: 'Hide history',

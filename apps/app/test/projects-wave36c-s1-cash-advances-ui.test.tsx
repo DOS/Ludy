@@ -154,6 +154,7 @@ function sampleAdvance(overrides: Partial<ProjectCashAdvance> = {}): ProjectCash
     financeAdvanceProposalId: null,
     settlementCount: 1,
     unbridgedReceiptCount: 1,
+    unbridgedCashReturnCount: 0,
     note: null,
     createdBy: null,
     createdByDisplayName: null,
@@ -355,6 +356,137 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     expect(html).toContain('data-testid="cash-advance-settlement-claim-alert-' + ADVANCE_ID + '"');
     expect(html).toContain('Thieu chung tu goc');
     expect(html).toContain('data-testid="cash-advance-reset-settlement-btn-' + ADVANCE_ID + '"');
+  });
+
+  it('guards the unreconciled cash-return notice against pending refund_now claims and open partial returns', () => {
+    const baseLive: ProjectCashAdvanceLiveFinanceStatusResult = {
+      projectId: PROJECT_ID,
+      financeEnabled: true,
+      items: [
+        {
+          advanceId: ADVANCE_ID,
+          financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+          financeAdvanceStatus: 'disbursed',
+          financeAdvanceAmount: '10000000',
+          financeAdvanceSettledAmount: '0',
+          financeAdvanceRemainingAmount: '10000000',
+          financeAdvanceCurrency: 'VND',
+          financeAdvanceProposalId: PROPOSAL_ID,
+          financeAdvanceProposalStatus: 'executed',
+          financeAdvanceDecisionNote: null,
+          financePayoutVoucherId: '01900000-0000-7000-8000-000000008888',
+          financePayoutJournalEntryId: JOURNAL_ID,
+          settlementClaims: [],
+        },
+      ],
+    };
+
+    // Case A: normal refund_now claim pending approval -> unbridgedCashReturnCount is 0, notice MUST NOT appear.
+    const pendingRefundHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCashAdvancesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          canManage={true}
+          canView={true}
+          projectCurrency="VND"
+          financeEnabled={true}
+          initialListData={sampleListResult({
+            items: [
+              sampleAdvance({
+                status: 'settled',
+                openRemainingAmount: '0.0000',
+                returnedCashAmount: '4000000.0000',
+                financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+                unbridgedReceiptCount: 0,
+                unbridgedCashReturnCount: 0,
+              }),
+            ],
+          })}
+          initialLiveFinanceStatus={{
+            ...baseLive,
+            items: [
+              {
+                ...baseLive.items[0]!,
+                settlementClaims: [
+                  {
+                    settlementId: '01900000-0000-7000-8000-000000007777',
+                    financeClaimId: '01900000-0000-7000-8000-000000006666',
+                    financeClaimStatus: 'pending_approval',
+                    financeClaimProposalId: '01900000-0000-7000-8000-000000005555',
+                    financeClaimProposalStatus: 'pending',
+                    financeClaimDecisionNote: null,
+                    settlementJournalEntryId: null,
+                    deltaVoucherId: null,
+                  },
+                ],
+              },
+            ],
+          }}
+        />,
+      ),
+    );
+    expect(pendingRefundHtml).not.toContain(`data-testid="cash-advance-unreconciled-return-alert-${ADVANCE_ID}"`);
+
+    // Case B: still-open advance with partial cash return -> notice MUST NOT appear.
+    const openPartialReturnHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCashAdvancesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          canManage={true}
+          canView={true}
+          projectCurrency="VND"
+          financeEnabled={true}
+          initialListData={sampleListResult({
+            items: [
+              sampleAdvance({
+                status: 'partially_settled',
+                openRemainingAmount: '3000000.0000',
+                returnedCashAmount: '1000000.0000',
+                financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+                unbridgedReceiptCount: 0,
+                unbridgedCashReturnCount: 1,
+              }),
+            ],
+          })}
+          initialLiveFinanceStatus={baseLive}
+        />,
+      ),
+    );
+    expect(openPartialReturnHtml).not.toContain(`data-testid="cash-advance-unreconciled-return-alert-${ADVANCE_ID}"`);
+
+    // Case C: settled advance with unbridged cash-only return & no pending/resettable claims -> notice DOES appear.
+    const cashOnlyClosedHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCashAdvancesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          canManage={true}
+          canView={true}
+          projectCurrency="VND"
+          financeEnabled={true}
+          initialListData={sampleListResult({
+            items: [
+              sampleAdvance({
+                status: 'settled',
+                openRemainingAmount: '0.0000',
+                returnedCashAmount: '10000000.0000',
+                settledExpenseAmount: '0.0000',
+                financeAdvanceId: '01900000-0000-7000-8000-000000009999',
+                unbridgedReceiptCount: 0,
+                unbridgedCashReturnCount: 1,
+              }),
+            ],
+          })}
+          initialLiveFinanceStatus={baseLive}
+        />,
+      ),
+    );
+    expect(cashOnlyClosedHtml).toContain(`data-testid="cash-advance-unreconciled-return-alert-${ADVANCE_ID}"`);
   });
 
   it('hides Finance advance disbursement button for already settled standalone advances', () => {

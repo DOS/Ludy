@@ -132,6 +132,7 @@ export const zProjectCashAdvance = z.object({
   financeAdvanceProposalId: zId.nullable(),
   settlementCount: z.number().int().nonnegative(),
   unbridgedReceiptCount: z.number().int().nonnegative(),
+  unbridgedCashReturnCount: z.number().int().nonnegative(),
   createdBy: zId.nullable(),
   createdByDisplayName: z.string().nullable(),
   canManage: z.boolean(),

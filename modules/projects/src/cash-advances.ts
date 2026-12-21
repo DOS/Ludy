@@ -294,6 +294,7 @@ interface RawAdvanceRow {
   updated_at: Date | string;
   settlement_count: number;
   unbridged_receipt_count: number;
+  unbridged_cash_return_count: number;
 }
 
 interface RawSettlementRow {
@@ -361,6 +362,7 @@ function hydrateAdvances(
       financeAdvanceProposalId: row.finance_advance_proposal_id,
       settlementCount: Number(row.settlement_count ?? 0),
       unbridgedReceiptCount: Number(row.unbridged_receipt_count ?? 0),
+      unbridgedCashReturnCount: Number(row.unbridged_cash_return_count ?? 0),
       createdBy: row.created_by,
       createdByDisplayName: profile ? profile.displayName ?? profile.email ?? null : null,
       canManage: canManageFlag,
@@ -458,7 +460,15 @@ async function fetchAdvanceRowById(
           AND s.advance_id = pca.id
           AND s.settlement_kind = 'expense_receipt'
           AND s.finance_claim_id IS NULL
-      ) AS unbridged_receipt_count
+      ) AS unbridged_receipt_count,
+      (
+        SELECT pg_catalog.count(*)::int
+        FROM ludy_projects.project_cash_advance_settlement s
+        WHERE s.org_id = pca.org_id
+          AND s.advance_id = pca.id
+          AND s.settlement_kind = 'cash_return'
+          AND s.finance_claim_id IS NULL
+      ) AS unbridged_cash_return_count
     FROM ludy_projects.project_cash_advance pca
     WHERE pca.org_id = ${orgId}::uuid
       AND pca.project_id = ${projectId}::uuid
@@ -747,7 +757,15 @@ export const projectCashAdvanceList = defineQuery({
               AND s.advance_id = pca.id
               AND s.settlement_kind = 'expense_receipt'
               AND s.finance_claim_id IS NULL
-          ) AS unbridged_receipt_count
+          ) AS unbridged_receipt_count,
+          (
+            SELECT pg_catalog.count(*)::int
+            FROM ludy_projects.project_cash_advance_settlement s
+            WHERE s.org_id = pca.org_id
+              AND s.advance_id = pca.id
+              AND s.settlement_kind = 'cash_return'
+              AND s.finance_claim_id IS NULL
+          ) AS unbridged_cash_return_count
         FROM ludy_projects.project_cash_advance pca
         WHERE ${filterSql}
         ORDER BY pca.advance_date DESC, pca.created_at DESC, pca.id DESC
@@ -2036,15 +2054,31 @@ export const projectCashAdvanceLinkFinanceAdvance = defineCommand({
         'Không thể liên kết với phiếu tạm ứng TK 141 đã hủy bên Tài chính',
       );
     }
-    if (
-      existing.recipient_party_id !== null &&
-      canonicalUuid(existing.recipient_party_id) !== canonicalUuid(finAdvance.partyId)
-    ) {
-      throw new DomainError(
-        'PROJECT_CASH_ADVANCE_PARTY_MISMATCH',
-        409,
-        'Đối tượng nhận tạm ứng của phiếu TK 141 không khớp với người nhận trên dự án',
-      );
+    if (existing.recipient_party_id !== null) {
+      const partyRows = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'duplicate_of'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', [existing.recipient_party_id, finAdvance.partyId])
+        .execute();
+      const canonicalOf = (id: string): string => {
+        const visited = new Set<string>();
+        let curr = canonicalUuid(id);
+        while (!visited.has(curr)) {
+          visited.add(curr);
+          const row = partyRows.find((r) => canonicalUuid(r.id) === curr);
+          if (!row?.duplicate_of) break;
+          curr = canonicalUuid(row.duplicate_of);
+        }
+        return curr;
+      };
+      if (canonicalOf(existing.recipient_party_id) !== canonicalOf(finAdvance.partyId)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_PARTY_MISMATCH',
+          409,
+          'Đối tượng nhận tạm ứng của phiếu TK 141 không khớp với người nhận trên dự án',
+        );
+      }
     }
     if (existing.currency === finAdvance.currency) {
       if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
