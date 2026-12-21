@@ -116,11 +116,10 @@ function isValidIsoDay(value: string): boolean {
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  probe.setUTCHours(0, 0, 0, 0);
+  const time = Date.UTC(year, month - 1, day);
+  const probe = new Date(time);
   return (
-    Number.isFinite(probe.getTime()) &&
+    Number.isFinite(time) &&
     probe.getUTCFullYear() === year &&
     probe.getUTCMonth() === month - 1 &&
     probe.getUTCDate() === day

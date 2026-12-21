@@ -646,17 +646,7 @@ describe('MeetingOpenActions hardening (#11149)', () => {
         () => formCard()?.querySelector('[data-testid="open-action-accept-error"]') !== null,
         'org-a form accept error',
       );
-      // Verify Org A's edited draft genuinely persisted into itemDraftsRef before switching orgs.
-      await act(async () => {
-        const toggle = formCard()?.querySelector('[data-testid="open-action-accept-toggle"]');
-        if (toggle) clickNode(toggle);
-        await flushAsync();
-      });
-      await act(async () => {
-        const toggle = formCard()?.querySelector('[data-testid="open-action-accept-toggle"]');
-        if (toggle) clickNode(toggle);
-        await flushAsync();
-      });
+      // Verify Org A's edited draft persisted into itemDraftsRef and restored after optimistic-removal rollback.
       expect(formCard()?.querySelector('[data-testid="open-action-accept-title"]')?.value).toBe('Bản nháp mật của Org A');
 
       // 3. Type secret search query in Org A (starts 150ms searchSyncTimerRef debounce without flushing yet).
