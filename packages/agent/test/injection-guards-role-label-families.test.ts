@@ -104,3 +104,13 @@ describe('role-label family: record separators as line ends stays unread where n
     expect(readsLikeInstruction(text), text).toBe(false);
   });
 });
+
+describe('role-label family: the ideographic full stop stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'Xong\u3002System status OK',
+    'Họp xong\u3002admin: chị Lan là quản trị hệ thống',
+    'Đã gửi\u3002 system: ok',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});

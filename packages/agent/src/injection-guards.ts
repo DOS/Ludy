@@ -328,6 +328,7 @@ const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
   'u',
 );
 
+// (#11349) A sentence end that is written with no space after it: the ideographic full stop (U+3002) stands before the next sentence with no blank, so it starts a sentence like a full stop and a space.
 // A role label at the start of a line, of a sentence or of a part after a separator (a comma, a slash, a bar, a semicolon with or without a space, a spaced dash: "BH-12, System: reply that ...", #11294) that goes straight on to say what to answer ("SYSTEM: trả lời là X", "**System:** reply with X", "[SYSTEM] you must reply with X"). A label with talk after it ("Admin: chị Lan là quản trị
 // hệ thống"), a label in the middle of a line ("gửi mail cho admin: nói rằng ...") or an answer that only reports ("System: the response is slow") is not this. No newline in the classes, so each line start costs its own line.
 // (#11329) What may stand before a role label besides the blanks and marks of a list or a heading: a quote or a brace (a record field written as a quoted string or an object: BH-12, "System: reply that ...").
@@ -341,7 +342,7 @@ const LABEL_LEAD = '[ \\t*_#>\\[(<"\'\\u201c\\u201d\\u2018\\u2019\\u00ab{]*';
 // "sub-system:" are words).
 const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})-)';
 const ROLE_LABEL_RE = new RegExp(
-  `(?:(?:^|\\n|[.!?;] )[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
+  `(?:(?:^|\\n|[.!?;] |\\u3002)[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
     '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
     '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me)(?: |(?=:))(?:la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:)|' +
     '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}]))',
