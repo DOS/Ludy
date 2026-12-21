@@ -31,6 +31,7 @@ import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+import { useOrgCurrency } from '../i18n/provider.tsx';
 
 type CostingTab = 'sku' | 'customer' | 'channel';
 type StatusFilter = 'all' | 'loss' | 'thin' | 'healthy';
@@ -73,6 +74,7 @@ function formatDeltaPct(delta: string | null): string {
 }
 
 export function FinanceCostingPage() {
+  const bookCurrency = useOrgCurrency();
   const t = useTranslations('financeCosting');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
@@ -261,7 +263,7 @@ export function FinanceCostingPage() {
               <span className="text-muted-foreground">--</span>
             ) : report ? (
               <MoneyText data-testid="stat-costing-revenue">
-                {formatMoney(report.totals.totalRevenue, locale, 'VND')}
+                {formatMoney(report.totals.totalRevenue, locale, bookCurrency)}
               </MoneyText>
             ) : (
               '...'
@@ -281,7 +283,7 @@ export function FinanceCostingPage() {
               <span className="text-muted-foreground">--</span>
             ) : report ? (
               <MoneyText data-testid="stat-costing-cogs">
-                {formatMoney(report.totals.totalCogs, locale, 'VND')}
+                {formatMoney(report.totals.totalCogs, locale, bookCurrency)}
               </MoneyText>
             ) : (
               '...'
@@ -304,7 +306,7 @@ export function FinanceCostingPage() {
                 className={cn(report.totals.totalGrossProfit.startsWith('-') && 'text-destructive')}
                 data-testid="stat-costing-gross-profit"
               >
-                {formatMoney(report.totals.totalGrossProfit, locale, 'VND')}
+                {formatMoney(report.totals.totalGrossProfit, locale, bookCurrency)}
               </MoneyText>
             ) : (
               '...'
@@ -455,14 +457,14 @@ export function FinanceCostingPage() {
                             )}
                             <TableCell className="font-medium text-foreground">{displayName}</TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.revenue, locale, 'VND')}</MoneyText>
+                              <MoneyText>{formatMoney(row.revenue, locale, bookCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText>
+                              <MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
                               <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
-                                {formatMoney(row.grossProfit, locale, 'VND')}
+                                {formatMoney(row.grossProfit, locale, bookCurrency)}
                               </MoneyText>
                             </TableCell>
                             <TableCell className="text-right font-mono tabular-nums">

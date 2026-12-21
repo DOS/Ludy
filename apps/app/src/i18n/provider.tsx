@@ -35,12 +35,27 @@ export function useLocaleSetting() {
   return useContext(LocaleContext);
 }
 
-// The formatting helpers bound to the active locale.
+// The organization's book currency (tenant.base_currency, #11184). The org layout provides it once the org is loaded;
+// outside an org, or before it loads, money is in VND as before. A Vietnam org is always VND, so its screens are unchanged.
+const OrgCurrencyContext = createContext<string>('VND');
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+
+export function OrgCurrencyProvider({ currency, children }: { currency: string | null | undefined; children: ReactNode }) {
+  const code = currency?.trim().toUpperCase();
+  return <OrgCurrencyContext.Provider value={code && CURRENCY_CODE.test(code) ? code : 'VND'}>{children}</OrgCurrencyContext.Provider>;
+}
+
+export function useOrgCurrency(): string {
+  return useContext(OrgCurrencyContext);
+}
+
+// The formatting helpers bound to the active locale. Money without a currency is in the org's book currency.
 export function useFormat() {
   const { locale } = useLocaleSetting();
+  const bookCurrency = useOrgCurrency();
   return useMemo(
     () => ({
-      money: (value: string | null | undefined, currency?: string) => formatMoney(value, locale, currency),
+      money: (value: string | null | undefined, currency?: string) => formatMoney(value, locale, currency ?? bookCurrency),
       number: (value: number | bigint | string) => formatNumber(value, locale),
       // A plain decimal with up to `digits` decimals (a unit cost of stock).
       decimal: (value: string, digits: number) => formatDecimal(value, locale, digits),
@@ -54,7 +69,7 @@ export function useFormat() {
       monthYear: (value: string) => formatMonthYear(value, locale),
       weekdayShort: (value: string) => formatWeekdayShort(value, locale),
     }),
-    [locale],
+    [locale, bookCurrency],
   );
 }
 

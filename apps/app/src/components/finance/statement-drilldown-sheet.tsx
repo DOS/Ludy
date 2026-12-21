@@ -19,7 +19,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { useFormat } from '../../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
@@ -125,6 +125,7 @@ export function StatementDrilldownSheet({
   sheetId,
   finalFocus,
 }: StatementDrilldownSheetProps) {
+  const bookCurrency = useOrgCurrency();
   const t = useTranslations('ledger');
   const tc = useTranslations('common');
   const f = useFormat();
@@ -255,7 +256,7 @@ export function StatementDrilldownSheet({
               <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
                 <p className="text-xs text-muted-foreground">{t('drilldown.summaryCurrent')}</p>
                 <p className="mt-1 text-sm font-semibold text-foreground" data-testid="statement-drilldown-current">
-                  <MoneyText>{formatMoney(data.lineTotal.current, locale, 'VND')}</MoneyText>
+                  <MoneyText>{formatMoney(data.lineTotal.current, locale, bookCurrency)}</MoneyText>
                 </p>
               </div>
               {hasComparison && data.lineTotal.prior !== null ? (
@@ -263,7 +264,7 @@ export function StatementDrilldownSheet({
                   <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
                     <p className="text-xs text-muted-foreground">{t('drilldown.summaryPrior')}</p>
                     <p className="mt-1 text-sm font-semibold text-foreground" data-testid="statement-drilldown-prior">
-                      <MoneyText>{formatMoney(data.lineTotal.prior, locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatMoney(data.lineTotal.prior, locale, bookCurrency)}</MoneyText>
                     </p>
                   </div>
                   <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
@@ -275,7 +276,7 @@ export function StatementDrilldownSheet({
                       )}
                       data-testid="statement-drilldown-delta-vnd"
                     >
-                      <MoneyText>{formatDeltaMoney(data.lineTotal.deltaVnd ?? '0', locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatDeltaMoney(data.lineTotal.deltaVnd ?? '0', locale, bookCurrency)}</MoneyText>
                     </p>
                   </div>
                   <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
@@ -336,18 +337,18 @@ export function StatementDrilldownSheet({
                         {acc.accountName}
                       </TableCell>
                       <TableCell data-label={t('drilldown.summaryCurrent')} className={NUM}>
-                        <MoneyText>{formatMoney(acc.current, locale, 'VND')}</MoneyText>
+                        <MoneyText>{formatMoney(acc.current, locale, bookCurrency)}</MoneyText>
                       </TableCell>
                       {hasComparison ? (
                         <>
                           <TableCell data-label={t('drilldown.summaryPrior')} className={NUM}>
-                            <MoneyText>{formatMoney(acc.prior ?? '0', locale, 'VND')}</MoneyText>
+                            <MoneyText>{formatMoney(acc.prior ?? '0', locale, bookCurrency)}</MoneyText>
                           </TableCell>
                           <TableCell
                             data-label={t('columns.deltaVnd')}
                             className={cn(NUM, varianceAmountToneClass(acc.direction ?? 'flat'))}
                           >
-                            <MoneyText>{formatDeltaMoney(acc.deltaVnd ?? '0', locale, 'VND')}</MoneyText>
+                            <MoneyText>{formatDeltaMoney(acc.deltaVnd ?? '0', locale, bookCurrency)}</MoneyText>
                           </TableCell>
                           <TableCell data-label={t('columns.deltaPct')} className={NUM}>
                             <VariancePctBadge
@@ -418,7 +419,7 @@ export function StatementDrilldownSheet({
                         </div>
                         <div className="flex flex-col items-end gap-2">
                           <MoneyText className="text-sm font-semibold text-foreground">
-                            {formatMoney(voucher.amountVnd, locale, 'VND')}
+                            {formatMoney(voucher.amountVnd, locale, bookCurrency)}
                           </MoneyText>
                           <Link
                             to="/$slug/journal"
@@ -460,9 +461,10 @@ function buildDeterministicHighlight(
   mover: StatementTopMover,
   locale: 'vi' | 'en',
   t: ReturnType<typeof useTranslations<'ledger'>>,
+  bookCurrency: string,
 ): string {
   const statementCode = mover.statement.toUpperCase();
-  const deltaVnd = formatDeltaMoney(mover.deltaVnd, locale, 'VND');
+  const deltaVnd = formatDeltaMoney(mover.deltaVnd, locale, bookCurrency);
   const deltaPct = formatDeltaPct(mover.deltaPct, locale);
   if (deltaPct === null) {
     return t('commentary.deterministicItemNew', {
@@ -564,9 +566,9 @@ export function StatementVarianceCommentaryCard({
     }
     return {
       headline: t('commentary.deterministicHeadline', { count: String(movers.length), period }),
-      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t)),
+      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t, bookCurrency)),
     };
-  }, [hasMovers, movers, period, locale, t]);
+  }, [hasMovers, movers, period, locale, t, bookCurrency]);
 
   const headline = activeData?.headline.trim() ? activeData.headline : deterministic.headline;
   const highlights =

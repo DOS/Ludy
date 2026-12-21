@@ -44,6 +44,7 @@ import { formatDate, formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
 import { LegalArticleDrawer, LegalCitationBadge } from './legal-article-drawer.tsx';
+import { useOrgCurrency } from '../../i18n/provider.tsx';
 
 export const CAPITALIZATION_GUARD_ANCHOR_ID = 'capitalization-guard';
 
@@ -269,6 +270,7 @@ export function CapitalizationGuardPanel({
   onClearPeriod,
   onOpenAssetPrefill,
 }: CapitalizationGuardPanelProps) {
+  const bookCurrency = useOrgCurrency();
   const t = useTranslations('fixedAssets.capitalizationGuard');
   const root = useTranslations();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -635,7 +637,7 @@ export function CapitalizationGuardPanel({
                 className="text-sm font-semibold text-foreground"
                 data-testid="cap-guard-total-at-risk"
               >
-                {formatMoney(report.summary.totalAtRiskVnd, locale, 'VND')}
+                {formatMoney(report.summary.totalAtRiskVnd, locale, bookCurrency)}
               </MoneyText>
             </div>
           </div>
@@ -775,7 +777,7 @@ export function CapitalizationGuardPanel({
                         className="text-sm font-semibold text-foreground"
                         data-testid={`cap-guard-amount-${candidate.candidateKey}`}
                       >
-                        {formatMoney(candidate.netAmount, locale, 'VND')}
+                        {formatMoney(candidate.netAmount, locale, bookCurrency)}
                       </MoneyText>
                       <span className="mt-0.5 block font-mono text-xs text-muted-foreground">
                         {t('suggestedEntryShort', {
@@ -1023,10 +1025,10 @@ export function CapitalizationGuardPanel({
                           <TableRow key={`${line.account}-${index}`}>
                             <TableCell className="font-mono text-foreground">{line.account}</TableCell>
                             <TableCell className="text-right tabular-nums text-foreground">
-                              {formatMoney(line.debit, locale, 'VND')}
+                              {formatMoney(line.debit, locale, bookCurrency)}
                             </TableCell>
                             <TableCell className="text-right tabular-nums text-foreground">
-                              {formatMoney(line.credit, locale, 'VND')}
+                              {formatMoney(line.credit, locale, bookCurrency)}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1040,14 +1042,14 @@ export function CapitalizationGuardPanel({
                             {formatMoney(
                               activeReclassTotals?.totalDebit ?? activeReclassProposal.amount,
                               locale,
-                              'VND',
+                              bookCurrency,
                             )}
                           </TableCell>
                           <TableCell className="text-right font-semibold tabular-nums text-foreground">
                             {formatMoney(
                               activeReclassTotals?.totalCredit ?? activeReclassProposal.amount,
                               locale,
-                              'VND',
+                              bookCurrency,
                             )}
                           </TableCell>
                         </TableRow>
@@ -1059,8 +1061,8 @@ export function CapitalizationGuardPanel({
                 {activeReclassProposal.roundedToWholeVnd && (
                   <p className="text-xs text-muted-foreground" data-testid="cap-guard-rounding-note">
                     {t('roundedToWholeVndNote', {
-                      exact: formatMoney(reclassDrawer.candidate.netAmount, locale, 'VND'),
-                      rounded: formatMoney(activeReclassProposal.amount, locale, 'VND'),
+                      exact: formatMoney(reclassDrawer.candidate.netAmount, locale, bookCurrency),
+                      rounded: formatMoney(activeReclassProposal.amount, locale, bookCurrency),
                     })}
                   </p>
                 )}

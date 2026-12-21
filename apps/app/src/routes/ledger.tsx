@@ -27,7 +27,7 @@ import { Tt58BooksPanel } from '../components/tt58-books-panel.tsx';
 import { Tt58StatementsPanel } from '../components/tt58-statements-panel.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
@@ -369,6 +369,7 @@ export function StatementTable({
   drilldownSheetId?: string | undefined;
   onLineClick?: ((line: StatementLine, trigger: HTMLButtonElement) => void) | undefined;
 }) {
+  const bookCurrency = useOrgCurrency();
   const t = useTranslations('ledger');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -455,7 +456,7 @@ export function StatementTable({
                       className={cn(NUM, varianceAmountToneClass(lineVariance.direction))}
                       data-testid={`statement-delta-vnd-${statement ?? 'line'}-${line.code}`}
                     >
-                      <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, bookCurrency)}</MoneyText>
                     </TableCell>
                     <TableCell className={NUM}>
                       <VariancePctBadge

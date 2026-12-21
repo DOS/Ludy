@@ -22,7 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@ludy/ui/components/dialog';
-import { useFormat } from '../../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../../i18n/provider.tsx';
 
 const RAW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -81,6 +81,7 @@ function SpotCheckConfirmBody({
   onCancel,
   onConfirm,
 }: SpotCheckConfirmBodyProps) {
+  const bookCurrency = useOrgCurrency();
   const t = useTranslations('financeIntake.spotCheck');
   const common = useTranslations('common');
   const f = useFormat();
@@ -154,7 +155,7 @@ function SpotCheckConfirmBody({
             const displayCounterparty = sanitizeDisplayText(item.counterpartyOrDescription, t('fallbackDash'));
             const displayAccount = sanitizeDisplayText(item.proposedAccountOrTarget, t('fallbackDash'));
             const trimmedAmount = item.amount?.trim() ?? '';
-            const currency = item.currency?.trim() || 'VND';
+            const currency = item.currency?.trim() || bookCurrency;
             const formattedAmount = trimmedAmount
               ? f.money(trimmedAmount, currency)
               : t('fallbackAmount');
