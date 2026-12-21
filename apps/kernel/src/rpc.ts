@@ -31,8 +31,10 @@ import {
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
   buildDeterministicStarterVariables,
+  getVnSmeStarterTemplate,
   neutralizeContractInputText,
   renderStarterContractPdf,
+  renderVnSmeStarterPdf,
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
@@ -6266,6 +6268,7 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.party_profile.get', input, { actor, orgId })),
         ),
         setProfile: os.crm.contacts.setProfile.handler(crmCommand('crm.party_profile.set')),
+        bulkUpdate: os.crm.contacts.bulkUpdate.handler(crmCommand('crm.contact.bulk_update')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -16320,6 +16323,90 @@ export function createRpcHandler(
               pageCount: rendered.pageCount,
               ...(envelopeId ? { envelopeId } : {}),
             };
+          }),
+        ),
+        list_starters: os.sign.template.list_starters.handler(signQuery('sign.template.list_starters')),
+        install_starter: os.sign.template.install_starter.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            const org = await runtime.query<{
+              name: string;
+              role: string;
+              taxCode: string | null;
+              address: string | null;
+              members?: Array<{ userId: string; displayName: string | null; role: string }>;
+            }>('kernel.org.get', {}, { actor, orgId });
+
+            if (org.role !== 'owner' && org.role !== 'admin' && org.role !== 'member') {
+              throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
+            }
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+            }
+
+            const callerMember = org.members?.find((m) => m.userId === actor.userId);
+            const ownerMember = org.members?.find((m) => m.role === 'owner');
+            const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
+            const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+
+            const starterDef = getVnSmeStarterTemplate(input.key);
+            const allowedKeys = new Set(starterDef.variables.map((v) => v.key));
+            const defaultCandidateVars: Record<string, string> = {
+              ...(org.name ? { ten_ben_a: org.name.slice(0, 1000) } : {}),
+              ...(org.taxCode ? { mst_ben_a: org.taxCode.slice(0, 1000) } : {}),
+              ...(org.address ? { dia_chi_ben_a: org.address.slice(0, 1000) } : {}),
+              ...(orgRepresentative ? { dai_dien_ben_a: orgRepresentative.slice(0, 1000) } : {}),
+              ngay_hieu_luc: todayIso,
+              ngay_nghiem_thu: todayIso,
+              ngay_thanh_ly: todayIso,
+              ...input.variableValues,
+            };
+            const mergedVariables: Record<string, string> = {};
+            for (const [k, v] of Object.entries(defaultCandidateVars)) {
+              if (allowedKeys.has(k)) {
+                mergedVariables[k] = v;
+              }
+            }
+
+            const rendered = renderVnSmeStarterPdf(input.key, mergedVariables, { title: input.title });
+            const storageKey = fileKey(orgId, rendered.sha256);
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
+            const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: rendered.filename,
+                contentType: 'application/pdf',
+                sizeBytes: rendered.bytes.byteLength,
+                sha256: rendered.sha256,
+                storageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            return runtime.execute(
+              'sign.template.install_starter',
+              {
+                key: input.key,
+                sourceFileId: ingested.fileId,
+                ...(input.title ? { title: input.title } : {}),
+                variableValues: mergedVariables,
+                ...(input.status ? { status: input.status } : {}),
+              },
+              {
+                actor,
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
           }),
         ),
         list: os.sign.template.list.handler(signQuery('sign.template.list')),

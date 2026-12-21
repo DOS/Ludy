@@ -4,7 +4,7 @@
 // never edited: a correction is a reversing move. Stock only mirrors the books; nothing here changes an entry. The imported marketplace orders (#2515) list below the report, and
 // their shipped lines that named no item wait next to the invoice ones, assigned the same way.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { STOCK_ITEM_LIST_SEARCH_MAX, STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
@@ -753,7 +753,8 @@ export function StockPage() {
   const [pageState, setPageState] = useState<{ filterKey: string; index: number }>({ filterKey, index: 0 });
   const page = pageState.filterKey === filterKey ? pageState.index : 0;
   const setPage = (next: number) => setPageState({ filterKey, index: Math.max(0, next) });
-  const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory');
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory', 'tab', location);
   const items = useQuery({
     ...orpc.stock.items.list.queryOptions({
       input: {
