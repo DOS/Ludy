@@ -372,7 +372,7 @@ export function resolveHrMyTabParam(search: string, fallback: HrMyTab = 'overvie
     return tabParam;
   }
   if (tabParam === 'checkin' || tabParam === 'timesheet' || tabParam === 'shifts') return 'attendance';
-  if (tabParam === 'payslips' || tabParam === 'staff_expenses') return 'pay';
+  if (tabParam === 'payslips' || tabParam === 'staff_expenses' || tabParam === 'commissions') return 'pay';
   if (qs.get('timesheetPeriodId')) return 'attendance';
   if (qs.get('runId')) return 'pay';
   return fallback;

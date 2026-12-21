@@ -1469,7 +1469,7 @@ export function resolveEmployeesTabParam(
   if (tab === 'directory' || tab === 'records' || tab === 'approvals' || tab === 'settings') {
     return tab;
   }
-  if (tab === 'staff_expenses') {
+  if (tab === 'staff_expenses' || tab === 'commissions') {
     return 'approvals';
   }
   return fallback;

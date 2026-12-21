@@ -167,11 +167,14 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .where('d.org_id', '=', ctx.orgId)
     .where('d.legal_entity_id', '=', entity)
     .where('d.direction', '=', 'sale')
-    .where('v.document_id', 'is', null)
+    .$if(bounds?.entriesTo === undefined, (q) => q.where('v.document_id', 'is', null))
     .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val(ids)}::uuid[])`)
-    // As of a day: the invoice is dated and its own entry is posted by then, the same boundary the balance above uses.
+    // As of a day: the invoice is dated and its own entry is posted by then, and not voided on or before that day, the same boundary the balance above uses.
     .$if(bounds?.entriesTo !== undefined, (q) =>
       q
+        .where(
+          sql<boolean>`(v.document_id IS NULL OR (v.reversal_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry rv WHERE rv.org_id = v.org_id AND rv.id = v.reversal_entry_id AND rv.entry_date > ${bounds?.entriesTo ?? ''}::date)))`,
+        )
         .where('d.invoice_date', '<=', bounds?.entriesTo ?? '')
         .where(
           sql<boolean>`exists (select 1 from ludy_finance.journal_entry e where e.org_id = d.org_id and e.source_type = 'finance.purchase_document' and e.source_id = d.id and e.entry_date <= ${bounds?.entriesTo ?? ''})`,

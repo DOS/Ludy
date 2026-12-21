@@ -118,6 +118,23 @@ export const salesOrderSettlementQuery = defineQuery({
                      AND e.entry_date <= ${input.asOfDate}::date
                 )`
           : sql``;
+      const voidFilter =
+        input.asOfDate !== undefined
+          ? sql`AND NOT EXISTS (
+                  SELECT 1
+                    FROM ludy_finance.purchase_document_void v
+                    LEFT JOIN ludy_finance.journal_entry rv
+                      ON rv.org_id = v.org_id AND rv.id = v.reversal_entry_id
+                   WHERE v.org_id = d.org_id
+                     AND v.document_id = d.id
+                     AND (rv.entry_date IS NULL OR rv.entry_date <= ${input.asOfDate}::date)
+                )`
+          : sql`AND NOT EXISTS (
+                  SELECT 1
+                    FROM ludy_finance.purchase_document_void v
+                   WHERE v.org_id = d.org_id
+                     AND v.document_id = d.id
+                )`;
       const { rows } = await sql<{
         order_id: string;
         document_id: string;
@@ -153,7 +170,7 @@ export const salesOrderSettlementQuery = defineQuery({
         JOIN ludy_finance.purchase_line pl ON pl.org_id = d.org_id AND pl.document_id = d.id
         WHERE d.org_id = ${ctx.orgId}::uuid
           AND d.direction = 'sale'
-          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
+          ${voidFilter}
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
           ${asOfFilter}
@@ -295,8 +312,13 @@ export const salesOrderPeriodActivityQuery = defineQuery({
         AND d.direction = 'sale'
         AND d.invoice_date <= ${input.toDate}::date
         AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.purchase_document_void v
-           WHERE v.org_id = d.org_id AND v.document_id = d.id
+          SELECT 1
+            FROM ludy_finance.purchase_document_void v
+            LEFT JOIN ludy_finance.journal_entry rv
+              ON rv.org_id = v.org_id AND rv.id = v.reversal_entry_id
+           WHERE v.org_id = d.org_id
+             AND v.document_id = d.id
+             AND (rv.entry_date IS NULL OR rv.entry_date <= ${input.toDate}::date)
         )
         AND pl.source_kind = ${ORDER_SOURCE_KIND}
         AND pl.source_id IS NOT NULL

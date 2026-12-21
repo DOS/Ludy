@@ -52,10 +52,12 @@ import {
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
+  DomainError,
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
   parseVaultKey,
+  type QueryDef,
 } from '@ludy/kernel-runtime';
 import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -628,37 +630,83 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       }),
     ).rejects.toMatchObject({ status: 422 });
 
-    // Partial-legal-entity-scope admin (ctx_le_scope = [entityId], NOT ['*']) gets SIGNAL_PARTIAL_VIEW_CODE
-    // from finance.sales_order.settlement: preview MUST suggest only manual_batch (never confirmed_order),
-    // and generate with recognitionBasisOverride='confirmed_order' MUST be refused with 403.
-    const scopedAdmin = await upsertIdentity(createDb(appPool), {
+    // Partial-legal-entity-scope member (ctx_le_scope = [entityId], NOT ['*']) is refused with
+    // SIGNAL_PARTIAL_VIEW_CODE (403) by both Finance settlement queries, and when Finance returns
+    // SIGNAL_PARTIAL_VIEW_CODE to HR attribution: preview MUST suggest only manual_batch (never
+    // confirmed_order), and generate with recognitionBasisOverride='confirmed_order' MUST fail 403.
+    const scopedMember = await upsertIdentity(createDb(appPool), {
       issuer: 'hr39c2',
-      subject: `scoped-admin-${randomUUID().slice(0, 8)}`,
-      email: `scoped-admin-${randomUUID().slice(0, 8)}@hr39c2.test`,
-      name: 'Quan Tri Chi Nhanh 39C2',
+      subject: `scoped-member-${randomUUID().slice(0, 8)}`,
+      email: `scoped-member-${randomUUID().slice(0, 8)}@hr39c2.test`,
+      name: 'Ke Toan Chi Nhanh 39C2',
     });
     await adminPool.query(
-      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
-      [o.orgId, scopedAdmin],
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [o.orgId, scopedMember],
     );
     await adminPool.query(
       `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
        VALUES ($1, $2, 'external_accountant', $3, $4)`,
-      [o.orgId, scopedAdmin, o.entityId, o.owner],
+      [o.orgId, scopedMember, o.entityId, o.owner],
     );
-    const scopedPreview = await o.query<HrCommissionStatementPreviewResult>(
-      scopedAdmin,
+    await expect(
+      o.query(scopedMember, 'finance.sales_order.settlement', { orderIds: [order1.orderId] }),
+    ).rejects.toMatchObject({ status: 403, code: SIGNAL_PARTIAL_VIEW_CODE });
+    await expect(
+      o.query(scopedMember, 'finance.sales_order.period_activity', {
+        legalEntityId: o.entityId,
+        fromDate: '2026-10-01',
+        toDate: '2026-10-31',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: SIGNAL_PARTIAL_VIEW_CODE });
+
+    const deniedFinanceQueries = financeQueries.map((q) => {
+      if (
+        q.name !== 'finance.sales_order.settlement' &&
+        q.name !== 'finance.sales_order.period_activity'
+      ) {
+        return q;
+      }
+      return {
+        ...q,
+        handler: async () => {
+          throw new DomainError(
+            SIGNAL_PARTIAL_VIEW_CODE,
+            403,
+            'Bạn chỉ xem được một phần sổ sách nên chưa đọc được tình trạng thu tiền của đơn hàng',
+          );
+        },
+      } as unknown as QueryDef<unknown, unknown>;
+    });
+    const financeDeniedRt = new Runtime(createDb(appPool), {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required' as const,
+    }).register({
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...hrCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries,
+        ...deniedFinanceQueries,
+        ...hrQueries,
+      ],
+    });
+    const scopedPreview = await financeDeniedRt.query<HrCommissionStatementPreviewResult>(
       'hr.commission.statement.preview',
       { periodMonth: '2026-10' },
+      { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(scopedPreview.financeUnavailable).toBe(true);
     expect(scopedPreview.fallbackMode).toBe('manual_batch_only');
     expect(scopedPreview.fallbackSuggestions).toEqual(['manual_batch']);
     await expect(
-      o.exec(scopedAdmin, 'hr.commission.statement.generate', {
-        periodMonth: '2026-10',
-        recognitionBasisOverride: 'confirmed_order',
-      }),
+      financeDeniedRt.execute(
+        'hr.commission.statement.generate',
+        { periodMonth: '2026-10', recognitionBasisOverride: 'confirmed_order' },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
     ).rejects.toMatchObject({ status: 403, code: SIGNAL_PARTIAL_VIEW_CODE });
 
     // Late-collected AR 131 receivable: Order 2 (dated 2026-10) paid in 2026-11 is attributed cleanly in 2026-11.
@@ -1035,8 +1083,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     // Post-sync manual kpiCommission override on a line with synced Stage 39C statements MUST fail
     // with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED so payroll never silently diverges from synced statements.
     await expect(
-      o.exec(o.owner, 'hr.payroll.line.set', {
-        runId: octRun.runId,
+      o.exec(o.owner, 'hr.payroll.line.inputs.set', {
         lineId: lineAfter1.id,
         inputs: {
           ...lineAfter1.inputs,
@@ -1125,14 +1172,17 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(cbCreateDup.createdCount).toBe(0);
     expect(cbCreateDup.skippedDuplicateCount).toBe(1);
 
-    // Human-approved clawback: creator (owner) cannot self-approve; admin approves.
+    // Open 2026-11 draft payroll run BEFORE approving the clawback to prove hr.commission.statement.approve
+    // succeeds while a draft payroll run exists (assertDraftOrNoPayrollRun only locks non-draft runs).
+    const novRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
+
+    // Human-approved clawback: creator (owner) cannot self-approve; admin approves while draft run is open.
     await expect(
       o.exec(o.owner, 'hr.commission.statement.approve', { lineId: cbCreate.createdLineIds[0]! }),
     ).rejects.toMatchObject({ status: 403 });
     await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: cbCreate.createdLineIds[0]! });
 
     // Sync 2026-11 draft payroll -> VN Labor Code Art. 102 floors payable commission at 0 VND with 3,000,000 carryover.
-    const novRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
     const novSync = await o.exec<HrCommissionSyncPayrollResult>(
       o.owner,
       'hr.commission.sync_payroll',

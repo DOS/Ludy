@@ -41,7 +41,7 @@ export interface HrCommissionBriefPorts {
     scope: 'org' | 'department';
     lang: 'vi' | 'en';
     aiOk: boolean;
-    aiReason: HrCommissionBriefAiReason;
+    aiOutcome: HrCommissionBriefAiReason;
     checkCount: number;
     flaggedCheckCount: number;
   }) => Promise<unknown>;
@@ -134,11 +134,12 @@ export async function generateHrCommissionBrief(
   const forbidden = sourceData.forbiddenTerms;
 
   const reader = ai.reader;
+  const runBrief = reader?.hrCommissionBrief;
   let outcome: HrCommissionBriefOutcome | null = null;
   let refusedResult: HrCommissionBriefResult | null = null;
 
   try {
-    if (!reader || sourceData.aiStopped) {
+    if (!reader || !runBrief || sourceData.aiStopped) {
       outcome = await askCommissionBrief(briefInput, {
         generate: null,
         aiDisabledReason: 'off',
@@ -170,7 +171,7 @@ export async function generateHrCommissionBrief(
 
         try {
           outcome = await withAiScope({ orgId, meter: guardedMeter }, () =>
-            reader.hrCommissionBrief(briefInput, { forbidden }),
+            runBrief.call(reader, briefInput, { forbidden }),
           );
           if (await ports.isAiStopped()) {
             throw new HrCommissionAiStoppedError();
@@ -251,7 +252,7 @@ export async function generateHrCommissionBrief(
       scope: finalResult.scope,
       lang: sourceData.lang,
       aiOk: finalResult.ai.ok,
-      aiReason: finalResult.ai.reason,
+      aiOutcome: finalResult.ai.reason,
       checkCount: finalResult.checks.length,
       flaggedCheckCount,
     })

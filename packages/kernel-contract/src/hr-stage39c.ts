@@ -612,7 +612,7 @@ export const zHrCommissionBriefAuditInput = z.strictObject({
   scope: z.enum(['org', 'department']),
   lang: z.enum(['vi', 'en']),
   aiOk: z.boolean(),
-  aiReason: z.enum(HR_COMMISSION_BRIEF_AI_REASONS),
+  aiOutcome: z.enum(HR_COMMISSION_BRIEF_AI_REASONS),
   checkCount: z.number().int().min(0),
   flaggedCheckCount: z.number().int().min(0),
 });

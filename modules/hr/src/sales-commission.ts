@@ -3164,6 +3164,10 @@ export const commissionStatementGenerate = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
+    // Lock the period payroll run FIRST (global lock order level 1, matching runApprove and
+    // commissionSyncPayroll) so a concurrent payroll approval cannot freeze the period after
+    // assertDraftOrNoPayrollRun while CRM/Finance attribution is running.
+    await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
     // Serialize generation per (org, legalEntity) so concurrent runs after a CRM deal owner
     // reassignment never double-attribute the same order across two employees.
     await lockCommissionEntityGenerate(ctx.trx, ctx.orgId, legalEntityId);
@@ -3656,6 +3660,9 @@ export const commissionClawbackCreate = defineCommand({
       }
     }
 
+    // Lock the target period payroll run BEFORE assertDraftOrNoPayrollRun and employee locks
+    // (global lock order level 1) so a concurrent runApprove cannot close the period mid-write.
+    await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
     await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
 
     const orderedItems = [...uniqueBySource.values()].sort((a, b) => {
@@ -4433,12 +4440,15 @@ export const commissionBriefRead = defineQuery({
         : null;
     const crmFactsByOrderId = new Map<string, SalesOrderCommissionFact>();
     if (isOwnerOrAdmin && crmCommissionOrderIds.length > 0) {
-      const crmCheck = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
-        ctx,
-        'crm.sales_order.commission_facts',
-        { orderIds: crmCommissionOrderIds.slice(0, 500), includeCancelled: true, limit: 500 },
-      );
-      if (crmCheck.ok) {
+      for (const chunk of chunkArray(crmCommissionOrderIds, CRM_SALES_ORDER_COMMISSION_FACTS_MAX)) {
+        const crmCheck = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
+          ctx,
+          'crm.sales_order.commission_facts',
+          { orderIds: chunk, includeCancelled: true, limit: CRM_SALES_ORDER_COMMISSION_FACTS_MAX },
+        );
+        if (!crmCheck.ok) {
+          break;
+        }
         for (const item of crmCheck.value.items) {
           crmFactsByOrderId.set(item.orderId.toLowerCase(), item);
         }
@@ -4730,7 +4740,7 @@ export const commissionBriefAudit = defineCommand({
       scope: input.scope,
       checkCount: input.checkCount,
       flaggedCheckCount: input.flaggedCheckCount,
-      aiOutcome: input.aiReason,
+      aiOutcome: input.aiOutcome,
     });
     return { ok: true };
   },
