@@ -757,22 +757,37 @@ describe('MeetingHighlightsCard hardening (#10147)', () => {
       expect(alertsBeforeTransition, `${scenario.name}: alert opened`).toBe(1);
 
       // Now emit invalidation transition -> must immediately wipe copiedId, timer, feedback, and alertOpenRef
+      // Non-epoch transitions also fail closed to null until an active bound session returns (#11049).
       scenario.mutate();
       runtimeHarness.emitSessionChange();
       tree = driver.flushDirty();
+      if (scenario.name === 'meetingsCache epoch bump') {
+        expect(
+          findSecondaryButtonByA11y(tree, COPY_H1_A11Y)?.props['label'],
+          `${scenario.name}: copiedId cleared`,
+        ).toBe(t('meetings.detail.highlights.copy'));
+        expect(
+          findBodyText(tree, t('meetings.detail.highlights.copiedSuccess')),
+          `${scenario.name}: feedback cleared`,
+        ).toBe(false);
+      } else {
+        expect(tree, `${scenario.name}: fails closed to null`).toBeNull();
+      }
+
+      // Part 2: Restore active session, confirm copiedId/feedback stayed cleared and Remove opens a fresh Alert
+      // (proving alertOpenRef was cleared), start an in-flight remove, then emit transition -> busy cleared & late result dropped
+      runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
+      runtimeHarness.boundUserId = USER_1;
+      tree = driver.render(props);
       expect(
         findSecondaryButtonByA11y(tree, COPY_H1_A11Y)?.props['label'],
-        `${scenario.name}: copiedId cleared`,
+        `${scenario.name}: copiedId cleared after restore`,
       ).toBe(t('meetings.detail.highlights.copy'));
       expect(
         findBodyText(tree, t('meetings.detail.highlights.copiedSuccess')),
-        `${scenario.name}: feedback cleared`,
+        `${scenario.name}: feedback cleared after restore`,
       ).toBe(false);
 
-      // Part 2: Restore active session, confirm Remove opens a fresh Alert (proving alertOpenRef was cleared)
-      // and start an in-flight remove, then emit transition -> busy cleared & late result dropped
-      runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
-      runtimeHarness.boundUserId = USER_1;
       const inFlightRemove = createDeferred<{
         ok: true;
         value: { meetingId: string; highlightId: string };
@@ -797,18 +812,31 @@ describe('MeetingHighlightsCard hardening (#10147)', () => {
       scenario.mutate();
       runtimeHarness.emitSessionChange();
       tree = driver.flushDirty();
-      expect(
-        findSecondaryButtonByA11y(tree, REMOVE_H1_A11Y)?.props['busy'],
-        `${scenario.name}: removing cleared immediately`,
-      ).toBe(false);
-      expect(
-        findSecondaryButtonByA11y(tree, COPY_H1_A11Y)?.props['disabled'],
-        `${scenario.name}: copy re-enabled after reset`,
-      ).toBe(false);
+      if (scenario.name === 'meetingsCache epoch bump') {
+        expect(
+          findSecondaryButtonByA11y(tree, REMOVE_H1_A11Y)?.props['busy'],
+          `${scenario.name}: removing cleared immediately`,
+        ).toBe(false);
+        expect(
+          findSecondaryButtonByA11y(tree, COPY_H1_A11Y)?.props['disabled'],
+          `${scenario.name}: copy re-enabled after reset`,
+        ).toBe(false);
+      } else {
+        expect(tree, `${scenario.name}: fails closed to null during in-flight remove`).toBeNull();
+      }
 
       // Even if session becomes active again on same scope, late settlement of pre-reset remove is ignored
       runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
       runtimeHarness.boundUserId = USER_1;
+      tree = driver.render(props);
+      expect(
+        findSecondaryButtonByA11y(tree, REMOVE_H1_A11Y)?.props['busy'],
+        `${scenario.name}: removing cleared after restore`,
+      ).toBe(false);
+      expect(
+        findSecondaryButtonByA11y(tree, COPY_H1_A11Y)?.props['disabled'],
+        `${scenario.name}: copy re-enabled after restore`,
+      ).toBe(false);
       inFlightRemove.resolve({
         ok: true,
         value: { meetingId: MEETING_1, highlightId: HIGHLIGHT_1 },
