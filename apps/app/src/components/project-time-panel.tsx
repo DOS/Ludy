@@ -34,6 +34,7 @@ import { ProjectChangeOrdersPanel } from './projects/project-change-orders-panel
 import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
 import { ProjectTimeVyAuditorCard } from './projects/project-time-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
+import { ProjectWorkOrdersCard } from './projects/project-work-orders-card.tsx';
 import { ProjectTimeFinanceInvoiceDialog } from './projects/project-time-finance-invoice-dialog.tsx';
 import { ProjectTimeHrPayoutDialog } from './projects/project-time-hr-payout-dialog.tsx';
 import { ProjectWeeklyTimesheetCard } from './projects/project-weekly-timesheet-card.tsx';
@@ -1418,6 +1419,20 @@ export function ProjectTimeTab({
   const hasUnbilledBillable = (summary?.totals.unbilledBillableMinutes ?? 0) > 0;
 
   const activeTimer = summary?.activeTimer ?? null;
+  const acceptedWorkOrdersQuery = useQuery({
+    ...orpc.projects.workOrders.list.queryOptions({
+      input: { projectId, status: 'accepted', limit: 100, offset: 0 },
+    }),
+    enabled: (summary?.canManageProject ?? false) && projectId !== '',
+    retry: false,
+  });
+  const workOrderLinkedExpenseIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of acceptedWorkOrdersQuery.data?.items ?? []) {
+      if (item.expenseId) ids.add(item.expenseId);
+    }
+    return ids;
+  }, [acceptedWorkOrdersQuery.data?.items]);
   const runningInCurrentProject = activeTimer?.entry.projectId === projectId;
   const runningInOtherProject = activeTimer !== null && !runningInCurrentProject;
 
@@ -1808,6 +1823,16 @@ export function ProjectTimeTab({
             canViewFinancials={summary.canManageProject}
           />
 
+          <ProjectWorkOrdersCard
+            slug={slug}
+            projectId={projectId}
+            project={project}
+            canManage={effectiveCanWrite && summary.canManageProject}
+            canView={summary.canManageProject}
+            projectCurrency={summary.projectCurrency}
+            tasks={tasks}
+          />
+
           <ProjectExpensesCard
             slug={slug}
             projectId={projectId}
@@ -1816,6 +1841,7 @@ export function ProjectTimeTab({
             canView={summary.canManageProject}
             projectCurrency={summary.projectCurrency}
             marginSummary={summary.marginSummary}
+            workOrderLinkedExpenseIds={workOrderLinkedExpenseIds}
           />
 
           {summary.canManageProject && (

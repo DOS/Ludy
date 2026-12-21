@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -209,6 +209,7 @@ const PublicPortalHashPage = lazyRouteComponent(() => import('./routes/portal.$t
 const PublicPortalPage = lazyRouteComponent(() => import('./routes/portal.$token.tsx'), 'PublicPortalPage');
 const PublicIntakeHashPage = lazyRouteComponent(() => import('./routes/public-intake.tsx'), 'PublicIntakeHashPage');
 const PublicIntakePage = lazyRouteComponent(() => import('./routes/public-intake.tsx'), 'PublicIntakePage');
+const PublicWorkOrderHashPage = lazyRouteComponent(() => import('./routes/public-work-order.tsx'), 'PublicWorkOrderHashPage');
 const PublicNoteHashPage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNoteHashPage');
 const PublicNotePage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNotePage');
 const PublicWikiHashPage = lazyRouteComponent(() => import('./routes/public-wiki.tsx'), 'PublicWikiHashPage');
@@ -514,6 +515,14 @@ const publicIntakeRoute = createRoute({
     const { token } = publicIntakeRoute.useParams();
     return <PublicIntakePage token={token} />;
   },
+});
+
+// Zero-login Subcontractor / Freelancer Work Order Submission Page (#11107, Wave 36A Slice 2): fragment-only /-/work-order#<token>.
+const publicWorkOrderHashRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PROJECT_WORK_ORDER_PAGE_PREFIX.replace(/#$/, ''),
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PublicWorkOrderHashPage,
 });
 
 // Public read-only shared Note page (#8344, Wave 17A Slice 2): /-/note/$token and /-/note#<token>, no account.
@@ -1758,6 +1767,7 @@ const routeTree = rootRoute.addChildren([
   publicPortalRoute,
   publicIntakeHashRoute,
   publicIntakeRoute,
+  publicWorkOrderHashRoute,
   publicNoteHashRoute,
   publicNoteRoute,
   publicWikiHashRoute,
