@@ -186,4 +186,57 @@ describe('finance.cit_evidence_summary (#11093)', () => {
     expect(res.kind).toBe('summary');
     expect(reported).toBe(155);
   });
+
+  it('enforces vnđ suffix currency, signed currency negative codes, and NFKC fullwidth/U+FE58/length guards (Audit R13-1 #9, #10)', () => {
+    // Suffix vnđ with grounded non-VND number (2026) -> UNGROUNDED_NUMBER
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn rủi ro 2026 VNĐ kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Negative sign with optional space on suffix & prefix currency -> NEGATIVE
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn rủi ro - 8.400.000 VNĐ kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn rủi ro -VNĐ 8.400.000 kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn rủi ro VND - 8.400.000 kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    // NFKC fullwidth markdown, HTML, URL, U+FE58 small em dash, and length expansion
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: '＊＊Cần rà soát＊＊ 4 hóa đơn kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát ＜b＞4＜/b＞ hóa đơn kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'HTML' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn tại ｈｔｔｐｓ：／／evil.test kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'LINK' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 4 hóa đơn \uFE58 kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkCitEvidenceSummaryOutput(SAMPLE_FACTS, {
+        summary: `Cần rà soát ${'\u337F'.repeat(120)}`,
+      }),
+    ).toEqual({ kind: 'none', code: 'TOO_LONG' });
+  });
 });

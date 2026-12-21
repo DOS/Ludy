@@ -430,4 +430,29 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
       ),
     ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
   });
+
+  it('classifies freshly restocked SKU after prior stockout as active_0_59 rather than dead_180_plus (Audit R13-1 #7)', async () => {
+    const org = await makeOrg('restock');
+    const supplier = await seedParty(org, 'NCC Restock');
+    const skuRestocked = await seedStockItem(org, 'SKU-RESTOCK', 'Hang nhap lai sau het kho');
+
+    // Bought 10 on 2024-11-01, sold out all 10 on 2024-12-01 (>240d before 2025-07-31),
+    // then freshly restocked 5 on 2025-07-20 (11d before 2025-07-31).
+    await seedPurchaseReceipt(org, supplier, skuRestocked, '2024-11-01', 'PM-RS-1', '10', '10000000');
+    await seedManualMove(org, skuRestocked, '2024-12-01', '-10', null);
+    await seedPurchaseReceipt(org, supplier, skuRestocked, '2025-07-20', 'PM-RS-2', '5', '5000000');
+
+    const out = await rt.query<FinanceInventoryHealthOut>(
+      'finance.inventory_health.workbench',
+      { period: '2025-07', asOf: '2025-07-31' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    expect(() => zFinanceInventoryHealthOut.parse(out)).not.toThrow();
+    expect(out.aging.positiveSkuCount).toBe(1);
+    expect(out.aging.buckets.active_0_59.skuCount).toBe(1);
+    expect(out.aging.buckets.active_0_59.closingValue).toBe('5000000');
+    expect(out.aging.buckets.dead_180_plus.skuCount).toBe(0);
+    expect(out.slowDeadSkus).toHaveLength(0);
+  });
 });

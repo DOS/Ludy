@@ -354,7 +354,7 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
       ],
     );
 
-    // 3. Individual landlord office rent (non-bank) + tax_filing_receipt matching ONLY 0003003 (not another invoice)
+    // 3. Individual landlord office rent (non-bank) + corroborated tax_filing_receipt matching ONLY 0003003
     const { docId: rentDocId } = await seedPurchaseDoc(org, org.entity, {
       partyId: landlord,
       series: '2C26T03',
@@ -366,15 +366,16 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
       debitAccount: '6422',
       lineDescription: 'Tien thue van phong thang 07/2026',
     });
-    const gntFile = await seedFile(org, 'GNT_thue_cho_thue_nha_0003003.pdf');
+    const gntFile = await seedFile(org, 'GNT_thue_cho_thue_nha_Minh_0003003.pdf');
     await adminQuery(
       `INSERT INTO ludy_finance.tax_filing_receipt
          (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, submitted_on, recorded_by)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-07', 'pit_05_kk', $4::uuid, $5, 'GNT_thue_cho_thue_nha_0003003.pdf', 'application/pdf', '2026-07-15'::date, $6::uuid)`,
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-07', 'pit_05_kk', $4::uuid, $5, 'GNT_thue_cho_thue_nha_Minh_0003003.pdf', 'application/pdf', '2026-07-15'::date, $6::uuid)`,
       [org.orgId, randomUUID(), org.entity, gntFile.id, gntFile.sha256, org.owner],
     );
 
-    // 3b. Two import invoices + 1 import tax receipt matching ONLY 0005001 (must NOT resolve 0005002)
+    // 3b. Two import invoices + 1 corroborated fct_01_ntnn receipt matching ONLY 0005001,
+    //     plus a periodic vat_01_gtgt receipt that MUST be excluded from matching 0005002 (Audit R13-1 #2)
     const foreignSupplier = await seedParty(org, 'Shenzhen Tech Ltd', { taxCode: null });
     const { docId: importDoc1 } = await seedPurchaseDoc(org, org.entity, {
       partyId: foreignSupplier,
@@ -404,13 +405,74 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
       debitAccount: '156',
       lineDescription: 'Nhap khau linh kien CIF',
     });
-    const importGntFile = await seedFile(org, 'GNT_thue_nhap_khau_0005001.pdf');
+    const importGntFile = await seedFile(org, 'GNT_thue_nhap_khau_Shenzhen_0005001.pdf');
     await adminQuery(
       `INSERT INTO ludy_finance.tax_filing_receipt
          (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, submitted_on, recorded_by)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-07', 'vat_01_gtgt', $4::uuid, $5, 'GNT_thue_nhap_khau_0005001.pdf', 'application/pdf', '2026-07-18'::date, $6::uuid)`,
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-07', 'fct_01_ntnn', $4::uuid, $5, 'GNT_thue_nhap_khau_Shenzhen_0005001.pdf', 'application/pdf', '2026-07-18'::date, $6::uuid)`,
       [org.orgId, randomUUID(), org.entity, importGntFile.id, importGntFile.sha256, org.owner],
     );
+    const periodicVatReceiptFile = await seedFile(org, 'GNT_thue_nhap_khau_Shenzhen_0005002.pdf');
+    await adminQuery(
+      `INSERT INTO ludy_finance.tax_filing_receipt
+         (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, submitted_on, recorded_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-07', 'vat_01_gtgt', $4::uuid, $5, 'GNT_thue_nhap_khau_Shenzhen_0005002.pdf', 'application/pdf', '2026-07-19'::date, $6::uuid)`,
+      [org.orgId, randomUUID(), org.entity, periodicVatReceiptFile.id, periodicVatReceiptFile.sha256, org.owner],
+    );
+    // FX bank voucher settling importDoc1 via cash_voucher.fx_settlements (exercises fx_voucher_foreign SQL projection, Audit R13-1 #4)
+    const fxVoucherId = randomUUID();
+    const fxVoucherEntryId = randomUUID();
+    if (!adminPool) throw new Error('adminPool missing');
+    const fxClient = await adminPool.connect();
+    try {
+      await fxClient.query('BEGIN');
+      await fxClient.query(
+        `INSERT INTO ludy_finance.cash_voucher
+           (org_id, id, voucher_type, voucher_date, cash_account, party_id, description, amount, fx_settlements, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', '2026-07-15'::date, '1122', $3::uuid, 'SWIFT IMP26 0005001', 20000000, $4::jsonb, $5::uuid)`,
+        [
+          org.orgId,
+          fxVoucherId,
+          foreignSupplier,
+          JSON.stringify([
+            {
+              voucherLineNo: 1,
+              settlementJournalLineNo: 1,
+              documentId: importDoc1.toLowerCase(),
+              accountCode: '331',
+              currency: 'USD',
+              foreignAmount: '800',
+              bookRate: '25000',
+              settlementRate: '25000',
+              bookVnd: '20000000',
+              paidVnd: '20000000',
+              fxDiffVnd: '0',
+            },
+          ]),
+          org.entity,
+        ],
+      );
+      await fxClient.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-07-15'::date, 'SWIFT IMP26 0005001', 'finance.cash_voucher', $3::uuid, $4::uuid)`,
+        [org.orgId, fxVoucherEntryId, fxVoucherId, org.entity],
+      );
+      await fxClient.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '331', 20000000, 0, $3::uuid, $4::uuid),
+           ($1::uuid, $2::uuid, 2, '1122', 0, 20000000, NULL, $4::uuid)`,
+        [org.orgId, fxVoucherEntryId, foreignSupplier, org.entity],
+      );
+      await fxClient.query('COMMIT');
+    } catch (err) {
+      await fxClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      fxClient.release();
+    }
 
     // 4. Cross-period accrual: invoice_date in 2026-06, posted into 2026-07
     const { docId: crossDocId } = await seedPurchaseDoc(org, org.entity, {
@@ -458,12 +520,18 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
     expect(first.reminderDraftVi).toContain('0003003');
     expect(first.reminderDraftVi).not.toContain('0001001');
 
-    // Verify tax_filing_receipt scopes strictly to matching invoice 0005001 and NEVER auto-resolves 0005002
+    // Verify tax_filing_receipt scopes strictly to corroborated non-periodic receipt 0005001
+    // and excludes periodic vat_01_gtgt receipt on 0005002; FX settlement voucher verifies fx_bank_transfer
     const imp1Row = first.invoices.find((r) => r.documentId === importDoc1)!;
     const imp2Row = first.invoices.find((r) => r.documentId === importDoc2)!;
     expect(imp1Row.items.find((i) => i.kind === 'import_tax_receipt')).toMatchObject({
       state: 'uploaded',
       source: 'tax_filing_receipt',
+    });
+    expect(imp1Row.items.find((i) => i.kind === 'fx_bank_transfer')).toMatchObject({
+      state: 'uploaded',
+      autoDetected: true,
+      source: 'cash_voucher',
     });
     expect(imp2Row.items.find((i) => i.kind === 'import_tax_receipt')?.state).toBe('missing');
 
@@ -471,9 +539,11 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
     expect(crossRow).toBeDefined();
     expect(crossRow?.categories).toContain('cross_period_accrual');
 
-    // Step B: client uploads contract + acceptance via Wave 6A -> received_pending_review
+    // Step B: client uploads contract + acceptance via Wave 6A (plus an unrelated request-wide general_file_ids)
+    // -> classified items move to received_pending_review while remaining non_cash_payment stays waiting_client (Audit R13-1 #1)
     const contractUpload = await seedFile(org, 'Hop_dong_marketing_0001001.pdf');
     const bbntUpload = await seedFile(org, 'Bien_ban_nghiem_thu_0001001.pdf');
+    const generalUpload = await seedFile(org, 'scan_tong_hop_chung.pdf');
     await adminQuery(
       `UPDATE ludy_finance.document_request_item
        SET status = 'received', received_file_ids = ARRAY[$1::uuid, $2::uuid]
@@ -482,9 +552,9 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
     );
     await adminQuery(
       `UPDATE ludy_finance.document_request
-       SET status = 'partially_received'
-       WHERE org_id = $1::uuid AND id = $2::uuid`,
-      [org.orgId, reqId],
+       SET status = 'partially_received', general_file_ids = ARRAY[$1::uuid]
+       WHERE org_id = $2::uuid AND id = $3::uuid`,
+      [generalUpload.id, org.orgId, reqId],
     );
 
     const second = await rt.query<CitEvidenceChecklistResult>(
@@ -494,8 +564,12 @@ suite('CIT expense evidence checklist DB & RLS integration (#11093)', () => {
     );
     const svcRow2 = second.invoices.find((r) => r.documentId === svcDocId)!;
     const svc2ByKind = new Map(svcRow2.items.map((i) => [i.kind, i]));
+    expect(svcRow2.documentRequest?.receivedCount).toBe(2);
     expect(svc2ByKind.get('contract_or_po')?.state).toBe('received_pending_review');
     expect(svc2ByKind.get('acceptance_minutes')?.state).toBe('received_pending_review');
+    expect(svc2ByKind.get('non_cash_payment')?.state).toBe('waiting_client');
+    expect(svcRow2.missingCount).toBe(0);
+    expect(svcRow2.status).toBe('pending_review');
 
     // Step C: accountant matches Wave 6A item + links active bank_debit voucher -> complete (all uploaded!)
     const voucherId = randomUUID();

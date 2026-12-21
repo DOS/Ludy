@@ -33,9 +33,12 @@ import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { canonical, minorUnits } from './domain/money.ts';
 import { monthEnd } from './domain/stock-close.ts';
 import {
+  foldOpenMonthsWithLayers,
   monthFiguresWithLayers,
   nextMonth,
   previousMonth,
+  type CostMove,
+  type FifoLayer,
   type OpeningBalance,
 } from './domain/stock-cost.ts';
 import {
@@ -462,6 +465,71 @@ const EMPTY_CLOSED: ClosedMonths = {
   layers: new Map(),
 };
 
+function oldestPositiveLayerDate(layers: readonly FifoLayer[] | undefined): string | null {
+  if (!layers || layers.length === 0) return null;
+  let oldest: string | null = null;
+  for (const layer of layers) {
+    if (!money(layer.remainingQuantity).gt(ZERO)) continue;
+    if (oldest === null || layer.sourceDate < oldest) {
+      oldest = layer.sourceDate;
+    }
+  }
+  return oldest;
+}
+
+/**
+ * Resolves the start date of the current on-hand positive stock cycle:
+ * - Under FIFO with genuine cost layers, returns the oldest remaining positive layer's `sourceDate`.
+ * - Otherwise scans non-transfer open moves from `opening` to find the latest non-reversal receipt
+ *   bringing running stock from `<= 0` to `> 0`.
+ */
+function computeCurrentStockAgeDate(
+  method: StockCostingMethod,
+  opening: OpeningBalance | undefined,
+  openingLayers: readonly FifoLayer[] | undefined,
+  ownMoves: readonly CostMove[],
+  finalLayers: readonly FifoLayer[],
+): string | null {
+  const openingQty = opening ? money(opening.quantity) : ZERO;
+  const hasGenuineFifoLayers =
+    method === 'fifo' &&
+    finalLayers.length > 0 &&
+    (opening === undefined ||
+      openingQty.lte(ZERO) ||
+      (openingLayers !== undefined && openingLayers.length > 0));
+  if (hasGenuineFifoLayers) {
+    const oldest = oldestPositiveLayerDate(finalLayers);
+    if (oldest !== null) return oldest;
+  }
+
+  const nonTransferMoves = ownMoves
+    .map((move, index) => ({ move, index }))
+    .filter(({ move }) => move.sourceType !== 'transfer')
+    .sort((a, b) => {
+      if (a.move.date !== b.move.date) return a.move.date < b.move.date ? -1 : 1;
+      const qa = money(a.move.quantity);
+      const qb = money(b.move.quantity);
+      const pa = qa.gt(ZERO) ? 0 : 1;
+      const pb = qb.gt(ZERO) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const ia = a.move.id ?? '';
+      const ib = b.move.id ?? '';
+      if (ia !== ib) return ia < ib ? -1 : 1;
+      return a.index - b.index;
+    });
+
+  let runningQty = openingQty;
+  let latestRestockDate: string | null = null;
+  for (const { move } of nonTransferMoves) {
+    const prevQty = runningQty;
+    runningQty = runningQty.plus(money(move.quantity));
+    if (prevQty.lte(ZERO) && runningQty.gt(ZERO) && move.sourceType !== 'reversal') {
+      latestRestockDate = move.date;
+    }
+  }
+  return latestRestockDate;
+}
+
 export async function financeInventoryHealthWorkbench(
   ctx: QueryContext,
   input: FinanceInventoryHealthInput,
@@ -554,19 +622,35 @@ export async function financeInventoryHealthWorkbench(
   const exactClosedAsOf = asOfIsMonthEnd && closedMeta.snapshotMonth === asOfMonth;
   const openMovesFrom =
     closedMeta.snapshotMonth !== null ? `${nextMonth(closedMeta.snapshotMonth)}-01` : undefined;
+  const unclosedStartDate =
+    closedMeta.lastClosedMonth !== null ? `${nextMonth(closedMeta.lastClosedMonth)}-01` : undefined;
+  const canDeriveUnclosedFromOpenMoves =
+    !itemsTruncated && !exactClosedAsOf && openMovesFrom === unclosedStartDate;
 
   // Parallel Stage 2: Closed snapshot/layers (Q4d), open moves up to asOf (Q5a),
-  // unclosed prior move months (Q5b), and LATERAL LIMIT 1 activity dates (Q6a).
-  const [closed, openMoves, unclosedMonths, activityDates] = await Promise.all([
+  // unclosed prior move months (Q5b, skipped when derivable directly from openMoves),
+  // and LATERAL LIMIT 1 activity dates (Q6a).
+  const [closed, openMoves, unclosedMonthsFromDb, activityDates] = await Promise.all([
     closedMeta.snapshotMonth !== null
       ? closedMonths(ctx, closedBaseMonth, entity, itemIds)
       : Promise.resolve(EMPTY_CLOSED),
     exactClosedAsOf
       ? Promise.resolve([] as StockCostMoveRow[])
       : readOpenMovesUpToDate(ctx, entity, itemIds, asOf, openMovesFrom),
-    readUnclosedMoveMonths(ctx, entity, closedMeta.lastClosedMonth, today, asOf),
+    canDeriveUnclosedFromOpenMoves
+      ? Promise.resolve([] as string[])
+      : readUnclosedMoveMonths(ctx, entity, closedMeta.lastClosedMonth, today, asOf),
     readItemActivityDates(ctx, entity, itemIds, asOf),
   ]);
+
+  const unclosedMonths = canDeriveUnclosedFromOpenMoves
+    ? selectUnclosedMonths(
+        openMoves.map((m) => m.move_date.slice(0, 7)),
+        closedMeta.lastClosedMonth,
+        today,
+        asOf,
+      )
+    : unclosedMonthsFromDb;
 
   const effectiveMethod: StockCostingMethod = exactClosedAsOf
     ? (closed.methodByEntity.get(entity) ?? policyMethod)
@@ -592,6 +676,8 @@ export async function financeInventoryHealthWorkbench(
       const closingVal = snapshot ? snapshot.closing_value : '0';
       const outQty = snapshot ? snapshot.out_quantity : '0';
       const unitCost = snapshot ? snapshot.unit_cost : null;
+      const closedAgeDate =
+        effectiveMethod === 'fifo' ? oldestPositiveLayerDate(closed.layers.get(item.id)) : null;
       if (money(closingQty).lt(ZERO)) negativeItemIds.push(item.id);
       interimSkus.push({
         itemId: item.id,
@@ -607,6 +693,7 @@ export async function financeInventoryHealthWorkbench(
         unpricedMove: false,
         lastOutDate: activity.lastOutDate,
         lastInDate: activity.lastInDate,
+        currentStockAgeDate: closedAgeDate,
       });
       continue;
     }
@@ -618,6 +705,16 @@ export async function financeInventoryHealthWorkbench(
       effectiveMethod === 'fifo' ? closed.layers.get(item.id) : undefined;
     const ownMoves = (movesByItem.get(item.id) ?? []).map(costOf);
 
+    const itemMoveMonths = new Set<string>();
+    const unvaluedNonTransferMonths = new Set<string>();
+    for (const m of ownMoves) {
+      const ym = m.date.slice(0, 7);
+      itemMoveMonths.add(ym);
+      if (m.sourceType !== 'transfer' && m.value === null) {
+        unvaluedNonTransferMonths.add(ym);
+      }
+    }
+
     const res = monthFiguresWithLayers(ownMoves, asOfMonth, {
       scale: 4,
       method: effectiveMethod,
@@ -628,36 +725,33 @@ export async function financeInventoryHealthWorkbench(
     const asOfUnpriced =
       res !== null &&
       (res.unpricedMove ||
-        (res.figures.unitCost === null &&
-          ownMoves.some(
-            (m) => m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === asOfMonth,
-          )));
+        (res.figures.unitCost === null && unvaluedNonTransferMonths.has(asOfMonth)));
     let unpricedMove = asOfUnpriced;
     let priorUnpricedOutQtyDec = ZERO;
 
     if (unclosedMonths.length > 0 && ownMoves.length > 0) {
-      const itemMoveMonths = new Set(ownMoves.map((m) => m.date.slice(0, 7)));
-      for (const uMonth of unclosedMonths) {
-        if (!itemMoveMonths.has(uMonth)) continue;
-        const uRes = monthFiguresWithLayers(ownMoves, uMonth, {
+      const lastUnclosedMonth = unclosedMonths[unclosedMonths.length - 1]!;
+      const hasAnyUnclosedMove = unclosedMonths.some((uMonth) => itemMoveMonths.has(uMonth));
+      if (hasAnyUnclosedMove) {
+        const foldedUnclosed = foldOpenMonthsWithLayers(ownMoves, lastUnclosedMonth, {
           scale: bookScale,
           method: effectiveMethod,
           ...(opening ? { opening } : {}),
           ...(openingLayers ? { openingLayers } : {}),
         });
-        if (uRes !== null) {
-          unpostedProvisionalCogsDec = unpostedProvisionalCogsDec.plus(money(uRes.figures.outValue));
-          const uMonthUnpriced =
-            uRes.unpricedMove ||
-            (uRes.figures.unitCost === null &&
-              ownMoves.some(
-                (m) =>
-                  m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === uMonth,
-              ));
-          if (uMonthUnpriced) {
-            unpricedMove = true;
-            if (uMonth !== asOfMonth) {
-              priorUnpricedOutQtyDec = priorUnpricedOutQtyDec.plus(money(uRes.figures.outQuantity));
+        for (const uMonth of unclosedMonths) {
+          if (!itemMoveMonths.has(uMonth)) continue;
+          const uRes = foldedUnclosed.get(uMonth) ?? null;
+          if (uRes !== null) {
+            unpostedProvisionalCogsDec = unpostedProvisionalCogsDec.plus(money(uRes.figures.outValue));
+            const uMonthUnpriced =
+              uRes.unpricedMove ||
+              (uRes.figures.unitCost === null && unvaluedNonTransferMonths.has(uMonth));
+            if (uMonthUnpriced) {
+              unpricedMove = true;
+              if (uMonth !== asOfMonth) {
+                priorUnpricedOutQtyDec = priorUnpricedOutQtyDec.plus(money(uRes.figures.outQuantity));
+              }
             }
           }
         }
@@ -672,6 +766,15 @@ export async function financeInventoryHealthWorkbench(
         ? canonical(priorUnpricedOutQtyDec)
         : rawAsOfOutQty;
     const unitCost = res?.figures.unitCost ?? null;
+    const currentStockAgeDate = money(closingQty).gt(ZERO)
+      ? computeCurrentStockAgeDate(
+          effectiveMethod,
+          opening,
+          openingLayers,
+          ownMoves,
+          res?.layers ?? [],
+        )
+      : null;
 
     if (money(closingQty).lt(ZERO)) negativeItemIds.push(item.id);
 
@@ -689,6 +792,7 @@ export async function financeInventoryHealthWorkbench(
       unpricedMove,
       lastOutDate: activity.lastOutDate,
       lastInDate: activity.lastInDate,
+      currentStockAgeDate,
     });
   }
 

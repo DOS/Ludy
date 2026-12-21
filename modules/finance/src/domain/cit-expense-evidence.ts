@@ -53,6 +53,8 @@ export interface CitEvidenceCandidateFile {
   source: CitEvidenceLinkedFile['source'];
   /** True when the file is already verified/matched (uploaded); false when awaiting Wave 6A accountant review. */
   verified: boolean;
+  /** True when sourced from request-wide `general_file_ids` rather than an item-scoped upload. */
+  requestWide?: boolean | undefined;
 }
 
 export interface CitEvidenceDocumentInput {
@@ -82,6 +84,7 @@ export interface CitEvidenceDocumentInput {
   supplierPaymentSettledForeign?: Money | undefined;
   bankVoucherSettledVnd: Money;
   fxBankVoucherSettledVnd?: Money | undefined;
+  fxBankVoucherSettledForeign?: Money | undefined;
   hasFixedAssetRecord: boolean;
   hasPurchaseLineSourceLink: boolean;
   // Linked bank line & Wave 6A Document Request:
@@ -512,8 +515,15 @@ function isNonCashSettled(doc: CitEvidenceDocumentInput): {
   if (doc.currency.trim().toUpperCase() !== 'VND' && doc.foreignTotal) {
     const foreignTotal = money(doc.foreignTotal);
     const spForeign = Decimal.max(money(0), money(doc.supplierPaymentSettledForeign ?? '0'));
-    if (foreignTotal.greaterThan(0) && spForeign.greaterThanOrEqualTo(foreignTotal)) {
-      return { settled: true, source: 'supplier_payment' };
+    const fxVoucherForeign = Decimal.max(money(0), money(doc.fxBankVoucherSettledForeign ?? '0'));
+    if (foreignTotal.greaterThan(0) && spForeign.plus(fxVoucherForeign).greaterThanOrEqualTo(foreignTotal)) {
+      return {
+        settled: true,
+        source:
+          spForeign.greaterThanOrEqualTo(fxVoucherForeign) && spForeign.greaterThan(0)
+            ? 'supplier_payment'
+            : 'cash_voucher',
+      };
     }
   }
 
@@ -528,16 +538,20 @@ function isNonCashSettled(doc: CitEvidenceDocumentInput): {
 
 function isFxBankTransferSettled(doc: CitEvidenceDocumentInput): {
   settled: boolean;
-  source: 'input_vat_check' | 'supplier_payment' | 'cash_voucher' | null;
+  source: 'supplier_payment' | 'cash_voucher' | null;
 } {
-  if (doc.paidByInputVatCheck) {
-    return { settled: true, source: 'input_vat_check' };
-  }
   if (doc.currency.trim().toUpperCase() !== 'VND' && doc.foreignTotal) {
     const foreignTotal = money(doc.foreignTotal);
     const spForeign = Decimal.max(money(0), money(doc.supplierPaymentSettledForeign ?? '0'));
-    if (foreignTotal.greaterThan(0) && spForeign.greaterThanOrEqualTo(foreignTotal)) {
-      return { settled: true, source: 'supplier_payment' };
+    const fxVoucherForeign = Decimal.max(money(0), money(doc.fxBankVoucherSettledForeign ?? '0'));
+    if (foreignTotal.greaterThan(0) && spForeign.plus(fxVoucherForeign).greaterThanOrEqualTo(foreignTotal)) {
+      return {
+        settled: true,
+        source:
+          spForeign.greaterThanOrEqualTo(fxVoucherForeign) && spForeign.greaterThan(0)
+            ? 'supplier_payment'
+            : 'cash_voucher',
+      };
     }
   }
   const totalVnd = money(doc.total);
@@ -563,13 +577,35 @@ interface RequiredItemAccumulator {
 }
 
 /**
+ * Evidence item kinds produced internally by the buyer (bank debit slips, internal asset
+ * decisions/depreciation cards, customs declarations/State Treasury tax receipts, SWIFT wires)
+ * that must NOT be requested from the supplier in supplier-addressed reminder drafts.
+ */
+export const BUYER_INTERNAL_CIT_EVIDENCE_KINDS: ReadonlySet<CitEvidenceItemKind> = new Set([
+  'non_cash_payment',
+  'commissioning_decision',
+  'depreciation_schedule',
+  'customs_declaration',
+  'import_tax_receipt',
+  'fx_bank_transfer',
+]);
+
+function supplierRequestableMissingItems(inv: CitEvidenceInvoiceRow): CitEvidenceItem[] {
+  return inv.items.filter(
+    (item) => item.state === 'missing' && !BUYER_INTERNAL_CIT_EVIDENCE_KINDS.has(item.kind),
+  );
+}
+
+/**
  * Builds deterministic supplier-grouped Vietnamese reminder drafts for non-bank invoices
- * (`bankLineId === null`) that still have missing required CIT evidence items.
+ * (`bankLineId === null`) that still have missing supplier-requestable CIT evidence items.
  */
 export function buildCitEvidenceReminderDraftVi(
   invoices: readonly CitEvidenceInvoiceRow[],
 ): { groups: CitEvidenceReminderGroup[]; combinedDraftVi: string | null } {
-  const nonBankMissing = invoices.filter((inv) => inv.bankLineId === null && inv.missingCount > 0);
+  const nonBankMissing = invoices.filter(
+    (inv) => inv.bankLineId === null && supplierRequestableMissingItems(inv).length > 0,
+  );
   if (nonBankMissing.length === 0) {
     return { groups: [], combinedDraftVi: null };
   }
@@ -625,9 +661,9 @@ export function buildCitEvidenceReminderDraftVi(
     ];
 
     for (const inv of sortedInvoices) {
-      const missingKinds = inv.items
-        .filter((item) => item.state === 'missing')
-        .map((item) => CIT_EVIDENCE_ITEM_LABELS_VI[item.kind]);
+      const missingKinds = supplierRequestableMissingItems(inv).map(
+        (item) => CIT_EVIDENCE_ITEM_LABELS_VI[item.kind],
+      );
       missingItemCount += missingKinds.length;
       const invRef = `${inv.invoiceSeries ? `${inv.invoiceSeries}-` : ''}${inv.invoiceNumber}`;
       const origCurrency = inv.currency.trim().toUpperCase();
@@ -840,7 +876,7 @@ export function evaluateCitExpenseEvidence(
       };
       const matchedKinds = matchEvidenceFileKinds(file.filename);
       if (matchedKinds.length === 0) {
-        if (!file.verified) {
+        if (!file.verified && file.requestWide !== true) {
           unclassifiedPendingFiles.push(linked);
         }
         continue;
@@ -871,8 +907,7 @@ export function evaluateCitExpenseEvidence(
     const reqWaitingClient =
       req !== null &&
       reqIsOpen &&
-      req.itemStatus === 'pending' &&
-      req.receivedCount === 0;
+      (req.itemStatus === 'pending' || req.itemStatus === 'received');
 
     const sortedKinds = [...requiredMap.keys()].sort((a, b) => ITEM_KIND_ORDER[a] - ITEM_KIND_ORDER[b]);
     const items: CitEvidenceItem[] = sortedKinds.map((kind) => {
@@ -1001,8 +1036,19 @@ export function evaluateCitExpenseEvidence(
     }
 
     const status = deriveInvoiceStatus(items);
+    // Deferred-payment invoice not yet due as of options.asOfDate with a written contract/PO
+    // uploaded does not trigger immediate 20% CIT disallowance solely for immature non_cash_payment.
+    const isImmatureDeferred =
+      doc.dueDate !== null && doc.dueDate > doc.invoiceDate && doc.dueDate > options.asOfDate;
+    const contractUploaded = items.some(
+      (item) => item.kind === 'contract_or_po' && item.state === 'uploaded',
+    );
+    const onlyImmatureNonCashPending =
+      isImmatureDeferred &&
+      contractUploaded &&
+      items.every((item) => item.state === 'uploaded' || item.kind === 'non_cash_payment');
     const citExposureDec =
-      status === 'complete'
+      status === 'complete' || onlyImmatureNonCashPending
         ? money(0)
         : roundVnd(Decimal.max(money(0), subtotalDec).times(citRate));
 

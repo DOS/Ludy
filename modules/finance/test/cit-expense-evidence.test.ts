@@ -5,6 +5,11 @@
 // Wave 6A status transitions, decimal.js CIT exposure, and non-bank Vietnamese reminder drafts.
 import { describe, expect, it } from 'vitest';
 import {
+  invoiceNumberNeedles,
+  matchTaxFilingReceiptForDoc,
+} from '../src/cit-expense-evidence.ts';
+import {
+  BUYER_INTERNAL_CIT_EVIDENCE_KINDS,
   buildCitEvidenceReminderDraftVi,
   evaluateCitExpenseEvidence,
   matchEvidenceFileKinds,
@@ -569,5 +574,284 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
     expect(res.reminderDraftVi).toContain('Công ty Cross Period');
     // Cross-period 3M invoice with 6M sameDaySellerTotals must be flagged for non_cash_over_threshold
     expect(res.summary.byCategory.non_cash_over_threshold).toBe(2);
+  });
+
+  it('keeps remaining items in waiting_client on partial classified Wave 6A upload and ignores unclassified request-wide general_file_ids (Audit R13-1 #1)', () => {
+    const bankLineId = '00000000-0000-4000-8000-000000000771';
+    const requestId = '00000000-0000-4000-8000-000000000881';
+    const itemId = '00000000-0000-4000-8000-000000000882';
+
+    // Partial classified upload (contract uploaded on open request; acceptance & non_cash_payment still pending)
+    const partialRes = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000101',
+          debitAccounts: ['6422'],
+          lineDescriptions: ['Dịch vụ tư vấn thiết kế'],
+          bankLineId,
+          bankLineMatchKind: 'candidate',
+          documentRequest: {
+            requestId,
+            itemId,
+            bankLineId,
+            requestStatus: 'partially_received',
+            itemStatus: 'received',
+            dueDate: '2026-07-25',
+            receivedCount: 1,
+            hasActiveLink: true,
+          },
+          candidateFiles: [
+            {
+              fileId: '00000000-0000-4000-8000-000000000511',
+              filename: 'Hop_dong_dich_vu_01.pdf',
+              source: 'document_request_item',
+              verified: false,
+            },
+          ],
+        }),
+      ],
+      BASE_OPTS,
+    );
+    const partialRow = partialRes.invoices[0]!;
+    const partialByKind = new Map(partialRow.items.map((i) => [i.kind, i]));
+    expect(partialByKind.get('contract_or_po')?.state).toBe('received_pending_review');
+    expect(partialByKind.get('acceptance_minutes')?.state).toBe('waiting_client');
+    expect(partialByKind.get('non_cash_payment')?.state).toBe('waiting_client');
+    expect(partialRow.missingCount).toBe(0);
+    expect(partialRow.waitingClientCount).toBe(2);
+    expect(partialRow.pendingReviewCount).toBe(1);
+    expect(partialRow.status).toBe('pending_review');
+
+    // Pending item (item-scoped receivedCount=0) sharing a request with an unclassified general_file_ids upload
+    const generalFileRes = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000102',
+          debitAccounts: ['6422'],
+          lineDescriptions: ['Dịch vụ tư vấn thiết kế'],
+          bankLineId,
+          bankLineMatchKind: 'candidate',
+          documentRequest: {
+            requestId,
+            itemId,
+            bankLineId,
+            requestStatus: 'partially_received',
+            itemStatus: 'pending',
+            dueDate: '2026-07-25',
+            receivedCount: 0,
+            hasActiveLink: true,
+          },
+          candidateFiles: [
+            {
+              fileId: '00000000-0000-4000-8000-000000000512',
+              filename: 'scan_chung_khac.pdf',
+              source: 'document_request_item',
+              verified: false,
+              requestWide: true,
+            },
+          ],
+        }),
+      ],
+      BASE_OPTS,
+    );
+    const generalRow = generalFileRes.invoices[0]!;
+    expect(generalRow.status).toBe('waiting_client');
+    expect(generalRow.items.every((i) => i.state === 'waiting_client')).toBe(true);
+    expect(generalRow.missingCount).toBe(0);
+  });
+
+  it('excludes calendar-year needles, periodic returns, and requires corroboration for tax_filing_receipt verification (Audit R13-1 #2)', () => {
+    expect(invoiceNumberNeedles('0002026')).toEqual(['0002026']);
+    expect(invoiceNumberNeedles('2026')).toEqual([]);
+    expect(invoiceNumberNeedles('1999')).toEqual([]);
+    expect(invoiceNumberNeedles('2100')).toEqual([]);
+    expect(invoiceNumberNeedles('0003003')).toEqual(['0003003', '3003']);
+
+    // Non-withholding periodic returns must NEVER match landlord_tax_receipt / import_tax_receipt
+    for (const kind of ['vat_01_gtgt', 'cit_03_tndn', 'fs_annual']) {
+      expect(
+        matchTaxFilingReceiptForDoc(
+          'GNT_0003003_Minh_0101234567.pdf',
+          'gnt 0003003 minh 0101234567 pdf',
+          kind,
+          ['0003003', '3003'],
+          '2c26t03',
+          '0101234567',
+          ['minh'],
+        ),
+      ).toBeNull();
+    }
+
+    // Invoice number without seller/series/MST corroboration -> matched but verified=false (received_pending_review)
+    expect(
+      matchTaxFilingReceiptForDoc(
+        'GNT_thue_cho_thue_nha_0003003.pdf',
+        'gnt thue cho thue nha 0003003 pdf',
+        'pit_05_kk',
+        ['0003003', '3003'],
+        '2c26t03',
+        '',
+        ['tran', 'minh'],
+      ),
+    ).toEqual({ matched: true, verified: false });
+
+    // Corroborated by distinctive seller token, series, or bounded MST -> verified=true
+    expect(
+      matchTaxFilingReceiptForDoc(
+        'GNT_thue_cho_thue_nha_Minh_0003003.pdf',
+        'gnt thue cho thue nha minh 0003003 pdf',
+        'pit_05_kk',
+        ['0003003', '3003'],
+        '2c26t03',
+        '',
+        ['tran', 'minh'],
+      ),
+    ).toEqual({ matched: true, verified: true });
+
+    expect(
+      matchTaxFilingReceiptForDoc(
+        'GNT_2C26T03_0003003.pdf',
+        'gnt 2c26t03 0003003 pdf',
+        'fct_01_ntnn',
+        ['0003003', '3003'],
+        '2c26t03',
+        '',
+        ['tran', 'minh'],
+      ),
+    ).toEqual({ matched: true, verified: true });
+  });
+
+  it('rejects domestic paidByInputVatCheck shortcut for fx_bank_transfer and settles split foreign supplier_payment + cash_voucher (Audit R13-1 #4)', () => {
+    const domesticOnly = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000104',
+          currency: 'USD',
+          foreignTotal: '1000',
+          debitAccounts: ['1561'],
+          lineDescriptions: ['Import machinery parts'],
+          subtotal: '25000000',
+          vatAmount: '0',
+          total: '25000000',
+          paidByInputVatCheck: true,
+        }),
+      ],
+      BASE_OPTS,
+    );
+    expect(domesticOnly.invoices[0]!.items.find((i) => i.kind === 'non_cash_payment')?.state).toBe('uploaded');
+    expect(domesticOnly.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.state).toBe('missing');
+
+    // Split foreign payment: 600 USD via supplier_payment + 400 USD via fx_settlements cash_voucher = 1000 USD
+    const splitFx = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000105',
+          currency: 'USD',
+          foreignTotal: '1000',
+          debitAccounts: ['1561'],
+          lineDescriptions: ['Import machinery parts'],
+          subtotal: '25000000',
+          vatAmount: '0',
+          total: '25000000',
+          supplierPaymentSettledForeign: '600',
+          fxBankVoucherSettledForeign: '400',
+          fxBankVoucherSettledVnd: '10000000',
+        }),
+      ],
+      BASE_OPTS,
+    );
+    expect(splitFx.invoices[0]!.items.find((i) => i.kind === 'non_cash_payment')?.state).toBe('uploaded');
+    expect(splitFx.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')).toMatchObject({
+      state: 'uploaded',
+      autoDetected: true,
+      source: 'supplier_payment',
+    });
+
+    // Partial split foreign payment (600 + 300 < 1000) must remain missing
+    const partialSplitFx = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000106',
+          currency: 'USD',
+          foreignTotal: '1000',
+          debitAccounts: ['1561'],
+          lineDescriptions: ['Import machinery parts'],
+          subtotal: '25000000',
+          vatAmount: '0',
+          total: '25000000',
+          supplierPaymentSettledForeign: '600',
+          fxBankVoucherSettledForeign: '300',
+        }),
+      ],
+      BASE_OPTS,
+    );
+    expect(partialSplitFx.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.state).toBe('missing');
+  });
+
+  it('respects asOfDate for immature deferred invoices and excludes buyer-internal items from supplier reminders (Audit R13-1 #5)', () => {
+    // Immature deferred invoice (dueDate 2026-08-31 > asOfDate 2026-07-31) with contract_or_po uploaded -> 0 immediate CIT exposure
+    const immatureWithContract = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000107',
+          invoiceDate: '2026-07-10',
+          dueDate: '2026-08-31',
+          subtotal: '10000000',
+          vatAmount: '1000000',
+          total: '11000000',
+          hasPurchaseLineSourceLink: true,
+        }),
+      ],
+      { ...BASE_OPTS, asOfDate: '2026-07-31' },
+    );
+    expect(immatureWithContract.invoices[0]!.citExposure).toBe('0');
+    expect(immatureWithContract.summary.totalCitExposureVnd).toBe('0');
+    // Only non_cash_payment (buyer-internal) is missing -> NO supplier reminder draft
+    expect(immatureWithContract.reminderDrafts).toEqual([]);
+    expect(immatureWithContract.reminderDraftVi).toBeNull();
+
+    // Same invoice once matured (asOfDate >= dueDate) -> 20% CIT exposure applies
+    const matured = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000107',
+          invoiceDate: '2026-07-10',
+          dueDate: '2026-08-31',
+          subtotal: '10000000',
+          vatAmount: '1000000',
+          total: '11000000',
+          hasPurchaseLineSourceLink: true,
+        }),
+      ],
+      { ...BASE_OPTS, asOfDate: '2026-08-31' },
+    );
+    expect(matured.invoices[0]!.citExposure).toBe('2000000');
+
+    // Mixed supplier + buyer-internal missing items: reminder draft includes ONLY supplier-requestable items
+    const mixed = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000108',
+          debitAccounts: ['2111'],
+          lineDescriptions: ['Máy in công nghiệp TSCD'],
+          subtotal: '40000000',
+          vatAmount: '4000000',
+          total: '44000000',
+        }),
+      ],
+      BASE_OPTS,
+    );
+    expect(BUYER_INTERNAL_CIT_EVIDENCE_KINDS.has('non_cash_payment')).toBe(true);
+    expect(BUYER_INTERNAL_CIT_EVIDENCE_KINDS.has('commissioning_decision')).toBe(true);
+    expect(BUYER_INTERNAL_CIT_EVIDENCE_KINDS.has('depreciation_schedule')).toBe(true);
+    expect(mixed.reminderDrafts).toHaveLength(1);
+    const draft = mixed.reminderDrafts[0]!.draftVi;
+    expect(draft).toContain('Hợp đồng mua bán / Đơn đặt hàng (PO)');
+    expect(draft).toContain('Biên bản bàn giao tài sản / công cụ dụng cụ');
+    expect(draft).toContain('Biên bản nghiệm thu');
+    expect(draft).not.toContain('Chứng từ thanh toán không dùng tiền mặt');
+    expect(draft).not.toContain('Quyết định đưa tài sản cố định vào sử dụng');
+    expect(draft).not.toContain('Thẻ tài sản cố định');
+    expect(mixed.reminderDrafts[0]!.missingItemCount).toBe(3);
   });
 });

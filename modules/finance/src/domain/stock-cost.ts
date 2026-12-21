@@ -545,9 +545,15 @@ function foldMonthFifo(
   };
 }
 
-// The figures and remaining FIFO layers of `month` (YYYY-MM), carried from the first move's month (or from `options.opening` / `options.openingLayers`).
-// Null when there is no move on or before `month` and no balance carried in.
-export function monthFiguresWithLayers(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFiguresResult | null {
+// Folds all open move months up to `upToMonth` (inclusive) in a single ascending pass,
+// returning a Map keyed by YYYY-MM with bit-for-bit identical MonthFiguresResult values to
+// invoking monthFiguresWithLayers(moves, m, options) per month (plus `upToMonth`).
+// Empty Map when there is no move on or before `upToMonth` and no balance carried in.
+export function foldOpenMonthsWithLayers(
+  moves: readonly CostMove[],
+  upToMonth: string,
+  options: FoldOptions = {},
+): Map<string, MonthFiguresResult> {
   const scale = options.scale ?? 4;
   const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
   const carried = options.opening ?? null;
@@ -555,7 +561,7 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
   const transfersByMonth = new Map<string, CostMove[]>();
   for (const move of moves) {
     const key = monthOf(move.date);
-    if (key > month) continue;
+    if (key > upToMonth) continue;
     if (move.sourceType === 'transfer') {
       const tb = transfersByMonth.get(key);
       if (tb) tb.push(move);
@@ -575,7 +581,8 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
       else byMonth.set(key, [...transfers]);
     }
   }
-  if (byMonth.size === 0 && carried === null) return null;
+  const results = new Map<string, MonthFiguresResult>();
+  if (byMonth.size === 0 && carried === null) return results;
   let balance: Balance = carried ? { quantity: money(carried.quantity), value: money(carried.value) } : { quantity: money(0), value: money(0) };
   let layers: InternalLayer[] = [];
   if (method === 'fifo') {
@@ -592,7 +599,7 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
     } else if (balance.quantity.greaterThan(0)) {
       layers = [
         {
-          sourceDate: `${month}-01`,
+          sourceDate: `${upToMonth}-01`,
           sourceMoveId: null,
           qty: balance.quantity,
           unitCost: balance.value.dividedBy(balance.quantity),
@@ -602,7 +609,6 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
     }
   }
   const moveUnitCosts = new Map<string, Dec>();
-  let last: { figures: MonthFigures; layers: InternalLayer[]; unpricedMove: boolean } | null = null;
   const foldOne = (m: string, list: readonly CostMove[]) => {
     if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts);
     if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts);
@@ -613,13 +619,27 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
     const step = foldOne(key, byMonth.get(key) as CostMove[]);
     balance = step.closing;
     layers = step.layers;
-    last = step;
+    results.set(key, {
+      figures: step.figures,
+      layers: method === 'fifo' ? serializeLayers(step.layers) : [],
+      unpricedMove: step.unpricedMove,
+    });
   }
-  if (last !== null && last.figures.month === month) {
-    return { figures: last.figures, layers: method === 'fifo' ? serializeLayers(last.layers) : [], unpricedMove: last.unpricedMove };
+  if (!results.has(upToMonth)) {
+    const finalStep = foldOne(upToMonth, []);
+    results.set(upToMonth, {
+      figures: finalStep.figures,
+      layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [],
+      unpricedMove: finalStep.unpricedMove,
+    });
   }
-  const finalStep = foldOne(month, []);
-  return { figures: finalStep.figures, layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [], unpricedMove: finalStep.unpricedMove };
+  return results;
+}
+
+// The figures and remaining FIFO layers of `month` (YYYY-MM), carried from the first move's month (or from `options.opening` / `options.openingLayers`).
+// Null when there is no move on or before `month` and no balance carried in.
+export function monthFiguresWithLayers(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFiguresResult | null {
+  return foldOpenMonthsWithLayers(moves, month, options).get(month) ?? null;
 }
 
 // Backwards-compatible wrapper returning MonthFigures | null.
