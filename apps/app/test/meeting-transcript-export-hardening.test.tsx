@@ -142,6 +142,10 @@ describe('sanitizeTranscriptExportFilename pure helper (#10880)', () => {
     expect(cutEmoji.length).toBeLessThanOrEqual(maxLen);
     expect(cutEmoji.endsWith('.docx')).toBe(true);
     expect(cutEmoji).not.toMatch(/\p{Cs}/u);
+
+    expect(sanitizeTranscriptExportFilename('meeting\u202Etxt.exe', 'txt')).toBe('meetingtxt.exe.txt');
+    expect(sanitizeTranscriptExportFilename('CON.txt', 'txt')).toBe('_CON.txt');
+    expect(sanitizeTranscriptExportFilename('nul.notes.srt', 'srt')).toBe('_nul.notes.srt');
   });
 
   it('falls back to a safe format-matched filename when empty, punctuation-only, invisible-only, or non-string', () => {
@@ -189,7 +193,8 @@ describe('TranscriptExport mounted StrictMode hardening (#10880)', () => {
 
   beforeEach(() => {
     state.client.clear();
-    vi.clearAllMocks();
+    state.downloadCall.mockReset();
+    state.saveBase64File.mockReset();
     setCurrentOrg('org-a');
 
     const body = harness.installScopedDom();

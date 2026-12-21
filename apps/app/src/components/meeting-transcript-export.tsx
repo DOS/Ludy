@@ -23,6 +23,7 @@ const UNSAFE_FILENAME_CHARS_RE =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}\\/]+/gu;
 
 const MAX_EXPORT_FILENAME_LENGTH = TRANSCRIPT_EXPORT_NAME_MAX + 8;
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 
 function safeFormatOf(format: TranscriptExportFormat): TranscriptExportFormat {
   return format === 'txt' || format === 'srt' || format === 'docx' ? format : 'txt';
@@ -41,15 +42,17 @@ function truncateCodePoints(value: string, maxUtf16Length: number): string {
 /**
  * Sanitizes a server-returned transcript filename before passing it to `saveBase64File` and the `aria-live` status banner:
  * strips C0/C1 controls, `\p{Cf}` bidi/zero-width/format characters, Unicode Tags, lone UTF-16 surrogates, and path
- * separators (`/` and `\`), normalizes Vietnamese characters to NFC, caps length without splitting surrogate pairs, and
- * falls back to `transcript.<ext>` when empty.
+ * separators (`/` and `\`), normalizes Vietnamese characters to NFC, enforces the requested `.txt`/`.srt`/`.docx`
+ * extension, neutralizes Windows reserved device names, caps length without splitting surrogate pairs, and falls back
+ * to `transcript.<ext>` when empty.
  */
 export function sanitizeTranscriptExportFilename(
   rawFilename: unknown,
   format: TranscriptExportFormat,
 ): string {
   const safeFormat = safeFormatOf(format);
-  const fallback = `transcript.${safeFormat}`;
+  const expectedSuffix = `.${safeFormat}`;
+  const fallback = `transcript${expectedSuffix}`;
   if (typeof rawFilename !== 'string') return fallback;
 
   const normalized = rawFilename
@@ -60,19 +63,23 @@ export function sanitizeTranscriptExportFilename(
     .replace(/^[.\s]+|[.\s]+$/gu, '');
 
   if (normalized === '') return fallback;
-  if (normalized.length <= MAX_EXPORT_FILENAME_LENGTH) return normalized;
 
-  const expectedSuffix = `.${safeFormat}`;
-  if (normalized.toLowerCase().endsWith(expectedSuffix)) {
-    const rawSuffix = normalized.slice(-expectedSuffix.length);
-    const stem = normalized.slice(0, -expectedSuffix.length);
-    const stemBudget = MAX_EXPORT_FILENAME_LENGTH - rawSuffix.length;
-    const cutStem = truncateCodePoints(stem, stemBudget).replace(/^[.\s]+|[.\s]+$/gu, '');
-    return cutStem === '' ? fallback : `${cutStem}${rawSuffix}`;
+  let stem = normalized.toLowerCase().endsWith(expectedSuffix)
+    ? normalized.slice(0, -expectedSuffix.length).replace(/^[.\s]+|[.\s]+$/gu, '')
+    : normalized;
+  if (stem === '') return fallback;
+
+  const leadingSegment = stem.split('.')[0]?.trim() ?? '';
+  if (WINDOWS_RESERVED_BASENAME_RE.test(leadingSegment)) {
+    stem = `_${stem}`;
   }
 
-  const cut = truncateCodePoints(normalized, MAX_EXPORT_FILENAME_LENGTH).replace(/^[.\s]+|[.\s]+$/gu, '');
-  return cut === '' ? fallback : cut;
+  const stemBudget = MAX_EXPORT_FILENAME_LENGTH - expectedSuffix.length;
+  const cutStem =
+    stem.length > stemBudget
+      ? truncateCodePoints(stem, stemBudget).replace(/^[.\s]+|[.\s]+$/gu, '')
+      : stem;
+  return cutStem === '' ? fallback : `${cutStem}${expectedSuffix}`;
 }
 
 function currentOrgOf(): string {
