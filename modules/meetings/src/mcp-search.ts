@@ -13,16 +13,21 @@ export interface SearchToken {
   end: number;
 }
 
-// One character folded: its marks dropped, lower case, đ as d; every character that is then not a-z or 0-9 is a separator (a space). A lone combining mark folds to nothing, so a letter written as a base
-// and a mark is the same word as the composed letter.
+// One character folded: its marks dropped, lower case, đ as d; every character that is then not a-z or 0-9 is a separator (a space). A lone combining mark or an invisible format/BiDi/soft-hyphen character
+// (\p{Cf}) folds to nothing, so a letter written as a base and a mark or containing hidden format chars is the same word as the composed word.
 const folded = new Map<string, string>();
 const FOLDED_MAX = 4096;
+const INVISIBLE_FORMAT_RE = /^\p{Cf}$/u;
 function foldChar(ch: string): string {
   const cp = ch.codePointAt(0) as number;
   // ASCII is the common case and needs no normalisation.
   if (cp < 128) return cp >= 97 && cp <= 122 || cp >= 48 && cp <= 57 ? ch : cp >= 65 && cp <= 90 ? ch.toLowerCase() : ' ';
   const known = folded.get(ch);
   if (known !== undefined) return known;
+  if (INVISIBLE_FORMAT_RE.test(ch)) {
+    if (folded.size < FOLDED_MAX) folded.set(ch, '');
+    return '';
+  }
   const base = ch.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/đ/g, 'd');
   let out = '';
   for (const c of base) out += c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ? c : ' ';
@@ -92,26 +97,70 @@ const WINDOW = MCP_SNIPPET_MAX - 10;
 const LEAD = 60;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const COMBINING_MARK_RE = /^\p{M}$/u;
+
+function combiningMarkWidthAt(text: string, index: number): number {
+  if (index < 0 || index >= text.length) return 0;
+  const cp = text.codePointAt(index);
+  if (cp === undefined) return 0;
+  const ch = String.fromCodePoint(cp);
+  return COMBINING_MARK_RE.test(ch) ? ch.length : 0;
+}
+
+function stepPastLeadingBoundary(line: string, index: number, limit: number): number {
+  let pos = index;
+  while (pos < limit) {
+    const code = line.charCodeAt(pos);
+    if (code === 0x20 || isLow(code)) {
+      pos += 1;
+      continue;
+    }
+    const cp = line.codePointAt(pos);
+    if (cp === undefined) break;
+    const ch = String.fromCodePoint(cp);
+    if (ch.trim() === '' || COMBINING_MARK_RE.test(ch)) {
+      pos += ch.length;
+      continue;
+    }
+    break;
+  }
+  return pos;
+}
 
 /**
  * One plain line cut to at most MCP_SNIPPET_MAX characters around the match that starts at `start` and ends at `matchEnd`, with an ellipsis where it is cut. The line is already plain (see plainLine); a surrogate pair
- * is never split. A cut falls on a space where the window has one outside the match, so a snippet does not start or end in the middle of a word; a word longer than the room there is cut where it must be.
+ * is never split, and leading combining marks are skipped at slice boundaries so NFD snippets never attach orphaned diacritics to an ellipsis. A cut falls on a space where the window has one outside the match,
+ * so a snippet does not start or end in the middle of a word; a word longer than the room there is cut where it must be.
  */
 export function snippetAround(line: string, start: number, matchEnd: number = start): string {
   if (line.length <= MCP_SNIPPET_MAX) return line;
-  let from = Math.max(0, Math.min(start - LEAD, line.length - WINDOW));
-  if (from > 0 && isLow(line.charCodeAt(from))) from += 1;
+  const safeStart = Number.isFinite(start) ? Math.max(0, Math.min(line.length, Math.trunc(start))) : 0;
+  const safeMatchEnd = Number.isFinite(matchEnd) ? Math.max(safeStart, Math.min(line.length, Math.trunc(matchEnd))) : safeStart;
+  let from = Math.max(0, Math.min(safeStart - LEAD, line.length - WINDOW));
+  if (from > 0) {
+    from = stepPastLeadingBoundary(line, from, line.length);
+  }
   let end = Math.min(line.length, from + WINDOW);
   if (end < line.length && isHigh(line.charCodeAt(end - 1))) end -= 1;
   // The start moves forward to the next space and the end back to the last one, never into the match.
   if (from > 0 && line[from - 1] !== ' ' && line[from] !== ' ') {
     const next = line.indexOf(' ', from);
-    if (next !== -1 && next < start) from = next + 1;
+    if (next !== -1 && next < safeStart) from = next + 1;
   }
   if (end < line.length && line[end - 1] !== ' ' && line[end] !== ' ') {
     const prev = line.lastIndexOf(' ', end - 1);
-    if (prev >= matchEnd && prev > from) end = prev;
+    if (prev >= safeMatchEnd && prev > from) end = prev;
   }
+  const cutStart = from > 0;
+  if (cutStart) {
+    from = stepPastLeadingBoundary(line, from, end);
+  }
+  while (end < line.length) {
+    const markWidth = combiningMarkWidthAt(line, end);
+    if (markWidth === 0 || end - from + markWidth > MCP_SNIPPET_MAX - 2) break;
+    end += markWidth;
+  }
+  if (end > from && end < line.length && isHigh(line.charCodeAt(end - 1))) end -= 1;
   const body = line.slice(from, end).trim();
-  return `${from > 0 ? '…' : ''}${body}${end < line.length ? '…' : ''}`;
+  return `${cutStart ? '…' : ''}${body}${end < line.length ? '…' : ''}`;
 }
