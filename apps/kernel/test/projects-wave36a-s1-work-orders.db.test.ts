@@ -1085,7 +1085,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     expect(store.blobs.has(`projects/${orgId}/${r2AttId}`)).toBe(false);
     expect(store.blobs.has(`projects/${orgId}/${replacementId}`)).toBe(true);
 
-    // Verify all 3 public write definers acquire FOR KEY SHARE on project before FOR UPDATE on project_work_order.
+    // Verify all 3 public write definers acquire FOR SHARE on project before FOR UPDATE on project_work_order.
     const defs = await admin(async (c) => {
       const r = await c.query<{ proname: string; def: string }>(
         `SELECT p.proname, pg_catalog.pg_get_functiondef(p.oid) AS def
@@ -1104,16 +1104,16 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     for (const row of defs) {
       // Strip SQL line comments so lock-order comments do not match the clause search.
       const codeOnly = row.def.replace(/--[^\n]*/g, '');
-      const projectLockIdx = codeOnly.indexOf('FOR KEY SHARE OF p');
+      const projectLockIdx = codeOnly.indexOf('FOR SHARE OF p');
       const woLockIdx = codeOnly.indexOf('FOR UPDATE');
-      expect(projectLockIdx, `${row.proname} must lock project FOR KEY SHARE`).toBeGreaterThan(-1);
+      expect(projectLockIdx, `${row.proname} must lock project FOR SHARE`).toBeGreaterThan(-1);
       expect(woLockIdx, `${row.proname} must lock project_work_order FOR UPDATE`).toBeGreaterThan(projectLockIdx);
     }
 
     // Live concurrent lock-order test: hold FOR UPDATE on project (matching projects.work_order.accept),
-    // start public record_attachment on a second connection, confirm via pg_blocking_pids() that conn2
-    // is blocked waiting on conn1's project lock (never deadlocks when conn1 then locks project_work_order
-    // FOR UPDATE and commits).
+    // start public record_attachment and then delete_attachment on a second connection, confirm via
+    // pg_blocking_pids() that conn2 blocks on conn1's project lock (never deadlocks when conn1 then
+    // locks project_work_order FOR UPDATE and commits).
     const conn1 = new pg.Client({ connectionString: adminUrl });
     const conn2 = new pg.Client({ connectionString: appUrl });
     await conn1.connect();
@@ -1127,51 +1127,66 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
       const conn1Pid = pid1Rows[0]!.pid;
       const conn2Pid = pid2Rows[0]!.pid;
 
+      const waitUntilBlockedByConn1 = async () => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const blockers = await admin(async (c) => {
+            const r = await c.query<{ pids: number[] }>(
+              'SELECT pg_catalog.pg_blocking_pids($1::integer) AS pids',
+              [conn2Pid],
+            );
+            return r.rows[0]?.pids ?? [];
+          });
+          if (blockers.includes(conn1Pid)) return true;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        return false;
+      };
+
+      const lockTestAttId = randomUUID();
+      const lockTestKey = `projects/${orgId}/${lockTestAttId}`;
+
+      // 1) Concurrent work_order_public_record_attachment vs project -> project_work_order FOR UPDATE.
       await conn1.query('BEGIN');
       await conn1.query(
         'SELECT id FROM ludy_projects.project WHERE org_id = $1 AND id = $2 FOR UPDATE',
         [orgId, projectId],
       );
-
-      const lockTestAttId = randomUUID();
-      const lockTestKey = `projects/${orgId}/${lockTestAttId}`;
       pendingCall = conn2.query<{ result: { status: string } }>(
         `SELECT ludy_projects.work_order_public_record_attachment(
            $1, $2::uuid, 'lock-order.pdf', 'application/pdf', 128, $3, $4, $5
          ) AS result`,
         [tokenHash, lockTestAttId, 'a'.repeat(64), lockTestKey, 'b'.repeat(64)],
       );
-
-      // Deterministically wait until PostgreSQL reports conn1 is blocking conn2 on the project lock.
-      const deadline = Date.now() + 5_000;
-      let blockedByConn1 = false;
-      while (Date.now() < deadline) {
-        const blockers = await admin(async (c) => {
-          const r = await c.query<{ pids: number[] }>(
-            'SELECT pg_catalog.pg_blocking_pids($1::integer) AS pids',
-            [conn2Pid],
-          );
-          return r.rows[0]?.pids ?? [];
-        });
-        if (blockers.includes(conn1Pid)) {
-          blockedByConn1 = true;
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      expect(blockedByConn1).toBe(true);
-
-      // Now conn1 locks project_work_order FOR UPDATE; if conn2 had locked project_work_order first,
-      // PostgreSQL would hit a deadlock here; with aligned lock order conn1 acquires immediately.
+      expect(await waitUntilBlockedByConn1()).toBe(true);
       await conn1.query(
         'SELECT id FROM ludy_projects.project_work_order WHERE org_id = $1 AND id = $2 FOR UPDATE',
         [orgId, woId],
       );
       await conn1.query('COMMIT');
-
-      const res2 = await pendingCall;
+      const resRecord = await pendingCall;
       pendingCall = null;
-      expect(res2.rows[0]?.result?.status).toBe('ok');
+      expect(resRecord.rows[0]?.result?.status).toBe('ok');
+
+      // 2) Concurrent work_order_public_delete_attachment vs project -> project_work_order FOR UPDATE.
+      await conn1.query('BEGIN');
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, projectId],
+      );
+      pendingCall = conn2.query<{ result: { status: string } }>(
+        'SELECT ludy_projects.work_order_public_delete_attachment($1, $2::uuid) AS result',
+        [tokenHash, lockTestAttId],
+      );
+      expect(await waitUntilBlockedByConn1()).toBe(true);
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project_work_order WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, woId],
+      );
+      await conn1.query('COMMIT');
+      const resDelete = await pendingCall;
+      pendingCall = null;
+      expect(resDelete.rows[0]?.result?.status).toBe('ok');
     } finally {
       await conn1.query('ROLLBACK').catch(() => {});
       if (pendingCall) {

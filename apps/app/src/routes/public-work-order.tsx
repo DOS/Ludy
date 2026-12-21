@@ -156,6 +156,7 @@ export function PublicWorkOrderView({
     );
     setServerPendingUploads(pendingFromServer.length);
     setDeletingAttachmentId(null);
+    setUploadingFileName(null);
     setBankName('');
     setAccountNumber('');
     setAccountHolder('');
