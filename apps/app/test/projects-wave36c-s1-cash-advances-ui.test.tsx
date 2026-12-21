@@ -6,14 +6,15 @@
 //   - ProjectExpensesCard advance-settlement read-only lock badge and hidden edit/delete/voucher buttons
 //   - Mobile >= 44px touch targets (min-h-11), VI/EN i18n parity, zero em dashes, zero forbidden terms.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type {
-  ProjectBudgetSummary,
-  ProjectCashAdvance,
-  ProjectCashAdvanceListResult,
-  ProjectCashAdvanceLiveFinanceStatusResult,
-  ProjectExpense,
-  ProjectExpenseListResult,
-  ProjectMarginSummary,
+import {
+  PROJECT_EXPENSE_LIST_LIMIT,
+  type ProjectBudgetSummary,
+  type ProjectCashAdvance,
+  type ProjectCashAdvanceListResult,
+  type ProjectCashAdvanceLiveFinanceStatusResult,
+  type ProjectExpense,
+  type ProjectExpenseListResult,
+  type ProjectMarginSummary,
 } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import type { ReactNode } from 'react';
@@ -138,26 +139,51 @@ function sampleAdvance(overrides: Partial<ProjectCashAdvance> = {}): ProjectCash
     recipientUserId: null,
     recipientPartyId: null,
     recipientName: 'Nguyen Van Hung',
-    title: 'Tam ung vat tu thi cong dot 1',
+    purpose: 'Tam ung vat tu thi cong dot 1',
     amount: '10000000.0000',
     currency: 'VND',
-    disbursedOn: '2026-10-01',
-    settlementDueOn: '2026-10-10',
+    advanceDate: '2026-10-01',
+    dueDate: '2026-10-10',
     status: 'partially_settled',
     settledExpenseAmount: '6000000.0000',
     returnedCashAmount: '0.0000',
     overspendReimbursedAmount: '0.0000',
-    remainingOpenAmount: '4000000.0000',
+    openRemainingAmount: '4000000.0000',
     isOverdue: true,
     financeAdvanceId: null,
     financeAdvanceProposalId: null,
+    settlementCount: 1,
     unbridgedReceiptCount: 1,
     note: null,
     createdBy: null,
-    createdByName: null,
+    createdByDisplayName: null,
     createdAt: '2026-10-01T08:00:00.000Z',
     updatedAt: '2026-10-05T08:00:00.000Z',
     canManage: true,
+    ...overrides,
+  };
+}
+
+function sampleListResult(overrides: Partial<ProjectCashAdvanceListResult> = {}): ProjectCashAdvanceListResult {
+  return {
+    projectId: PROJECT_ID,
+    projectCurrency: 'VND',
+    items: [sampleAdvance()],
+    totalCount: 1,
+    hasMore: false,
+    summary: {
+      totalAdvancedAmount: '10000000.0000',
+      totalSettledExpenseAmount: '6000000.0000',
+      totalReturnedCashAmount: '0.0000',
+      totalOverspendAmount: '0.0000',
+      openAdvanceAmount: '4000000.0000',
+      openAdvanceCount: 1,
+      overdueOpenCount: 1,
+    },
+    linkedExpenseIds: [EXPENSE_ID],
+    canManageProject: true,
+    canWrite: true,
+    marginSummary: sampleMarginSummary(),
     ...overrides,
   };
 }
@@ -192,22 +218,7 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
   });
 
   it('renders standalone ProjectCashAdvancesCard when Finance is OFF and hides Finance TK 141 proposal buttons', () => {
-    const listData: ProjectCashAdvanceListResult = {
-      projectId: PROJECT_ID,
-      projectCurrency: 'VND',
-      canManage: true,
-      items: [sampleAdvance()],
-      totalCount: 1,
-      totals: {
-        openCount: 1,
-        overdueCount: 1,
-        openAmount: '4000000.0000',
-        settledExpenseAmount: '6000000.0000',
-        returnedCashAmount: '0.0000',
-      },
-      linkedExpenseIds: [EXPENSE_ID],
-      marginSummary: sampleMarginSummary(),
-    };
+    const listData = sampleListResult();
 
     const html = renderToStaticMarkup(
       wrap(
@@ -226,6 +237,8 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
 
     expect(html).toContain('data-testid="project-cash-advances-card"');
     expect(html).toContain('Tạm ứng dự án (TK 141)');
+    expect(html).toContain('Tam ung vat tu thi cong dot 1');
+    expect(html).toContain('data-testid="cash-advances-open-total"');
     expect(html).toContain('data-testid="cash-advance-settle-btn-' + ADVANCE_ID + '"');
     expect(html).toContain('data-testid="cash-advance-return-btn-' + ADVANCE_ID + '"');
     expect(html).toContain('min-h-11');
@@ -233,42 +246,30 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     expect(html).not.toContain('data-testid="cash-advance-propose-settlement-btn-' + ADVANCE_ID + '"');
   });
 
-  it('shows Finance TK 141 proposal buttons, live Finance badge, and Inbox/Journal links when Finance is ON', () => {
+  it('shows Finance TK 141 proposal buttons, live Finance badge, and Journal link when Finance is ON', () => {
     const linkedAdv = sampleAdvance({
       financeAdvanceId: '01900000-0000-7000-8000-000000009999',
       financeAdvanceProposalId: PROPOSAL_ID,
       unbridgedReceiptCount: 2,
     });
-    const listData: ProjectCashAdvanceListResult = {
-      projectId: PROJECT_ID,
-      projectCurrency: 'VND',
-      canManage: true,
-      items: [linkedAdv],
-      totalCount: 1,
-      totals: {
-        openCount: 1,
-        overdueCount: 1,
-        openAmount: '4000000.0000',
-        settledExpenseAmount: '6000000.0000',
-        returnedCashAmount: '0.0000',
-      },
-      linkedExpenseIds: [EXPENSE_ID],
-      marginSummary: sampleMarginSummary(),
-    };
+    const listData = sampleListResult({ items: [linkedAdv] });
     const liveData: ProjectCashAdvanceLiveFinanceStatusResult = {
+      projectId: PROJECT_ID,
       financeEnabled: true,
       items: [
         {
           advanceId: ADVANCE_ID,
           financeAdvanceId: '01900000-0000-7000-8000-000000009999',
-          financeAdvanceCode: 'TU-2026-0001',
           financeAdvanceStatus: 'disbursed',
-          financeRemainingAmount: '10000000',
-          financeProposalId: PROPOSAL_ID,
-          financeProposalStatus: 'posted',
-          financeProposalDecisionNote: null,
+          financeAdvanceAmount: '10000000',
+          financeAdvanceSettledAmount: '0',
+          financeAdvanceRemainingAmount: '10000000',
+          financeAdvanceCurrency: 'VND',
+          financeAdvanceProposalId: PROPOSAL_ID,
+          financeAdvanceProposalStatus: 'executed',
+          financeAdvanceDecisionNote: null,
           financePayoutVoucherId: '01900000-0000-7000-8000-000000008888',
-          financeJournalEntryId: JOURNAL_ID,
+          financePayoutJournalEntryId: JOURNAL_ID,
           settlementClaims: [],
         },
       ],
@@ -291,9 +292,33 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     );
 
     expect(html).toContain('data-testid="cash-advance-finance-badge-' + ADVANCE_ID + '"');
-    expect(html).toContain('TU-2026-0001');
+    expect(html).toContain('Đã chi TK 141');
     expect(html).toContain('data-testid="cash-advance-journal-link-' + ADVANCE_ID + '"');
     expect(html).toContain('data-testid="cash-advance-propose-settlement-btn-' + ADVANCE_ID + '"');
+  });
+
+  it('hides Finance advance disbursement button for already settled standalone advances', () => {
+    const settledAdv = sampleAdvance({
+      status: 'settled',
+      openRemainingAmount: '0.0000',
+      settledExpenseAmount: '10000000.0000',
+      isOverdue: false,
+    });
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCashAdvancesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          canManage={true}
+          canView={true}
+          projectCurrency="VND"
+          financeEnabled={true}
+          initialListData={sampleListResult({ items: [settledAdv] })}
+        />,
+      ),
+    );
+    expect(html).not.toContain('data-testid="cash-advance-propose-finance-btn-' + ADVANCE_ID + '"');
   });
 
   it('displays the open-advance pill on ProjectBudgetCard when openAdvanceAmount > 0', () => {
@@ -333,8 +358,8 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     const expense: ProjectExpense = {
       id: EXPENSE_ID,
       projectId: PROJECT_ID,
-      category: 'materials',
-      title: 'Hoa don vat tu tu tam ung',
+      category: 'equipment',
+      title: 'Hoa don thiet bi tu tam ung',
       vendorName: 'Cua hang Son Minh',
       incurredOn: '2026-10-05',
       amount: '6000000.0000',
@@ -344,11 +369,10 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
       invoiceRef: null,
       financeInvoiceDraftId: null,
       financeVoucherProposalId: null,
-      financeVoucherId: null,
       voucherHandoffStatus: 'none',
       note: null,
       createdBy: null,
-      createdByName: null,
+      createdByDisplayName: null,
       createdAt: '2026-10-05T08:00:00.000Z',
       updatedAt: '2026-10-05T08:00:00.000Z',
       canManage: true,
@@ -356,19 +380,16 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     const expenseList: ProjectExpenseListResult = {
       projectId: PROJECT_ID,
       projectCurrency: 'VND',
-      canManage: true,
+      defaultHourlyCostRate: null,
       expenses: [expense],
       totalCount: 1,
-      totals: {
-        totalAmount: '6000000.0000',
-        billableAmount: '0.0000',
-        unbilledBillableAmount: '0.0000',
-        nonBillableAmount: '6000000.0000',
-      },
+      hasMore: false,
+      canManageProject: true,
+      canWrite: true,
       marginSummary: sampleMarginSummary(),
     };
     const listQueryOpts = orpc.projects.expenses.list.queryOptions({
-      input: { projectId: PROJECT_ID, limit: 25, offset: 0 },
+      input: { projectId: PROJECT_ID, limit: PROJECT_EXPENSE_LIST_LIMIT, offset: 0 },
     });
     queryClientState.current.setQueryData(listQueryOpts.queryKey, expenseList);
 

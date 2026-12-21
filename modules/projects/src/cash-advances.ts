@@ -6,6 +6,8 @@
 import { sql } from 'kysely';
 import {
   ADVANCE_REQUEST_COMMAND,
+  CURRENCY_MINOR_UNITS,
+  EMPLOYEE_ADVANCE_LINE_MAX,
   EXPENSE_CLAIM_COMMAND,
   PROJECT_CASH_ADVANCE_LIST_LIMIT,
   auditValue,
@@ -21,13 +23,11 @@ import {
   zProjectCashAdvanceRecordCashReturnInput,
   zProjectCashAdvanceSettleExpenseInput,
   zProjectCashAdvanceUpdateInput,
-  type BaseCurrency,
   type EmployeeAdvanceView,
   type ExpenseClaimDeltaModeContract,
   type ExpenseClaimDetailView,
   type ProjectBudgetCurrency,
   type ProjectCashAdvance,
-  type ProjectCashAdvanceExpenseCategory,
   type ProjectCashAdvanceGetResult,
   type ProjectCashAdvanceLinkFinanceAdvanceResult,
   type ProjectCashAdvanceListResult,
@@ -43,6 +43,7 @@ import {
   type ProjectCashAdvanceSettlementClaimStatus,
   type ProjectCashAdvanceSettlementKindContract,
   type ProjectCashAdvanceStatusContract,
+  type ProjectExpenseCategory,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -106,6 +107,15 @@ function sliceUtf16Safe(text: string, maxLen: number): string {
   return out.trimEnd();
 }
 
+function sanitizeFinanceText(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    out += cp <= 0x1f || cp === 0x7f ? ' ' : ch;
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 function trimDecimalDisplay(value: string): string {
   return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
 }
@@ -147,7 +157,7 @@ function assertAdvanceCurrencyMatchesProject(
 export function convertAdvanceAmountToBookCurrency(
   amount: string,
   sourceCurrency: ProjectBudgetCurrency,
-  bookCurrency: BaseCurrency,
+  bookCurrency: string,
   exchangeRate: string | null | undefined,
 ): { bookAmount: string; appliedRate: string | null; originalAmount: string } {
   const amountDec = money(amount);
@@ -155,7 +165,7 @@ export function convertAdvanceAmountToBookCurrency(
   if (!amountDec.isFinite() || amountDec.lessThanOrEqualTo(0)) {
     throw new DomainError('PROJECT_CASH_ADVANCE_INVALID_AMOUNT', 422, 'Số tiền tạm ứng phải lớn hơn 0');
   }
-  const decimals = bookCurrency === 'VND' ? 0 : 2;
+  const decimals = CURRENCY_MINOR_UNITS[bookCurrency.trim().toUpperCase()] ?? 2;
 
   if (sourceCurrency === bookCurrency) {
     if (exchangeRate !== undefined && exchangeRate !== null) {
@@ -371,7 +381,7 @@ function hydrateSettlements(
       settlementKind: row.settlement_kind as ProjectCashAdvanceSettlementKindContract,
       expenseId: row.expense_id,
       expenseTitle: row.expense_title,
-      expenseCategory: row.expense_category as ProjectCashAdvanceExpenseCategory | null,
+      expenseCategory: row.expense_category as ProjectExpenseCategory | null,
       settledOn: toDateString(row.settled_on),
       amount: formatCostDecimalOutput(row.amount) ?? '0.0000',
       appliedToAdvanceAmount: formatCostDecimalOutput(row.applied_to_advance_amount) ?? '0.0000',
@@ -1341,7 +1351,7 @@ export const projectCashAdvanceCancel = defineCommand({
         existing.finance_advance_proposal_id,
       ]);
       const latest = proposals.get(canonicalUuid(existing.finance_advance_proposal_id));
-      if (latest && (latest.status === 'pending' || latest.status === 'approved' || latest.status === 'executed')) {
+      if (!latest || (latest.status !== 'rejected' && latest.status !== 'cancelled' && latest.status !== 'failed')) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
           409,
@@ -1349,26 +1359,24 @@ export const projectCashAdvanceCancel = defineCommand({
         );
       }
     }
-    if (existing.finance_advance_id !== null && (await isFinanceActive(ctx))) {
-      try {
-        const res = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
-          advanceId: existing.finance_advance_id,
-        });
-        const finAdv = res.status === 'ok' ? res.value : null;
-        if (finAdv && finAdv.status !== 'cancelled' && finAdv.status !== 'draft') {
-          throw new DomainError(
-            'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
-            409,
-            'Khoản tạm ứng bên Tài chính chưa ở trạng thái hủy nên không thể hủy khoản tạm ứng dự án',
-          );
-        }
-      } catch (err) {
-        if (err instanceof DomainError && err.code === 'PROJECT_CASH_ADVANCE_FINANCE_LINKED') {
-          throw err;
-        }
-        if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
-          throw err;
-        }
+    if (existing.finance_advance_id !== null) {
+      if (!(await isFinanceActive(ctx))) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
+          409,
+          'Khoản tạm ứng đã liên kết với Tài chính nên không thể hủy khi ứng dụng Tài chính đang tắt',
+        );
+      }
+      const res = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
+        advanceId: existing.finance_advance_id,
+      });
+      const finAdv = res.status === 'ok' ? res.value : null;
+      if (!finAdv || finAdv.status !== 'cancelled') {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
+          409,
+          'Khoản tạm ứng bên Tài chính chưa ở trạng thái hủy nên không thể hủy khoản tạm ứng dự án',
+        );
       }
     }
 
@@ -1848,7 +1856,7 @@ export const projectCashAdvanceProposeFinanceAdvance = defineCommand({
       .select('base_currency')
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
-    const bookCurrency = tenantLocale.base_currency as BaseCurrency;
+    const bookCurrency = tenantLocale.base_currency;
     const sourceCurrency = existing.currency as ProjectBudgetCurrency;
     const { bookAmount, appliedRate, originalAmount } = convertAdvanceAmountToBookCurrency(
       existing.amount,
@@ -1858,7 +1866,7 @@ export const projectCashAdvanceProposeFinanceAdvance = defineCommand({
     );
 
     const financePurpose = appendFxSuffix(
-      `Tạm ứng dự án ${project.name}: ${existing.purpose}`,
+      sanitizeFinanceText(`Tạm ứng dự án ${project.name}: ${existing.purpose}`),
       sourceCurrency,
       originalAmount,
       appliedRate,
@@ -2018,6 +2026,32 @@ export const projectCashAdvanceLinkFinanceAdvance = defineCommand({
         'Không thể liên kết với phiếu tạm ứng TK 141 đã hủy bên Tài chính',
       );
     }
+    if (
+      existing.recipient_party_id !== null &&
+      canonicalUuid(existing.recipient_party_id) !== canonicalUuid(finAdvance.partyId)
+    ) {
+      throw new DomainError(
+        'PROJECT_CASH_ADVANCE_PARTY_MISMATCH',
+        409,
+        'Đối tượng nhận tạm ứng của phiếu TK 141 không khớp với người nhận trên dự án',
+      );
+    }
+    if (existing.currency === finAdvance.currency) {
+      const decimals = CURRENCY_MINOR_UNITS[finAdvance.currency.trim().toUpperCase()] ?? 2;
+      const expectedRounded = money(existing.amount).toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP);
+      const financeAmountDec = money(finAdvance.amount);
+      if (!expectedRounded.equals(financeAmountDec)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_AMOUNT_MISMATCH',
+          422,
+          'Số tiền phiếu tạm ứng TK 141 không khớp với số tiền tạm ứng trên dự án',
+        );
+      }
+    }
+
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`projects.cash_advance.link:${ctx.orgId}:${canonicalUuid(finAdvance.id)}`}, 0))`.execute(
+      ctx.trx,
+    );
 
     const duplicate = await ctx.trx
       .selectFrom('ludy_projects.project_cash_advance')
@@ -2133,30 +2167,32 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     }
 
     const allSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
+    const allUnbridgedReceipts = allSettlements.filter(
+      (s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id === null,
+    );
     const requestedSet =
       input.settlementIds !== undefined
         ? new Set(input.settlementIds.map(canonicalUuid))
         : null;
-    const eligible = allSettlements.filter(
-      (s) =>
-        s.settlement_kind === 'expense_receipt' &&
-        s.finance_claim_id === null &&
-        (requestedSet === null || requestedSet.has(canonicalUuid(s.id))),
-    );
-    if (eligible.length === 0) {
+    const matched =
+      requestedSet === null
+        ? allUnbridgedReceipts.slice(0, EMPLOYEE_ADVANCE_LINE_MAX)
+        : allUnbridgedReceipts.filter((s) => requestedSet.has(canonicalUuid(s.id)));
+    if (matched.length === 0) {
       throw new DomainError(
         'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS',
         409,
         'Không có chứng từ hoàn ứng nào chưa gửi sang Tài chính để lập đề xuất quyết toán',
       );
     }
-    if (requestedSet !== null && eligible.length !== requestedSet.size) {
+    if (requestedSet !== null && matched.length !== requestedSet.size) {
       throw new DomainError(
         'PROJECT_CASH_ADVANCE_INVALID_SETTLEMENT_SELECTION',
         409,
         'Một số chứng từ được chọn không tồn tại, là khoản nộp tiền thừa, hoặc đã được gửi quyết toán trước đó',
       );
     }
+    const eligible = matched;
 
     const bookCurrency = finAdvance.currency;
     const sourceCurrency = existing.currency as ProjectBudgetCurrency;
@@ -2175,7 +2211,7 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       );
       if (converted.appliedRate !== null) appliedRate = converted.appliedRate;
       totalClaimBookDec = totalClaimBookDec.plus(money(converted.bookAmount));
-      const baseDesc = `${s.expense_title ?? existing.purpose} [${project.name}]`;
+      const baseDesc = sanitizeFinanceText(`${s.expense_title ?? existing.purpose} [${project.name}]`);
       return {
         expenseDate: settledOn,
         description: appendFxSuffix(
@@ -2194,6 +2230,10 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     });
 
     const finRemainingDec = money(finAdvance.remainingAmount);
+    const projectClosedWithCashReturn =
+      eligible.length === allUnbridgedReceipts.length &&
+      money(existing.returned_cash_amount).greaterThan(ZERO) &&
+      computeAdvanceOpenRemaining(existing).equals(ZERO);
     let deltaMode: ExpenseClaimDeltaModeContract;
     let payoutAccount: string | null = input.payoutAccount ?? null;
 
@@ -2201,7 +2241,9 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       deltaMode = 'none';
       payoutAccount = null;
     } else if (totalClaimBookDec.lessThan(finRemainingDec)) {
-      deltaMode = input.deltaMode === 'refund_now' ? 'refund_now' : 'keep_open';
+      const effectiveMode =
+        input.deltaMode ?? (projectClosedWithCashReturn ? 'refund_now' : 'keep_open');
+      deltaMode = effectiveMode === 'refund_now' ? 'refund_now' : 'keep_open';
       if (deltaMode === 'refund_now') {
         payoutAccount = payoutAccount ?? finAdvance.payoutAccount ?? '1111';
       } else {
@@ -2213,7 +2255,7 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     }
 
     const claimTitle = sliceUtf16Safe(
-      `Quyết toán tạm ứng dự án ${project.name}: ${existing.purpose}`,
+      sanitizeFinanceText(`Quyết toán tạm ứng dự án ${project.name}: ${existing.purpose}`),
       300,
     );
 

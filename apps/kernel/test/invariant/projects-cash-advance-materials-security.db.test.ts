@@ -20,9 +20,17 @@ import type {
   ProjectCashAdvanceMutateResult,
   ProjectCashAdvanceSettleExpenseResult,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import {
+  contentGeneration,
+  DomainError,
+  Runtime,
+  sha256Hex,
+  type BlobStore,
+  type UserActor,
+} from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
+import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -36,6 +44,22 @@ const WAVE36C_TABLES = [
   'project_material_issue',
   'project_material_return',
 ] as const;
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return contentGeneration(sha256Hex(bytes));
+  }
+  async get(key: string) {
+    const b = this.blobs.get(key);
+    if (!b) throw new Error(`missing blob ${key}`);
+    return b;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
 
 async function expectErrorCode(promise: Promise<unknown>, code: string): Promise<void> {
   try {
@@ -58,6 +82,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
   let workerDb: Db;
   let rt: Runtime;
   let workerRt: Runtime;
+  const store = new MemoryStore();
 
   type Person = { id: string; email: string };
   let owner: Person;
@@ -70,6 +95,11 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
   let orgId = '';
   let otherOrgId = '';
   let privateProjectId = '';
+  let vyAgentId = '';
+  let vyRunId = '';
+  let orgAgentId = '';
+  let orgAgentRunId = '';
+  let ownerMailId = '';
 
   const asUser = (who: Person): UserActor => ({
     type: 'user',
@@ -168,7 +198,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       ],
     });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, orgPurgeCommand, ...projectsCommands],
+      commands: [...kernelCommands, orgPurgeCommand({ store }), ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
 
@@ -195,10 +225,103 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       )
     ).projectId;
     await rt.execute(
-      'projects.project.member.add',
+      'projects.member.add',
       { projectId: privateProjectId, userId: member.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
+    await rt.execute(
+      'projects.member.add',
+      { projectId: privateProjectId, userId: viewer.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Seed member_vy, org agent, and morning briefing contexts for sealed RLS + agent write guard checks.
+    vyAgentId = randomUUID();
+    vyRunId = randomUUID();
+    orgAgentId = randomUUID();
+    orgAgentRunId = randomUUID();
+    ownerMailId = randomUUID();
+
+    let feat: { cols: string; vals: string } = { cols: '', vals: '' };
+    await admin(async (c) => {
+      feat = await aiRunFeature(c, 'notes.summary');
+      const noticeCols = await c.query<{ column_name: string }>(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'ludy_meetings' AND table_name = 'morning_notice'`,
+      );
+      const colNames = new Set(noticeCols.rows.map((r) => r.column_name));
+      const cols = ['org_id', 'user_id', 'send_minute', 'time_zone', 'language'];
+      const vals = ['$1', '$2', '420', "'Asia/Ho_Chi_Minh'", "'vi'"];
+      const updates = ['send_minute = EXCLUDED.send_minute', 'time_zone = EXCLUDED.time_zone'];
+      const params: unknown[] = [orgId, owner.id];
+      if (colNames.has('enabled')) {
+        cols.push('enabled');
+        params.push(true);
+        vals.push(`$${params.length}`);
+        updates.push('enabled = EXCLUDED.enabled');
+      }
+      if (colNames.has('content')) {
+        cols.push('content');
+        params.push('full');
+        vals.push(`$${params.length}`);
+        updates.push('content = EXCLUDED.content');
+      }
+      await c.query(
+        `INSERT INTO ludy_meetings.morning_notice (${cols.join(', ')})
+         VALUES (${vals.join(', ')})
+         ON CONFLICT (org_id, user_id) DO UPDATE SET ${updates.join(', ')}`,
+        params,
+      );
+      const payload = JSON.stringify({
+        lang: 'vi',
+        org: 'Cong ty Wave36C Inv',
+        path: '/o/wave36c/meetings',
+        day: '2026-10-15',
+      });
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message
+           (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by, created_at)
+         VALUES
+           ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, ludy_kernel.mail_address_hash($4),
+            'Daily morning briefing', $5::jsonb, $6, 'queued', NULL, now())`,
+        [orgId, ownerMailId, owner.id, owner.email, payload, `<${ownerMailId}@ludy.test>`],
+      );
+    });
+
+    await withRole(appUrl, async (uc) => {
+      await uc.query('BEGIN');
+      try {
+        await uc.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+          orgId,
+          contextToken(owner.id, orgId),
+        ]);
+        await uc.query(
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+           VALUES ($1, $2, 'kernel.member_vy', 'Vy Wave36C Guard', 'member_vy', $3, $3)`,
+          [orgId, vyAgentId, owner.id],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+           VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
+          [orgId, vyRunId, vyAgentId],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
+           VALUES ($1, $2, 'kernel.gm', 'Org Agent Wave36C', 'org', $3)`,
+          [orgId, orgAgentId, owner.id],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+           VALUES ($1, $2, $3, 'projects', 'running', now(), now() + interval '1 hour'${feat.vals})`,
+          [orgId, orgAgentRunId, orgAgentId],
+        );
+        await uc.query('COMMIT');
+      } catch (err) {
+        await uc.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    });
   }, 60_000);
 
   afterAll(async () => {
@@ -223,10 +346,10 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       'projects.cash_advance.create',
       {
         projectId: privateProjectId,
-        title: `Tam ung cua ${pdplEmail}`,
+        purpose: `Tam ung cua ${pdplEmail}`,
         recipientName: `Nguoi nhan ${pdplEmail}`,
         amount: '5000000',
-        disbursedOn: today,
+        advanceDate: today,
         note: `Ghi chu tam ung ${pdplEmail}`,
       },
       { actor: asUser(projOwner), orgId, idempotencyKey: randomUUID() },
@@ -237,7 +360,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
         projectId: privateProjectId,
         advanceId: adv.advance.id,
         title: `Chung tu ${pdplEmail}`,
-        category: 'materials',
+        category: 'equipment',
         amount: '2000000',
         incurredOn: today,
         note: `Ghi chu quyet toan ${pdplEmail}`,
@@ -250,13 +373,11 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_projects.project_material_issue (
-           org_id, id, project_id, source_kind, item_name, uom,
-           quantity, unit_cost, total_cost, currency, issued_on,
-           recipient_name, note, status
+           org_id, id, project_id, source_kind, item_name, unit,
+           quantity, unit_cost, currency, issued_on, note, status
          ) VALUES (
            $1, $2, $3, 'manual', $4, 'kg',
-           10, 50000, 500000, 'VND', $5,
-           $6, $7, 'issued'
+           10, 50000, 'VND', $5, $6, 'issued'
          )`,
         [
           orgId,
@@ -264,23 +385,20 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
           privateProjectId,
           `Thep xay dung ${pdplEmail}`,
           today,
-          `Ky su ${pdplEmail}`,
           `Ghi chu vat tu ${pdplEmail}`,
         ],
       );
       await c.query(
         `INSERT INTO ludy_projects.project_material_return (
-           org_id, id, issue_id, project_id, kind, quantity,
-           unit_cost, total_value, currency, returned_on, note
+           org_id, id, issue_id, project_id, return_kind, quantity, returned_on, return_note
          ) VALUES (
-           $1, $2, $3, $4, 'return_to_warehouse', 2,
-           50000, 100000, 'VND', $5, $6
+           $1, $2, $3, $4, 'partial_return', 2, $5, $6
          )`,
         [orgId, materialReturnId, materialIssueId, privateProjectId, today, `Tra kho ${pdplEmail}`],
       );
     });
 
-    // 2. Private-project outsider & cross-org isolation via real ludy_app RLS across all 4 tables.
+    // 2. Private-project outsider gets PROJECT_NOT_FOUND; invited member & viewer get FORBIDDEN (manager-only RBAC).
     await expectErrorCode(
       rt.query('projects.cash_advance.list', { projectId: privateProjectId }, { actor: asUser(outsider), orgId }),
       'PROJECT_NOT_FOUND',
@@ -294,72 +412,87 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       'FORBIDDEN',
     );
 
+    // 3. Direct SQL RLS matrix over real ludy_app & ludy_worker login roles across all 4 tables.
     for (const table of WAVE36C_TABLES) {
       // Non-member outsider in same org sees 0 rows.
       const outsiderCount = await withRole(appUrl, async (c) => {
         await c.query('BEGIN');
-        await c.query('SELECT ludy_kernel.set_context($1::uuid, $2::uuid, $3, $4, $5)', [
-          orgId,
-          outsider.id,
-          'member',
-          'user',
-          contextToken(),
-        ]);
-        const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
-        await c.query('ROLLBACK');
-        return Number(res.rows[0]?.n ?? 0);
+        try {
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+            orgId,
+            contextToken(outsider.id, orgId),
+          ]);
+          const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
+          return Number(res.rows[0]?.n ?? 0);
+        } finally {
+          await c.query('ROLLBACK');
+        }
       });
       expect(outsiderCount, `${table} outsider visibility`).toBe(0);
 
       // Other org owner sees 0 rows.
       const otherOrgCount = await withRole(appUrl, async (c) => {
         await c.query('BEGIN');
-        await c.query('SELECT ludy_kernel.set_context($1::uuid, $2::uuid, $3, $4, $5)', [
-          otherOrgId,
-          otherOrgOwner.id,
-          'owner',
-          'user',
-          contextToken(),
-        ]);
-        const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
-        await c.query('ROLLBACK');
-        return Number(res.rows[0]?.n ?? 0);
+        try {
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+            otherOrgId,
+            contextToken(otherOrgOwner.id, otherOrgId),
+          ]);
+          const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
+          return Number(res.rows[0]?.n ?? 0);
+        } finally {
+          await c.query('ROLLBACK');
+        }
       });
       expect(otherOrgCount, `${table} cross-org visibility`).toBe(0);
 
-      // member_vy and member_briefing sealed contexts see 0 rows (briefing_sealed_closed + user_or_system_read).
-      for (const actorType of ['member_vy', 'member_briefing'] as const) {
-        const sealedCount = await withRole(workerUrl, async (c) => {
-          await c.query('BEGIN');
-          await c.query('SELECT ludy_kernel.set_context($1::uuid, $2::uuid, $3, $4, $5)', [
+      // member_vy sealed context sees 0 rows.
+      const vyCount = await withRole(workerUrl, async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
             orgId,
-            owner.id,
-            'owner',
-            actorType,
-            contextToken(),
+            vyAgentId,
+            vyRunId,
           ]);
           const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
-          await c.query('ROLLBACK');
           return Number(res.rows[0]?.n ?? 0);
-        });
-        expect(sealedCount, `${table} ${actorType} sealed read`).toBe(0);
-      }
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      });
+      expect(vyCount, `${table} member_vy sealed read`).toBe(0);
+
+      // member_briefing sealed context sees 0 rows.
+      const briefingCount = await withRole(workerUrl, async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [
+            orgId,
+            owner.id,
+            ownerMailId,
+          ]);
+          const res = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.${table}`);
+          return Number(res.rows[0]?.n ?? 0);
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      });
+      expect(briefingCount, `${table} member_briefing sealed read`).toBe(0);
     }
 
-    // 3. Agent write guard refuses INSERT from agent actor on project_cash_advance and project_material_issue.
+    // 4. Agent write guard refuses INSERT from org agent actor on project_cash_advance and project_material_issue.
     await expect(
       withRole(workerUrl, async (c) => {
         await c.query('BEGIN');
-        await c.query('SELECT ludy_kernel.set_context($1::uuid, $2::uuid, $3, $4, $5)', [
-          orgId,
-          owner.id,
-          'owner',
-          'agent',
-          contextToken(),
-        ]);
         try {
+          await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+            orgId,
+            orgAgentId,
+            orgAgentRunId,
+          ]);
           await c.query(
-            `INSERT INTO ludy_projects.project_cash_advance (org_id, project_id, title, recipient_name, amount, currency, disbursed_on)
+            `INSERT INTO ludy_projects.project_cash_advance (org_id, project_id, purpose, recipient_name, amount, currency, advance_date)
              VALUES ($1, $2, 'Agent write', 'Bot', 1000, 'VND', $3)`,
             [orgId, privateProjectId, today],
           );
@@ -369,7 +502,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       }),
     ).rejects.toThrow(/agent|policy|permission|rls|guard/i);
 
-    // 4. Template project trigger rejects cash advance and material issue rows on template projects.
+    // 5. Template project trigger rejects cash advance and material issue rows on template projects.
     const templateId = (
       await rt.execute<{ templateId: string }>(
         'projects.template.create',
@@ -381,7 +514,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
     await expect(
       admin((c) =>
         c.query(
-          `INSERT INTO ludy_projects.project_cash_advance (org_id, project_id, title, recipient_name, amount, currency, disbursed_on)
+          `INSERT INTO ludy_projects.project_cash_advance (org_id, project_id, purpose, recipient_name, amount, currency, advance_date)
            VALUES ($1, $2, 'Template advance', 'Staff', 1000, 'VND', $3)`,
           [orgId, templateId, today],
         ),
@@ -391,14 +524,14 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
     await expect(
       admin((c) =>
         c.query(
-          `INSERT INTO ludy_projects.project_material_issue (org_id, project_id, source_kind, item_name, uom, quantity, unit_cost, total_cost, currency, issued_on)
-           VALUES ($1, $2, 'manual', 'Steel', 'kg', 1, 1000, 1000, 'VND', $3)`,
+          `INSERT INTO ludy_projects.project_material_issue (org_id, project_id, source_kind, item_name, unit, quantity, unit_cost, currency, issued_on)
+           VALUES ($1, $2, 'manual', 'Steel', 'kg', 1, 1000, 'VND', $3)`,
           [orgId, templateId, today],
         ),
       ),
     ).rejects.toThrow(/PROJECT_TEMPLATE_FORBIDDEN/);
 
-    // 5. Offboarding export snapshot includes all 4 tables cleanly.
+    // 6. Offboarding export snapshot includes all 4 tables cleanly.
     const exportTable = async (table: string) => {
       const rows: Array<Record<string, unknown>> = [];
       await workerRt.stream(
@@ -420,7 +553,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
     expect((await exportTable('projects.project_material_issue')).some((r) => r.id === materialIssueId)).toBe(true);
     expect((await exportTable('projects.project_material_return')).some((r) => r.id === materialReturnId)).toBe(true);
 
-    // 6. PDPL erasure redacts PII columns across all 4 tables cleanly without breaking NOT NULL constraints.
+    // 7. PDPL erasure redacts PII columns across all 4 tables cleanly without breaking NOT NULL constraints.
     await rt.execute(
       'kernel.personal_data.erase',
       { value: pdplEmail },
@@ -429,8 +562,8 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
 
     const afterErase = await admin(async (c) => {
       const a = (
-        await c.query<{ title: string; recipient_name: string; note: string | null }>(
-          `SELECT title, recipient_name, note FROM ludy_projects.project_cash_advance WHERE org_id = $1 AND id = $2`,
+        await c.query<{ purpose: string; recipient_name: string; note: string | null }>(
+          `SELECT purpose, recipient_name, note FROM ludy_projects.project_cash_advance WHERE org_id = $1 AND id = $2`,
           [orgId, adv.advance.id],
         )
       ).rows[0]!;
@@ -441,29 +574,28 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
         )
       ).rows[0]!;
       const m = (
-        await c.query<{ item_name: string; recipient_name: string | null; note: string | null }>(
-          `SELECT item_name, recipient_name, note FROM ludy_projects.project_material_issue WHERE org_id = $1 AND id = $2`,
+        await c.query<{ item_name: string; note: string | null }>(
+          `SELECT item_name, note FROM ludy_projects.project_material_issue WHERE org_id = $1 AND id = $2`,
           [orgId, materialIssueId],
         )
       ).rows[0]!;
       const mr = (
-        await c.query<{ note: string | null }>(
-          `SELECT note FROM ludy_projects.project_material_return WHERE org_id = $1 AND id = $2`,
+        await c.query<{ return_note: string | null }>(
+          `SELECT return_note FROM ludy_projects.project_material_return WHERE org_id = $1 AND id = $2`,
           [orgId, materialReturnId],
         )
       ).rows[0]!;
       return { a, s, m, mr };
     });
-    expect(afterErase.a.title).not.toContain(pdplEmail);
+    expect(afterErase.a.purpose).not.toContain(pdplEmail);
     expect(afterErase.a.recipient_name).not.toContain(pdplEmail);
     expect(afterErase.a.note ?? '').not.toContain(pdplEmail);
     expect(afterErase.s.note ?? '').not.toContain(pdplEmail);
     expect(afterErase.m.item_name).not.toContain(pdplEmail);
-    expect(afterErase.m.recipient_name ?? '').not.toContain(pdplEmail);
     expect(afterErase.m.note ?? '').not.toContain(pdplEmail);
-    expect(afterErase.mr.note ?? '').not.toContain(pdplEmail);
+    expect(afterErase.mr.return_note ?? '').not.toContain(pdplEmail);
 
-    // 7. ludy_kernel.org_purge deletes all 4 tables + linked project_expense cleanly with zero FK errors.
+    // 8. ludy_kernel.org_purge deletes all 4 tables + linked project_expense cleanly with zero FK errors.
     const purgeOwner = await createPerson('purge-owner-36c');
     const purgeOrgRes = await createOrg(rt, asUser(purgeOwner), 'Cong ty Purge 36C');
     const purgeProjectId = (
@@ -477,10 +609,10 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       'projects.cash_advance.create',
       {
         projectId: purgeProjectId,
-        title: 'Advance to purge',
+        purpose: 'Advance to purge',
         recipientName: 'Staff Purge',
         amount: '1000000',
-        disbursedOn: today,
+        advanceDate: today,
       },
       { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
     );
@@ -490,7 +622,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
         projectId: purgeProjectId,
         advanceId: pAdv.advance.id,
         title: 'Expense to purge',
-        category: 'materials',
+        category: 'equipment',
         amount: '400000',
         incurredOn: today,
       },
@@ -500,15 +632,15 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
       const mId = randomUUID();
       await c.query(
         `INSERT INTO ludy_projects.project_material_issue (
-           org_id, id, project_id, source_kind, item_name, uom,
-           quantity, unit_cost, total_cost, currency, issued_on, status
-         ) VALUES ($1, $2, $3, 'manual', 'Sand', 'm3', 3, 100000, 300000, 'VND', $4, 'issued')`,
+           org_id, id, project_id, source_kind, item_name, unit,
+           quantity, unit_cost, currency, issued_on, status
+         ) VALUES ($1, $2, $3, 'manual', 'Sand', 'm3', 3, 100000, 'VND', $4, 'issued')`,
         [purgeOrgRes.orgId, mId, purgeProjectId, today],
       );
       await c.query(
         `INSERT INTO ludy_projects.project_material_return (
-           org_id, issue_id, project_id, kind, quantity, unit_cost, total_value, currency, returned_on
-         ) VALUES ($1, $2, $3, 'scrap_writeoff', 1, 100000, 100000, 'VND', $4)`,
+           org_id, issue_id, project_id, return_kind, quantity, returned_on
+         ) VALUES ($1, $2, $3, 'partial_return', 1, $4)`,
         [purgeOrgRes.orgId, mId, purgeProjectId, today],
       );
     });

@@ -10,8 +10,8 @@
 //   - Finance-OFF 404 MODULE_OFF on bridge commands and financeEnabled=false on live_finance_status
 //   - Finance-ON R3 proposal round-trip: propose_finance_advance -> approve TK 141 disbursement ->
 //     live_finance_status shows disbursed + voucher/journal IDs -> settle_expense -> propose_finance_settlement ->
-//     approve expense claim -> live_finance_status reflects settled/approved claim + settlement journal entry
-//   - link_finance_advance + duplicate link 409; non-VND (USD) FX exchangeRate enforcement & decimal.js conversion
+//     approve expense claim -> live_finance_status reflects approved claim + settlement journal entry
+//   - link_finance_advance recipient/amount/duplicate checks; non-VND (USD) FX exchangeRate enforcement & decimal.js conversion
 //   - Non-manager RBAC 403 and money redaction.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
@@ -81,7 +81,7 @@ describe('Wave 36C Slice 1: pure cash-advance math helpers', () => {
         settled_expense_amount: '0.0000',
         returned_cash_amount: '0.0000',
         overspend_reimbursed_amount: '0.0000',
-      }),
+      }).toFixed(4),
     ).toBe('10000000.0000');
 
     expect(
@@ -91,7 +91,7 @@ describe('Wave 36C Slice 1: pure cash-advance math helpers', () => {
         settled_expense_amount: '6500000.0000',
         returned_cash_amount: '1500000.0000',
         overspend_reimbursed_amount: '0.0000',
-      }),
+      }).toFixed(4),
     ).toBe('2000000.0000');
 
     expect(
@@ -101,7 +101,7 @@ describe('Wave 36C Slice 1: pure cash-advance math helpers', () => {
         settled_expense_amount: '12000000.0000',
         returned_cash_amount: '0.0000',
         overspend_reimbursed_amount: '2000000.0000',
-      }),
+      }).toFixed(4),
     ).toBe('0.0000');
 
     expect(
@@ -111,18 +111,25 @@ describe('Wave 36C Slice 1: pure cash-advance math helpers', () => {
         settled_expense_amount: '0.0000',
         returned_cash_amount: '0.0000',
         overspend_reimbursed_amount: '0.0000',
-      }),
+      }).toFixed(4),
     ).toBe('0.0000');
   });
 
-  it('converts project advance amounts to book currency with ROUND_HALF_UP and requires FX rate for foreign currency', () => {
+  it('converts project advance amounts to book currency with ROUND_HALF_UP using ISO minor units and requires FX rate for foreign currency', () => {
     expect(convertAdvanceAmountToBookCurrency('5000000.4000', 'VND', 'VND', undefined)).toEqual({
       bookAmount: '5000000',
       appliedRate: null,
+      originalAmount: '5000000.4000',
     });
     expect(convertAdvanceAmountToBookCurrency('100.5000', 'USD', 'VND', '25450')).toEqual({
       bookAmount: '2557725',
       appliedRate: '25450',
+      originalAmount: '100.5000',
+    });
+    expect(convertAdvanceAmountToBookCurrency('10.0000', 'USD', 'JPY', '155.43')).toEqual({
+      bookAmount: '1554',
+      appliedRate: '155.43',
+      originalAmount: '10.0000',
     });
     expect(() => convertAdvanceAmountToBookCurrency('100.0000', 'USD', 'VND', undefined)).toThrow(DomainError);
   });
@@ -282,6 +289,11 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       name: 'Nguyen Van Hung',
       email: 'hung@w36c-s1.test',
     });
+    const otherStaffParty = await execFull<{ partyId: string }>(orgId, owner.userId, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Tran Thi Lan',
+      email: 'lan@w36c-s1.test',
+    });
 
     return {
       orgId,
@@ -291,6 +303,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       member,
       viewer,
       staffPartyId: staffParty.partyId,
+      otherStaffPartyId: otherStaffParty.partyId,
     };
   }
 
@@ -312,6 +325,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     );
 
     // 1. Disbursing a 10,000,000 VND cash advance raises openAdvanceAmount ONLY, NOT totalActualCostAmount.
+    //    Use past advanceDate <= past dueDate to verify overdue detection cleanly.
     const created = zProjectCashAdvanceMutateResult.parse(
       await execNoFinance<ProjectCashAdvanceMutateResult>(
         env.orgId,
@@ -319,18 +333,18 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         'projects.cash_advance.create',
         {
           projectId,
-          title: 'Tam ung mua vat tu thi cong dot 1',
+          purpose: 'Tam ung mua vat tu thi cong dot 1',
           recipientUserId: env.member.userId,
           recipientName: 'Tran Van Thi Cong',
           amount: '10000000',
-          disbursedOn: today,
-          settlementDueOn: '2025-01-15',
+          advanceDate: '2025-01-05',
+          dueDate: '2025-01-15',
           note: 'Chi tien mat tai cong trinh',
         },
       ),
     );
     expect(created.advance.status).toBe('open');
-    expect(created.advance.remainingOpenAmount).toBe('10000000.0000');
+    expect(created.advance.openRemainingAmount).toBe('10000000.0000');
     expect(created.advance.isOverdue).toBe(true);
     expect(created.marginSummary.openAdvanceAmount).toBe('10000000.0000');
     expect(created.marginSummary.openAdvanceCount).toBe(1);
@@ -348,12 +362,12 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         {
           projectId,
           advanceId: created.advance.id,
-          title: 'Tam ung vat tu dot 1 (da dieu chinh)',
+          purpose: 'Tam ung vat tu dot 1 (da dieu chinh)',
           amount: '10000000.00',
         },
       ),
     );
-    expect(updated.advance.title).toBe('Tam ung vat tu dot 1 (da dieu chinh)');
+    expect(updated.advance.purpose).toBe('Tam ung vat tu dot 1 (da dieu chinh)');
 
     // Project budgetCurrency change is refused while non-cancelled advance exists.
     await expectErrorCode(
@@ -375,7 +389,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
           projectId,
           advanceId: created.advance.id,
           title: 'Hoa don son va vat tu phu',
-          category: 'materials',
+          category: 'equipment',
           amount: '6000000',
           incurredOn: today,
           vendorName: 'Cua hang Son Minh',
@@ -385,8 +399,8 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     );
     expect(settled1.advance.status).toBe('partially_settled');
     expect(settled1.advance.settledExpenseAmount).toBe('6000000.0000');
-    expect(settled1.advance.remainingOpenAmount).toBe('4000000.0000');
-    expect(settled1.settlement.kind).toBe('expense_receipt');
+    expect(settled1.advance.openRemainingAmount).toBe('4000000.0000');
+    expect(settled1.settlement.settlementKind).toBe('expense_receipt');
     expect(settled1.settlement.expenseId).toBe(settled1.expense.id);
     expect(settled1.marginSummary.openAdvanceAmount).toBe('4000000.0000');
     expect(settled1.marginSummary.expenseTotalAmount).toBe('6000000.0000');
@@ -394,7 +408,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     expect(settled1.marginSummary.committedExposureAmount).toBe('10000000.0000');
     expect(settled1.marginSummary.grossMarginAmount).toBe('4000000.0000');
 
-    // Advance-linked project_expense is strictly locked against direct edit, delete, voucher proposal, or reset.
+    // Advance-linked project_expense is strictly locked against direct edit, delete, or voucher proposal.
     await expectErrorCode(
       execNoFinance(env.orgId, env.projLead.userId, 'projects.expense.update', {
         projectId,
@@ -434,14 +448,14 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
           projectId,
           advanceId: created.advance.id,
           amount: '1000000',
-          incurredOn: today,
+          returnedOn: today,
           note: 'Hoan tien mat thua dot 1',
         },
       ),
     );
     expect(returned.advance.status).toBe('partially_settled');
     expect(returned.advance.returnedCashAmount).toBe('1000000.0000');
-    expect(returned.advance.remainingOpenAmount).toBe('3000000.0000');
+    expect(returned.advance.openRemainingAmount).toBe('3000000.0000');
     expect(returned.marginSummary.openAdvanceAmount).toBe('3000000.0000');
     expect(returned.marginSummary.totalActualCostAmount).toBe('6000000.0000');
     expect(returned.marginSummary.committedExposureAmount).toBe('9000000.0000');
@@ -452,9 +466,9 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         projectId,
         advanceId: created.advance.id,
         amount: '3000001',
-        incurredOn: today,
+        returnedOn: today,
       }),
-      'CASH_RETURN_EXCEEDS_OPEN',
+      'PROJECT_CASH_ADVANCE_RETURN_EXCEEDS_OPEN',
     );
 
     // 4. Overspend receipt (5,000,000 VND against 3,000,000 remaining) closes the advance as settled,
@@ -476,7 +490,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       ),
     );
     expect(settled2.advance.status).toBe('settled');
-    expect(settled2.advance.remainingOpenAmount).toBe('0.0000');
+    expect(settled2.advance.openRemainingAmount).toBe('0.0000');
     expect(settled2.advance.settledExpenseAmount).toBe('11000000.0000');
     expect(settled2.advance.overspendReimbursedAmount).toBe('2000000.0000');
     expect(settled2.marginSummary.openAdvanceAmount).toBe('0.0000');
@@ -485,13 +499,13 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     expect(settled2.marginSummary.committedExposureAmount).toBe('11000000.0000');
     expect(settled2.marginSummary.costAlertTier).toBe('over_100');
 
-    // Cancel on a separate untouched advance succeeds; cancel on settled advance is refused.
+    // Cancel on settled advance is refused; cancel on a separate untouched advance succeeds.
     await expectErrorCode(
       execNoFinance(env.orgId, env.projLead.userId, 'projects.cash_advance.cancel', {
         projectId,
         advanceId: created.advance.id,
       }),
-      'CASH_ADVANCE_CANNOT_CANCEL',
+      'PROJECT_CASH_ADVANCE_HAS_SETTLEMENTS',
     );
     const cancellable = await execNoFinance<ProjectCashAdvanceMutateResult>(
       env.orgId,
@@ -499,10 +513,10 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       'projects.cash_advance.create',
       {
         projectId,
-        title: 'Tam ung huy bo',
+        purpose: 'Tam ung huy bo',
         recipientName: 'Le Thi Huy',
         amount: '500000',
-        disbursedOn: today,
+        advanceDate: today,
       },
     );
     const cancelled = zProjectCashAdvanceMutateResult.parse(
@@ -517,7 +531,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       ),
     );
     expect(cancelled.advance.status).toBe('cancelled');
-    expect(cancelled.advance.remainingOpenAmount).toBe('0.0000');
+    expect(cancelled.advance.openRemainingAmount).toBe('0.0000');
 
     // Finance-OFF checks: live_finance_status reports financeEnabled=false, bridge commands return 404 MODULE_OFF.
     const liveOff = zProjectCashAdvanceLiveFinanceStatusResult.parse(
@@ -577,16 +591,16 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     await expectErrorCode(
       execNoFinance(env.orgId, env.member.userId, 'projects.cash_advance.create', {
         projectId,
-        title: 'Unauthorized',
+        purpose: 'Unauthorized',
         recipientName: 'Member',
         amount: '100000',
-        disbursedOn: today,
+        advanceDate: today,
       }),
       'FORBIDDEN',
     );
   }, 60_000);
 
-  it('completes Finance-ON R3 TK 141 advance disbursement & settlement proposal round-trip, link_finance_advance, and USD FX conversion', async () => {
+  it('completes Finance-ON R3 TK 141 advance disbursement & settlement proposal round-trip, link_finance_advance guards, and USD FX conversion', async () => {
     const env = await seedOrgWithTeam('finance-bridge');
     const today = vnToday();
 
@@ -603,18 +617,18 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       },
     );
 
-    // 1. Create a 5,000,000 VND project cash advance.
+    // 1. Create a 5,000,000 VND project cash advance (include multiline purpose to verify control-char normalization).
     const advRes = await execFull<ProjectCashAdvanceMutateResult>(
       env.orgId,
       env.projLead.userId,
       'projects.cash_advance.create',
       {
         projectId,
-        title: 'Tam ung to chuc su kien HCM',
+        purpose: 'Tam ung to chuc su kien HCM\ndot 1',
         recipientPartyId: env.staffPartyId,
         recipientName: 'Nguyen Van Hung',
         amount: '5000000',
-        disbursedOn: today,
+        advanceDate: today,
       },
     );
 
@@ -645,7 +659,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         partyId: env.staffPartyId,
         payoutAccount: '1121',
       }),
-      'CASH_ADVANCE_ALREADY_LINKED',
+      'PROJECT_CASH_ADVANCE_ALREADY_BRIDGED',
     );
 
     // Owner approves the R3 proposal -> Finance posts Nợ 141 / Có 1121.
@@ -664,7 +678,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     );
     expect(liveAfterDisburse.financeEnabled).toBe(true);
     expect(liveAfterDisburse.items[0]?.financeAdvanceStatus).toBe('disbursed');
-    expect(liveAfterDisburse.items[0]?.financeJournalEntryId).toBeTruthy();
+    expect(liveAfterDisburse.items[0]?.financePayoutJournalEntryId).toBeTruthy();
     expect(liveAfterDisburse.items[0]?.financePayoutVoucherId).toBeTruthy();
 
     // 3. Settle a 3,200,000 VND receipt on the project advance, then propose Finance TK 141 settlement.
@@ -676,7 +690,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         projectId,
         advanceId: advRes.advance.id,
         title: 'Chi phi in an backdrop su kien',
-        category: 'materials',
+        category: 'other',
         amount: '3200000',
         incurredOn: today,
       },
@@ -713,10 +727,11 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       ),
     );
     expect(liveAfterSettle.items[0]?.settlementClaims).toHaveLength(1);
-    expect(liveAfterSettle.items[0]?.settlementClaims[0]?.status).toBe('approved');
-    expect(liveAfterSettle.items[0]?.settlementClaims[0]?.journalEntryId).toBeTruthy();
+    expect(liveAfterSettle.items[0]?.settlementClaims[0]?.financeClaimStatus).toBe('approved');
+    expect(liveAfterSettle.items[0]?.settlementClaims[0]?.settlementJournalEntryId).toBeTruthy();
 
-    // 4. Link an existing Finance employee advance via link_finance_advance & reject duplicate link.
+    // 4. Link an existing Finance employee advance via link_finance_advance:
+    //    verify party mismatch, amount mismatch, valid link, and duplicate link rejection.
     const existingFinAdv = await execMfa<EmployeeAdvanceView>(
       env.orgId,
       env.owner.userId,
@@ -729,16 +744,60 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         purpose: 'Tam ung san co trong Tai chinh',
       },
     );
+    const wrongPartyAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Tam ung sai nguoi nhan',
+        recipientPartyId: env.otherStaffPartyId,
+        recipientName: 'Tran Thi Lan',
+        amount: '2000000',
+        advanceDate: today,
+      },
+    );
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.link_finance_advance', {
+        projectId,
+        advanceId: wrongPartyAdv.advance.id,
+        financeAdvanceId: existingFinAdv.id,
+      }),
+      'PROJECT_CASH_ADVANCE_PARTY_MISMATCH',
+    );
+
+    const wrongAmountAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Tam ung sai so tien',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '1500000',
+        advanceDate: today,
+      },
+    );
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.link_finance_advance', {
+        projectId,
+        advanceId: wrongAmountAdv.advance.id,
+        financeAdvanceId: existingFinAdv.id,
+      }),
+      'PROJECT_CASH_ADVANCE_AMOUNT_MISMATCH',
+    );
+
     const adv2 = await execFull<ProjectCashAdvanceMutateResult>(
       env.orgId,
       env.projLead.userId,
       'projects.cash_advance.create',
       {
         projectId,
-        title: 'Tam ung gan lien ket san co',
+        purpose: 'Tam ung gan lien ket san co',
         recipientName: 'Nguyen Van Hung',
         amount: '2000000',
-        disbursedOn: today,
+        advanceDate: today,
       },
     );
     const linked = zProjectCashAdvanceLinkFinanceAdvanceResult.parse(
@@ -754,6 +813,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       ),
     );
     expect(linked.advance.financeAdvanceId).toBe(existingFinAdv.id);
+    expect(linked.advance.recipientPartyId).toBe(env.staffPartyId);
 
     const adv3 = await execFull<ProjectCashAdvanceMutateResult>(
       env.orgId,
@@ -761,10 +821,10 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       'projects.cash_advance.create',
       {
         projectId,
-        title: 'Tam ung thu gan trung',
+        purpose: 'Tam ung thu gan trung',
         recipientName: 'Nguyen Van Hung',
         amount: '2000000',
-        disbursedOn: today,
+        advanceDate: today,
       },
     );
     await expectErrorCode(
@@ -773,7 +833,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         advanceId: adv3.advance.id,
         financeAdvanceId: existingFinAdv.id,
       }),
-      'FINANCE_ADVANCE_ALREADY_LINKED',
+      'PROJECT_CASH_ADVANCE_FINANCE_ALREADY_LINKED',
     );
 
     // 5. USD project bridging to VND book currency enforces explicit exchangeRate > 0.
@@ -795,11 +855,11 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       'projects.cash_advance.create',
       {
         projectId: usdProjectId,
-        title: 'USD field advance',
+        purpose: 'USD field advance',
         recipientPartyId: env.staffPartyId,
         recipientName: 'Nguyen Van Hung',
         amount: '200.50',
-        disbursedOn: today,
+        advanceDate: today,
       },
     );
     await expectErrorCode(
@@ -809,7 +869,7 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         partyId: env.staffPartyId,
         payoutAccount: '1121',
       }),
-      'EXCHANGE_RATE_REQUIRED',
+      'PROJECT_CASH_ADVANCE_RATE_REQUIRED',
     );
 
     const usdProposed = zProjectCashAdvanceProposeFinanceAdvanceResult.parse(

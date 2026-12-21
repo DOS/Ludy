@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Projects Cash Advances (TK 141) & Material Consumption field limits contract (#11385, Wave 36C Slice 1).
-// Leaf module: never imports ./projects.ts so ESM module loading has no circular TDZ.
 import { z } from 'zod';
 import {
   zEmployeeAdvanceStatus,
@@ -9,7 +8,14 @@ import {
   zExpenseClaimLinePaymentMethod,
   zExpenseClaimStatus,
 } from './finance-employee-advances.ts';
-import { zProjectExpense, zProjectMarginSummary } from './projects.ts';
+import {
+  PROJECT_EXPENSE_NOTE_MAX,
+  PROJECT_EXPENSE_TITLE_MAX,
+  PROJECT_EXPENSE_VENDOR_MAX,
+  zProjectExpense,
+  zProjectExpenseCategory,
+  zProjectMarginSummary,
+} from './projects.ts';
 import { zAccountCode, zBaseCurrency, zId, zLocalDate } from './schemas.ts';
 
 export const PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX = 120;
@@ -48,19 +54,6 @@ export type ProjectCashAdvanceSettlementKindContract =
   (typeof PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS_CONTRACT)[number];
 export const zProjectCashAdvanceSettlementKind = z.enum(
   PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS_CONTRACT,
-);
-
-export const PROJECT_CASH_ADVANCE_EXPENSE_CATEGORIES = [
-  'contractor',
-  'software',
-  'travel',
-  'materials',
-  'other',
-] as const;
-export type ProjectCashAdvanceExpenseCategory =
-  (typeof PROJECT_CASH_ADVANCE_EXPENSE_CATEGORIES)[number];
-export const zProjectCashAdvanceExpenseCategory = z.enum(
-  PROJECT_CASH_ADVANCE_EXPENSE_CATEGORIES,
 );
 
 export const PROJECT_CASH_ADVANCE_PROPOSAL_STATUSES = [
@@ -154,7 +147,7 @@ export const zProjectCashAdvanceSettlement = z.object({
   settlementKind: zProjectCashAdvanceSettlementKind,
   expenseId: zId.nullable(),
   expenseTitle: z.string().nullable(),
-  expenseCategory: zProjectCashAdvanceExpenseCategory.nullable(),
+  expenseCategory: zProjectExpenseCategory.nullable(),
   settledOn: zLocalDate,
   amount: zProjectCashAdvanceMoneyOut,
   appliedToAdvanceAmount: zProjectCashAdvanceMoneyOut,
@@ -316,17 +309,17 @@ export type ProjectCashAdvanceCancelInput = z.infer<typeof zProjectCashAdvanceCa
 export const zProjectCashAdvanceSettleExpenseInput = z.object({
   projectId: zId,
   advanceId: zId,
-  category: zProjectCashAdvanceExpenseCategory,
+  category: zProjectExpenseCategory,
   title: z
     .string()
     .trim()
     .min(1)
-    .max(200)
+    .max(PROJECT_EXPENSE_TITLE_MAX)
     .refine(noNul, 'invalid control character'),
   vendorName: z
     .string()
     .trim()
-    .max(200)
+    .max(PROJECT_EXPENSE_VENDOR_MAX)
     .refine(noNul, 'invalid control character')
     .nullable()
     .optional(),
@@ -336,7 +329,7 @@ export const zProjectCashAdvanceSettleExpenseInput = z.object({
   note: z
     .string()
     .trim()
-    .max(PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX)
+    .max(PROJECT_EXPENSE_NOTE_MAX)
     .refine(noNul, 'invalid control character')
     .nullable()
     .optional(),

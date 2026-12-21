@@ -8,9 +8,9 @@ import {
   PROJECT_CASH_ADVANCE_LIST_LIMIT,
   PROJECT_CASH_ADVANCE_LIVE_STATUS_MAX,
   PROJECT_CASH_ADVANCE_NOTE_MAX,
+  PROJECT_CASH_ADVANCE_PURPOSE_MAX,
   PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX,
-  PROJECT_CASH_ADVANCE_STATUSES,
-  PROJECT_CASH_ADVANCE_TITLE_MAX,
+  PROJECT_CASH_ADVANCE_STATUSES_CONTRACT,
   PROJECT_EXPENSE_CATEGORIES,
   PROJECT_EXPENSE_NOTE_MAX,
   PROJECT_EXPENSE_TITLE_MAX,
@@ -41,8 +41,8 @@ import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { parseExchangeRate } from '../../lib/exchange-rate.ts';
-import { isSameOrgContext, readLiveOrgSlug } from '../../lib/notes-cache-guard.ts';
-import { captureCurrentOrg, isSameOrgContext as isSameProjectOrgContext } from '../../lib/project-optimistic.ts';
+import { readLiveOrgSlug } from '../../lib/notes-cache-guard.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
 import {
   createTimeEntryIdempotencyTracker,
@@ -89,11 +89,14 @@ function financeStatusBadgeVariant(
     return 'success';
   }
   if (liveItem.financeAdvanceStatus === 'partially_settled') return 'brand';
-  if (liveItem.financeProposalStatus === 'rejected' || liveItem.financeProposalStatus === 'failed') {
+  if (liveItem.financeAdvanceProposalStatus === 'rejected' || liveItem.financeAdvanceProposalStatus === 'failed') {
     return 'destructive';
   }
-  if (liveItem.financeProposalStatus === 'pending' || liveItem.financeProposalStatus === 'approved') {
+  if (liveItem.financeAdvanceProposalStatus === 'pending' || liveItem.financeAdvanceProposalStatus === 'approved') {
     return 'warning';
+  }
+  if (liveItem.financeAdvanceProposalStatus === 'executed') {
+    return 'success';
   }
   return 'outline';
 }
@@ -107,7 +110,7 @@ export interface ProjectCashAdvancesCardProject {
 export interface ProjectCashAdvancesCardMember {
   userId: string;
   displayName?: string | null | undefined;
-  email: string;
+  email?: string | null | undefined;
 }
 
 export interface ProjectCashAdvancesCardProps {
@@ -124,12 +127,12 @@ export interface ProjectCashAdvancesCardProps {
 }
 
 interface CreateAdvanceDraft {
-  title: string;
+  purpose: string;
   recipientUserId: string;
   recipientName: string;
   amount: string;
-  disbursedOn: string;
-  settlementDueOn: string;
+  advanceDate: string;
+  dueDate: string;
   note: string;
 }
 
@@ -145,7 +148,7 @@ interface SettleReceiptDraft {
 
 interface CashReturnDraft {
   amount: string;
-  incurredOn: string;
+  returnedOn: string;
   note: string;
 }
 
@@ -157,16 +160,19 @@ interface ProposeFinanceAdvanceDraft {
 
 interface ProposeFinanceSettlementDraft {
   exchangeRate: string;
+  deltaMode: 'keep_open' | 'refund_now';
   acknowledgeNonCashVatRisk: boolean;
 }
 
 function AdvanceSettlementHistory({
   projectId,
   advanceId,
+  currency,
   locale,
 }: {
   projectId: string;
   advanceId: string;
+  currency: ProjectBudgetCurrency;
   locale: 'vi' | 'en';
 }) {
   const t = useTranslations('projects.cashAdvances');
@@ -200,14 +206,18 @@ function AdvanceSettlementHistory({
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-2.5 py-1.5 text-xs"
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={item.kind === 'expense_receipt' ? 'brand' : 'secondary'} className="h-5 px-1.5 text-xs">
-              {t(`settlementKinds.${item.kind}`)}
+            <Badge
+              variant={item.settlementKind === 'expense_receipt' ? 'brand' : 'secondary'}
+              className="h-5 px-1.5 text-xs"
+            >
+              {t(`settlementKinds.${item.settlementKind}`)}
             </Badge>
-            <span className="tabular-nums text-muted-foreground">{f.date(`${item.incurredOn}T00:00:00Z`)}</span>
-            {item.note && <span className="text-foreground">{item.note}</span>}
+            <span className="tabular-nums text-muted-foreground">{f.date(`${item.settledOn}T00:00:00Z`)}</span>
+            {item.expenseTitle && <span className="font-medium text-foreground">{item.expenseTitle}</span>}
+            {item.note && <span className="text-muted-foreground">{item.note}</span>}
           </div>
           <span className="font-semibold text-foreground tabular-nums">
-            {formatDecimalMoney(item.amount, locale)} {item.currency}
+            {formatDecimalMoney(item.amount, locale)} {currency}
           </span>
         </li>
       ))}
@@ -240,14 +250,19 @@ export function ProjectCashAdvancesCard({
   const effectiveFinanceEnabled = financeEnabled ?? detectedFinanceEnabled;
 
   const [statusFilter, setStatusFilter] = useState<'' | ProjectCashAdvanceStatusContract>('');
+  const [extraAdvances, setExtraAdvances] = useState<ProjectCashAdvance[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<unknown>(null);
+  const paginationEpochRef = useRef(0);
+
   const [createOpen, setCreateOpen] = useState(false);
   const [createDraft, setCreateDraft] = useState<CreateAdvanceDraft>(() => ({
-    title: '',
+    purpose: '',
     recipientUserId: '',
     recipientName: '',
     amount: '',
-    disbursedOn: todayLocalIsoDate(),
-    settlementDueOn: '',
+    advanceDate: todayLocalIsoDate(),
+    dueDate: '',
     note: '',
   }));
   const [createError, setCreateError] = useState<string | null>(null);
@@ -257,7 +272,7 @@ export function ProjectCashAdvancesCard({
   const [settleTarget, setSettleTarget] = useState<ProjectCashAdvance | null>(null);
   const [settleDraft, setSettleDraft] = useState<SettleReceiptDraft>(() => ({
     title: '',
-    category: 'materials',
+    category: 'equipment',
     amount: '',
     incurredOn: todayLocalIsoDate(),
     vendorName: '',
@@ -271,7 +286,7 @@ export function ProjectCashAdvancesCard({
   const [returnTarget, setReturnTarget] = useState<ProjectCashAdvance | null>(null);
   const [returnDraft, setReturnDraft] = useState<CashReturnDraft>(() => ({
     amount: '',
-    incurredOn: todayLocalIsoDate(),
+    returnedOn: todayLocalIsoDate(),
     note: '',
   }));
   const [returnError, setReturnError] = useState<string | null>(null);
@@ -289,6 +304,7 @@ export function ProjectCashAdvancesCard({
   const [proposeSettlementTarget, setProposeSettlementTarget] = useState<ProjectCashAdvance | null>(null);
   const [proposeSettlementDraft, setProposeSettlementDraft] = useState<ProposeFinanceSettlementDraft>({
     exchangeRate: '',
+    deltaMode: 'keep_open',
     acknowledgeNonCashVatRisk: false,
   });
   const [proposeSettlementError, setProposeSettlementError] = useState<string | null>(null);
@@ -305,6 +321,10 @@ export function ProjectCashAdvancesCard({
   }, []);
 
   useEffect(() => {
+    paginationEpochRef.current += 1;
+    setExtraAdvances([]);
+    setLoadingMore(false);
+    setLoadMoreError(null);
     setCreateOpen(false);
     setCreateError(null);
     setSettleTarget(null);
@@ -337,7 +357,21 @@ export function ProjectCashAdvancesCard({
 
   const data = listQuery.data ?? initialListData;
   const effectiveCurrency = data?.projectCurrency ?? projectCurrency;
-  const advances = useMemo(() => data?.items ?? [], [data?.items]);
+  const advances = useMemo(() => {
+    const pageOne = data?.items ?? [];
+    if (extraAdvances.length === 0) return pageOne;
+    const seen = new Set(pageOne.map((a) => a.id));
+    return [...pageOne, ...extraAdvances.filter((a) => !seen.has(a.id))];
+  }, [data?.items, extraAdvances]);
+  const totalCount = data?.totalCount ?? advances.length;
+  const hasMore = (data?.hasMore ?? false) || advances.length < totalCount;
+
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: effectiveFinanceEnabled && (proposeAdvanceTarget !== null || proposeSettlementTarget !== null),
+    retry: false,
+  });
+  const orgBookCurrency = orgQuery.data?.baseCurrency ?? 'VND';
 
   const linkedAdvanceIds = useMemo(() => {
     const ids: string[] = [];
@@ -384,6 +418,50 @@ export function ProjectCashAdvancesCard({
 
   if (!canView) return null;
 
+  const resetPagination = () => {
+    paginationEpochRef.current += 1;
+    setExtraAdvances([]);
+    setLoadMoreError(null);
+  };
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const reqEpoch = paginationEpochRef.current;
+    const originEpoch = getCacheEpoch(queryClient);
+    const originLiveOrg = captureCurrentOrg();
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const nextPage = await queryClient.fetchQuery(
+        orpc.projects.cashAdvances.list.queryOptions({
+          input: {
+            projectId,
+            ...(statusFilter !== '' ? { status: statusFilter } : {}),
+            limit: PROJECT_CASH_ADVANCE_LIST_LIMIT,
+            offset: advances.length,
+          },
+        }),
+      );
+      if (
+        !mountedRef.current ||
+        paginationEpochRef.current !== reqEpoch ||
+        getCacheEpoch(queryClient) !== originEpoch ||
+        !isSameOrgContext(originLiveOrg)
+      ) {
+        return;
+      }
+      setExtraAdvances((prev) => [...prev, ...nextPage.items]);
+    } catch (err) {
+      if (mountedRef.current && paginationEpochRef.current === reqEpoch) {
+        setLoadMoreError(err);
+      }
+    } finally {
+      if (mountedRef.current && paginationEpochRef.current === reqEpoch) {
+        setLoadingMore(false);
+      }
+    }
+  };
+
   const toggleHistory = (advanceId: string) => {
     setExpandedHistoryIds((prev) => {
       const next = new Set(prev);
@@ -400,12 +478,12 @@ export function ProjectCashAdvancesCard({
     event.preventDefault();
     if (!effectiveCanManage || createAdvance.isPending || hasInvalidDate(event.currentTarget)) return;
 
-    const title = createDraft.title.trim();
+    const purpose = createDraft.purpose.trim();
     const recipientName = createDraft.recipientName.trim();
-    const disbursedOn = createDraft.disbursedOn.trim();
-    const settlementDueOn = createDraft.settlementDueOn.trim();
+    const advanceDate = createDraft.advanceDate.trim();
+    const dueDate = createDraft.dueDate.trim();
 
-    if (title === '') {
+    if (purpose === '') {
       setCreateError(t('titleRequiredError'));
       focusFirstInvalid(createFormRef.current);
       return;
@@ -420,12 +498,12 @@ export function ProjectCashAdvancesCard({
       focusFirstInvalid(createFormRef.current);
       return;
     }
-    if (!isCalendarDate(disbursedOn)) {
+    if (!isCalendarDate(advanceDate)) {
       setCreateError(t('dateInvalidError'));
       focusFirstInvalid(createFormRef.current);
       return;
     }
-    if (settlementDueOn !== '' && !isCalendarDate(settlementDueOn)) {
+    if (dueDate !== '' && !isCalendarDate(dueDate)) {
       setCreateError(t('dueDateInvalidError'));
       focusFirstInvalid(createFormRef.current);
       return;
@@ -438,28 +516,29 @@ export function ProjectCashAdvancesCard({
     createAdvance.mutate(
       {
         projectId,
-        title,
+        purpose,
         recipientName,
         ...(createDraft.recipientUserId !== '' ? { recipientUserId: createDraft.recipientUserId } : {}),
         amount: createDraft.amount.trim(),
-        disbursedOn,
-        ...(settlementDueOn !== '' ? { settlementDueOn } : {}),
+        advanceDate,
+        ...(dueDate !== '' ? { dueDate } : {}),
         ...(createDraft.note.trim() !== '' ? { note: createDraft.note.trim() } : {}),
         idempotencyKey: createIdempotencyRef.current.current(),
       },
       {
         onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           createIdempotencyRef.current.rotate();
           if (mountedRef.current) {
             setCreateOpen(false);
+            resetPagination();
             setCreateDraft({
-              title: '',
+              purpose: '',
               recipientUserId: '',
               recipientName: '',
               amount: '',
-              disbursedOn: todayLocalIsoDate(),
-              settlementDueOn: '',
+              advanceDate: todayLocalIsoDate(),
+              dueDate: '',
               note: '',
             });
           }
@@ -510,10 +589,11 @@ export function ProjectCashAdvancesCard({
       },
       {
         onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           settleIdempotencyRef.current.rotate();
           if (mountedRef.current) {
             setSettleTarget(null);
+            resetPagination();
           }
           invalidateCashAdvanceQueries();
         },
@@ -525,13 +605,13 @@ export function ProjectCashAdvancesCard({
     event.preventDefault();
     if (!effectiveCanManage || !returnTarget || recordCashReturn.isPending || hasInvalidDate(event.currentTarget)) return;
 
-    const incurredOn = returnDraft.incurredOn.trim();
+    const returnedOn = returnDraft.returnedOn.trim();
     if (!isValidExpenseAmountInput(returnDraft.amount)) {
       setReturnError(t('amountInvalidError'));
       focusFirstInvalid(returnFormRef.current);
       return;
     }
-    if (!isCalendarDate(incurredOn)) {
+    if (!isCalendarDate(returnedOn)) {
       setReturnError(t('dateInvalidError'));
       focusFirstInvalid(returnFormRef.current);
       return;
@@ -546,16 +626,17 @@ export function ProjectCashAdvancesCard({
         projectId,
         advanceId: returnTarget.id,
         amount: returnDraft.amount.trim(),
-        incurredOn,
+        returnedOn,
         ...(returnDraft.note.trim() !== '' ? { note: returnDraft.note.trim() } : {}),
         idempotencyKey: returnIdempotencyRef.current.current(),
       },
       {
         onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           returnIdempotencyRef.current.rotate();
           if (mountedRef.current) {
             setReturnTarget(null);
+            resetPagination();
           }
           invalidateCashAdvanceQueries();
         },
@@ -585,7 +666,7 @@ export function ProjectCashAdvancesCard({
 
     setProposeAdvanceError(null);
     const originEpoch = getCacheEpoch(queryClient);
-    const originSlug = resolvedSlug;
+    const originLiveOrg = captureCurrentOrg();
 
     proposeFinanceAdvance.mutate(
       {
@@ -598,9 +679,10 @@ export function ProjectCashAdvancesCard({
       },
       {
         onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originSlug, readLiveOrgSlug())) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           if (mountedRef.current) {
             setProposeAdvanceTarget(null);
+            resetPagination();
           }
           invalidateCashAdvanceQueries(true);
         },
@@ -625,21 +707,23 @@ export function ProjectCashAdvancesCard({
 
     setProposeSettlementError(null);
     const originEpoch = getCacheEpoch(queryClient);
-    const originSlug = resolvedSlug;
+    const originLiveOrg = captureCurrentOrg();
 
     proposeFinanceSettlement.mutate(
       {
         projectId,
         advanceId: proposeSettlementTarget.id,
+        deltaMode: proposeSettlementDraft.deltaMode,
         ...(parsedRate !== undefined ? { exchangeRate: parsedRate } : {}),
         acknowledgeNonCashVatRisk: proposeSettlementDraft.acknowledgeNonCashVatRisk,
         idempotencyKey: crypto.randomUUID(),
       },
       {
         onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originSlug, readLiveOrgSlug())) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           if (mountedRef.current) {
             setProposeSettlementTarget(null);
+            resetPagination();
           }
           invalidateCashAdvanceQueries(true);
         },
@@ -647,7 +731,7 @@ export function ProjectCashAdvancesCard({
     );
   };
 
-  const totals = data?.totals;
+  const summary = data?.summary;
 
   return (
     <Card padding="sm" className="space-y-3" data-testid="project-cash-advances-card">
@@ -655,14 +739,14 @@ export function ProjectCashAdvancesCard({
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-foreground">{t('sectionTitle')}</h3>
-            {totals && totals.openCount > 0 && (
+            {summary && summary.openAdvanceCount > 0 && (
               <Badge variant="warning" className="text-xs tabular-nums" data-testid="cash-advances-open-count-badge">
-                {t('openCountBadge', { count: String(totals.openCount) })}
+                {t('openCountBadge', { count: String(summary.openAdvanceCount) })}
               </Badge>
             )}
-            {totals && totals.overdueCount > 0 && (
+            {summary && summary.overdueOpenCount > 0 && (
               <Badge variant="destructive" className="text-xs tabular-nums" data-testid="cash-advances-overdue-badge">
-                {t('overdueCountBadge', { count: String(totals.overdueCount) })}
+                {t('overdueCountBadge', { count: String(summary.overdueOpenCount) })}
               </Badge>
             )}
           </div>
@@ -673,12 +757,15 @@ export function ProjectCashAdvancesCard({
           <NativeSelect
             aria-label={t('filterStatusLabel')}
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as '' | ProjectCashAdvanceStatusContract)}
+            onChange={(e) => {
+              resetPagination();
+              setStatusFilter(e.target.value as '' | ProjectCashAdvanceStatusContract);
+            }}
             className="text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
             data-testid="cash-advances-status-filter"
           >
             <NativeSelectOption value="">{t('filterAllStatuses')}</NativeSelectOption>
-            {PROJECT_CASH_ADVANCE_STATUSES.map((st) => (
+            {PROJECT_CASH_ADVANCE_STATUSES_CONTRACT.map((st) => (
               <NativeSelectOption key={st} value={st}>
                 {t(`statuses.${st}`)}
               </NativeSelectOption>
@@ -703,24 +790,24 @@ export function ProjectCashAdvancesCard({
         </div>
       </div>
 
-      {totals && (
+      {summary && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="cash-advances-summary-kpis">
           <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
             <p className="text-xs text-muted-foreground">{t('kpiOpenLabel')}</p>
             <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="cash-advances-open-total">
-              {formatDecimalMoney(totals.openAmount, locale)} {effectiveCurrency}
+              {formatDecimalMoney(summary.openAdvanceAmount, locale)} {effectiveCurrency}
             </p>
           </div>
           <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
             <p className="text-xs text-muted-foreground">{t('kpiSettledLabel')}</p>
             <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-              {formatDecimalMoney(totals.settledExpenseAmount, locale)} {effectiveCurrency}
+              {formatDecimalMoney(summary.totalSettledExpenseAmount, locale)} {effectiveCurrency}
             </p>
           </div>
           <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
             <p className="text-xs text-muted-foreground">{t('kpiReturnedLabel')}</p>
             <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-              {formatDecimalMoney(totals.returnedCashAmount, locale)} {effectiveCurrency}
+              {formatDecimalMoney(summary.totalReturnedCashAmount, locale)} {effectiveCurrency}
             </p>
           </div>
         </div>
@@ -736,17 +823,17 @@ export function ProjectCashAdvancesCard({
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor={`${idPrefix}-adv-title`} className="text-xs">
+              <Label htmlFor={`${idPrefix}-adv-purpose`} className="text-xs">
                 {t('titleLabel')}
               </Label>
               <Input
-                id={`${idPrefix}-adv-title`}
-                maxLength={PROJECT_CASH_ADVANCE_TITLE_MAX}
-                value={createDraft.title}
+                id={`${idPrefix}-adv-purpose`}
+                maxLength={PROJECT_CASH_ADVANCE_PURPOSE_MAX}
+                value={createDraft.purpose}
                 placeholder={t('titlePlaceholder')}
                 onChange={(e) => {
                   createIdempotencyRef.current.rotate();
-                  setCreateDraft((prev) => ({ ...prev, title: e.target.value }));
+                  setCreateDraft((prev) => ({ ...prev, purpose: e.target.value }));
                 }}
                 className="min-h-11 text-xs"
                 data-testid="cash-advance-title-input"
@@ -765,11 +852,12 @@ export function ProjectCashAdvancesCard({
                   onChange={(e) => {
                     const userId = e.target.value;
                     const chosen = members.find((m) => m.userId === userId);
+                    const memberLabel = chosen ? (chosen.displayName ?? chosen.email ?? '') : '';
                     createIdempotencyRef.current.rotate();
                     setCreateDraft((prev) => ({
                       ...prev,
                       recipientUserId: userId,
-                      recipientName: chosen ? (chosen.displayName ?? chosen.email) : prev.recipientName,
+                      recipientName: memberLabel !== '' ? memberLabel : prev.recipientName,
                     }));
                   }}
                   className="w-full text-xs [&>select]:min-h-11"
@@ -778,7 +866,7 @@ export function ProjectCashAdvancesCard({
                   <NativeSelectOption value="">{t('recipientMemberNone')}</NativeSelectOption>
                   {members.map((member) => (
                     <NativeSelectOption key={member.userId} value={member.userId}>
-                      {member.displayName ?? member.email}
+                      {member.displayName ?? member.email ?? member.userId}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -825,16 +913,16 @@ export function ProjectCashAdvancesCard({
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor={`${idPrefix}-adv-disbursed`} className="text-xs">
+              <Label htmlFor={`${idPrefix}-adv-date`} className="text-xs">
                 {t('disbursedOnLabel')}
               </Label>
               <DateInput
-                id={`${idPrefix}-adv-disbursed`}
-                value={createDraft.disbursedOn}
+                id={`${idPrefix}-adv-date`}
+                value={createDraft.advanceDate}
                 inputClassName="min-h-11"
                 onChange={(val) => {
                   createIdempotencyRef.current.rotate();
-                  setCreateDraft((prev) => ({ ...prev, disbursedOn: val }));
+                  setCreateDraft((prev) => ({ ...prev, advanceDate: val }));
                 }}
               />
             </div>
@@ -845,11 +933,11 @@ export function ProjectCashAdvancesCard({
               </Label>
               <DateInput
                 id={`${idPrefix}-adv-due`}
-                value={createDraft.settlementDueOn}
+                value={createDraft.dueDate}
                 inputClassName="min-h-11"
                 onChange={(val) => {
                   createIdempotencyRef.current.rotate();
-                  setCreateDraft((prev) => ({ ...prev, settlementDueOn: val }));
+                  setCreateDraft((prev) => ({ ...prev, dueDate: val }));
                 }}
               />
             </div>
@@ -926,7 +1014,7 @@ export function ProjectCashAdvancesCard({
         <ul className="space-y-2" data-testid="cash-advances-list">
           {advances.map((advance) => {
             const liveItem = liveByAdvanceId.get(advance.id) ?? null;
-            const remainingDec = money(advance.remainingOpenAmount);
+            const remainingDec = money(advance.openRemainingAmount);
             const hasRemaining = remainingDec.greaterThan(ZERO);
             const hasOverspend = money(advance.overspendReimbursedAmount).greaterThan(ZERO);
             const isActive = advance.status === 'open' || advance.status === 'partially_settled';
@@ -940,7 +1028,7 @@ export function ProjectCashAdvancesCard({
             const canProposeFinanceAdvance =
               effectiveCanManage &&
               effectiveFinanceEnabled &&
-              advance.status !== 'cancelled' &&
+              isActive &&
               advance.financeAdvanceId === null &&
               advance.financeAdvanceProposalId === null;
             const canProposeFinanceSettlement =
@@ -952,7 +1040,9 @@ export function ProjectCashAdvancesCard({
                 liveItem.financeAdvanceStatus === 'disbursed' ||
                 liveItem.financeAdvanceStatus === 'partially_settled');
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
-            const proposalId = liveItem?.financeProposalId ?? advance.financeAdvanceProposalId;
+            const proposalId = liveItem?.financeAdvanceProposalId ?? advance.financeAdvanceProposalId;
+            const proposalStatus = liveItem?.financeAdvanceProposalStatus ?? null;
+            const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
 
             return (
               <li
@@ -985,12 +1075,9 @@ export function ProjectCashAdvancesCard({
                           className="h-5 px-1.5 text-xs"
                           data-testid={`cash-advance-finance-badge-${advance.id}`}
                         >
-                          {liveItem.financeAdvanceCode
-                            ? t('financeStatusCodeBadge', {
-                                code: liveItem.financeAdvanceCode,
-                                status: t(`financeStatuses.${liveItem.financeAdvanceStatus ?? 'none'}`),
-                              })
-                            : t(`financeProposalStatuses.${liveItem.financeProposalStatus}`)}
+                          {liveItem.financeAdvanceStatus
+                            ? t(`financeStatuses.${liveItem.financeAdvanceStatus}`)
+                            : t(`financeProposalStatuses.${proposalStatus ?? 'none'}`)}
                         </Badge>
                       )}
                       <span className="font-semibold text-foreground tabular-nums">
@@ -998,16 +1085,16 @@ export function ProjectCashAdvancesCard({
                       </span>
                     </div>
 
-                    <p className="text-xs font-medium text-foreground">{advance.title}</p>
+                    <p className="text-xs font-medium text-foreground">{advance.purpose}</p>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
                       <span>{advance.recipientName}</span>
                       <span>·</span>
-                      <span>{t('disbursedInline', { date: f.date(`${advance.disbursedOn}T00:00:00Z`) })}</span>
-                      {advance.settlementDueOn && (
+                      <span>{t('disbursedInline', { date: f.date(`${advance.advanceDate}T00:00:00Z`) })}</span>
+                      {advance.dueDate && (
                         <>
                           <span>·</span>
-                          <span>{t('dueInline', { date: f.date(`${advance.settlementDueOn}T00:00:00Z`) })}</span>
+                          <span>{t('dueInline', { date: f.date(`${advance.dueDate}T00:00:00Z`) })}</span>
                         </>
                       )}
                     </div>
@@ -1015,7 +1102,7 @@ export function ProjectCashAdvancesCard({
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
                       <span data-testid={`cash-advance-remaining-${advance.id}`}>
                         {t('remainingInline', {
-                          amount: formatDecimalMoney(advance.remainingOpenAmount, locale),
+                          amount: formatDecimalMoney(advance.openRemainingAmount, locale),
                           currency: advance.currency,
                         })}
                       </span>
@@ -1044,10 +1131,10 @@ export function ProjectCashAdvancesCard({
                     {resolvedSlug !== '' && effectiveFinanceEnabled && (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                         {proposalId &&
-                          (liveItem === null ||
-                            liveItem.financeProposalStatus === 'pending' ||
-                            liveItem.financeProposalStatus === 'approved' ||
-                            liveItem.financeProposalStatus === 'expired') && (
+                          (proposalStatus === null ||
+                            proposalStatus === 'pending' ||
+                            proposalStatus === 'approved' ||
+                            proposalStatus === 'expired') && (
                             <Link
                               to="/$slug/inbox/$id"
                               params={{ slug: resolvedSlug, id: proposalId }}
@@ -1057,11 +1144,11 @@ export function ProjectCashAdvancesCard({
                               {t('openInboxProposalLink')}
                             </Link>
                           )}
-                        {liveItem?.financeJournalEntryId && (
+                        {liveItem?.financePayoutJournalEntryId && (
                           <Link
                             to="/$slug/journal"
                             params={{ slug: resolvedSlug }}
-                            hash={`entry-${liveItem.financeJournalEntryId}`}
+                            hash={`entry-${liveItem.financePayoutJournalEntryId}`}
                             className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline md:min-h-0"
                             data-testid={`cash-advance-journal-link-${advance.id}`}
                           >
@@ -1087,7 +1174,7 @@ export function ProjectCashAdvancesCard({
                             setSettleTarget(advance);
                             setSettleDraft({
                               title: '',
-                              category: 'materials',
+                              category: 'equipment',
                               amount: '',
                               incurredOn: todayLocalIsoDate(),
                               vendorName: '',
@@ -1112,8 +1199,8 @@ export function ProjectCashAdvancesCard({
                               setSettleTarget(null);
                               setReturnTarget(advance);
                               setReturnDraft({
-                                amount: advance.remainingOpenAmount,
-                                incurredOn: todayLocalIsoDate(),
+                                amount: advance.openRemainingAmount,
+                                returnedOn: todayLocalIsoDate(),
                                 note: '',
                               });
                             }}
@@ -1155,8 +1242,11 @@ export function ProjectCashAdvancesCard({
                         onClick={() => {
                           setProposeSettlementError(null);
                           setProposeSettlementTarget(advance);
+                          const defaultRefund =
+                            money(advance.returnedCashAmount).greaterThan(ZERO) && !hasRemaining;
                           setProposeSettlementDraft({
                             exchangeRate: '',
+                            deltaMode: defaultRefund ? 'refund_now' : 'keep_open',
                             acknowledgeNonCashVatRisk: false,
                           });
                         }}
@@ -1385,11 +1475,11 @@ export function ProjectCashAdvancesCard({
                         </Label>
                         <DateInput
                           id={`${idPrefix}-return-date`}
-                          value={returnDraft.incurredOn}
+                          value={returnDraft.returnedOn}
                           inputClassName="min-h-11"
                           onChange={(val) => {
                             returnIdempotencyRef.current.rotate();
-                            setReturnDraft((prev) => ({ ...prev, incurredOn: val }));
+                            setReturnDraft((prev) => ({ ...prev, returnedOn: val }));
                           }}
                         />
                       </div>
@@ -1479,10 +1569,13 @@ export function ProjectCashAdvancesCard({
                         </NativeSelect>
                       </div>
 
-                      {advance.currency !== 'VND' && (
+                      {advance.currency !== effectiveBookCurrency && (
                         <div className="space-y-1">
                           <Label htmlFor={`${idPrefix}-fin-rate`} className="text-xs">
-                            {t('exchangeRateLabel', { currency: advance.currency })}
+                            {t('exchangeRateLabel', {
+                              currency: advance.currency,
+                              bookCurrency: effectiveBookCurrency,
+                            })}
                           </Label>
                           <Input
                             id={`${idPrefix}-fin-rate`}
@@ -1533,24 +1626,50 @@ export function ProjectCashAdvancesCard({
                     data-testid={`cash-advance-propose-settlement-form-${advance.id}`}
                   >
                     <p className="text-xs font-semibold text-foreground">{t('proposeFinanceSettlementTitle')}</p>
-                    {advance.currency !== 'VND' && (
+                    <div className="grid gap-2.5 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <Label htmlFor={`${idPrefix}-fin-settle-rate`} className="text-xs">
-                          {t('exchangeRateLabel', { currency: advance.currency })}
+                        <Label htmlFor={`${idPrefix}-fin-delta-mode`} className="text-xs">
+                          {t('settlementDeltaModeLabel')}
                         </Label>
-                        <Input
-                          id={`${idPrefix}-fin-settle-rate`}
-                          type="text"
-                          inputMode="decimal"
-                          value={proposeSettlementDraft.exchangeRate}
-                          placeholder={t('exchangeRatePlaceholder')}
+                        <NativeSelect
+                          id={`${idPrefix}-fin-delta-mode`}
+                          value={proposeSettlementDraft.deltaMode}
                           onChange={(e) =>
-                            setProposeSettlementDraft((prev) => ({ ...prev, exchangeRate: e.target.value }))
+                            setProposeSettlementDraft((prev) => ({
+                              ...prev,
+                              deltaMode: e.target.value as 'keep_open' | 'refund_now',
+                            }))
                           }
-                          className="min-h-11 text-xs tabular-nums"
-                        />
+                          className="w-full text-xs [&>select]:min-h-11"
+                        >
+                          <NativeSelectOption value="keep_open">{t('deltaKeepOpenOption')}</NativeSelectOption>
+                          <NativeSelectOption value="refund_now">{t('deltaRefundNowOption')}</NativeSelectOption>
+                        </NativeSelect>
                       </div>
-                    )}
+
+                      {advance.currency !== effectiveBookCurrency && (
+                        <div className="space-y-1">
+                          <Label htmlFor={`${idPrefix}-fin-settle-rate`} className="text-xs">
+                            {t('exchangeRateLabel', {
+                              currency: advance.currency,
+                              bookCurrency: effectiveBookCurrency,
+                            })}
+                          </Label>
+                          <Input
+                            id={`${idPrefix}-fin-settle-rate`}
+                            type="text"
+                            inputMode="decimal"
+                            value={proposeSettlementDraft.exchangeRate}
+                            placeholder={t('exchangeRatePlaceholder')}
+                            onChange={(e) =>
+                              setProposeSettlementDraft((prev) => ({ ...prev, exchangeRate: e.target.value }))
+                            }
+                            className="min-h-11 text-xs tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </div>
+
                     <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
                       <Checkbox
                         checked={proposeSettlementDraft.acknowledgeNonCashVatRisk}
@@ -1593,12 +1712,48 @@ export function ProjectCashAdvancesCard({
                 )}
 
                 {isHistoryOpen && (
-                  <AdvanceSettlementHistory projectId={projectId} advanceId={advance.id} locale={locale} />
+                  <AdvanceSettlementHistory
+                    projectId={projectId}
+                    advanceId={advance.id}
+                    currency={advance.currency}
+                    locale={locale}
+                  />
                 )}
               </li>
             );
           })}
         </ul>
+      )}
+
+      {loadMoreError !== null && (
+        <ErrorText>
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span>{errorMessage(loadMoreError)}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs md:min-h-8"
+              onClick={() => void handleLoadMore()}
+            >
+              {t('retryBtn')}
+            </Button>
+          </div>
+        </ErrorText>
+      )}
+
+      {hasMore && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 w-full text-xs"
+          loading={loadingMore}
+          onClick={() => void handleLoadMore()}
+          data-testid="cash-advances-load-more"
+        >
+          {loadingMore ? t('loadingMore') : t('loadMoreBtn')}
+        </Button>
       )}
 
       {effectiveCanManage && cancellingAdvance !== null && (
@@ -1624,9 +1779,10 @@ export function ProjectCashAdvancesCard({
               },
               {
                 onSuccess: () => {
-                  if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+                  if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
                   if (mountedRef.current) {
                     setCancellingAdvance(null);
+                    resetPagination();
                   }
                   invalidateCashAdvanceQueries();
                 },
