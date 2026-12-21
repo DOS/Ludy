@@ -93,10 +93,12 @@ import {
   syncDraftPayrollCommissionsForRun,
 } from './payroll-run.ts';
 import {
+  assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
   isoTimestamp,
   loadActiveEmployeeStatus,
   loadDepartmentNameMap,
+  loadLockedPayrollMonths,
   loadManagedDepartmentSet,
   normalizeStage6bMoney,
   requireStage6bRole,
@@ -1301,6 +1303,7 @@ export const commissionStatementCreateManual = defineCommand({
       throw employeeInactive();
     }
     const legalEntityId = emp.legal_entity_id;
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
     const effectiveDate = input.orderDate ?? `${input.periodMonth}-01`;
 
     await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, input.periodMonth);
@@ -1647,6 +1650,7 @@ export const commissionStatementApprove = defineCommand({
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ duyệt được dòng sao kê hoa hồng đang ở trạng thái nháp');
     }
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, existing.legal_entity_id, existing.period_month);
 
     const allowSoleOwnerApprove =
       isOwnerOrAdmin &&
@@ -2155,23 +2159,19 @@ async function findFirstOpenCommissionMonth(
   legalEntityId: string,
   startMonth: string,
 ): Promise<string> {
-  const closedRuns = await trx
-    .selectFrom('ludy_hr.payroll_run')
-    .select(['month'])
-    .where('org_id', '=', orgId)
-    .where('legal_entity_id', '=', legalEntityId)
-    .where('month', '>=', startMonth)
-    .where('status', '<>', 'draft')
-    .execute();
-  const closedMonths = new Set(closedRuns.map((r) => r.month));
+  const closedMonths = new Set(await loadLockedPayrollMonths(trx, orgId, legalEntityId));
   let candidate = startMonth;
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 120; i += 1) {
     if (!closedMonths.has(candidate)) {
       return candidate;
     }
     candidate = nextMonth(candidate);
   }
-  return candidate;
+  throw new DomainError(
+    'HR_RUN_NOT_DRAFT',
+    409,
+    'Không tìm thấy kỳ lương nháp mở tiếp theo để chuyển dư hoàn trừ Điều 102',
+  );
 }
 
 function nextMonth(periodMonth: string): string {
@@ -2471,7 +2471,6 @@ interface AttributionPlanResult {
   financeUnavailable: boolean;
   quotaLoaded: boolean;
   truncated: boolean;
-  currentPeriodTruncated: boolean;
   fallbackMode: HrCommissionFallbackMode;
   fallbackSuggestions: Array<'confirmed_order' | 'manual_batch'>;
   items: ResolvedAttributionLine[];
@@ -2622,7 +2621,6 @@ async function buildCommissionAttributionPlan(
       financeUnavailable: false,
       quotaLoaded: false,
       truncated: false,
-      currentPeriodTruncated: false,
       ...fb,
       items: [],
       eligibleCount: 0,
@@ -2656,10 +2654,26 @@ async function buildCommissionAttributionPlan(
       paginateAll,
       alreadyAttributedOrderIds,
     );
-    if (priorRes.ok) {
-      priorItems = priorRes.items;
-      priorTruncated = priorRes.truncated;
+    if (!priorRes.ok) {
+      const fb = fallbackMeta(true, false, false);
+      return {
+        legalEntityId,
+        periodMonth,
+        crmUnavailable: true,
+        financeUnavailable: false,
+        quotaLoaded: false,
+        truncated: false,
+        ...fb,
+        items: [],
+        eligibleCount: 0,
+        alreadyAttributedCount: 0,
+        skippedUnmappedCount: 0,
+        skippedIneligibleCount: 0,
+        totalProjectedCommissionVnd: '0',
+      };
     }
+    priorItems = priorRes.items;
+    priorTruncated = priorRes.truncated;
   }
 
   const seenOrderIds = new Set<string>();
@@ -2675,8 +2689,7 @@ async function buildCommissionAttributionPlan(
       ? a.orderDate.localeCompare(b.orderDate)
       : a.orderId.localeCompare(b.orderId),
   );
-  const currentPeriodTruncated = currentRes.truncated;
-  const truncated = currentPeriodTruncated || priorTruncated;
+  const truncated = currentRes.truncated || priorTruncated;
 
   const deptIds = [
     ...new Set(
@@ -2872,7 +2885,7 @@ async function buildCommissionAttributionPlan(
       settlementState = !financeUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
-      skipReason = 'unmapped_owner';
+      skipReason = 'plan_not_applicable';
     } else if (alreadyAttributedOrderIds.has(orderIdLower)) {
       alreadyAttributed = true;
       settlementState = !financeUnavailable
@@ -2995,7 +3008,6 @@ async function buildCommissionAttributionPlan(
     financeUnavailable,
     quotaLoaded,
     truncated,
-    currentPeriodTruncated,
     ...fb,
     items,
     eligibleCount,
@@ -3093,6 +3105,7 @@ export const commissionStatementGenerate = defineCommand({
     // Serialize generation per (org, legalEntity) so concurrent runs after a CRM deal owner
     // reassignment never double-attribute the same order across two employees.
     await lockCommissionEntityGenerate(ctx.trx, ctx.orgId, legalEntityId);
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
 
     const plan = await buildCommissionAttributionPlan(ctx, {
       legalEntityId,
@@ -3103,11 +3116,11 @@ export const commissionStatementGenerate = defineCommand({
       paginateAll: true,
     });
 
-    if (plan.currentPeriodTruncated) {
+    if (plan.truncated) {
       throw new DomainError(
         'HR_COMMISSION_ATTRIBUTION_TRUNCATED',
         422,
-        'Số lượng đơn hàng trong kỳ vượt giới hạn xử lý tự động; hãy lọc theo chính sách hoặc chia nhỏ kỳ tính hoa hồng',
+        'Số lượng đơn hàng vượt giới hạn xử lý tự động; hãy lọc theo chính sách hoặc chia nhỏ kỳ tính hoa hồng',
       );
     }
 
@@ -3545,22 +3558,7 @@ export const commissionClawbackCreate = defineCommand({
       }
     }
 
-    const closedTargetRun = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('month', '=', input.periodMonth)
-      .where('status', '<>', 'draft')
-      .limit(1)
-      .executeTakeFirst();
-    if (closedTargetRun) {
-      throw new DomainError(
-        'HR_RUN_NOT_DRAFT',
-        409,
-        'Bảng lương kỳ này đã chốt duyệt; hãy lập dòng hoàn trừ sang kỳ lương nháp kế tiếp',
-      );
-    }
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
 
     const orderedItems = [...uniqueBySource.values()].sort((a, b) => {
       const empA = preById.get(a.sourceLineId)!.employee_id;
@@ -3832,6 +3830,7 @@ export const commissionSyncPayroll = defineCommand({
 
     for (const employeeId of carryoverEmployeeIds) {
       const targetCarryover = targetCarryoverByEmployee.get(employeeId) ?? ZERO;
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
       const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
       if (!emp || emp.erased_at !== null || emp.legal_entity_id !== legalEntityId) {
         continue;

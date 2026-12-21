@@ -831,6 +831,16 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
           runId: sepRun.runId,
         }),
       ).rejects.toMatchObject({ status: 409, code: 'HR_RUN_NOT_DRAFT' });
+      await expect(
+        o.exec(o.owner, 'hr.commission.statement.generate', { periodMonth: '2026-09' }),
+      ).rejects.toMatchObject({ status: 409, code: 'HR_RUN_NOT_DRAFT' });
+      await expect(
+        o.exec(o.owner, 'hr.commission.statement.create_manual', {
+          periodMonth: '2026-09',
+          employeeId: o.empAId,
+          grossRevenueVnd: '10000000',
+        }),
+      ).rejects.toMatchObject({ status: 409, code: 'HR_RUN_NOT_DRAFT' });
     } finally {
       PAYROLL_RULES.forEach((row, idx) => {
         (row as { status: string }).status = savedRuleStatuses[idx]!;
