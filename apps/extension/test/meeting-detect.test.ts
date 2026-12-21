@@ -845,7 +845,7 @@ describe('Language & Visibility contract parity, messages, API, and capture-run'
     const bodies: Array<Record<string, unknown>> = [];
     const client = createClient('https://api.ludy.vn', 'crx_tok', async (_u, init) => {
       bodies.push((JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> }).json);
-      return new Response(JSON.stringify({ json: { meetingId: 'mtg-1' } }), { status: 200 });
+      return new Response(JSON.stringify({ json: { meetingId: '99999999-9999-4999-8999-999999999999' } }), { status: 200 });
     });
     await client.createMeeting({
       title: 'BD Meeting',
