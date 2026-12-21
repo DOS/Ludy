@@ -261,6 +261,48 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(dec.activeEmployerBurdenVnd).toBe('10810000');
     });
 
+    it('splits probationEndOn by exact day and keeps probation wage/insurance when leaving before probationEndOn', () => {
+      const res = projectPayrollCashOutflow({
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [
+          {
+            id: 'emp-probation-split',
+            // 2026-11 has 30 days: days 1..15 at 20M probation + days 16..30 at 26M formal => 23M gross;
+            // transitions to formal insured (26M * 23.5% = 6,110,000).
+            monthlyGrossVnd: '26000000',
+            probationMonthlyGrossVnd: '20000000',
+            probationEndOn: '2026-11-15',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+          {
+            id: 'emp-leave-before-probation-end',
+            // Probation ends 2026-12-20, but employee leaves 2026-12-10:
+            // Nov: full probation 25.5M, uninsured (burden 0).
+            // Dec: 10/31 of 25.5M = round(8,225,806.45) = 8,225,806, stays uninsured (burden 0).
+            monthlyGrossVnd: '30000000',
+            probationMonthlyGrossVnd: '25500000',
+            probationEndOn: '2026-12-20',
+            endedOn: '2026-12-10',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+
+      const nov = res.months[0]!;
+      expect(nov.activeGrossVnd).toBe('48500000'); // 23,000,000 + 25,500,000
+      expect(nov.activeEmployerBurdenVnd).toBe('6110000'); // 6,110,000 + 0
+
+      const dec = res.months[1]!;
+      expect(dec.activeGrossVnd).toBe('34225806'); // 26,000,000 + 8,225,806
+      expect(dec.activeEmployerBurdenVnd).toBe('6110000'); // 6,110,000 + 0
+    });
+
     it('supports 6 and 12 month horizons cleanly for a 1-person OPC', () => {
       const six = projectPayrollCashOutflow({
         startMonth: '2026-07',

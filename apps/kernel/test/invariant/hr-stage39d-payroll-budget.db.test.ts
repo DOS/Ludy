@@ -478,21 +478,26 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       );
     }
 
-    // Owner DELETE returns 0 rows (RESTRICTIVE DELETE USING (false)) and created_by forgery is blocked
+    // Owner DELETE is rejected (no DELETE grant + RESTRICTIVE DELETE USING (false) + BEFORE DELETE guard)
+    // and created_by forgery is blocked by INSERT RLS
     await withTenantCtx(
       { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', le_scope: ['*'], flags: [] },
       async (client) => {
-        const delPlan = await client.query(
+        await expectSqlRejects(
+          client,
           `DELETE FROM ludy_hr.payroll_budget_plan WHERE org_id = $1 AND id = $2 RETURNING id`,
           [o.orgId, plan.plan.id],
+          '42501',
+          'owner payroll_budget_plan DELETE rejected',
         );
-        expect(delPlan.rows).toHaveLength(0);
 
-        const delLine = await client.query(
+        await expectSqlRejects(
+          client,
           `DELETE FROM ludy_hr.headcount_budget_line WHERE org_id = $1 AND id = $2 RETURNING id`,
           [o.orgId, orgLine.line.id],
+          '42501',
+          'owner headcount_budget_line DELETE rejected',
         );
-        expect(delLine.rows).toHaveLength(0);
 
         await expectSqlRejects(
           client,

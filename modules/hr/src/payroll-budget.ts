@@ -382,7 +382,6 @@ export const budgetPlanList = defineQuery({
   name: 'hr.budget.plan.list',
   input: zHrBudgetPlanList,
   access: MANAGERS,
-  permission: 'hr.payroll.run',
   handler: async (ctx, input): Promise<HrBudgetPlanListResult> => {
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
@@ -929,7 +928,6 @@ export const headcountLineList = defineQuery({
   name: 'hr.budget.headcount.list',
   input: zHrHeadcountLineList,
   access: MANAGERS,
-  permission: 'hr.payroll.run',
   handler: async (ctx, input): Promise<HrHeadcountLineListResult> => {
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);

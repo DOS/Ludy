@@ -614,40 +614,50 @@ export function projectPayrollCashOutflow(
       activeHeadcount += 1;
 
       const activeEndDay = emp.ended && ym === emp.ended.monthKey ? emp.ended.day : ymDays;
-      const inProbation =
-        emp.probationEnd !== null && emp.probationGross !== null && ym < emp.probationEnd.monthKey;
-      const empInsured = inProbation ? emp.probationInsured : emp.insured;
+      const hasProbationSpec = emp.probationEnd !== null && emp.probationGross !== null;
+      const probationLastDayInMonth =
+        hasProbationSpec && ym < emp.probationEnd!.monthKey
+          ? activeEndDay
+          : hasProbationSpec && ym === emp.probationEnd!.monthKey
+            ? emp.probationEnd!.day < activeEndDay
+              ? emp.probationEnd!.day
+              : activeEndDay
+            : 0;
+      const fullyInProbation = hasProbationSpec && probationLastDayInMonth >= activeEndDay;
+      const empInsured = fullyInProbation ? emp.probationInsured : emp.insured;
 
       let actualMonthlyGross: Decimal;
       let insurableMonthlyGross: Decimal;
 
-      if (inProbation) {
+      if (fullyInProbation) {
         const probWage = emp.probationGross!;
         insurableMonthlyGross = probWage;
         actualMonthlyGross =
           activeEndDay < ymDays ? probWage.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : probWage;
       } else {
-        // Determine starting wage effective on day 1 of ym, then split any mid-month raises
-        // whose effectiveOn falls within 2..activeEndDay (raises after endedOn are excluded).
-        let startingGross = emp.baseGross;
+        // Determine formal wage effective at formalStartDay (either day 1, or probationEnd.day + 1
+        // when probation ends mid-month before activeEndDay), then split any later mid-month raises
+        // inside (formalStartDay + 1)..activeEndDay (raises after endedOn are excluded).
+        const formalStartDay = probationLastDayInMonth + 1;
+        let formalStartGross = emp.baseGross;
         const midMonthRaiseByDay = new Map<number, Decimal>();
         for (const r of emp.raises) {
-          if (r.effective.monthKey < ym || (r.effective.monthKey === ym && r.effective.day === 1)) {
-            startingGross = r.newGross;
-          } else if (r.effective.monthKey === ym && r.effective.day > 1 && r.effective.day <= activeEndDay) {
+          if (r.effective.monthKey < ym || (r.effective.monthKey === ym && r.effective.day <= formalStartDay)) {
+            formalStartGross = r.newGross;
+          } else if (r.effective.monthKey === ym && r.effective.day > formalStartDay && r.effective.day <= activeEndDay) {
             midMonthRaiseByDay.set(r.effective.day, r.newGross);
           }
         }
 
-        if (midMonthRaiseByDay.size === 0) {
-          insurableMonthlyGross = startingGross;
+        if (probationLastDayInMonth === 0 && midMonthRaiseByDay.size === 0) {
+          insurableMonthlyGross = formalStartGross;
           actualMonthlyGross =
-            activeEndDay < ymDays ? startingGross.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : startingGross;
+            activeEndDay < ymDays ? formalStartGross.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : formalStartGross;
         } else {
+          let weightedSum = probationLastDayInMonth > 0 ? emp.probationGross!.times(probationLastDayInMonth) : ZERO;
           const sortedDays = [...midMonthRaiseByDay.keys()].sort((a, b) => a - b);
-          let weightedSum = ZERO;
-          let segStart = 1;
-          let segGross = startingGross;
+          let segStart = formalStartDay;
+          let segGross = formalStartGross;
           for (const changeDay of sortedDays) {
             const segDays = changeDay - segStart;
             if (segDays > 0) {
