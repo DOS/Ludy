@@ -304,13 +304,13 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
         await client.query(
           `WITH e AS (
              INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-             VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)
+             VALUES ($1::uuid, $2::uuid, $3::date, 'ban hang 131', 'finance.purchase_document', $4::uuid, $5::uuid)
              RETURNING id
            )
            INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-           SELECT $1, e.id, 1, '131', $6, 0, $7, $5 FROM e
+           SELECT $1::uuid, e.id, 1, '131', $6::numeric, 0, $7::uuid, $5::uuid FROM e
            UNION ALL
-           SELECT $1, e.id, 2, '511', 0, $6, NULL, $5 FROM e`,
+           SELECT $1::uuid, e.id, 2, '511', 0, $6::numeric, NULL::uuid, $5::uuid FROM e`,
           [orgId, entryId, opts.date, docId, entityId, opts.totalVnd, opts.customerPartyId],
         );
         await client.query('COMMIT');
@@ -331,13 +331,13 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       await adminPool.query(
         `WITH e AS (
            INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, $3::date, 'thu tien 131', 'finance.journal_voucher', $4, $5)
+           VALUES ($1::uuid, $2::uuid, $3::date, 'thu tien 131', 'finance.journal_voucher', $4::uuid, $5::uuid)
            RETURNING id
          )
          INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         SELECT $1, e.id, 1, '112', $6, 0, NULL, $5 FROM e
+         SELECT $1::uuid, e.id, 1, '112', $6::numeric, 0, NULL::uuid, $5::uuid FROM e
          UNION ALL
-         SELECT $1, e.id, 2, '131', 0, $6, $7, $5 FROM e`,
+         SELECT $1::uuid, e.id, 2, '131', 0, $6::numeric, $7::uuid, $5::uuid FROM e`,
         [orgId, entryId, opts.date, randomUUID(), entityId, opts.amountVnd, opts.customerPartyId],
       );
     };
@@ -780,13 +780,13 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       await comboClient.query(
         `WITH e AS (
            INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, '2026-12-05'::date, 'ban hang gop 131', 'finance.purchase_document', $3, $4)
+           VALUES ($1::uuid, $2::uuid, '2026-12-05'::date, 'ban hang gop 131', 'finance.purchase_document', $3::uuid, $4::uuid)
            RETURNING id
          )
          INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         SELECT $1, e.id, 1, '131', 55000000, 0, $5, $4 FROM e
+         SELECT $1::uuid, e.id, 1, '131', 55000000, 0, $5::uuid, $4::uuid FROM e
          UNION ALL
-         SELECT $1, e.id, 2, '511', 0, 55000000, NULL, $4 FROM e`,
+         SELECT $1::uuid, e.id, 2, '511', 0, 55000000, NULL::uuid, $4::uuid FROM e`,
         [o.orgId, comboEntryId, comboDocId, o.entityId, custCombo],
       );
       await comboClient.query('COMMIT');
@@ -1392,7 +1392,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     // Audit event must carry ZERO raw VND amounts or employee names.
     const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
       `SELECT detail FROM ludy_kernel.audit_event
-       WHERE org_id = $1 AND command = 'hr.commission.export_xlsx'`,
+       WHERE org_id = $1 AND command = 'hr.commission.export_xlsx' AND outcome = 'ok'`,
       [o.orgId],
     );
     expect(auditRows).toHaveLength(1);
