@@ -61,6 +61,8 @@ const CURRENCY_SYMBOL_CHECKS: ReadonlyArray<{ symbol: RegExp; allowedFor: 'VND' 
 ];
 
 export type ProjectRetainerBriefCurrency = 'VND' | 'USD' | 'EUR';
+export type ProjectRetainerBriefRolloverTarget = 'current_month' | 'next_month';
+export type ProjectRetainerBriefVatRate = '8%' | '10%' | '0%' | 'KCT';
 export type ProjectRetainerBriefRiskCategoryKind =
   | 'over_serviced'
   | 'under_utilized_churn'
@@ -156,6 +158,8 @@ export interface ProjectRetainerBriefBottleneckFact {
   nextMilestoneMaterialized: boolean;
   sopPendingCount: number;
   canManage: boolean;
+  rolloverTarget?: ProjectRetainerBriefRolloverTarget | null | undefined;
+  defaultVatRate?: ProjectRetainerBriefVatRate | null | undefined;
 }
 
 export interface ProjectRetainerMonthEndBriefInput {
@@ -167,6 +171,9 @@ export interface ProjectRetainerMonthEndBriefInput {
   overServicedRetainers: readonly ProjectRetainerBriefOverServicedFact[];
   underUtilizedChurnRisks: readonly ProjectRetainerBriefChurnRiskFact[];
   collectionBottlenecks: readonly ProjectRetainerBriefBottleneckFact[];
+  rolloverTargetByProject?:
+    | Readonly<Record<string, ProjectRetainerBriefRolloverTarget>>
+    | undefined;
   truncated: boolean;
 }
 
@@ -185,6 +192,8 @@ export interface ProjectRetainerBriefRecommendedActionOut {
   label: string;
   reason: string;
   canExecute: boolean;
+  rolloverTarget?: ProjectRetainerBriefRolloverTarget | null | undefined;
+  defaultVatRate?: ProjectRetainerBriefVatRate | null | undefined;
 }
 
 export const zProjectRetainerMonthEndBriefAiOut = z.object({
@@ -291,6 +300,9 @@ function decimalAllowedForms(raw: string | null | undefined, language: 'vi' | 'e
     if (trimmedFrac.length > 0) {
       forms.add(`${groupedInt}${decSep}${trimmedFrac}`);
       forms.add(`${intPart}${decSep}${trimmedFrac}`);
+    } else {
+      forms.add(`${groupedInt}${decSep}00`);
+      forms.add(`${intPart}${decSep}00`);
     }
     if (fracPart.length > 0) {
       forms.add(`${groupedInt}${decSep}${fracPart}`);
@@ -426,6 +438,9 @@ interface AllowedProjectActionCapability {
   approvalQueueMilestoneIds: Set<string>;
   hasApprovalQueueProposal: boolean;
   canRollover: boolean;
+  rolloverTarget: ProjectRetainerBriefRolloverTarget | null;
+  defaultVatRate: ProjectRetainerBriefVatRate | null;
+  defaultVatRateByMilestone: Map<string, ProjectRetainerBriefVatRate>;
   canSpawnSop: boolean;
 }
 
@@ -451,11 +466,19 @@ function buildActionCapabilityMap(
         approvalQueueMilestoneIds: new Set<string>(),
         hasApprovalQueueProposal: false,
         canRollover: false,
+        rolloverTarget: null,
+        defaultVatRate: null,
+        defaultVatRateByMilestone: new Map<string, ProjectRetainerBriefVatRate>(),
         canSpawnSop: false,
       };
       map.set(projectId, entry);
     } else if (canManage) {
       entry.canManage = true;
+    }
+    const snapshotRolloverTarget = input.rolloverTargetByProject?.[projectId] ?? null;
+    if (entry.canManage && snapshotRolloverTarget !== null) {
+      entry.canRollover = true;
+      entry.rolloverTarget = snapshotRolloverTarget;
     }
     return entry;
   };
@@ -468,6 +491,14 @@ function buildActionCapabilityMap(
   }
   for (const b of input.collectionBottlenecks.slice(0, PROJECT_RETAINER_BRIEF_BOTTLENECKS_MAX)) {
     const entry = ensure(b.projectId, b.label, b.canManage);
+    if (b.defaultVatRate) {
+      if (entry.defaultVatRate === null) {
+        entry.defaultVatRate = b.defaultVatRate;
+      }
+      if (b.milestoneId) {
+        entry.defaultVatRateByMilestone.set(b.milestoneId, b.defaultVatRate);
+      }
+    }
     if (b.milestoneId) {
       entry.knownMilestoneIds.add(b.milestoneId);
       if (b.canManage && b.billingReadyToPropose) {
@@ -480,8 +511,24 @@ function buildActionCapabilityMap(
     if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
       entry.hasApprovalQueueProposal = true;
     }
-    if (b.canManage && (!b.milestoneMaterialized || !b.nextMilestoneMaterialized)) {
-      entry.canRollover = true;
+    if (b.canManage) {
+      const snapshotRolloverTarget = input.rolloverTargetByProject?.[b.projectId] ?? null;
+      const bottleneckTarget: ProjectRetainerBriefRolloverTarget | null =
+        snapshotRolloverTarget ??
+        b.rolloverTarget ??
+        (!b.milestoneMaterialized
+          ? 'current_month'
+          : !b.nextMilestoneMaterialized
+            ? 'next_month'
+            : null);
+      if (bottleneckTarget !== null) {
+        entry.canRollover = true;
+        if (snapshotRolloverTarget !== null) {
+          entry.rolloverTarget = snapshotRolloverTarget;
+        } else if (entry.rolloverTarget !== 'current_month') {
+          entry.rolloverTarget = bottleneckTarget;
+        }
+      }
     }
     if (b.canManage && b.sopPendingCount > 0) {
       entry.canSpawnSop = true;
@@ -534,8 +581,8 @@ export function buildDeterministicRetainerMonthEndBrief(
     const unbilled = formatPrimaryDecimal(c.unbilledFeeAmount, language);
     const inflow30 = formatPrimaryDecimal(c.inflow30dTotal, language);
     return language === 'vi'
-      ? `${c.currency}: chưa lập hóa đơn ${unbilled}, dòng tiền dự kiến 30 ngày ${inflow30}`
-      : `${c.currency}: unbilled fees ${unbilled}, 30d projected inflows ${inflow30}`;
+      ? `${c.currency}: chưa lập hóa đơn ${unbilled} ${c.currency}, dòng tiền dự kiến 30 ngày ${inflow30} ${c.currency}`
+      : `${c.currency}: unbilled fees ${unbilled} ${c.currency}, 30d projected inflows ${inflow30} ${c.currency}`;
   });
 
   const summary =
@@ -635,6 +682,7 @@ export function buildDeterministicRetainerMonthEndBrief(
     });
   }
 
+  const capabilities = buildActionCapabilityMap(input);
   const recommendedActions: ProjectRetainerBriefRecommendedActionOut[] = [];
   const seenKeys = new Set<string>();
   const pushAction = (item: ProjectRetainerBriefRecommendedActionOut): void => {
@@ -647,6 +695,16 @@ export function buildDeterministicRetainerMonthEndBrief(
 
   for (const b of bottlenecks) {
     const projectLabel = safeDeterministicLabel(b.label, fallbackName);
+    const capability = capabilities.get(b.projectId);
+    const resolvedRolloverTarget =
+      capability?.rolloverTarget ??
+      b.rolloverTarget ??
+      (!b.milestoneMaterialized
+        ? 'current_month'
+        : !b.nextMilestoneMaterialized
+          ? 'next_month'
+          : null);
+    const resolvedVatRate = b.defaultVatRate ?? capability?.defaultVatRate ?? null;
     if (b.canManage && b.billingReadyToPropose && b.milestoneId !== null) {
       pushAction({
         kind: 'propose_billing',
@@ -659,6 +717,7 @@ export function buildDeterministicRetainerMonthEndBrief(
             ? `${projectLabel} có khoản ${formatPrimaryDecimal(b.amount, language)} ${b.currency} sẵn sàng gửi duyệt hóa đơn.`
             : `${projectLabel} has ${formatPrimaryDecimal(b.amount, language)} ${b.currency} ready for invoice draft approval.`,
         canExecute: true,
+        ...(resolvedVatRate !== null ? { defaultVatRate: resolvedVatRate } : {}),
       });
     } else if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
       pushAction({
@@ -673,7 +732,7 @@ export function buildDeterministicRetainerMonthEndBrief(
             : `${projectLabel} has a pending invoice draft proposal (${formatPrimaryDecimal(b.amount, language)} ${b.currency}).`,
         canExecute: true,
       });
-    } else if (b.canManage && (!b.milestoneMaterialized || !b.nextMilestoneMaterialized)) {
+    } else if (b.canManage && resolvedRolloverTarget !== null) {
       pushAction({
         kind: 'rollover_cycle',
         projectId: b.projectId,
@@ -681,10 +740,15 @@ export function buildDeterministicRetainerMonthEndBrief(
         projectLabel,
         label: language === 'vi' ? 'Chuyển kỳ và khởi tạo mốc retainer' : 'Roll over retainer cycle',
         reason:
-          language === 'vi'
-            ? `${projectLabel} cần khởi tạo mốc kỳ ${billingMonth} hoặc kỳ kế tiếp để không sót phí.`
-            : `${projectLabel} needs cycle materialization for ${billingMonth} or next cycle to avoid missed billing.`,
+          resolvedRolloverTarget === 'current_month'
+            ? language === 'vi'
+              ? `${projectLabel} cần khởi tạo mốc kỳ ${billingMonth} để không sót phí.`
+              : `${projectLabel} needs cycle materialization for ${billingMonth} to avoid missed billing.`
+            : language === 'vi'
+              ? `${projectLabel} cần khởi tạo mốc kỳ kế tiếp sau ${billingMonth} để không sót phí.`
+              : `${projectLabel} needs cycle rollover after ${billingMonth} to avoid missed billing.`,
         canExecute: true,
+        rolloverTarget: resolvedRolloverTarget,
       });
     }
     if (b.canManage && b.sopPendingCount > 0) {
@@ -749,6 +813,7 @@ export function projectRetainerMonthEndBriefInstructions(language: 'vi' | 'en'):
     'Hard grounding rules:',
     '- Use ONLY numbers, percentages, hours, dates, currency codes, projectId values, and milestoneId values present in the verified facts below.',
     '- NEVER invent, estimate, sum across currencies, or fabricate any number, ID, or amount.',
+    '- Always keep every monetary amount immediately paired with its own currency code (for example "15.000.000 VND" or "3,000 USD") and NEVER pair an amount from one currency with a different currency code or symbol.',
     '- NEVER put raw UUIDs in prose fields (summary, headline, detail, label, reason); use projectId/milestoneId ONLY inside the structured fields of recommendedActions.',
     '- Only recommend action kinds explicitly listed as eligible for that projectId in the facts (propose_billing requires eligible milestoneId; rollover_cycle requires rolloverEligible; spawn_sop requires sopEligible; review_approval_queue requires approvalQueueEligible; review_project is always eligible for listed projects).',
     '- NEVER claim you already posted invoices, rolled over cycles, spawned tasks, or approved anything; every write action requires human confirmation.',
@@ -764,10 +829,10 @@ export function projectRetainerMonthEndBriefPrompt(input: ProjectRetainerMonthEn
     `Counts: totalProjects=${input.counts.totalProjects}, overServiced=${input.counts.overServicedCount}, nearCap=${input.counts.nearCapCount}, underUtilizedChurn=${input.counts.underUtilizedCount}, healthy=${input.counts.healthyCount}, unmaterialized=${input.counts.unmaterializedCount}, billingPending=${input.counts.billingPendingCount}, billingReadyToPropose=${input.counts.billingReadyToProposeCount}, sopPending=${input.counts.sopPendingCount}, nextMonthUnrolled=${input.counts.nextMonthUnrolledCount}, upcomingInflow30dItems=${input.counts.upcomingInflow30dItemCount}, excludedAlreadyInvoiced=${input.counts.excludedAlreadyInvoicedCount}, contractedHours=${input.counts.totalContractedHours}, loggedHours=${input.counts.totalLoggedHours}, overageHours=${input.counts.totalOverageHours}`,
   ];
 
-  lines.push('Currency totals (do not mix currencies):');
+  lines.push('Currency totals (keep each amount paired with its own currency; never mix currencies):');
   for (const c of input.currencyTotals.slice(0, PROJECT_RETAINER_BRIEF_CURRENCIES_MAX)) {
     lines.push(
-      `- ${c.currency}: projects=${c.projectCount}, fee=${c.totalFeeAmount}, cost=${c.totalCostAmount}, netMargin=${c.totalNetMarginAmount}, marginPct=${c.netMarginPct ?? 'n/a'}, billed=${c.billedAmount}, unbilledFee=${c.unbilledFeeAmount}, inflow30d=${c.inflow30dTotal} (high=${c.inflow30dHigh}, medium=${c.inflow30dMedium}, projected=${c.inflow30dProjected}), inflow60d=${c.inflow60dTotal}, inflow90d=${c.inflow90dTotal}`,
+      `- ${c.currency}: projects=${c.projectCount}, fee=${c.totalFeeAmount} ${c.currency}, cost=${c.totalCostAmount} ${c.currency}, netMargin=${c.totalNetMarginAmount} ${c.currency}, marginPct=${c.netMarginPct ?? 'n/a'}, billed=${c.billedAmount} ${c.currency}, unbilledFee=${c.unbilledFeeAmount} ${c.currency}, inflow30d=${c.inflow30dTotal} ${c.currency} (high=${c.inflow30dHigh} ${c.currency}, medium=${c.inflow30dMedium} ${c.currency}, projected=${c.inflow30dProjected} ${c.currency}), inflow60d=${c.inflow60dTotal} ${c.currency}, inflow90d=${c.inflow90dTotal} ${c.currency}`,
     );
   }
 
@@ -776,8 +841,22 @@ export function projectRetainerMonthEndBriefPrompt(input: ProjectRetainerMonthEn
     lines.push('- none');
   } else {
     for (const r of input.overServicedRetainers.slice(0, PROJECT_RETAINER_BRIEF_OVER_SERVICED_MAX)) {
+      const rolloverTarget = r.canManage ? (input.rolloverTargetByProject?.[r.projectId] ?? null) : null;
+      const eligible = rolloverTarget !== null ? ['review_project', 'rollover_cycle'] : ['review_project'];
+      const effectiveRateText =
+        r.effectiveRate !== null
+          ? r.currency
+            ? `${r.effectiveRate} ${r.currency}`
+            : r.effectiveRate
+          : 'n/a';
+      const netMarginText =
+        r.netMarginAmount !== null
+          ? r.currency
+            ? `${r.netMarginAmount} ${r.currency}`
+            : r.netMarginAmount
+          : 'n/a';
       lines.push(
-        `- projectId=${r.projectId}, label=<<<${cleanUntrustedLabel(r.label)}>>>, currency=${r.currency ?? 'n/a'}, burnPct=${r.burnPct}%, contractedHours=${r.contractedHours}, loggedHours=${r.loggedHours}, overageHours=${r.overageHours}, effectiveRate=${r.effectiveRate ?? 'n/a'}, marginPct=${r.marginPct ?? 'n/a'}, netMargin=${r.netMarginAmount ?? 'n/a'}`,
+        `- projectId=${r.projectId}, label=<<<${cleanUntrustedLabel(r.label)}>>>, currency=${r.currency ?? 'n/a'}, burnPct=${r.burnPct}%, contractedHours=${r.contractedHours}, loggedHours=${r.loggedHours}, overageHours=${r.overageHours}, effectiveRate=${effectiveRateText}, marginPct=${r.marginPct ?? 'n/a'}, netMargin=${netMarginText}${rolloverTarget !== null ? `, rolloverTarget=${rolloverTarget}` : ''}, eligibleActions=[${eligible.join(',')}]`,
       );
     }
   }
@@ -787,8 +866,10 @@ export function projectRetainerMonthEndBriefPrompt(input: ProjectRetainerMonthEn
     lines.push('- none');
   } else {
     for (const c of input.underUtilizedChurnRisks.slice(0, PROJECT_RETAINER_BRIEF_CHURN_RISK_MAX)) {
+      const rolloverTarget = c.canManage ? (input.rolloverTargetByProject?.[c.projectId] ?? null) : null;
+      const eligible = rolloverTarget !== null ? ['review_project', 'rollover_cycle'] : ['review_project'];
       lines.push(
-        `- projectId=${c.projectId}, label=<<<${cleanUntrustedLabel(c.label)}>>>, currency=${c.currency ?? 'n/a'}, burnPct=${c.burnPct}%, contractedHours=${c.contractedHours}, loggedHours=${c.loggedHours}, unusedHours=${c.unusedHours}, renewalOn=${c.renewalOn ?? 'n/a'}, renewalDaysLeft=${c.renewalDaysLeft ?? 'n/a'}`,
+        `- projectId=${c.projectId}, label=<<<${cleanUntrustedLabel(c.label)}>>>, currency=${c.currency ?? 'n/a'}, burnPct=${c.burnPct}%, contractedHours=${c.contractedHours}, loggedHours=${c.loggedHours}, unusedHours=${c.unusedHours}, renewalOn=${c.renewalOn ?? 'n/a'}, renewalDaysLeft=${c.renewalDaysLeft ?? 'n/a'}${rolloverTarget !== null ? `, rolloverTarget=${rolloverTarget}` : ''}, eligibleActions=[${eligible.join(',')}]`,
       );
     }
   }
@@ -798,15 +879,26 @@ export function projectRetainerMonthEndBriefPrompt(input: ProjectRetainerMonthEn
     lines.push('- none');
   } else {
     for (const b of input.collectionBottlenecks.slice(0, PROJECT_RETAINER_BRIEF_BOTTLENECKS_MAX)) {
+      const rolloverTarget = b.canManage
+        ? (input.rolloverTargetByProject?.[b.projectId] ??
+            b.rolloverTarget ??
+            (!b.milestoneMaterialized
+              ? 'current_month'
+              : !b.nextMilestoneMaterialized
+                ? 'next_month'
+                : null))
+        : null;
       const eligible: string[] = ['review_project'];
       if (b.canManage && b.billingReadyToPropose && b.milestoneId) eligible.push('propose_billing');
-      if (b.billingProposalId !== null) eligible.push('review_approval_queue');
-      if (b.canManage && (!b.milestoneMaterialized || !b.nextMilestoneMaterialized)) {
+      if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
+        eligible.push('review_approval_queue');
+      }
+      if (b.canManage && rolloverTarget !== null) {
         eligible.push('rollover_cycle');
       }
       if (b.canManage && b.sopPendingCount > 0) eligible.push('spawn_sop');
       lines.push(
-        `- projectId=${b.projectId}, milestoneId=${b.milestoneId ?? 'null'}, label=<<<${cleanUntrustedLabel(b.label)}>>>, milestoneLabel=${b.milestoneLabel ? `<<<${cleanUntrustedLabel(b.milestoneLabel)}>>>` : 'null'}, kind=${b.kind}, currency=${b.currency}, amount=${b.amount}, dueOn=${b.dueOn ?? 'n/a'}, sopPendingCount=${b.sopPendingCount}, eligibleActions=[${eligible.join(',')}]`,
+        `- projectId=${b.projectId}, milestoneId=${b.milestoneId ?? 'null'}, label=<<<${cleanUntrustedLabel(b.label)}>>>, milestoneLabel=${b.milestoneLabel ? `<<<${cleanUntrustedLabel(b.milestoneLabel)}>>>` : 'null'}, kind=${b.kind}, currency=${b.currency}, amount=${b.amount} ${b.currency}, dueOn=${b.dueOn ?? 'n/a'}, sopPendingCount=${b.sopPendingCount}${rolloverTarget !== null ? `, rolloverTarget=${rolloverTarget}` : ''}, eligibleActions=[${eligible.join(',')}]`,
       );
     }
   }
@@ -938,6 +1030,119 @@ function buildAllowedSummaryInput(input: ProjectRetainerMonthEndBriefInput): {
     },
     trustedTexts,
   };
+}
+
+function buildAllowedValuesByCurrency(
+  input: ProjectRetainerMonthEndBriefInput,
+): Map<ProjectRetainerBriefCurrency, Set<string>> {
+  const byCurrency = new Map<ProjectRetainerBriefCurrency, Set<string>>();
+  const ensure = (currency: ProjectRetainerBriefCurrency): Set<string> => {
+    let set = byCurrency.get(currency);
+    if (!set) {
+      set = new Set<string>();
+      byCurrency.set(currency, set);
+    }
+    return set;
+  };
+  const addDecimal = (
+    currency: ProjectRetainerBriefCurrency,
+    raw: string | null | undefined,
+  ): void => {
+    const set = ensure(currency);
+    for (const form of decimalAllowedForms(raw, input.language)) {
+      set.add(form);
+    }
+  };
+
+  for (const c of input.currencyTotals.slice(0, PROJECT_RETAINER_BRIEF_CURRENCIES_MAX)) {
+    ensure(c.currency);
+    for (const raw of [
+      c.totalFeeAmount,
+      c.totalCostAmount,
+      c.totalNetMarginAmount,
+      c.billedAmount,
+      c.unbilledFeeAmount,
+      c.inflow30dTotal,
+      c.inflow30dHigh,
+      c.inflow30dMedium,
+      c.inflow30dProjected,
+      c.inflow60dTotal,
+      c.inflow90dTotal,
+    ]) {
+      addDecimal(c.currency, raw);
+    }
+  }
+
+  for (const r of input.overServicedRetainers.slice(0, PROJECT_RETAINER_BRIEF_OVER_SERVICED_MAX)) {
+    if (r.currency) {
+      addDecimal(r.currency, r.effectiveRate);
+      addDecimal(r.currency, r.netMarginAmount);
+    }
+  }
+
+  for (const b of input.collectionBottlenecks.slice(0, PROJECT_RETAINER_BRIEF_BOTTLENECKS_MAX)) {
+    addDecimal(b.currency, b.amount);
+  }
+
+  return byCurrency;
+}
+
+function hasCrossCurrencyAmountPairing(
+  proseFields: readonly string[],
+  input: ProjectRetainerMonthEndBriefInput,
+  trustedTexts: readonly string[],
+): boolean {
+  const allowedByCurrency = buildAllowedValuesByCurrency(input);
+  const symbolToCurrency: Record<string, ProjectRetainerBriefCurrency> = {
+    '₫': 'VND',
+    $: 'USD',
+    '€': 'EUR',
+  };
+  const patterns: ReadonlyArray<{
+    re: RegExp;
+    extract: (m: RegExpExecArray) => [string, ProjectRetainerBriefCurrency] | null;
+  }> = [
+    {
+      re: /(?<![0-9A-Za-z])(\d+(?:[.,]\d+)*)\s*(VND|USD|EUR)\b/gi,
+      extract: (m) => [m[1]!, m[2]!.toUpperCase() as ProjectRetainerBriefCurrency],
+    },
+    {
+      re: /(?<![0-9A-Za-z])(\d+(?:[.,]\d+)*)\s*([₫$€])/g,
+      extract: (m) => {
+        const cur = symbolToCurrency[m[2]!];
+        return cur ? [m[1]!, cur] : null;
+      },
+    },
+    {
+      re: /([₫$€])\s*-?(\d+(?:[.,]\d+)*)(?![0-9A-Za-z%])/g,
+      extract: (m) => {
+        const cur = symbolToCurrency[m[1]!];
+        return cur ? [m[2]!, cur] : null;
+      },
+    },
+    {
+      re: /\b(VND|USD|EUR)(?::\s*|\s+)-?(\d+(?:[.,]\d+)*)(?![0-9A-Za-z%-]|\s+(?:dự án|projects?|retainers?|ngày|days?)\b)/gi,
+      extract: (m) => [m[2]!, m[1]!.toUpperCase() as ProjectRetainerBriefCurrency],
+    },
+  ];
+
+  for (const rawField of proseFields) {
+    const field = stripTrustedPhrases(rawField, trustedTexts);
+    for (const { re, extract } of patterns) {
+      re.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(field)) !== null) {
+        const pair = extract(match);
+        if (!pair) continue;
+        const [numToken, currency] = pair;
+        const allowed = allowedByCurrency.get(currency);
+        if (!allowed || !allowed.has(numToken)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function validateProseField(
@@ -1110,7 +1315,9 @@ export function verifyProjectRetainerMonthEndBriefOutput(
       }
       canExecute = true;
     } else if (kind === 'rollover_cycle') {
-      if (!capability.canManage || !capability.canRollover) return null;
+      if (!capability.canManage || !capability.canRollover || capability.rolloverTarget === null) {
+        return null;
+      }
       canExecute = true;
     } else if (kind === 'spawn_sop') {
       if (!capability.canManage || !capability.canSpawnSop) return null;
@@ -1134,6 +1341,12 @@ export function verifyProjectRetainerMonthEndBriefOutput(
     if (label === null || reason === null) return null;
 
     allProsePieces.push(label, reason);
+    const resolvedVatRate =
+      kind === 'propose_billing'
+        ? ((milestoneId !== null
+            ? capability.defaultVatRateByMilestone.get(milestoneId)
+            : undefined) ?? capability.defaultVatRate)
+        : null;
     recommendedActions.push({
       kind,
       projectId: capability.projectId,
@@ -1142,6 +1355,10 @@ export function verifyProjectRetainerMonthEndBriefOutput(
       label,
       reason,
       canExecute,
+      ...(kind === 'rollover_cycle' && capability.rolloverTarget !== null
+        ? { rolloverTarget: capability.rolloverTarget }
+        : {}),
+      ...(resolvedVatRate !== null ? { defaultVatRate: resolvedVatRate } : {}),
     });
   }
 
@@ -1166,6 +1383,10 @@ export function verifyProjectRetainerMonthEndBriefOutput(
 
   const outside = summaryNumbersOutside(normalizedForSign, summaryInput);
   if (outside.length > 0) return null;
+
+  if (hasCrossCurrencyAmountPairing(allProsePieces, input, trustedTexts)) {
+    return null;
+  }
 
   return {
     summary,

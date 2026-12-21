@@ -96,9 +96,23 @@ describe('CRM activity log contracts (#9550)', () => {
   });
 
   it('validates deal timeline filter values and party activity query bounds', () => {
-    expect(CRM_TIMELINE_FILTERS).toEqual(['all', 'meetings_calls', 'notes', 'bookings', 'quotes_chats']);
-    const q = zCrmDealTimelineQuery.parse({ dealId: DEAL_ID, filter: 'meetings_calls', limit: 25 });
-    expect(q.filter).toBe('meetings_calls');
+    expect(CRM_TIMELINE_FILTERS).toEqual([
+      'all',
+      'emails',
+      'calls',
+      'conversations',
+      'meetings',
+      'notes',
+      'tasks',
+      'events',
+      'meetings_calls',
+      'bookings',
+      'quotes_chats',
+    ]);
+    for (const filter of CRM_TIMELINE_FILTERS) {
+      const parsed = zCrmDealTimelineQuery.parse({ dealId: DEAL_ID, filter, limit: 25 });
+      expect(parsed.filter).toBe(filter);
+    }
 
     const pq = zCrmPartyActivityListQuery.parse({ partyId: PARTY_ID, kind: 'call', limit: 10 });
     expect(pq.kind).toBe('call');

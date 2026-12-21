@@ -496,4 +496,184 @@ describe('Wave 35D Slice 3: ProjectRetainerMonthEndBriefDialog, Trigger, Wiring 
       await domHarness.teardownScopedDom();
     }
   });
+
+  it('inherits project VAT default in billing confirmation, lets user choose 0%/8%/10%/KCT before confirming, and resolves rollover target beyond top-8 bottlenecks (#10975)', async () => {
+    const BEYOND_TOP8_PROJ_ID = '55555555-5555-4555-8555-555555555555';
+    const BEYOND_TOP8_NEXT_ID = '66666666-6666-4666-8666-666666666666';
+
+    state.mutationHandlers.set('projects.retainer.batchRequestBillingProposals', async () => ({
+      createdCount: 1,
+      alreadyProposedCount: 0,
+      alreadyInvoicedCount: 0,
+      skippedCount: 0,
+      items: [],
+    }));
+    state.mutationHandlers.set('projects.retainer.batchMonthEndRollover', async () => ({
+      createdCount: 1,
+      alreadyMaterializedCount: 0,
+      skippedCount: 0,
+      items: [],
+    }));
+
+    const polishBrief: ProjectRetainerMonthEndBriefResult = {
+      ...SAMPLE_BRIEF,
+      recommendedActions: [
+        {
+          kind: 'propose_billing',
+          projectId: PROJ_ID,
+          milestoneId: MILE_ID,
+          projectLabel: 'Vận hành SME',
+          label: 'Đề xuất hóa đơn nháp',
+          reason: 'Sẵn sàng gửi duyệt hóa đơn 15.000.000 VND.',
+          canExecute: true,
+          defaultVatRate: '0%',
+        },
+        {
+          kind: 'rollover_cycle',
+          projectId: BEYOND_TOP8_PROJ_ID,
+          milestoneId: null,
+          projectLabel: 'Retainer Beyond Top 8',
+          label: 'Mở kỳ tháng này',
+          reason: 'Chưa mở mốc chu kỳ kỳ 2026-12.',
+          canExecute: true,
+        },
+        {
+          kind: 'rollover_cycle',
+          projectId: BEYOND_TOP8_NEXT_ID,
+          milestoneId: null,
+          projectLabel: 'Retainer Next Month',
+          label: 'Mở kỳ tháng sau',
+          reason: 'Chưa mở mốc chu kỳ kỳ kế tiếp.',
+          canExecute: true,
+          rolloverTarget: 'next_month',
+        },
+      ],
+      rolloverTargetByProject: {
+        [PROJ_ID]: 'next_month',
+        [BEYOND_TOP8_PROJ_ID]: 'current_month',
+        [BEYOND_TOP8_NEXT_ID]: 'next_month',
+      },
+    };
+
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    try {
+      await act(async () => {
+        root.render(
+          wrap(
+            'vi',
+            <ProjectRetainerMonthEndBriefDialog
+              slug="org-a"
+              billingMonth="2026-12"
+              open
+              onOpenChange={() => {}}
+              initialBrief={polishBrief}
+            />,
+          ),
+        );
+      });
+
+      // 1) propose_billing opens confirmation with inherited defaultVatRate ('0%') and >= 44px touch target.
+      const billingTrigger = findByTestId(
+        container,
+        `retainer-brief-trigger-propose_billing-${PROJ_ID}`,
+      );
+      expect(billingTrigger).not.toBeNull();
+      await act(async () => {
+        billingTrigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      expect(state.mutationCalls).toHaveLength(0);
+      const vatSelect = findByTestId(container, 'retainer-brief-vat-select');
+      expect(vatSelect).not.toBeNull();
+      expect(vatSelect!.value).toBe('0%');
+      expect(vatSelect!.options.map((o) => o.value)).toEqual(['8%', '10%', '0%', 'KCT']);
+
+      // Change VAT rate to '10%' and confirm -> forwards vatRate: '10%' to batchRequestBillingProposals.
+      await act(async () => {
+        for (const opt of vatSelect!.options) opt.selected = opt.value === '10%';
+        vatSelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      });
+      const confirmBtn = findByTestId(container, 'retainer-brief-action-confirm-btn');
+      await act(async () => {
+        confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(state.mutationCalls).toHaveLength(1);
+      expect(state.mutationCalls[0]?.route).toBe('projects.retainer.batchRequestBillingProposals');
+      expect((state.mutationCalls[0]?.input as { vatRate: string } | undefined)?.vatRate).toBe(
+        '10%',
+      );
+
+      // 2) rollover_cycle for project absent from top-8 collectionBottlenecks resolves target from rolloverTargetByProject ('current_month').
+      const rolloverCurrentTrigger = findByTestId(
+        container,
+        `retainer-brief-trigger-rollover_cycle-${BEYOND_TOP8_PROJ_ID}`,
+      );
+      expect(rolloverCurrentTrigger).not.toBeNull();
+      await act(async () => {
+        rolloverCurrentTrigger!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      const confirmBoxCurrent = findByTestId(container, 'retainer-brief-action-confirm');
+      expect(confirmBoxCurrent?.textContent ?? '').toContain('còn thiếu cho kỳ 2026-12');
+      await act(async () => {
+        findByTestId(container, 'retainer-brief-action-confirm-btn')!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(state.mutationCalls).toHaveLength(2);
+      expect(state.mutationCalls[1]?.route).toBe('projects.retainer.batchMonthEndRollover');
+      expect(state.mutationCalls[1]?.input).toMatchObject({
+        billingMonth: '2026-12',
+        projectIds: [BEYOND_TOP8_PROJ_ID],
+        target: 'current_month',
+        spawnTasks: true,
+      });
+
+      // 3) rollover_cycle with explicit rolloverTarget: 'next_month' displays next-month hint and submits 'next_month'.
+      const rolloverNextTrigger = findByTestId(
+        container,
+        `retainer-brief-trigger-rollover_cycle-${BEYOND_TOP8_NEXT_ID}`,
+      );
+      expect(rolloverNextTrigger).not.toBeNull();
+      await act(async () => {
+        rolloverNextTrigger!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      const confirmBoxNext = findByTestId(container, 'retainer-brief-action-confirm');
+      expect(confirmBoxNext?.textContent ?? '').toContain('kỳ kế tiếp sau 2026-12');
+      await act(async () => {
+        findByTestId(container, 'retainer-brief-action-confirm-btn')!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(state.mutationCalls).toHaveLength(3);
+      expect(state.mutationCalls[2]?.input).toMatchObject({
+        billingMonth: '2026-12',
+        projectIds: [BEYOND_TOP8_NEXT_ID],
+        target: 'next_month',
+      });
+    } finally {
+      await domHarness.teardownScopedDom();
+    }
+  });
 });

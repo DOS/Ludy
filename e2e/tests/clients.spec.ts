@@ -1,61 +1,48 @@
-// The multi-client home screen (issue #318), end to end: an accountant with two companies lands on the overview, sees
-// each company's waiting invoices and VAT deadline (quarterly for one, not chosen for the other), opens a company with
-// one click and comes back from the sidebar.
-import { fileURLToPath } from 'node:url';
+// Multi-org landing and retirement of legacy /clients dashboard (#11001): a user with two companies landing on / or
+// visiting /clients goes straight to their first org's Vy workspace and switches to their second org via the top-right
+// org switcher dropdown, with no /clients accounting-firm table and no trapped back-button loop.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
-const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
-const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
-
-test('an accountant sees every company on one screen and opens one with a click', async ({ page }) => {
+test('a multi-org user landing on / or /clients goes straight to their org and switches via the org dropdown', async ({ page }) => {
   await page.goto('/');
   await signInNewUser(page, newEmail('clients'));
   const first = await createOrg(page, 'Công ty An Bình');
-  // A new org opens on the overview (#3225); the uploads are on the Inbox.
-  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
 
-  await test.step('the first company files quarterly and has an invoice waiting', async () => {
-    await page.locator('input[type=file]').setInputFiles(INVOICE);
-    await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
-    await page.getByTestId('rail-settings-link').click();
-    // The period shows its value with a "Sửa" button; the select appears after it, saves on change and closes.
-    const vat = page.locator('dt', { hasText: 'Kỳ khai thuế GTGT' }).locator('..');
-    await vat.getByRole('button', { name: 'Sửa' }).click();
-    await page.getByRole('combobox', { name: 'Kỳ khai thuế GTGT' }).selectOption({ label: 'Theo quý' });
-    await expect(page.getByRole('combobox', { name: 'Kỳ khai thuế GTGT' })).toHaveCount(0);
-    await expect(vat.getByText('Theo quý', { exact: true })).toBeVisible();
-    await expect(vat.getByRole('button', { name: 'Sửa' })).toBeEnabled();
-  });
-
-  const second = await test.step('a second company', async () => {
+  const second = await test.step('create a second organization', async () => {
     await page.goto('/onboarding');
     return createOrg(page, 'Công ty Bình Minh');
   });
 
-  await test.step('signing in again lands on the overview of both companies', async () => {
+  await test.step('landing on / goes straight to the first organization Vy workspace without /clients', async () => {
     await page.goto('/');
-    await expect(page).toHaveURL(/\/clients$/);
-    await expect(page.getByRole('heading', { name: 'Tổng quan các doanh nghiệp' })).toBeVisible();
-    const anBinh = page.getByRole('row').filter({ hasText: 'Công ty An Bình' });
-    const binhMinh = page.getByRole('row').filter({ hasText: 'Công ty Bình Minh' });
-    await expect(anBinh.getByRole('link', { name: '1', exact: true })).toBeVisible();
-    await expect(anBinh.getByText(/^Quý [1-4]\/\d{4} · (còn \d+ ngày|hạn cuối là hôm nay)$/)).toBeVisible();
-    await expect(binhMinh.getByText('Chưa chọn kỳ khai thuế')).toBeVisible();
-    await expect(binhMinh.getByRole('link', { name: 'Chọn kỳ khai' })).toBeVisible();
-    // The company with a deadline comes first.
-    await expect(page.getByRole('row').nth(1)).toContainText('Công ty An Bình');
+    await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
+    await expect(page.getByRole('heading', { name: 'Tổng quan các doanh nghiệp' })).toHaveCount(0);
   });
 
-  await test.step('one click opens a company, and the sidebar leads back', async () => {
-    await page.getByRole('link', { name: 'Công ty Bình Minh' }).click();
+  await test.step('visiting legacy /clients redirects cleanly to the first organization without trapping the user', async () => {
+    await page.goto(`/${second}/vy`);
     await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
+    await page.goto('/clients');
+    await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
+    // Replacing the redirect hop keeps Back cleanly on the previous screen rather than bouncing through /clients.
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
+  });
+
+  await test.step('the account popover switches to the other org directly with no All companies link', async () => {
     const topBar = page.getByRole('banner');
     await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
-    await topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' }).click();
-    await expect(page).toHaveURL(/\/clients$/);
-    await page.getByRole('row').filter({ hasText: 'Công ty An Bình' }).getByRole('link', { name: '1', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/${first}/inbox$`));
-    await expect(page.getByRole('link', { name: SELLER })).toBeVisible();
+    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
+    await topBar.getByRole('button', { name: /^Tổ chức:/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Công ty An Bình' }).click();
+    await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
+  });
+
+  await test.step('at 360px visiting /clients redirects cleanly with no horizontal overflow', async () => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.goto('/clients');
+    await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   });
 });

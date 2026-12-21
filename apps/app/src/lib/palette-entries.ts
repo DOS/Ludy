@@ -246,7 +246,6 @@ export interface QuickActionPaletteStrings {
   currentChoice: string;
   switchOrg: (name: string) => string;
   switchLocale: (name: string) => string;
-  allClients: string;
   addOrg: string;
   themeName: (theme: ThemeSetting) => string;
   signOut: string;
@@ -268,7 +267,6 @@ export function buildQuickActionEntries({
   onAskNotesVy,
   hrHandlers,
   onSwitchOrg,
-  onOpenClients,
   onAddOrg,
   onSetLocale,
   onSetTheme,
@@ -289,7 +287,6 @@ export function buildQuickActionEntries({
   onAskNotesVy?: (() => void) | undefined;
   hrHandlers?: Partial<HrQuickActionHandlers> | undefined;
   onSwitchOrg: (orgSlug: string) => void;
-  onOpenClients: () => void;
   onAddOrg: () => void;
   onSetLocale: (locale: Locale) => void;
   onSetTheme: (theme: ThemeSetting) => void;
@@ -349,57 +346,32 @@ export function buildQuickActionEntries({
     })),
   };
 
-  const orgSubmenuChildren: PaletteEntry[] =
-    otherOrgs.length > 0
-      ? [
-          ...otherOrgs.map((o) => ({
-            id: `switch-org:${o.slug}`,
-            group: 'orgs' as const,
-            label: o.name,
-            keywords: o.slug,
-            run: () => onSwitchOrg(o.slug),
-          })),
-          {
-            id: 'switch-org:clients',
-            group: 'orgs' as const,
-            label: strings.allClients,
-            keywords: 'all clients companies tat ca doanh nghiep danh sach to chuc',
-            run: onOpenClients,
-          },
-          {
-            id: 'switch-org:add',
-            group: 'orgs' as const,
-            label: strings.addOrg,
-            keywords: 'add organization new org onboarding them to chuc tao doanh nghiep',
-            run: onAddOrg,
-          },
-        ]
-      : [
-          {
-            id: 'switch-org:add',
-            group: 'orgs' as const,
-            label: strings.addOrg,
-            keywords: 'add organization new org onboarding them to chuc tao doanh nghiep',
-            run: onAddOrg,
-          },
-          {
-            id: 'switch-org:clients',
-            group: 'orgs' as const,
-            label: strings.allClients,
-            keywords: 'all clients companies tat ca doanh nghiep danh sach to chuc',
-            run: onOpenClients,
-          },
-        ];
+  const orgSubmenuChildren: PaletteEntry[] = [
+    ...otherOrgs.map((o) => ({
+      id: `switch-org:${o.slug}`,
+      group: 'orgs' as const,
+      label: o.name,
+      keywords: o.slug,
+      run: () => onSwitchOrg(o.slug),
+    })),
+    {
+      id: 'switch-org:add',
+      group: 'orgs' as const,
+      label: strings.addOrg,
+      keywords: 'add organization new org onboarding them to chuc tao doanh nghiep',
+      run: onAddOrg,
+    },
+  ];
 
   const switchOrgEntry: PaletteEntry = {
     id: 'action:switch-org',
     group: 'actions',
     label: strings.switchOrgAction,
     ...(currentOrgName ? { badge: currentOrgName } : {}),
-    keywords: 'doi to chuc switch organization org client doanh nghiep cong ty tat ca doanh nghiep them to chuc add organization',
+    keywords: 'doi to chuc switch organization org doanh nghiep cong ty them to chuc add organization',
     run: () => {
       if (otherOrgs[0]) onSwitchOrg(otherOrgs[0].slug);
-      else onOpenClients();
+      else onAddOrg();
     },
     children: orgSubmenuChildren,
   };

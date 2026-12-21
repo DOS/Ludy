@@ -35,8 +35,8 @@ interface FieldSpec {
   ops: Readonly<Record<string, z.ZodType | null>>;
 }
 
-// Deals (crm plan 4.3): the sixth field is the date a deal is expected to close, which "overdue" and "within next N days"
-// read on open deals only.
+// Deals (crm plan 4.3): the sixth field is the date a deal is expected to close, which "overdue", "within next N days",
+// and "this month" read on open deals only; `needs_followup` filters by active open follow-up reminders.
 const DEAL_FIELDS = {
   search: { label: 'Tìm kiếm', ops: { contains: text } },
   stage: { label: 'Giai đoạn', ops: { in: ids } },
@@ -44,7 +44,11 @@ const DEAL_FIELDS = {
   owner: { label: 'Người phụ trách', ops: { is: zId, is_me: none, is_empty: none } },
   party: { label: 'Liên hệ', ops: { is: zId } },
   amount: { label: 'Giá trị', ops: { gte: amount, lte: amount } },
-  expected_close: { label: 'Dự kiến chốt', ops: { before: zLocalDate, after: zLocalDate, overdue: none, within_next_days: days, is_empty: none } },
+  expected_close: {
+    label: 'Dự kiến chốt',
+    ops: { before: zLocalDate, after: zLocalDate, overdue: none, within_next_days: days, this_month: none, is_empty: none },
+  },
+  needs_followup: { label: 'Cần theo dõi', ops: { is: yesNo } },
   created: { label: 'Ngày tạo', ops: { within_last_days: days } },
 } as const satisfies Record<string, FieldSpec>;
 

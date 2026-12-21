@@ -90,6 +90,12 @@ import {
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import { zCapitalizationGuardInput, zCapitalizationGuardReport } from './capitalization-guard.ts';
 import {
+  zStatementLineDrilldown,
+  zStatementLineDrilldownInput,
+  zStatementVarianceCommentaryInput,
+  zStatementVarianceCommentaryOut,
+} from './finance-statement-variance.ts';
+import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
   zIntakeBatch,
@@ -463,6 +469,12 @@ import {
   zCarryForwardResolveAsk,
   zCarryForwardResolveOut,
 } from './finance-month-end.ts';
+import {
+  zFinanceWorkingCapitalAsk,
+  zFinanceWorkingCapitalCommentaryAsk,
+  zFinanceWorkingCapitalCommentaryOut,
+  zFinanceWorkingCapitalOut,
+} from './finance-working-capital.ts';
 import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
@@ -1486,6 +1498,11 @@ export const financeContractParts = {
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
   },
+  // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
+  financeWorkingCapital: {
+    workbench: oc.input(zFinanceWorkingCapitalAsk).output(zFinanceWorkingCapitalOut),
+    commentary: oc.input(zFinanceWorkingCapitalCommentaryAsk).output(zFinanceWorkingCapitalCommentaryOut),
+  },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
@@ -1614,6 +1631,9 @@ export const financeContractParts = {
     statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
     // Issue #967: HTKK XML export with optional B03-DNN (PL_LCTTTT) cash flow appendix (records finance.statements.export).
     statementsHtkkExport: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional(), cashFlowMethod: zCashFlowMethod.optional() })).output(zStatementsHtkkExport),
+    // Wave 7C-1A (#10958): line-item GL drilldown for B01/B02/B03 and metered PII-free Ly variance commentary.
+    statementLineDrilldown: oc.input(zStatementLineDrilldownInput).output(zStatementLineDrilldown),
+    statementVarianceCommentary: oc.input(zStatementVarianceCommentaryInput).output(zStatementVarianceCommentaryOut),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first

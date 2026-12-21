@@ -2115,7 +2115,59 @@ const zB09Notes = z.object({
   payables: z.object({ rows: z.array(zB09PartyLine), total: zB09PartyTotal }),
   equity: z.object({ rows: z.array(zB09AccountLine), total: zB09MovementTotal }),
 });
+const zDeltaMoneyInline = z.string().regex(/^-?\d{1,17}(\.\d{1,4})?$/, 'decimal delta string');
+export const zStatementLineVarianceInline = z.object({
+  prior: zMoney,
+  deltaVnd: zDeltaMoneyInline,
+  deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
+  direction: z.enum(['up', 'down', 'flat']),
+  material: z.boolean(),
+});
+const zStatementVarianceMapInline = z.record(z.string(), zStatementLineVarianceInline);
+const zStatementTopMoverInline = z.object({
+  statement: z.enum(['b01', 'b02', 'b03']),
+  code: z.string(),
+  label: z.string(),
+  category: z.enum([
+    'revenue',
+    'cogs',
+    'margin',
+    'operating_expense',
+    'financial',
+    'profit',
+    'cash',
+    'receivables',
+    'inventory',
+    'fixed_assets',
+    'payables',
+    'loans',
+    'equity',
+    'cash_flow',
+    'other',
+  ]),
+  total: z.boolean(),
+  current: zMoney,
+  prior: zMoney,
+  deltaVnd: zDeltaMoneyInline,
+  deltaPct: z.string().regex(/^-?\d+\.\d{2}$/, 'decimal percentage string').nullable(),
+  direction: z.enum(['up', 'down']),
+  isNew: z.boolean(),
+});
+const zStatementsVarianceInline = z.object({
+  b01StartOfYear: zStatementVarianceMapInline.nullable(),
+  b02LastYear: zStatementVarianceMapInline.nullable(),
+  b02Previous: zStatementVarianceMapInline.nullable(),
+  b03LastYear: zStatementVarianceMapInline.nullable(),
+  topMovers: z.object({
+    b01: z.array(zStatementTopMoverInline),
+    b02: z.array(zStatementTopMoverInline),
+    b02Basis: z.enum(['previous', 'lastYear']).nullable(),
+    b03: z.array(zStatementTopMoverInline),
+    combined: z.array(zStatementTopMoverInline),
+  }),
+});
 export const zFinancialStatements = z.object({
+  legalEntityId: zId.optional(),
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),
@@ -2128,6 +2180,7 @@ export const zFinancialStatements = z.object({
     lastYear: zComparedPeriod.nullable(),
     previous: zComparedPeriod.nullable(),
   }),
+  variance: zStatementsVarianceInline.optional(),
 });
 
 export const zAccountLedger = z.object({

@@ -23,6 +23,7 @@ import {
   zProjectRetainerMonthEndConsoleInput,
   type ProjectBudgetCurrency,
   type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneVatRate,
   type ProjectRetainerBatchBillingItemStatus,
   type ProjectRetainerBatchMonthEndRolloverItem,
   type ProjectRetainerBatchMonthEndRolloverResult,
@@ -1068,11 +1069,17 @@ export interface ProjectRetainerMonthEndBriefInputs {
   overServicedRetainers: ProjectRetainerBriefOverServicedItem[];
   underUtilizedChurnRisks: ProjectRetainerBriefChurnRiskItem[];
   collectionBottlenecks: ProjectRetainerBriefCollectionBottleneckItem[];
+  rolloverTargetByProject: Record<string, ProjectRetainerBatchRolloverTarget>;
   includesPrivateProjects: boolean;
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
   truncated: boolean;
+}
+
+function parseRetainerVatRate(raw: string | null | undefined): ProjectMilestoneVatRate | null {
+  if (raw === '8%' || raw === '10%' || raw === '0%' || raw === 'KCT') return raw;
+  return null;
 }
 
 const BRIEF_BOTTLENECK_PRIORITY: Record<ProjectRetainerMonthEndBriefBottleneckKind, number> = {
@@ -1192,6 +1199,7 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       overServicedRetainers: [],
       underUtilizedChurnRisks: [],
       collectionBottlenecks: [],
+      rolloverTargetByProject: {},
       includesPrivateProjects: false,
       aiAllowed,
       aiStopped,
@@ -1219,13 +1227,45 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       return makeEmpty(true, consoleData.truncated);
     }
 
-    const inflowsData = await loadProjectsUpcomingCashInflows(ctx, {
-      asOf: asOfDate,
-      horizonDays: 90,
-      summaryOnly: false,
-    });
+    const managedProjectIds = managedRows.map((r) => r.projectId);
+    const [inflowsData, { rows: vatRows }] = await Promise.all([
+      loadProjectsUpcomingCashInflows(ctx, {
+        asOf: asOfDate,
+        horizonDays: 90,
+        summaryOnly: false,
+      }),
+      sql<{ project_id: string; vat_rate: string | null }>`
+        SELECT DISTINCT ON (prop.project_id)
+          prop.project_id,
+          prop.payload ->> 'vatRate' AS vat_rate
+        FROM ludy_projects.project_automation_proposal prop
+        WHERE prop.org_id = ${ctx.orgId}::uuid
+          AND prop.project_id = ANY(${managedProjectIds}::uuid[])
+          AND prop.action_type = 'create_milestone_invoice_draft'
+          AND prop.status IN ('approved', 'pending')
+          AND (
+            prop.status = 'approved'
+            OR prop.expires_at IS NULL
+            OR prop.expires_at > pg_catalog.now()
+          )
+          AND prop.payload ->> 'vatRate' IN ('8%', '10%', '0%', 'KCT')
+        ORDER BY
+          prop.project_id,
+          CASE WHEN prop.status = 'approved' THEN 0 ELSE 1 END,
+          prop.created_at DESC,
+          prop.id DESC`.execute(ctx.trx),
+    ]);
+
+    const defaultVatRateByProject = new Map<string, ProjectMilestoneVatRate>();
+    for (const vr of vatRows) {
+      const parsed = parseRetainerVatRate(vr.vat_rate);
+      if (parsed !== null) {
+        defaultVatRateByProject.set(vr.project_id, parsed);
+      }
+    }
 
     const managedRowById = new Map<string, ProjectRetainerMonthEndRow>();
+    const rolloverTargetByProject: Record<string, ProjectRetainerBatchRolloverTarget> = {};
     let totalContractedHoursDec: DecimalValue = ZERO;
     let totalLoggedMinutes = 0;
     let totalOverageHoursDec: DecimalValue = ZERO;
@@ -1244,6 +1284,13 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
     for (const row of managedRows) {
       managedRowById.set(row.projectId, row);
       if (row.visibility === 'private') includesPrivateProjects = true;
+      if (row.canManage && row.cadenceConfigured) {
+        if (!row.milestoneMaterialized) {
+          rolloverTargetByProject[row.projectId] = 'current_month';
+        } else if (!row.nextMilestoneMaterialized) {
+          rolloverTargetByProject[row.projectId] = 'next_month';
+        }
+      }
 
       if (row.healthStatus === 'over_serviced') overServicedCount += 1;
       else if (row.healthStatus === 'near_cap') nearCapCount += 1;
@@ -1359,6 +1406,8 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
 
     const bottleneckByKey = new Map<string, ProjectRetainerBriefCollectionBottleneckItem>();
     for (const row of managedRows) {
+      // Exclude projects without a configured retainer cadence (retainer_cadence === null).
+      if (!row.cadenceConfigured) continue;
       const feeDec = row.feeAmount !== null ? money(row.feeAmount) : ZERO;
       const currency: ProjectBudgetCurrency = row.feeCurrency ?? 'VND';
       const sopPending = row.pendingPlaybookCount + row.pendingTemplateCount;
@@ -1402,6 +1451,8 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
         nextMilestoneMaterialized: row.nextMilestoneMaterialized,
         sopPendingCount: sopPending,
         canManage: row.canManage,
+        rolloverTarget: rolloverTargetByProject[row.projectId] ?? null,
+        defaultVatRate: defaultVatRateByProject.get(row.projectId) ?? null,
       });
     }
 
@@ -1416,18 +1467,16 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       if (milestoneId === null && bottleneckByKey.has(`${item.projectId}:none`)) continue;
 
       const matchedRow = managedRowById.get(item.projectId);
-      const sopPending = matchedRow
-        ? matchedRow.pendingPlaybookCount + matchedRow.pendingTemplateCount
-        : 0;
+      // Exclude non-retainer projects, unmanaged projects, and retainer projects with retainer_cadence === null.
+      if (!matchedRow || !matchedRow.cadenceConfigured) continue;
+      const sopPending = matchedRow.pendingPlaybookCount + matchedRow.pendingTemplateCount;
       const matchesCurrentMilestone =
-        matchedRow !== undefined &&
-        matchedRow.milestoneId !== null &&
-        matchedRow.milestoneId === milestoneId;
+        matchedRow.milestoneId !== null && matchedRow.milestoneId === milestoneId;
 
       bottleneckByKey.set(key, {
         projectId: item.projectId,
         milestoneId,
-        label: sanitizeBriefLabel(item.projectName ?? 'Project', 'Project'),
+        label: sanitizeBriefLabel(item.projectName ?? matchedRow.projectName, 'Retainer Project'),
         milestoneLabel: item.milestoneName
           ? sanitizeBriefLabel(item.milestoneName, 'Milestone')
           : null,
@@ -1436,13 +1485,17 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
         amount: item.amount,
         dueOn: item.expectedDate,
         billingStatus: matchesCurrentMilestone ? matchedRow.billingStatus : null,
-        billingProposalId: matchesCurrentMilestone ? matchedRow.billingProposalId : null,
+        billingProposalId:
+          matchesCurrentMilestone && matchedRow.billingStatus === 'invoice_proposed'
+            ? matchedRow.billingProposalId
+            : null,
         billingReadyToPropose: matchesCurrentMilestone ? matchedRow.billingReadyToPropose : false,
-        milestoneMaterialized:
-          milestoneId !== null || (matchedRow?.milestoneMaterialized ?? false),
-        nextMilestoneMaterialized: matchedRow?.nextMilestoneMaterialized ?? true,
+        milestoneMaterialized: matchedRow.milestoneMaterialized,
+        nextMilestoneMaterialized: matchedRow.nextMilestoneMaterialized,
         sopPendingCount: sopPending,
-        canManage: true,
+        canManage: matchedRow.canManage,
+        rolloverTarget: rolloverTargetByProject[item.projectId] ?? null,
+        defaultVatRate: defaultVatRateByProject.get(item.projectId) ?? null,
       });
     }
 
@@ -1503,6 +1556,7 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       overServicedRetainers,
       underUtilizedChurnRisks,
       collectionBottlenecks,
+      rolloverTargetByProject,
       includesPrivateProjects,
       aiAllowed: true,
       aiStopped,

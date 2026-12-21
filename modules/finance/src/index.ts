@@ -66,7 +66,7 @@ import { financeToday } from './today.ts';
 import { periodLock, periodLockStateQuery, periodUnlock } from './period-lock.ts';
 import { booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-regime.ts';
 import { bookEntitiesList } from './legal-entity.ts';
-import { statementsExport, statementsPeriodQuery } from './statements.ts';
+import { statementLineDrilldownQuery, statementsExport, statementsPeriodQuery } from './statements.ts';
 export { balances } from './statements.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
 import { printPayload } from './voucher-print.ts';
@@ -95,6 +95,7 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
+import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
 import {
   financeManagerialPnlQuery,
   financeSupplierRiskScanQuery,
@@ -492,6 +493,7 @@ export * from './domain/money.ts';
 export * from './domain/ledger.ts';
 export { postJournalEntry, postNewEntry, sourceRevisionError } from './ledger.ts';
 export * from './domain/b03-cash-flow.ts';
+export * from './domain/statement-variance.ts';
 export * from './domain/b09-notes.ts';
 export * from './domain/tt133-reports.ts';
 export * from './domain/tt99-reports.ts';
@@ -638,6 +640,13 @@ export {
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
 export * from './domain/supplier-risk.ts';
+export {
+  financeWorkingCapitalWorkbench,
+  financeWorkingCapitalWorkbenchQuery,
+  zFinanceWorkingCapitalInput,
+  type FinanceWorkingCapitalInput,
+} from './working-capital.ts';
+export * from './domain/working-capital.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -729,6 +738,7 @@ export const financeQueries: FinanceQueryList = [
   ledgerAccountQuery,
   ledgerBookQuery,
   statementsPeriodQuery,
+  statementLineDrilldownQuery,
   financeCashForecastQuery,
   ...cashForecastItemQueries,
   financeAgingQuery,
@@ -866,6 +876,7 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  financeWorkingCapitalWorkbenchQuery,
   financeTaxCalendarHubQuery,
   financeFixedAssetCapitalizationGuardQuery,
   printPayload,

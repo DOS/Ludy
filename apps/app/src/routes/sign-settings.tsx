@@ -553,6 +553,7 @@ export function SignSettingsView({
                               </Label>
                               <Input
                                 id={`ca-${provider}-client-id`}
+                                placeholder="Client ID"
                                 value={form.clientId}
                                 onChange={(e) => updateLiveField(provider, 'clientId', e.target.value)}
                               />
@@ -565,6 +566,7 @@ export function SignSettingsView({
                                 id={`ca-${provider}-client-key`}
                                 type="password"
                                 autoComplete="new-password"
+                                placeholder="Client Secret / Client Key"
                                 value={form.clientKey}
                                 onChange={(e) => updateLiveField(provider, 'clientKey', e.target.value)}
                               />
@@ -611,9 +613,15 @@ export function SignSettingsView({
                           <Input
                             id={`ca-${provider}-endpoint`}
                             value={form.baseUrl}
-                            placeholder="https://"
+                            placeholder={provider === 'misa_wesign' ? 'https://developer.misa.vn/apis' : 'https://'}
+                            aria-describedby={provider === 'misa_wesign' ? 'ca-misa_wesign-endpoint-hint' : undefined}
                             onChange={(e) => updateLiveField(provider, 'baseUrl', e.target.value)}
                           />
+                          {provider === 'misa_wesign' ? (
+                            <p id="ca-misa_wesign-endpoint-hint" className="text-xs text-muted-foreground">
+                              {t('misaEndpointHint')}
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="flex flex-wrap gap-1.5 pt-1">

@@ -521,8 +521,9 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     expect(await answer('/channels/oauth/x/callback')).toEqual({ path: '/channels/oauth/x/callback', notFound: true });
     // The kernel's own screens open whatever the modules.
     session.modules = ['kernel'];
+    expect(outsideInstalled(session.modules, '/onboarding')).toBe(true);
+    expect(await answer('/onboarding')).toEqual({ path: '/onboarding', notFound: false });
     expect(outsideInstalled(session.modules, '/clients')).toBe(true);
-    expect(await answer('/clients')).toEqual({ path: '/clients', notFound: false });
   });
 
   it('shows the not-found page at the root outside an org, and inside the org frame for a mistyped org address', async () => {

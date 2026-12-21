@@ -15,10 +15,14 @@ import { isLoopbackHost, type DesktopConfig } from './config.ts';
 import { isExpectedUiOrigin, isWindowMainFrameSender } from './capture/ui-bundle.ts';
 
 const FOCUS_SHORTCUT = 'CommandOrControl+Shift+Space';
+const MAX_URL_LENGTH = 2048;
 const MAX_NOTIFICATION_CODE_POINTS = 256;
 const MAX_RAW_NOTIFICATION_INPUT = 4096;
 const MAX_NOTIFICATION_ROUTE_LENGTH = 256;
+const UNSAFE_URL_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const TRAILING_COMBINING_OR_SPACE_RE = /(?:\p{Mn}|\s)+$/u;
+const ORPHAN_TRAILING_COMBINING_RE = /(?:^|\s)\p{Mn}+$/u;
 const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029]/u;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -33,8 +37,32 @@ interface ParsedWorkspaceUrl {
   readonly origin: string;
 }
 
+function parseNavigationUrl(rawUrl: unknown): URL | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (rawUrl.length === 0 || rawUrl.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(rawUrl) || LONE_SURROGATE_RE.test(rawUrl)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.href.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(parsed.href) || LONE_SURROGATE_RE.test(parsed.href)) return null;
+  return parsed;
+}
+
+function isValidOriginUrl(rawUrl: unknown, allowedOrigin: string): boolean {
+  const parsed = parseNavigationUrl(rawUrl);
+  if (!parsed) return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  return isExpectedUiOrigin(parsed.href, allowedOrigin);
+}
+
 function parseWorkspaceUrl(rawUrl: string | null | undefined): ParsedWorkspaceUrl | null {
   if (typeof rawUrl !== 'string') return null;
+  if (rawUrl.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(rawUrl) || LONE_SURROGATE_RE.test(rawUrl)) return null;
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) return null;
   let parsed: URL;
@@ -43,6 +71,7 @@ function parseWorkspaceUrl(rawUrl: string | null | undefined): ParsedWorkspaceUr
   } catch {
     return null;
   }
+  if (parsed.href.length > MAX_URL_LENGTH) return null;
   const isAllowedProtocol =
     parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname));
   if (!isAllowedProtocol) return null;
@@ -52,28 +81,51 @@ function parseWorkspaceUrl(rawUrl: string | null | undefined): ParsedWorkspaceUr
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropertySafe(record: Record<string, unknown> | null, key: string): unknown {
+  if (!record) return undefined;
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
 function sanitizeNotificationText(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const bounded =
-    value.length > MAX_RAW_NOTIFICATION_INPUT ? value.slice(0, MAX_RAW_NOTIFICATION_INPUT) : value;
+  const rawTruncated = value.length > MAX_RAW_NOTIFICATION_INPUT;
+  const bounded = rawTruncated ? value.slice(0, MAX_RAW_NOTIFICATION_INPUT) : value;
   const cleaned = bounded
     .replace(LONE_SURROGATE_GLOBAL_RE, '')
     .replace(UNSAFE_NOTIFICATION_TEXT_RE, '')
+    .normalize('NFC')
     .trim();
   if (cleaned.length === 0) return '';
   let result = '';
   let count = 0;
+  let codePointTruncated = false;
   for (const cp of cleaned) {
-    if (count >= MAX_NOTIFICATION_CODE_POINTS) break;
+    if (count >= MAX_NOTIFICATION_CODE_POINTS) {
+      codePointTruncated = true;
+      break;
+    }
     result += cp;
     count += 1;
   }
-  return result.trimEnd();
+  if (rawTruncated || codePointTruncated) {
+    return result.replace(TRAILING_COMBINING_OR_SPACE_RE, '');
+  }
+  return result.replace(ORPHAN_TRAILING_COMBINING_RE, '').trimEnd();
 }
 
 function hasTraversalSegment(candidate: string): boolean {
@@ -135,44 +187,68 @@ let workspaceWindowOrigin: string | null = null;
 let workspaceOfflineFallbackActive = false;
 let openingWorkspace: Promise<void> | null = null;
 let openingWorkspaceOrigin: string | null = null;
+let workspaceGen = 0;
 
-function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
-  if (workspaceOfflineFallbackActive) return false;
-  let sawUrl = false;
+function disposeWindow(win: BrowserWindow): void {
+  try {
+    if (win.isDestroyed()) return;
+  } catch {
+    return;
+  }
+  try {
+    if (typeof (win as { destroy?: () => void }).destroy === 'function') {
+      win.destroy();
+    } else {
+      win.close();
+    }
+  } catch {
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      // Ignore cleanup errors while disposing a superseded or closed window.
+    }
+  }
+}
+
+function hasExpectedWindowOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
   try {
     const wc = win.webContents as {
       getURL?: () => string;
       mainFrame?: { url?: string } | null;
     };
-    if (typeof wc.getURL === 'function') {
-      const currentUrl = wc.getURL();
-      if (typeof currentUrl !== 'string' || currentUrl.length === 0) return false;
-      sawUrl = true;
-      if (!isExpectedUiOrigin(currentUrl, allowedOrigin)) return false;
-    }
-    const frameUrl = wc.mainFrame?.url;
-    if (typeof frameUrl === 'string' && frameUrl.length > 0) {
-      sawUrl = true;
-      if (!isExpectedUiOrigin(frameUrl, allowedOrigin)) return false;
-    }
+    if (typeof wc.getURL !== 'function') return false;
+    return isValidOriginUrl(wc.getURL(), allowedOrigin) && isValidOriginUrl(wc.mainFrame?.url, allowedOrigin);
   } catch {
     return false;
   }
-  return sawUrl;
+}
+
+function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
+  if (workspaceOfflineFallbackActive) return false;
+  return hasExpectedWindowOrigin(win, allowedOrigin);
 }
 
 export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
-  const parsed = parseWorkspaceUrl(config.ludyUrl);
+  let rawLudyUrl: string | null | undefined;
+  try {
+    rawLudyUrl = config?.ludyUrl;
+  } catch {
+    return Promise.resolve();
+  }
+  const parsed = parseWorkspaceUrl(rawLudyUrl);
   if (!parsed) return Promise.resolve();
   if (openingWorkspace && openingWorkspaceOrigin === parsed.origin) return openingWorkspace;
 
   const previousOpening = openingWorkspace;
   const allowedOrigin = parsed.origin;
+  workspaceGen += 1;
+  const gen = workspaceGen;
 
   const run = async () => {
     if (previousOpening) {
       await previousOpening.catch(() => undefined);
     }
+    if (gen !== workspaceGen) return;
 
     if (workspaceWindow && !workspaceWindow.isDestroyed()) {
       if (workspaceWindowOrigin === allowedOrigin) {
@@ -183,11 +259,16 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
           const existing = workspaceWindow;
           try {
             await existing.loadURL(parsed.url);
-            if (workspaceWindow === existing && !existing.isDestroyed()) {
+            if (
+              gen === workspaceGen &&
+              workspaceWindow === existing &&
+              !existing.isDestroyed() &&
+              hasExpectedWindowOrigin(existing, allowedOrigin)
+            ) {
               workspaceOfflineFallbackActive = false;
             }
           } catch {
-            if (workspaceWindow === existing && !existing.isDestroyed()) {
+            if (gen === workspaceGen && workspaceWindow === existing && !existing.isDestroyed()) {
               workspaceOfflineFallbackActive = true;
               await existing.loadURL(OFFLINE_FALLBACK_URL).catch(() => undefined);
             }
@@ -206,6 +287,8 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       }
     }
 
+    if (gen !== workspaceGen) return;
+
     const distDir = fileURLToPath(new URL('.', import.meta.url));
     const preloadPath = resolve(distDir, 'workspace-preload.cjs');
 
@@ -223,6 +306,10 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         preload: preloadPath,
       },
     });
+    if (gen !== workspaceGen) {
+      disposeWindow(win);
+      return;
+    }
     workspaceWindow = win;
     workspaceWindowOrigin = allowedOrigin;
     workspaceOfflineFallbackActive = false;
@@ -231,14 +318,20 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       event.preventDefault();
     });
 
-    win.webContents.on('will-navigate', (event, url) => {
+    win.webContents.on('will-navigate', (event, rawUrl) => {
       try {
-        const target = new URL(url);
+        const target = parseNavigationUrl(rawUrl);
+        if (!target) {
+          event.preventDefault();
+          return;
+        }
         if (target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
           event.preventDefault();
-          if (target.protocol === 'https:') {
-            if (target.username === '' && target.password === '') {
-              void shell.openExternal(url).catch(() => undefined);
+          if (workspaceWindow === win && !win.isDestroyed()) {
+            if (target.protocol === 'https:') {
+              if (target.username === '' && target.password === '') {
+                void shell.openExternal(target.href).catch(() => undefined);
+              }
             }
           }
         }
@@ -247,10 +340,10 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       }
     });
 
-    win.webContents.on('will-redirect', (event, url) => {
+    win.webContents.on('will-redirect', (event, rawUrl) => {
       try {
-        const target = new URL(url);
-        if (target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
+        const target = parseNavigationUrl(rawUrl);
+        if (!target || target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
           event.preventDefault();
         }
       } catch {
@@ -258,12 +351,18 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       }
     });
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.setWindowOpenHandler((details) => {
       try {
-        const target = new URL(url);
-        if (target.username === '' && target.password === '') {
+        if (workspaceWindow !== win || win.isDestroyed()) {
+          return { action: 'deny' };
+        }
+        const target = parseNavigationUrl(details?.url);
+        if (target && target.username === '' && target.password === '') {
+          const url = target.href;
           if (target.origin === allowedOrigin) {
-            void win.loadURL(url).catch(() => undefined);
+            if (!workspaceOfflineFallbackActive) {
+              void win.loadURL(url).catch(() => undefined);
+            }
           } else if (target.protocol === 'https:') {
             void shell.openExternal(url).catch(() => undefined);
           }
@@ -275,19 +374,15 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
     });
 
     win.webContents.on('did-finish-load', () => {
-      if (workspaceWindow !== win || win.isDestroyed()) return;
-      try {
-        const wc = win.webContents as { getURL?: () => string };
-        if (typeof wc.getURL === 'function' && isExpectedUiOrigin(wc.getURL(), allowedOrigin)) {
-          workspaceOfflineFallbackActive = false;
-        }
-      } catch {
-        // ignore
+      if (workspaceWindow !== win || workspaceWindowOrigin !== allowedOrigin || win.isDestroyed()) return;
+      if (hasExpectedWindowOrigin(win, allowedOrigin)) {
+        workspaceOfflineFallbackActive = false;
       }
     });
 
     let shownOnInitialLoad = false;
     const showInitialWindow = (): void => {
+      if (gen !== workspaceGen) return;
       if (!shownOnInitialLoad && workspaceWindow === win && !win.isDestroyed()) {
         shownOnInitialLoad = true;
         win.show();
@@ -306,12 +401,27 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       }
     });
 
+    const abortIfStale = (): boolean => {
+      if (gen === workspaceGen) return false;
+      if (workspaceWindow === win) {
+        workspaceWindow = null;
+        workspaceWindowOrigin = null;
+        workspaceOfflineFallbackActive = false;
+      }
+      disposeWindow(win);
+      return true;
+    };
+
     try {
       await win.loadURL(parsed.url);
+      if (abortIfStale()) return;
+      showInitialWindow();
     } catch {
+      if (abortIfStale()) return;
       if (!win.isDestroyed() && workspaceWindow === win) {
         workspaceOfflineFallbackActive = true;
         await win.loadURL(OFFLINE_FALLBACK_URL).catch(() => undefined);
+        if (abortIfStale()) return;
         showInitialWindow();
       }
     }
@@ -329,6 +439,9 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 }
 
 export function closeWorkspaceWindow(): void {
+  workspaceGen += 1;
+  openingWorkspace = null;
+  openingWorkspaceOrigin = null;
   const win = workspaceWindow;
   workspaceWindow = null;
   workspaceWindowOrigin = null;
@@ -350,7 +463,7 @@ let workspaceHandlersRegistered = false;
 let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null = null;
 let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
 let focusShortcutOwned = false;
-let willQuitShortcutListener: (() => void) | null = null;
+let willQuitListener: (() => void) | null = null;
 let activeConfig: DesktopConfig | null = null;
 
 export function teardownWorkspaceHandlers(): void {
@@ -366,11 +479,11 @@ export function teardownWorkspaceHandlers(): void {
     }
     showNotificationListener = null;
   }
-  if (willQuitShortcutListener) {
+  if (willQuitListener) {
     if (typeof app.removeListener === 'function') {
-      app.removeListener('will-quit', willQuitShortcutListener);
+      app.removeListener('will-quit', willQuitListener);
     }
-    willQuitShortcutListener = null;
+    willQuitListener = null;
   }
   if (focusShortcutOwned) {
     focusShortcutOwned = false;
@@ -382,6 +495,7 @@ export function teardownWorkspaceHandlers(): void {
   }
   activeConfig = null;
   workspaceHandlersRegistered = false;
+  closeWorkspaceWindow();
 }
 
 export function __resetWorkspaceHandlersForTest(): void {
@@ -393,63 +507,60 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
   if (workspaceHandlersRegistered) return;
   workspaceHandlersRegistered = true;
 
-  const getActiveConfig = (): DesktopConfig => activeConfig ?? config;
+  const getActiveConfig = (): DesktopConfig | null => activeConfig;
 
   const isSenderValid = (event: IpcMainEvent): boolean => {
-    const parsed = parseWorkspaceUrl(getActiveConfig().ludyUrl);
-    if (!parsed) return false;
-    const allowedOrigin = parsed.origin;
-    if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return false;
-    return isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin);
+    try {
+      if (!event || typeof event !== 'object') return false;
+      const parsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
+      if (!parsed) return false;
+      const allowedOrigin = parsed.origin;
+      if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return false;
+      if (!event.sender || typeof event.sender !== 'object') return false;
+      return isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin);
+    } catch {
+      return false;
+    }
   };
 
   badgeCountListener = (event: IpcMainEvent, count: unknown) => {
-    if (!isSenderValid(event)) return;
-    if (typeof count === 'number' && count >= 0 && count <= 9999 && Number.isInteger(count)) {
-      try {
+    try {
+      if (!isSenderValid(event)) return;
+      if (typeof count === 'number' && count >= 0 && count <= 9999 && Number.isInteger(count)) {
         app.setBadgeCount(count);
-      } catch {
-        // Ignore platform badge failures.
       }
+    } catch {
+      // Ignore platform badge failures or malformed IPC payloads.
     }
   };
   ipcMain.on('workspace-set-badge-count', badgeCountListener);
 
   showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
-    if (!isSenderValid(event)) return;
-    const createdOrigin = parseWorkspaceUrl(getActiveConfig().ludyUrl)?.origin;
-    if (!createdOrigin) return;
-    let supported = false;
     try {
-      supported = Notification.isSupported();
-    } catch {
-      return;
-    }
-    if (!supported) return;
+      if (!isSenderValid(event)) return;
+      const createdOrigin = parseWorkspaceUrl(getActiveConfig()?.ludyUrl)?.origin;
+      if (!createdOrigin) return;
+      if (!Notification.isSupported()) return;
 
-    const safeOptions = isPlainRecord(options) ? options : null;
-    const sanitizedTitle = sanitizeNotificationText(title);
-    const safeTitle = sanitizedTitle.length > 0 ? sanitizedTitle : 'Ludy';
-    const sanitizedBody =
-      safeOptions && Object.hasOwn(safeOptions, 'body')
-        ? sanitizeNotificationText(safeOptions.body)
-        : '';
-    const safeBody = sanitizedBody.length > 0 ? sanitizedBody : undefined;
+      const safeOptions = isPlainRecord(options) ? options : null;
+      const sanitizedTitle = sanitizeNotificationText(title);
+      const safeTitle = sanitizedTitle.length > 0 ? sanitizedTitle : 'Ludy';
+      const rawBody = readOwnPropertySafe(safeOptions, 'body');
+      const sanitizedBody = sanitizeNotificationText(rawBody);
+      const safeBody = sanitizedBody.length > 0 ? sanitizedBody : undefined;
+      const rawRoute = readOwnPropertySafe(safeOptions, 'route');
 
-    const notificationOptions: NotificationConstructorOptions = {
-      title: safeTitle,
-      ...(safeBody !== undefined ? { body: safeBody } : {}),
-    };
+      const notificationOptions: NotificationConstructorOptions = {
+        title: safeTitle,
+        ...(safeBody !== undefined ? { body: safeBody } : {}),
+      };
 
-    try {
       const notification = new Notification(notificationOptions);
-      const rawRoute =
-        safeOptions && Object.hasOwn(safeOptions, 'route') ? safeOptions.route : undefined;
       if (isSafeNotificationRoute(rawRoute)) {
         const route = rawRoute;
         notification.on('click', () => {
           try {
-            const currentParsed = parseWorkspaceUrl(getActiveConfig().ludyUrl);
+            const currentParsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
             const w = getWorkspaceWindow();
             if (!currentParsed || currentParsed.origin !== createdOrigin || !w || w.isDestroyed()) return;
             if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== createdOrigin) return;
@@ -465,7 +576,7 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
       }
       notification.show();
     } catch {
-      // Ignore OS notification errors.
+      // Ignore OS notification errors or malformed IPC payloads.
     }
   };
   ipcMain.on('workspace-show-notification', showNotificationListener);
@@ -475,13 +586,26 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
     if (!globalShortcut.isRegistered(FOCUS_SHORTCUT)) {
       registered =
         globalShortcut.register(FOCUS_SHORTCUT, () => {
-          const win = getWorkspaceWindow();
-          if (win && !win.isDestroyed()) {
-            if (win.isMinimized()) win.restore();
-            win.show();
-            win.focus();
-          } else {
-            void ensureWorkspaceWindow(getActiveConfig());
+          try {
+            const currentConfig = getActiveConfig();
+            if (!currentConfig) return;
+            const parsed = parseWorkspaceUrl(currentConfig.ludyUrl);
+            if (!parsed) return;
+            const win = getWorkspaceWindow();
+            if (
+              win &&
+              !win.isDestroyed() &&
+              workspaceWindowOrigin === parsed.origin &&
+              !workspaceOfflineFallbackActive
+            ) {
+              if (win.isMinimized()) win.restore();
+              win.show();
+              win.focus();
+            } else {
+              void ensureWorkspaceWindow(currentConfig);
+            }
+          } catch {
+            // Ignore shortcut activation errors.
           }
         }) === true;
     }
@@ -491,10 +615,15 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
 
   if (registered) {
     focusShortcutOwned = true;
-    willQuitShortcutListener = () => {
-      willQuitShortcutListener = null;
-      teardownWorkspaceHandlers();
-    };
-    app.once('will-quit', willQuitShortcutListener);
+  }
+
+  willQuitListener = () => {
+    willQuitListener = null;
+    teardownWorkspaceHandlers();
+  };
+  try {
+    app.once('will-quit', willQuitListener);
+  } catch {
+    willQuitListener = null;
   }
 }

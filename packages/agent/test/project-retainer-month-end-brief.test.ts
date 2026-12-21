@@ -388,4 +388,236 @@ describe('projects.retainer_month_end_brief (Wave 35D Slice 3)', () => {
       }),
     ).rejects.toThrow(AiMeterMissingError);
   });
+
+  it('pairs each monetary amount with its own currency in multi-currency prose and rejects cross-currency swaps (#10975)', () => {
+    const USD_PROJ_ID = '55555555-5555-4555-8555-555555555555';
+    const USD_MILE_ID = '66666666-6666-4666-8666-666666666666';
+    const base = makeInput();
+    const multiInput = makeInput({
+      currencyTotals: [
+        base.currencyTotals[0]!,
+        {
+          currency: 'USD',
+          projectCount: 1,
+          totalFeeAmount: '3000',
+          totalCostAmount: '2000',
+          totalNetMarginAmount: '1000',
+          netMarginPct: '33.3',
+          billedAmount: '0',
+          unbilledFeeAmount: '3000',
+          inflow30dTotal: '3000',
+          inflow30dHigh: '3000',
+          inflow30dMedium: '0',
+          inflow30dProjected: '0',
+          inflow60dTotal: '3000',
+          inflow90dTotal: '3000',
+        },
+      ],
+      collectionBottlenecks: [
+        base.collectionBottlenecks[0]!,
+        {
+          projectId: USD_PROJ_ID,
+          milestoneId: USD_MILE_ID,
+          label: 'USD Advisory',
+          milestoneLabel: 'Retainer 2026-12 USD',
+          kind: 'accepted_unbilled',
+          currency: 'USD',
+          amount: '3000',
+          dueOn: '2026-12-26',
+          billingStatus: 'accepted',
+          billingProposalId: null,
+          billingReadyToPropose: true,
+          milestoneMaterialized: true,
+          nextMilestoneMaterialized: false,
+          sopPendingCount: 0,
+          canManage: true,
+          rolloverTarget: 'next_month',
+          defaultVatRate: '0%',
+        },
+      ],
+    });
+
+    const viDet = buildDeterministicRetainerMonthEndBrief(multiInput);
+    expect(viDet.summary).toContain('30.000.000 VND');
+    expect(viDet.summary).toContain('3.000 USD');
+    expect(viDet.summary).not.toContain('30.000.000 USD');
+    expect(viDet.summary).not.toContain('3.000 VND');
+
+    const enDet = buildDeterministicRetainerMonthEndBrief({ ...multiInput, language: 'en' });
+    expect(enDet.summary).toContain('30,000,000 VND');
+    expect(enDet.summary).toContain('3,000 USD');
+
+    const prompt = projectRetainerMonthEndBriefPrompt(multiInput);
+    expect(prompt).toContain('30000000 VND');
+    expect(prompt).toContain('3000 USD');
+    expect(projectRetainerMonthEndBriefInstructions('vi')).toContain('currency code');
+
+    // Valid paired VND + USD output passes verification.
+    const validMulti = makeValidAiOutput();
+    validMulti.summary =
+      'Kỳ 2026-12 có 30.000.000 VND và 3.000 USD chưa lập hóa đơn; dự thu 30 ngày gồm 30.000.000 VND và 3.000 USD.';
+    validMulti.recommendedActions = [
+      {
+        kind: 'propose_billing',
+        projectId: USD_PROJ_ID,
+        milestoneId: USD_MILE_ID,
+        label: 'Đề xuất hóa đơn USD',
+        reason: 'USD Advisory sẵn sàng đề xuất hóa đơn 3.000 USD.',
+      },
+    ];
+    const verified = verifyProjectRetainerMonthEndBriefOutput(validMulti, multiInput);
+    expect(verified).not.toBeNull();
+    expect(verified?.recommendedActions[0]?.defaultVatRate).toBe('0%');
+
+    // Swapped VND amount paired with USD code fails closed.
+    const swappedToUsd = makeValidAiOutput();
+    swappedToUsd.summary = 'Kỳ 2026-12 có 30.000.000 USD chưa lập hóa đơn.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedToUsd, multiInput)).toBeNull();
+
+    // Swapped USD amount paired with VND code fails closed.
+    const swappedToVnd = makeValidAiOutput();
+    swappedToVnd.summary = 'Kỳ 2026-12 có 3.000 VND chưa lập hóa đơn.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedToVnd, multiInput)).toBeNull();
+
+    // Swapped VND amount paired with USD symbol fails closed.
+    const swappedSymbol = makeValidAiOutput();
+    swappedSymbol.summary = 'Kỳ 2026-12 có $15,000,000 chưa lập hóa đơn.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedSymbol, multiInput)).toBeNull();
+
+    // Swapped negative VND margin paired with USD code or symbol fails closed.
+    const swappedNegCode = makeValidAiOutput();
+    swappedNegCode.summary = 'Kỳ 2026-12 có biên âm USD -1.500.000.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedNegCode, multiInput)).toBeNull();
+
+    const swappedNegSymbol = makeValidAiOutput();
+    swappedNegSymbol.summary = 'Kỳ 2026-12 có biên âm $-1,500,000.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedNegSymbol, multiInput)).toBeNull();
+
+    // Colon-separated cross-currency swap fails closed.
+    const swappedColon = makeValidAiOutput();
+    swappedColon.summary = 'Kỳ 2026-12 có khoản USD: 30.000.000 chưa lập hóa đơn.';
+    expect(verifyProjectRetainerMonthEndBriefOutput(swappedColon, multiInput)).toBeNull();
+  });
+
+  it('gates review_approval_queue prompt hint and verifier strictly on billingStatus === invoice_proposed (#10975)', () => {
+    const PROP_ID = '77777777-7777-4777-8777-777777777777';
+    const base = makeInput();
+
+    // Stale billingProposalId while billingStatus !== 'invoice_proposed' -> NOT eligible in prompt or verifier.
+    const staleProposalInput = makeInput({
+      collectionBottlenecks: [
+        {
+          ...base.collectionBottlenecks[0]!,
+          billingStatus: 'accepted',
+          billingProposalId: PROP_ID,
+        },
+      ],
+    });
+    const stalePrompt = projectRetainerMonthEndBriefPrompt(staleProposalInput);
+    expect(stalePrompt).not.toContain('review_approval_queue');
+
+    const reviewActionOut = makeValidAiOutput();
+    reviewActionOut.recommendedActions = [
+      {
+        kind: 'review_approval_queue',
+        projectId: PROJ_OVER_ID,
+        milestoneId: MILE_OVER_ID,
+        label: 'Mở hàng chờ duyệt',
+        reason: 'Kiểm tra đề xuất hóa đơn 15.000.000 VND.',
+      },
+    ];
+    expect(verifyProjectRetainerMonthEndBriefOutput(reviewActionOut, staleProposalInput)).toBeNull();
+
+    // Active billingStatus === 'invoice_proposed' with billingProposalId -> eligible in both prompt and verifier.
+    const activeProposalInput = makeInput({
+      collectionBottlenecks: [
+        {
+          ...base.collectionBottlenecks[0]!,
+          billingStatus: 'invoice_proposed',
+          billingProposalId: PROP_ID,
+          billingReadyToPropose: false,
+        },
+      ],
+    });
+    const activePrompt = projectRetainerMonthEndBriefPrompt(activeProposalInput);
+    expect(activePrompt).toContain('review_approval_queue');
+    const verified = verifyProjectRetainerMonthEndBriefOutput(reviewActionOut, activeProposalInput);
+    expect(verified).not.toBeNull();
+    expect(verified?.recommendedActions[0]?.kind).toBe('review_approval_queue');
+  });
+
+  it('resolves rolloverTarget from full rolloverTargetByProject snapshot beyond top-8 bottlenecks and stamps defaultVatRate (#10975)', () => {
+    const BEYOND_TOP8_PROJ_ID = 'aaaa1111-1111-4111-8111-111111111111';
+    const base = makeInput();
+    const input = makeInput({
+      overServicedRetainers: [
+        ...base.overServicedRetainers,
+        {
+          projectId: BEYOND_TOP8_PROJ_ID,
+          label: 'Retainer Beyond Top 8',
+          currency: 'VND',
+          burnPct: '110.0',
+          contractedHours: '20.00',
+          loggedHours: '22.00',
+          overageHours: '2.00',
+          effectiveRate: '500000',
+          marginPct: '-5.0',
+          netMarginAmount: '-1000000',
+          canManage: true,
+        },
+      ],
+      collectionBottlenecks: [
+        {
+          ...base.collectionBottlenecks[0]!,
+          defaultVatRate: '10%',
+          rolloverTarget: 'next_month',
+        },
+        {
+          ...base.collectionBottlenecks[1]!,
+          rolloverTarget: 'current_month',
+        },
+      ],
+      rolloverTargetByProject: {
+        [PROJ_OVER_ID]: 'next_month',
+        [PROJ_UNMAT_ID]: 'current_month',
+        [BEYOND_TOP8_PROJ_ID]: 'current_month',
+      },
+    });
+
+    const prompt = projectRetainerMonthEndBriefPrompt(input);
+    expect(prompt).toContain(`projectId=${BEYOND_TOP8_PROJ_ID}`);
+    expect(prompt).toContain('rolloverTarget=current_month');
+    expect(prompt).toContain('eligibleActions=[review_project,rollover_cycle]');
+
+    const det = buildDeterministicRetainerMonthEndBrief(input);
+    const detBilling = det.recommendedActions.find((a) => a.kind === 'propose_billing');
+    expect(detBilling?.defaultVatRate).toBe('10%');
+    const detRollover = det.recommendedActions.find(
+      (a) => a.kind === 'rollover_cycle' && a.projectId === PROJ_UNMAT_ID,
+    );
+    expect(detRollover?.rolloverTarget).toBe('current_month');
+
+    // AI action targeting project outside collectionBottlenecks resolves exact rolloverTarget from snapshot.
+    const out = makeValidAiOutput();
+    out.recommendedActions = [
+      {
+        kind: 'rollover_cycle',
+        projectId: BEYOND_TOP8_PROJ_ID,
+        milestoneId: null,
+        label: 'Mở kỳ tháng này',
+        reason: 'Retainer Beyond Top 8 chưa mở mốc chu kỳ kỳ 2026-12.',
+      },
+      {
+        kind: 'propose_billing',
+        projectId: PROJ_OVER_ID,
+        milestoneId: MILE_OVER_ID,
+        label: 'Đề xuất hóa đơn nháp',
+        reason: 'Vận hành SME sẵn sàng gửi duyệt hóa đơn 15.000.000 VND.',
+      },
+    ];
+    const verified = verifyProjectRetainerMonthEndBriefOutput(out, input);
+    expect(verified).not.toBeNull();
+    expect(verified?.recommendedActions[0]?.rolloverTarget).toBe('current_month');
+    expect(verified?.recommendedActions[1]?.defaultVatRate).toBe('10%');
+  });
 });

@@ -14,6 +14,7 @@ export const FINANCE_REPORT_CATEGORIES = [
 export type FinanceReportCategory = (typeof FINANCE_REPORT_CATEGORIES)[number];
 
 export type FinanceReportRoute =
+  | '/$slug/accounting'
   | '/$slug/documents'
   | '/$slug/sales-invoices'
   | '/$slug/vat'
@@ -41,6 +42,7 @@ export interface FinanceReportItem {
   descriptionEn: string;
   to: FinanceReportRoute;
   ledgerReport?: LedgerTab | undefined;
+  accountingTab?: 'overview' | 'workingCapital' | 'books' | undefined;
   exportVoucherKind: ExportTemplateVoucherKind;
   keywords: readonly string[];
 }
@@ -168,6 +170,35 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     to: '/$slug/payment-reminders',
     exportVoucherKind: 'sale',
     keywords: ['cong no', 'tuoi no', 'qua han', 'nhac no', 'thu no', 'aging', 'overdue'],
+  },
+  {
+    id: 'working_capital',
+    code: 'VLD-DSO',
+    category: 'receivables_cash',
+    titleVi: 'Vốn lưu động (DSO/DPO), tuổi nợ & độ tập trung',
+    titleEn: 'Working capital (DSO/DPO), AR/AP aging & concentration',
+    descriptionVi:
+      'Phân tích kỳ thu tiền DSO, kỳ trả tiền DPO, tuổi nợ 131/331, độ tập trung Top-3 và danh sách cảnh báo tín dụng.',
+    descriptionEn:
+      'Track DSO/DPO cash gap, live 131/331 aging buckets, Top-3 customer/supplier concentration, and credit-risk watchlist.',
+    to: '/$slug/accounting',
+    accountingTab: 'workingCapital',
+    exportVoucherKind: 'sale',
+    keywords: [
+      'von luu dong',
+      'working capital',
+      'dso',
+      'dpo',
+      'tuoi no',
+      'aging',
+      'tap trung',
+      'concentration',
+      'canh bao tin dung',
+      'watchlist',
+      '131',
+      '331',
+      'cong no',
+    ],
   },
   {
     id: 'cash_bank',

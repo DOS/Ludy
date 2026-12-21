@@ -641,15 +641,15 @@ describe('ImportForm (the "Nhập" dialog)', () => {
     const html = form();
     expect(html).toContain('value="Họp khách A"');
     for (const line of [en.meetings.platform.dialog.copyAudio, en.meetings.platform.dialog.keepOriginal, en.meetings.platform.dialog.noParticipants, en.meetings.platform.dialog.ownTranscript]) expect(html).toContain(esc(line));
-    expect(html).not.toContain('id="import-consent-method"');
-    expect(html).not.toContain('id="import-consent"');
+    expect(html).not.toContain('data-testid="meeting-import-consent-method"');
+    expect(html).not.toContain('data-testid="meeting-import-consent"');
     expect(html).not.toContain('data-testid="meeting-import-notice"');
     expect(html).not.toContain('meeting-import-strict');
     expect(disabledSubmit(html)).not.toMatch(/ disabled=/);
     expect(html).toContain(en.meetings.templates.label);
     expect(html).toContain(en.meetings.form.visibility);
     const vn = form('vi');
-    expect(vn).not.toContain('id="import-consent"');
+    expect(vn).not.toContain('data-testid="meeting-import-consent"');
     expect(disabledSubmit(vn)).not.toMatch(/ disabled=/);
   });
 
@@ -661,7 +661,7 @@ describe('ImportForm (the "Nhập" dialog)', () => {
       const html = form(locale);
       expect(html, locale).toContain('data-testid="meeting-import-strict"');
       expect(html, locale).toContain(esc(messages.meetings.platform.dialog.strict));
-      const select = /<select[^>]*id="import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
+      const select = /<select[^>]*data-testid="meeting-import-consent-method"[^>]*>.*?<\/select>/s.exec(html)?.[0] ?? '';
       expect(select, locale).not.toContain('platform_notice');
       expect(select, locale).toContain('value="in_invite"');
       expect(select, locale).toContain('value="in_writing"');

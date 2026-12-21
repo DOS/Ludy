@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -25,6 +25,7 @@ import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
+import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -40,7 +41,7 @@ import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts'
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 
-const OVERVIEW_TABS = ['overview', 'books'] as const;
+const OVERVIEW_TABS = ['overview', 'workingCapital', 'books'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -316,18 +317,41 @@ export function AccountingOverviewPage() {
           <p className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} />
-          {data.empty ? (
+          {data.empty && activeTab !== 'workingCapital' ? (
             <div className="mt-8">
               <FirstSteps slug={slug} />
+            </div>
+          ) : data.empty ? (
+            <div className="mt-6 space-y-4">
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => setActiveTab('overview')}
+                  data-testid="working-capital-back-to-overview"
+                >
+                  {t('tabs.overview')}
+                </Button>
+              </div>
+              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
             </div>
           ) : (
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
               <div className="-mb-1 overflow-x-auto pb-1">
                 <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none px-3" data-testid="overview-tab-overview">
+                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3" data-testid="overview-tab-overview">
                     {t('tabs.overview')}
                   </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none px-3" data-testid="overview-tab-books">
+                  <TabsTrigger
+                    value="workingCapital"
+                    className="flex-none min-h-11 px-3"
+                    data-testid="overview-tab-workingCapital"
+                  >
+                    {t('tabs.workingCapital')}
+                  </TabsTrigger>
+                  <TabsTrigger value="books" className="flex-none min-h-11 px-3" data-testid="overview-tab-books">
                     {t('tabs.books')}
                   </TabsTrigger>
                 </TabsList>
@@ -341,6 +365,9 @@ export function AccountingOverviewPage() {
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <FrequentReportsCard slug={slug} />
+              </TabsContent>
+              <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
+                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               </TabsContent>
               <TabsContent value="books" className="pt-2 accounting-entry-reveal">
                 <MonthCloseCard slug={slug} />

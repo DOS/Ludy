@@ -7003,6 +7003,7 @@ export type ProjectRetainerMonthEndConsoleResult = z.infer<typeof zProjectRetain
 
 export const PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS = ['current_month', 'next_month'] as const;
 export type ProjectRetainerBatchRolloverTarget = (typeof PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS)[number];
+export const zProjectRetainerBatchRolloverTarget = z.enum(PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS);
 
 export const PROJECT_RETAINER_BATCH_ROLLOVER_ITEM_STATUSES = [
   'created',
@@ -7342,6 +7343,8 @@ export const zProjectRetainerBriefCollectionBottleneckItem = z.object({
   nextMilestoneMaterialized: z.boolean(),
   sopPendingCount: z.number().int().nonnegative(),
   canManage: z.boolean(),
+  rolloverTarget: zProjectRetainerBatchRolloverTarget.nullable().optional(),
+  defaultVatRate: zProjectMilestoneVatRate.nullable().optional(),
 });
 export type ProjectRetainerBriefCollectionBottleneckItem = z.infer<
   typeof zProjectRetainerBriefCollectionBottleneckItem
@@ -7401,6 +7404,8 @@ export const zProjectRetainerBriefRecommendedAction = z.object({
   label: z.string(),
   reason: z.string(),
   canExecute: z.boolean(),
+  rolloverTarget: zProjectRetainerBatchRolloverTarget.nullable().optional(),
+  defaultVatRate: zProjectMilestoneVatRate.nullable().optional(),
 });
 export type ProjectRetainerBriefRecommendedAction = z.infer<
   typeof zProjectRetainerBriefRecommendedAction
@@ -7434,6 +7439,7 @@ export const zProjectRetainerMonthEndBriefResult = z.object({
   collectionBottlenecks: z
     .array(zProjectRetainerBriefCollectionBottleneckItem)
     .max(PROJECT_RETAINER_MONTH_END_BRIEF_BOTTLENECKS_MAX),
+  rolloverTargetByProject: z.record(zId, zProjectRetainerBatchRolloverTarget).optional(),
   includesPrivateProjects: z.boolean(),
   truncated: z.boolean(),
 });

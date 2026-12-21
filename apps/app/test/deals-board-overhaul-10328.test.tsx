@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Board, Deal, PipelineStage } from '@ludy/kernel-contract';
+import type { Board, Deal, DealAnalytics, DealForecast, PipelineStage } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
@@ -29,6 +29,10 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('../src/components/sales-week-card.tsx', () => ({
   SalesWeekCard: () => <section data-testid="crm-sales-week-card">stub:sales-week</section>,
+}));
+
+vi.mock('../src/components/sales-target-card.tsx', () => ({
+  SalesTargetCard: () => <section data-testid="crm-sales-target-card">stub:sales-target</section>,
 }));
 
 vi.mock('../src/components/deal-next-steps.tsx', () => ({
@@ -194,6 +198,64 @@ const sampleBoard: Board = {
   ],
 };
 
+const sampleForecast: DealForecast = {
+  days: 90,
+  ownerUserId: null,
+  asOfDate: '2026-12-21',
+  currency: 'VND',
+  totals: {
+    openCount: 1,
+    openValue: '15000000',
+    weightedOpenValue: '1500000',
+    avgOpenDealSize: '15000000',
+    overdueCount: 0,
+    overdueValue: '0',
+    wonCount: 0,
+    wonValue: '0',
+    lostCount: 0,
+    lostValue: '0',
+    winRatePct: null,
+  },
+  pipelineByStage: [
+    { stageId: 'stage-new', name: 'Mới', position: 1, winProbability: 10, count: 1, rawValue: '15000000', weightedValue: '1500000' },
+  ],
+  forecastByMonth: [
+    { key: 'overdue', kind: 'overdue', month: null, count: 0, rawValue: '0', weightedValue: '0' },
+    { key: '2026-12', kind: 'month', month: '2026-12', count: 1, rawValue: '15000000', weightedValue: '1500000' },
+    { key: 'unscheduled', kind: 'unscheduled', month: null, count: 0, rawValue: '0', weightedValue: '0' },
+  ],
+  ownerBreakdown: [],
+};
+
+const sampleAnalytics: DealAnalytics = {
+  days: 90,
+  totalDeals: 1,
+  totalAmount: '15000000',
+  openCount: 1,
+  openAmount: '15000000',
+  wonCount: 0,
+  wonAmount: '0',
+  lostCount: 0,
+  lostAmount: '0',
+  winRatePct: null,
+  avgCycleDays: null,
+  funnel: [
+    {
+      stageId: 'stage-new',
+      name: 'Mới',
+      kind: 'open',
+      position: 1,
+      currentCount: 1,
+      currentAmount: '15000000',
+      reachedCount: 1,
+      reachedAmount: '15000000',
+      conversionFromPrevPct: null,
+      conversionFromTopPct: 100,
+    },
+  ],
+  lostReasons: [],
+};
+
 function renderPageAt(search: string): string {
   const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
@@ -211,6 +273,8 @@ function renderPageAt(search: string): string {
     state.client.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
     state.client.setQueryData(['crm', 'deals', 'board', {}], sampleBoard);
     state.client.setQueryData(['crm', 'deals', 'list'], { pages: [{ items: [deal], next: null }], pageParams: [undefined] });
+    state.client.setQueryData(['crm', 'deals', 'forecast', { days: 90, ownerUserId: null }], sampleForecast);
+    state.client.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], sampleAnalytics);
     return renderToStaticMarkup(
       <QueryClientProvider client={state.client}>
         <I18nProvider>
@@ -266,10 +330,11 @@ describe('Deals board UX overhaul (#10328)', () => {
     expect(isFullBleedWorkspacePath('/acme/deals-archive')).toBe(false);
   });
 
-  it('hides SalesWeekCard and StatStrip on board and list views, and renders them inside the Reports tab', () => {
+  it('hides SalesWeekCard and StatStrip on board and list views, and renders them inside the Analytics tab (with legacy ?tab=reports alias)', () => {
     const boardHtml = renderPageAt('?tab=board');
-    expect(boardHtml).toContain('data-testid="deals-reports-tab"');
-    expect(boardHtml).toContain('>Báo cáo<');
+    expect(boardHtml).toContain('data-testid="deals-overview-tab"');
+    expect(boardHtml).toContain('data-testid="deals-analytics-tab"');
+    expect(boardHtml).toContain('>Phân tích<');
     expect(boardHtml).toContain('data-testid="deal-board"');
     expect(boardHtml).not.toContain('data-testid="deals-stat-strip"');
     expect(boardHtml).not.toContain('data-testid="crm-sales-week-card"');
@@ -279,13 +344,13 @@ describe('Deals board UX overhaul (#10328)', () => {
     expect(listHtml).not.toContain('data-testid="crm-sales-week-card"');
 
     const reportsHtml = renderPageAt('?tab=reports');
-    expect(reportsHtml).toContain('data-testid="deals-reports-panel"');
+    expect(reportsHtml).toContain('data-testid="deals-analytics-panel"');
     expect(reportsHtml).toContain('data-testid="crm-sales-week-card"');
     expect(reportsHtml).toContain('data-testid="deals-stat-strip"');
     expect(reportsHtml).toContain('data-testid="deals-stat-open"');
-    expect(reportsHtml).toContain('data-testid="deals-stat-overdue"');
+    expect(reportsHtml).toContain('data-testid="deals-stat-weighted"');
     expect(reportsHtml).toContain('data-testid="deals-stat-won"');
-    expect(reportsHtml).toContain('data-testid="deals-stat-lost"');
+    expect(reportsHtml).toContain('data-testid="deals-stat-overdue"');
     expect(reportsHtml).not.toContain('data-testid="deal-board"');
   });
 

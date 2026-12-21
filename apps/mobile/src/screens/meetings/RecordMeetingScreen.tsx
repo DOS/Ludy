@@ -32,6 +32,7 @@ import {
   routeRefusedRecording,
   type ActiveRecordingSessionMeta,
   type ActiveRecordingStore,
+  type HeldRecording,
   type HeldRecordingStore,
 } from './active-recording.ts';
 import {
@@ -85,6 +86,7 @@ import {
   resolveEffectiveConsentPolicy,
   resolveOpenableUploadedMeetingId,
   resolveRecordPrefillDraft,
+  sanitizeQuickNoteText,
   selectRetryableFailedIds,
   shouldClearOrphanedActiveRecording,
   shouldShowRetryAllFailed,
@@ -123,6 +125,11 @@ export interface RecordMeetingScreenProps {
   controller?: MeetingRecordingController;
   activeStore?: ActiveRecordingStore;
   heldStore?: HeldRecordingStore;
+}
+
+export function sanitizeNoteDraft(raw: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  return sanitizeQuickNoteText(raw);
 }
 
 function queueStatusBadge(
@@ -338,6 +345,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const mountedRef = useRef(true);
   const startLockRef = useRef(false);
   const actionLockRef = useRef(false);
+  const backLockRef = useRef(false);
+  const openMeetingLockRef = useRef(false);
+  const discardConfirmRef = useRef<{
+    held: HeldRecording;
+    tenant: string;
+    key: string;
+    epoch: number;
+  } | null>(null);
   const uiResetGenRef = useRef(0);
   const queueLoadSeqRef = useRef(0);
   const recorderStatusStateRef = useRef<AudioRecorderStatus['state']>(recorderStatus.state);
@@ -350,12 +365,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   useEffect(() => {
     mountedRef.current = true;
+    backLockRef.current = false;
+    openMeetingLockRef.current = false;
+    discardConfirmRef.current = null;
     return () => {
       mountedRef.current = false;
+      backLockRef.current = false;
+      openMeetingLockRef.current = false;
+      discardConfirmRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    discardConfirmRef.current = null;
     setConfirmingDiscard(false);
   }, [heldRecording]);
 
@@ -417,6 +439,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setConsentConfirmed(false);
     setConsentMethod(null);
     setFeedback(null);
+    discardConfirmRef.current = null;
     setConfirmingDiscard(false);
     setConfirmingQueueDiscardId(null);
     queueLocksRef.current = {};
@@ -425,6 +448,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setRetryingAllFailed(false);
     clearingCompletedRef.current = false;
     setClearingCompleted(false);
+    backLockRef.current = false;
+    openMeetingLockRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -584,10 +609,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     };
   }, [liveOrgId, serverUrl, orgSlug, userId]);
 
+  const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+  const hasUserId = Boolean(normalizedUserId);
+  const queueEpoch = meetingRecordingQueueStore.epoch();
+
   const policyQuery = useQuery<{ policy: MeetingConsentPolicy }>({
-    queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug],
+    queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug, normalizedUserId, queueEpoch],
     queryFn: () => client.meetings.consentPolicy.get({}),
-    enabled: !isReadOnly,
+    enabled: !isReadOnly && hasUserId,
     staleTime: 60_000,
     retry: false,
   });
@@ -625,24 +654,46 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     strictFallbackAfterReject,
   });
   const showConsentBox = requiresPreRecordingConsentBox(consentPolicy);
-  const isPolicyPending = !isReadOnly && (policyQuery.isPending || policyRefetchingAfterReject);
+  const isPolicyPending = !isReadOnly && hasUserId && (policyQuery.isPending || policyRefetchingAfterReject);
   const allowedMethods = useMemo(() => allowedConsentMethodsForPolicy(consentPolicy), [consentPolicy]);
 
   const linkTargetsQuery = useQuery<MeetingLinkTargets>({
-    queryKey: ['meetings', 'link-targets', serverUrl, orgSlug, userId ?? ''],
-    queryFn: () =>
-      loadMeetingLinkTargets({
+    queryKey: ['meetings', 'link-targets', serverUrl, orgSlug, normalizedUserId, queueEpoch],
+    queryFn: (ctx) => {
+      const expectedServerUrl = serverUrl;
+      const expectedOrgSlug = orgSlug;
+      const expectedUserId = normalizedUserId;
+      const expectedTenantScope = tenantScopeRef.current;
+      const expectedEpoch = queueEpoch;
+      return loadMeetingLinkTargets({
         client,
         isOffline: isReadOnly,
-        onKernelError: (err) => void session.reportKernelError(err),
-      }),
-    enabled: !isReadOnly && role !== 'viewer',
+        onKernelError: (err) => {
+          if (ctx?.signal?.aborted) return;
+          if (!mountedRef.current) return;
+          if (!expectedUserId) return;
+          if (meetingRecordingQueueStore.epoch() !== expectedEpoch) return;
+          const liveScope = scopeIdentityRef.current;
+          const liveUserId = typeof liveScope.userId === 'string' ? liveScope.userId.trim() : '';
+          if (
+            tenantScopeRef.current !== expectedTenantScope ||
+            liveScope.serverUrl !== expectedServerUrl ||
+            liveScope.orgSlug !== expectedOrgSlug ||
+            liveUserId !== expectedUserId
+          ) {
+            return;
+          }
+          void session.reportKernelError(err);
+        },
+      });
+    },
+    enabled: !isReadOnly && role !== 'viewer' && hasUserId,
     staleTime: 60_000,
     retry: false,
   });
 
-  const projectTargets = !isReadOnly ? (linkTargetsQuery.data?.projects ?? []) : [];
-  const partyTargets = !isReadOnly ? (linkTargetsQuery.data?.parties ?? []) : [];
+  const projectTargets = !isReadOnly && hasUserId ? (linkTargetsQuery.data?.projects ?? []) : [];
+  const partyTargets = !isReadOnly && hasUserId ? (linkTargetsQuery.data?.parties ?? []) : [];
   const effectiveProjectId =
     selectedProjectId && projectTargets.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
   const effectivePartyId =
@@ -654,6 +705,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
+    noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
     if (prev !== '' && prev !== scopeKey) {
@@ -668,7 +720,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const invalidateConsentPolicyIfRejected = useCallback(
     (queueItems: readonly QueuedMeetingRecording[]) => {
-      if (isReadOnlyRef.current) return;
+      if (isReadOnlyRef.current || !normalizedUserId) return;
       const newlyRejected = collectNewConsentRejectionIds(queueItems, consentRejectedIdsRef.current);
       if (newlyRejected.length === 0) return;
       for (const id of newlyRejected) {
@@ -682,9 +734,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setStrictFallbackAfterReject(true);
       const seq = ++policyRefetchSeqRef.current;
       const genBefore = uiResetGenRef.current;
+      const currentEpoch = meetingRecordingQueueStore.epoch();
       setPolicyRefetchingAfterReject(true);
       void qc
-        .invalidateQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] })
+        .invalidateQueries({
+          queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug, normalizedUserId, currentEpoch],
+        })
         .catch(() => undefined)
         .finally(() => {
           if (
@@ -696,7 +751,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           }
         });
     },
-    [qc, serverUrl, orgSlug],
+    [qc, serverUrl, orgSlug, normalizedUserId],
   );
 
   const refreshQueue = useCallback(async () => {
@@ -710,10 +765,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
+    const epochBefore = meetingRecordingQueueStore.epoch();
     const seq = ++queueLoadSeqRef.current;
     try {
       const loaded = await ctrl.load(scope);
-      if (!mountedRef.current || scopeKeyRef.current !== targetKey || queueLoadSeqRef.current !== seq) return;
+      if (
+        !mountedRef.current || scopeKeyRef.current !== targetKey ||
+        queueLoadSeqRef.current !== seq ||
+        meetingRecordingQueueStore.epoch() !== epochBefore
+      ) {
+        return;
+      }
       loadedItemsScopeKeyRef.current = targetKey;
       setItems(loaded);
       for (const item of loaded) {
@@ -722,11 +784,21 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         }
       }
     } catch {
-      if (mountedRef.current && scopeKeyRef.current === targetKey && queueLoadSeqRef.current === seq) {
+      if (
+        mountedRef.current &&
+        scopeKeyRef.current === targetKey &&
+        queueLoadSeqRef.current === seq &&
+        meetingRecordingQueueStore.epoch() === epochBefore
+      ) {
         setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
       }
     } finally {
-      if (mountedRef.current && scopeKeyRef.current === targetKey && queueLoadSeqRef.current === seq) {
+      if (
+        mountedRef.current &&
+        scopeKeyRef.current === targetKey &&
+        queueLoadSeqRef.current === seq &&
+        meetingRecordingQueueStore.epoch() === epochBefore
+      ) {
         setLoadingQueue(false);
       }
     }
@@ -734,6 +806,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const subscriptionEpoch = meetingRecordingQueueStore.epoch();
     if (loadedItemsScopeKeyRef.current !== scopeKey) {
       loadedItemsScopeKeyRef.current = '';
       setItems([]);
@@ -743,7 +816,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     consentRejectedIdsRef.current.clear();
     void refreshQueue();
     const unsub = ctrl.subscribe(() => {
-      if (cancelled || !scope) return;
+      if (cancelled || !scope || meetingRecordingQueueStore.epoch() !== subscriptionEpoch) return;
       const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
       const seq = ++queueLoadSeqRef.current;
       void ctrl
@@ -753,7 +826,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             cancelled ||
             !mountedRef.current ||
             scopeKeyRef.current !== targetKey ||
-            queueLoadSeqRef.current !== seq
+            queueLoadSeqRef.current !== seq ||
+            meetingRecordingQueueStore.epoch() !== subscriptionEpoch
           ) {
             return;
           }
@@ -766,7 +840,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               sawNewUpload = true;
             }
           }
-          if (sawNewUpload) onRecordingUploaded?.();
+          if (sawNewUpload && meetingRecordingQueueStore.epoch() === subscriptionEpoch) {
+            onRecordingUploaded?.();
+          }
         })
         .catch(() => undefined)
         .finally(() => {
@@ -774,7 +850,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             !cancelled &&
             mountedRef.current &&
             scopeKeyRef.current === targetKey &&
-            queueLoadSeqRef.current === seq
+            queueLoadSeqRef.current === seq &&
+            meetingRecordingQueueStore.epoch() === subscriptionEpoch
           ) {
             setLoadingQueue(false);
           }
@@ -949,6 +1026,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         pendingNotes: [],
       });
       setConsentConfirmed(false);
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
       const nextStatus: AudioRecorderStatus = status ?? {
@@ -1035,18 +1113,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     setConsentConfirmed(false);
+    noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
   }
 
   async function handleStopAndSave() {
-    if (busyAction !== null || actionLockRef.current) return;
+    if (busyAction !== null || actionLockRef.current || startLockRef.current) return;
     const tenantBefore = tenantScopeRef.current;
     const keyBefore = scopeKeyRef.current;
     const epochBefore = meetingRecordingQueueStore.epoch();
     const sessionMoved = () =>
       tenantScopeRef.current !== tenantBefore ||
-      (keyBefore !== '' && scopeKeyRef.current !== '' && scopeKeyRef.current !== keyBefore) ||
+      (keyBefore !== '' && scopeKeyRef.current !== keyBefore) ||
       meetingRecordingQueueStore.epoch() !== epochBefore;
     const draftToFlush = noteDraftRef.current;
     const fallbackDurationMs = recorderStatus.durationMs;
@@ -1079,7 +1158,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       }
 
       // A recording of another account or superseded session cannot be saved or held for the account that is now signed in.
-      if (sessionMoved() || !activeMeta || !recordingBelongsTo(activeMeta, { serverUrl, orgSlug, userId })) {
+      if (sessionMoved() || !activeMeta || !recordingBelongsTo(activeMeta, scopeIdentityRef.current)) {
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
@@ -1148,7 +1227,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   async function handleSaveHeld() {
-    if (busyAction !== null || actionLockRef.current || !scope || !heldHere) return;
+    if (busyAction !== null || actionLockRef.current || startLockRef.current || !scope || !heldHere) return;
     const targetScope = scope;
     const targetHeld = heldHere;
     const keyBefore = scopeKeyRef.current;
@@ -1169,7 +1248,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
       if (enqueued.ok) {
-        heldStore.clear();
+        if (heldStore.get() === targetHeld) {
+          heldStore.clear();
+        }
         setConfirmingDiscard(false);
         resetFormAfterSave();
         setFeedback({
@@ -1195,19 +1276,41 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   async function handleDiscardHeld() {
-    if (!heldStore.get() || busyAction !== null || actionLockRef.current) return;
+    const currentHeld = heldRecording;
+    if (!currentHeld || heldStore.get() !== currentHeld || busyAction !== null || actionLockRef.current || startLockRef.current) {
+      return;
+    }
     if (!confirmingDiscard) {
+      discardConfirmRef.current = {
+        held: currentHeld,
+        tenant: tenantScopeRef.current,
+        key: scopeKeyRef.current,
+        epoch: meetingRecordingQueueStore.epoch(),
+      };
       setConfirmingDiscard(true);
       return;
     }
-    const currentHeld = heldStore.get();
-    if (!currentHeld) return;
+    const confirmed = discardConfirmRef.current;
+    const isStale = () =>
+      !confirmed ||
+      confirmed.held !== currentHeld ||
+      heldStore.get() !== currentHeld ||
+      tenantScopeRef.current !== confirmed.tenant ||
+      (confirmed.key !== '' && scopeKeyRef.current !== confirmed.key) ||
+      meetingRecordingQueueStore.epoch() !== confirmed.epoch;
+    if (isStale()) {
+      discardConfirmRef.current = null;
+      setConfirmingDiscard(false);
+      return;
+    }
     actionLockRef.current = true;
     setBusyAction('discarding');
     try {
-      const belongsHere = recordingBelongsTo(currentHeld.meta, { serverUrl, orgSlug, userId });
+      if (isStale()) return;
+      const belongsHere = recordingBelongsTo(currentHeld.meta, scopeIdentityRef.current);
       const discardedAgendaId = currentHeld.meta.agendaId ?? null;
       const uri = currentHeld.asset.uri;
+      discardConfirmRef.current = null;
       heldStore.clear();
       if (mountedRef.current) {
         setConfirmingDiscard(false);
@@ -1227,7 +1330,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   function holdRecording(meta: ActiveRecordingSessionMeta, asset: RecordedMeetingAudio, reason: 'queue_full' | 'invalid_scope') {
     heldStore.set({ meta, asset, reason });
     if (mountedRef.current) {
+      discardConfirmRef.current = null;
       setConfirmingDiscard(false);
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
       setFeedback({ tone: 'danger', text: refusalText(reason) });
@@ -1383,11 +1488,54 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const retryableFailedCount = selectRetryableFailedIds(items).length;
   const showRetryAllFailed = shouldShowRetryAllFailed(items);
   const hasBusyQueueItem = Object.keys(queueLocks).length > 0;
+  const sanitizedNoteDraft = sanitizeNoteDraft(noteDraft);
+
+  function handleBack() {
+    if (
+      isActiveRecording ||
+      busyAction !== null ||
+      actionLockRef.current ||
+      startLockRef.current ||
+      backLockRef.current ||
+      openMeetingLockRef.current
+    ) {
+      return;
+    }
+    backLockRef.current = true;
+    try {
+      onBack();
+    } catch {
+      backLockRef.current = false;
+    }
+  }
+
+  function handleOpenMeeting(meetingId: string) {
+    if (
+      !onOpenMeeting ||
+      !meetingId.trim() ||
+      openMeetingLockRef.current ||
+      backLockRef.current ||
+      isActiveRecording ||
+      activeMetaHere !== null ||
+      busyAction !== null ||
+      actionLockRef.current ||
+      startLockRef.current
+    ) {
+      return;
+    }
+    openMeetingLockRef.current = true;
+    try {
+      onOpenMeeting(meetingId);
+    } catch {
+      openMeetingLockRef.current = false;
+    }
+  }
 
   function handleAddBookmark() {
-    if (busyAction !== null || !activeMetaHere) return;
+    if (busyAction !== null || actionLockRef.current || startLockRef.current || !activeMetaHere) return;
     const box: { outcome: ReturnType<typeof appendPendingRecordingNote> | null } = { outcome: null };
     activeStore.update((current) => {
+      if (!recordingBelongsTo(current, scopeIdentityRef.current)) return current;
       const next = appendPendingRecordingNote(current.pendingNotes ?? [], {
         durationMs: recorderStatus.durationMs,
       });
@@ -1403,12 +1551,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   function handleAddQuickNote() {
-    if (busyAction !== null || !activeMetaHere) return;
+    if (busyAction !== null || actionLockRef.current || startLockRef.current || !activeMetaHere) return;
+    const cleanedDraft = sanitizeNoteDraft(noteDraftRef.current);
+    if (cleanedDraft.length === 0) return;
     const box: { outcome: ReturnType<typeof appendPendingRecordingNote> | null } = { outcome: null };
     activeStore.update((current) => {
+      if (!recordingBelongsTo(current, scopeIdentityRef.current)) return current;
       const next = appendPendingRecordingNote(current.pendingNotes ?? [], {
         durationMs: recorderStatus.durationMs,
-        text: noteDraft,
+        text: cleanedDraft,
       });
       box.outcome = next;
       if (!next.ok) return current;
@@ -1421,6 +1572,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     if (box.outcome?.ok) {
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
     }
@@ -1436,7 +1588,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           label={t('meetings.record.back')}
           accessibilityLabel={t('meetings.record.back')}
           disabled={isActiveRecording || busyAction !== null}
-          onPress={onBack}
+          onPress={handleBack}
         />
       </View>
 
@@ -1447,41 +1599,56 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       </Banner>
 
       {isReadOnly ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.record.offlineBanner')}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="warn">
+            <Body tone="warning">{t('meetings.record.offlineBanner')}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {recorderAvailable === false ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.record.unavailableBanner')}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="warn">
+            <Body tone="warning">{t('meetings.record.unavailableBanner')}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {!isActiveRecording && !queueHasRoom ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) })}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="warn">
+            <Body tone="warning">{t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) })}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {!isActiveRecording && !scope ? (
-        <Banner tone="info">
-          <Body tone="muted">{t('meetings.record.scopeSyncing')}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="info">
+            <Body tone="muted">{t('meetings.record.scopeSyncing')}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {!isActiveRecording && isPolicyPending ? (
-        <Banner tone="info">
-          <Body tone="muted">{t('meetings.record.policyLoading')}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="info">
+            <Body tone="muted">{t('meetings.record.policyLoading')}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {feedback ? (
-        <Banner tone={feedback.tone}>
-          <Body tone={feedback.tone === 'danger' ? 'danger' : feedback.tone === 'warn' ? 'warning' : 'normal'}>
-            {feedback.text}
-          </Body>
-        </Banner>
+        <View
+          accessibilityLiveRegion={feedback.tone === 'danger' ? 'assertive' : 'polite'}
+          {...(feedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+        >
+          <Banner tone={feedback.tone}>
+            <Body tone={feedback.tone === 'danger' ? 'danger' : feedback.tone === 'warn' ? 'warning' : 'normal'}>
+              {feedback.text}
+            </Body>
+          </Banner>
+        </View>
       ) : null}
 
       {heldRecording ? (
@@ -1571,14 +1738,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
             <SecondaryButton
               label={t('meetings.record.addNoteButton')}
-              disabled={busyAction !== null || noteDraft.trim().length === 0}
+              disabled={busyAction !== null || sanitizedNoteDraft.length === 0}
               onPress={handleAddQuickNote}
             />
 
             {noteError ? (
-              <Banner tone="warn">
-                <Body tone="warning">{noteError}</Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                <Banner tone="warn">
+                  <Body tone="warning">{noteError}</Body>
+                </Banner>
+              </View>
             ) : null}
 
             <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1625,9 +1794,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
           {pendingAgendaId ? (
             <View style={{ gap: 6 }}>
-              <Banner tone="info">
-                <Body tone="muted">{t('meetings.record.linkedAgendaBanner')}</Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body tone="muted">{t('meetings.record.linkedAgendaBanner')}</Body>
+                </Banner>
+              </View>
               {activeMetaHere === null && busyAction === null ? (
                 <LinkButton
                   label={t('meetings.record.unlinkAgendaButton')}
@@ -1770,9 +1941,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                 <Body>{RECORDING_NOTICE_TEXT[language]}</Body>
               </Banner>
 
-              <Banner tone="warn">
-                <Body tone="warning">{t('meetings.record.strictPolicyNote')}</Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="warn">
+                  <Body tone="warning">{t('meetings.record.strictPolicyNote')}</Body>
+                </Banner>
+              </View>
 
               <View style={{ gap: 6 }}>
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
@@ -1898,15 +2071,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                 <Text style={[styles.meta, { color: palette.muted }]}>{metaLine}</Text>
 
                 {errText ? (
-                  <Banner tone="danger">
-                    <Body tone="danger">{errText}</Body>
-                  </Banner>
+                  <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                    <Banner tone="danger">
+                      <Body tone="danger">{errText}</Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {item.status === 'uploaded' && item.agendaLinkFailed ? (
-                  <Banner tone="warn">
-                    <Body tone="warning">{t('meetings.record.agendaLinkSkipped')}</Body>
-                  </Banner>
+                  <View accessibilityLiveRegion="polite">
+                    <Banner tone="warn">
+                      <Body tone="warning">{t('meetings.record.agendaLinkSkipped')}</Body>
+                    </Banner>
+                  </View>
                 ) : null}
 
                 {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
@@ -1917,7 +2094,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                       label={t('meetings.record.openMeetingButton')}
                       accessibilityLabel={t('meetings.record.openMeetingA11y', { title: item.title })}
                       disabled={isActiveRecording || activeMetaHere !== null || busyAction !== null}
-                      onPress={() => onOpenMeeting(openableMeetingId)}
+                      onPress={() => handleOpenMeeting(openableMeetingId)}
                     />
                   </View>
                 ) : null}
