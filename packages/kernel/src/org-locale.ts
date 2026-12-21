@@ -16,6 +16,9 @@ export function mapLocaleUpdateError(error: unknown): never {
       'Base currency can only be set when the organization is created',
     );
   }
+  if (pgErr?.code === '22023' && typeof pgErr.message === 'string' && pgErr.message.includes('VN_PACK_REQUIRES_VND')) {
+    throw new DomainError('VN_PACK_REQUIRES_VND', 422, 'Vietnam localization pack requires VND as base currency');
+  }
   if (pgErr?.code === '22023' && typeof pgErr.message === 'string' && pgErr.message.includes('UNKNOWN_CURRENCY')) {
     throw new DomainError('UNKNOWN_CURRENCY', 422, 'Unsupported base currency');
   }
@@ -96,6 +99,9 @@ export const setOrgLocale = defineCommand({
 
     const nextCountryCode = input.countryCode ?? before.country_code;
     const nextLocalizationPack = input.localizationPack ?? before.localization_pack;
+    if (nextLocalizationPack === 'vn' && before.base_currency !== 'VND') {
+      throw new DomainError('VN_PACK_REQUIRES_VND', 422, 'Vietnam localization pack requires VND as base currency');
+    }
     const changed =
       nextCountryCode !== before.country_code ||
       nextLocalizationPack !== before.localization_pack;

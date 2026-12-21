@@ -185,6 +185,11 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     );
     expect(byAdmin).toEqual({ countryCode: 'US', localizationPack: 'global', baseCurrency: 'SGD' });
 
+    // Switching a non-VND org to Vietnam pack is refused (422 VN_PACK_REQUIRES_VND)
+    await expect(
+      runtime.execute('kernel.org.set_locale', { localizationPack: 'vn' }, { actor: asUser(ownerId), orgId: org.orgId }),
+    ).rejects.toMatchObject({ code: 'VN_PACK_REQUIRES_VND', status: 422 });
+
     // Member and viewer are refused
     await expect(
       runtime.execute('kernel.org.set_locale', { countryCode: 'VN' }, { actor: asUser(memberId), orgId: org.orgId }),

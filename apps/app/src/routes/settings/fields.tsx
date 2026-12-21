@@ -835,7 +835,9 @@ export function OrgLocaleField({
                   className="min-h-11 w-full sm:min-h-9"
                   data-testid="org-locale-pack-select"
                 >
-                  <NativeSelectOption value="vn">{t('orgLocalePackVn')}</NativeSelectOption>
+                  <NativeSelectOption value="vn" disabled={baseCurrency !== 'VND'}>
+                    {t('orgLocalePackVn')}
+                  </NativeSelectOption>
                   <NativeSelectOption value="global">{t('orgLocalePackGlobal')}</NativeSelectOption>
                 </NativeSelect>
               </div>

@@ -80,6 +80,11 @@ BEGIN
       DETAIL = 'only an owner or admin of the org in its own user context can change country_code, localization_pack, or base_currency';
   END IF;
 
+  IF NEW.localization_pack = 'vn' AND NEW.base_currency IS DISTINCT FROM 'VND' THEN
+    RAISE EXCEPTION 'VN_PACK_REQUIRES_VND' USING ERRCODE = '22023',
+      DETAIL = 'Vietnam localization pack requires base_currency to be VND';
+  END IF;
+
   IF NEW.base_currency IS DISTINCT FROM OLD.base_currency THEN
     -- Base currency is immutable after the org-creation transaction commits, preventing any race with
     -- concurrent ledger posting or silent re-denomination of drafts, vouchers, and journal balances.
