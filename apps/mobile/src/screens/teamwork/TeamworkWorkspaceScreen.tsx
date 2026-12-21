@@ -3370,6 +3370,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict' && outcome.code === 'TIME_ENTRY_HANDOFF_LOCKED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.timesheet.handoffLockedFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -3378,6 +3384,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.managerApprovals.offlineWriteHint')
                   : t('teamwork.managerApprovals.timesheet.actionFailed'),
             });
+            if (outcome.kind === 'conflict') {
+              void managerApprovalsQuery.refetch();
+            }
           }
           return;
         }
@@ -3444,6 +3453,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict' && outcome.code === 'TIME_ENTRY_HANDOFF_LOCKED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.timesheet.handoffLockedFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -3452,6 +3467,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.managerApprovals.offlineWriteHint')
                   : t('teamwork.managerApprovals.timesheet.actionFailed'),
             });
+            if (outcome.kind === 'conflict') {
+              void managerApprovalsQuery.refetch();
+            }
           }
           return false;
         }
@@ -3655,6 +3673,18 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       const pending = expense.pendingInboxProposal;
       if (!pending) return;
+      if (pending.canApprove === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text:
+            pending.approveReason === 'four_eyes'
+              ? t('teamwork.managerApprovals.expense.voucherFourEyesHint')
+              : pending.approveReason === 'not_eligible'
+                ? t('teamwork.managerApprovals.expense.voucherNotEligibleHint')
+                : t('teamwork.managerApprovals.expense.voucherCannotApproveHint'),
+        });
+        return;
+      }
       if (expense.currency !== 'VND' && !pending.total) {
         setManagerApprovalsFeedback({
           tone: 'warn',
@@ -3724,6 +3754,59 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               tone: 'warn',
               text: t('teamwork.managerApprovals.offlineWriteHint'),
             });
+          } else if (outcome.reason === 'refused' && outcome.code === 'FOUR_EYES_REQUIRED') {
+            managerApprovalMutationSeqRef.current += 1;
+            const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+              pendingInboxProposal: {
+                ...pending,
+                canApprove: false,
+                approveReason: 'four_eyes',
+              },
+            });
+            setManagerApprovalsSnapshot(nextSnap);
+            void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherFourEyesHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            if (outcome.code === 'NOT_ELIGIBLE') {
+              managerApprovalMutationSeqRef.current += 1;
+              const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+                pendingInboxProposal: {
+                  ...pending,
+                  canApprove: false,
+                  approveReason: 'not_eligible',
+                },
+              });
+              setManagerApprovalsSnapshot(nextSnap);
+              void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            }
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherConflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: 'danger',
@@ -3776,6 +3859,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       const pending = expense.pendingInboxProposal;
       if (!pending) return false;
+      if (pending.canReject === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+        });
+        return false;
+      }
       const actionKey = `exp:${expense.id}`;
       const lock = managerApprovalLockRef.current;
       if (!lock.tryAcquire(actionKey)) return false;
@@ -3795,13 +3885,40 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.reason === 'kernel-step-up') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.reason === 'offline') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.offlineWriteHint'),
+            });
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherConflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
-              tone: outcome.reason === 'offline' ? 'warn' : 'danger',
-              text:
-                outcome.reason === 'offline'
-                  ? t('teamwork.managerApprovals.offlineWriteHint')
-                  : t('teamwork.managerApprovals.expense.actionFailed'),
+              tone: 'danger',
+              text: t('teamwork.managerApprovals.expense.actionFailed'),
             });
           }
           return false;
@@ -3866,6 +3983,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           crypto: deviceCrypto,
           projectId: proposal.projectId,
           proposalId: proposal.id,
+          expectedUpdatedAt: proposal.updatedAt ?? proposal.createdAt,
           decisionNote,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -3874,6 +3992,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text:
+                outcome.code === 'PROJECT_AUTOMATION_PROPOSAL_STALE'
+                  ? t('teamwork.managerApprovals.automation.staleConflictFeedback')
+                  : t('teamwork.managerApprovals.automation.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',

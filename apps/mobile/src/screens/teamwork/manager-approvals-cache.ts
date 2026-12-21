@@ -62,12 +62,17 @@ export interface CachedSubmittedTimeEntry {
   canApprove: boolean;
 }
 
+export type CachedInboxApproveReason = 'ok' | 'not_pending' | 'not_eligible' | 'four_eyes';
+
 export interface CachedExpensePendingInboxProposal {
   id: string;
   revision: number;
   title: string;
   total: string | null;
   status: string;
+  canApprove: boolean | null;
+  approveReason: CachedInboxApproveReason | null;
+  canReject: boolean | null;
 }
 
 export interface CachedManagerApprovalExpense {
@@ -110,6 +115,7 @@ export interface CachedAutomationProposal {
   tainted: true;
   expiresAt: string | null;
   createdAt: string;
+  updatedAt: string | null;
 }
 
 export interface CachedManagerApprovalsSnapshot {
@@ -300,6 +306,15 @@ function sanitizeTimesheet(raw: unknown): CachedSubmittedTimeEntry | null {
   };
 }
 
+function isValidApproveReason(value: unknown): value is CachedInboxApproveReason {
+  return (
+    value === 'ok' ||
+    value === 'not_pending' ||
+    value === 'not_eligible' ||
+    value === 'four_eyes'
+  );
+}
+
 function sanitizePendingInboxProposal(raw: unknown): CachedExpensePendingInboxProposal | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
@@ -313,6 +328,9 @@ function sanitizePendingInboxProposal(raw: unknown): CachedExpensePendingInboxPr
     title: truncateText(typeof item.title === 'string' ? item.title : '', MAX_TITLE_LEN),
     total: isDecimalString(item.total) ? item.total.trim() : null,
     status: isNonEmptyString(item.status) ? item.status.trim() : 'pending',
+    canApprove: typeof item.canApprove === 'boolean' ? item.canApprove : null,
+    approveReason: isValidApproveReason(item.approveReason) ? item.approveReason : null,
+    canReject: typeof item.canReject === 'boolean' ? item.canReject : null,
   };
 }
 
@@ -401,6 +419,7 @@ function sanitizeAutomation(raw: unknown): CachedAutomationProposal | null {
     tainted: true,
     expiresAt: isNonEmptyString(item.expiresAt) ? item.expiresAt.trim() : null,
     createdAt: item.createdAt.trim(),
+    updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim() : null,
   };
 }
 

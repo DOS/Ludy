@@ -33,7 +33,9 @@ import {
   decideTimesheetsOnServer,
   extractAutomationFullText,
   groupSubmittedTimesheets,
+  isTimeEntryHandoffLocked,
   loadManagerApprovalsFromServer,
+  normalizeManagerApprovalsError,
   proposeExpenseFinanceVoucherOnServer,
   rejectAutomationProposalOnServer,
   rejectExpenseFinanceVoucherOnServer,
@@ -469,6 +471,7 @@ function makeFakeClient(overrides?: {
   proposalApprove?: ManagerApprovalsClient['projects']['automations']['proposalApprove'];
   proposalReject?: ManagerApprovalsClient['projects']['automations']['proposalReject'];
   inboxList?: ManagerApprovalsClient['inbox']['list'];
+  inboxGet?: ManagerApprovalsClient['inbox']['get'];
 }): ManagerApprovalsClient {
   const defaultList: ProjectsListResult = {
     projects: [
@@ -543,6 +546,7 @@ function makeFakeClient(overrides?: {
       list:
         overrides?.inboxList ??
         (vi.fn(async () => makePendingInboxList()) as unknown as ManagerApprovalsClient['inbox']['list']),
+      ...(overrides?.inboxGet ? { get: overrides.inboxGet } : {}),
     },
   };
 }
@@ -627,6 +631,7 @@ function makeCachedSnapshot(
         tainted: true,
         expiresAt: '2026-12-27T00:00:00.000Z',
         createdAt: '2026-12-20T07:00:00.000Z',
+        updatedAt: '2026-12-20T07:00:00.000Z',
       },
     ],
     ...overrides,
@@ -794,11 +799,15 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
       title: 'Phiếu chi: Bản quyền thiết kế tháng 12',
       total: '1000000',
       status: 'pending',
+      canApprove: null,
+      approveReason: null,
+      canReject: null,
     });
-    // Keeps pending tainted AI/automation proposals with safe plain-text summary
+    // Keeps pending tainted AI/automation proposals with safe plain-text summary and updatedAt
     expect(outcome.value.automations).toHaveLength(2);
     expect(outcome.value.automations.every((p) => p.tainted === true)).toBe(true);
     expect(outcome.value.automations[0]?.payloadSummary).toContain('thứ Sáu');
+    expect(outcome.value.automations[0]?.updatedAt).toBe('2026-12-20T07:00:00.000Z');
   });
 
   it('surfaces partial failures via Promise.allSettled without losing loaded items', async () => {
@@ -1063,8 +1072,14 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     expect(automationProposalRequiresFullReview('send_portal_reply')).toBe(true);
     expect(automationProposalRequiresFullReview('draft_portal_reply')).toBe(true);
     expect(automationProposalRequiresFullReview('bulk_edit')).toBe(true);
+    expect(automationProposalRequiresFullReview('summarize_thread')).toBe(true);
     expect(automationProposalRequiresFullReview('triage_suggest')).toBe(false);
     expect(automationProposalRequiresConfirmation('draft_portal_reply')).toBe(true);
+
+    const longSummary = `${'S'.repeat(210)} CRITICAL_DECISION_SUMMARY_2026`;
+    expect(extractAutomationFullText('summarize_thread', { summaryText: longSummary })).toBe(longSummary);
+    expect(extractAutomationFullText('summarize_thread', { summaryText: '   ' })).toBeNull();
+    expect(extractAutomationFullText('summarize_thread', { title: 'Decoy title only' })).toBeNull();
 
     const draftReplyFull = extractAutomationFullText('draft_portal_reply', {
       feedbackId: TASK_1_ID,
@@ -1144,6 +1159,141 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     const ownGroup = groups.find((g) => g.userId === USER_1_ID);
     expect(ownGroup?.entryIds).toEqual([ENTRY_1_ID]);
     expect(ownGroup?.approvableEntryIds).toEqual([]);
+  });
+
+  it('excludes billed or handed-off submitted time entries so batch approve/reject never hits 409 TIME_ENTRY_HANDOFF_LOCKED', async () => {
+    expect(isTimeEntryHandoffLocked({ billedAt: null, financeDraftId: null, hrContractorPayoutId: null })).toBe(false);
+    expect(isTimeEntryHandoffLocked({ billedAt: '2026-12-20T05:00:00.000Z' })).toBe(true);
+    expect(isTimeEntryHandoffLocked({ billedAt: null, financeDraftId: EXPENSE_1_ID })).toBe(true);
+    expect(isTimeEntryHandoffLocked({ billedAt: null, hrContractorPayoutId: EXPENSE_2_ID })).toBe(true);
+
+    const baseTime = makeTimeSummaryResult(PROJECT_1_ID);
+    const openSubmitted = { ...baseTime.entries[0]!, id: ENTRY_1_ID, billedAt: null };
+    const billedSubmitted = {
+      ...baseTime.entries[1]!,
+      id: ENTRY_2_ID,
+      billedAt: '2026-12-20T06:00:00.000Z',
+    };
+    const financeLockedSubmitted = {
+      ...baseTime.entries[1]!,
+      id: '01950000-0000-7000-8000-000000000709',
+      billedAt: null,
+      financeDraftId: EXPENSE_1_ID,
+    };
+    const hrLockedSubmitted = {
+      ...baseTime.entries[1]!,
+      id: '01950000-0000-7000-8000-000000000710',
+      billedAt: null,
+      hrContractorPayoutId: EXPENSE_2_ID,
+    };
+    const client = makeFakeClient({
+      timeSummary: vi.fn(async () => ({
+        ...baseTime,
+        entries: [openSubmitted, billedSubmitted, financeLockedSubmitted, hrLockedSubmitted],
+      })) as unknown as ManagerApprovalsClient['projects']['timeSummary'],
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.value.timesheets.map((t) => t.id)).toEqual([ENTRY_1_ID]);
+    const groups = groupSubmittedTimesheets(outcome.value.timesheets);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.entryIds).toEqual([ENTRY_1_ID]);
+    expect(groups[0]?.approvableEntryIds).toEqual([ENTRY_1_ID]);
+  });
+
+  it('pre-checks pending Finance voucher four-eyes separation via inbox.get and handles drift or transient errors cleanly', async () => {
+    const inboxGetMock = vi.fn(async ({ id }: { id: string }) => ({
+      ...makePendingInboxList()[0]!,
+      id,
+      revision: 3,
+      total: '1000000',
+      status: 'pending' as const,
+      canApprove: false,
+      approveReason: 'four_eyes' as const,
+      coAuthor: false,
+      canEdit: true,
+      canReject: true,
+    })) as unknown as ManagerApprovalsClient['inbox']['get'];
+
+    const client = makeFakeClient({ inboxGet: inboxGetMock });
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(inboxGetMock).toHaveBeenCalledTimes(1);
+    expect(inboxGetMock).toHaveBeenCalledWith({ id: PROPOSAL_VOUCHER_ID });
+    const proposedExpense = outcome.value.expenses.find((e) => e.id === EXPENSE_2_ID);
+    expect(proposedExpense?.pendingInboxProposal).toEqual({
+      id: PROPOSAL_VOUCHER_ID,
+      revision: 3,
+      title: 'Phiếu chi: Bản quyền thiết kế tháng 12',
+      total: '1000000',
+      status: 'pending',
+      canApprove: false,
+      approveReason: 'four_eyes',
+      canReject: true,
+    });
+
+    // If inbox.get reveals the voucher was already decided elsewhere, drop pendingInboxProposal.
+    const decidedClient = makeFakeClient({
+      inboxGet: vi.fn(async ({ id }: { id: string }) => ({
+        ...makePendingInboxList()[0]!,
+        id,
+        status: 'executed' as const,
+        canApprove: false,
+        approveReason: 'not_pending' as const,
+        canReject: false,
+      })) as unknown as ManagerApprovalsClient['inbox']['get'],
+    });
+    const decidedOutcome = await loadManagerApprovalsFromServer({
+      client: decidedClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(decidedOutcome.ok).toBe(true);
+    if (decidedOutcome.ok) {
+      const exp = decidedOutcome.value.expenses.find((e) => e.id === EXPENSE_2_ID);
+      expect(exp?.pendingInboxProposal).toBeNull();
+    }
+
+    // Transient inbox.get failure degrades gracefully without dropping the card.
+    const transientClient = makeFakeClient({
+      inboxGet: vi.fn(async () => {
+        throw Object.assign(new Error('timeout'), { status: 503, code: 'UNAVAILABLE' });
+      }) as unknown as ManagerApprovalsClient['inbox']['get'],
+    });
+    const transientOutcome = await loadManagerApprovalsFromServer({
+      client: transientClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(transientOutcome.ok).toBe(true);
+    if (transientOutcome.ok) {
+      const exp = transientOutcome.value.expenses.find((e) => e.id === EXPENSE_2_ID);
+      expect(exp?.pendingInboxProposal?.canApprove).toBeNull();
+      expect(exp?.pendingInboxProposal?.approveReason).toBeNull();
+    }
   });
 });
 
@@ -1370,6 +1520,7 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
       crypto,
       projectId: PROJECT_1_ID,
       proposalId: AUTO_PROPOSAL_1_ID,
+      expectedUpdatedAt: '2026-12-20T07:00:00.000Z',
       decisionNote: 'Đã rà soát nội dung',
     });
     expect(approved.ok).toBe(true);
@@ -1377,10 +1528,46 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
       expect.objectContaining({
         projectId: PROJECT_1_ID,
         proposalId: AUTO_PROPOSAL_1_ID,
+        expectedUpdatedAt: '2026-12-20T07:00:00.000Z',
         decisionNote: 'Đã rà soát nội dung',
         idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
       }),
     );
+
+    // Omitting expectedUpdatedAt still works without adding an undefined key
+    const approvedWithoutExpected = await approveAutomationProposalOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      proposalId: AUTO_PROPOSAL_2_ID,
+    });
+    expect(approvedWithoutExpected.ok).toBe(true);
+    const secondCallArg = (client.projects.automations.proposalApprove as ReturnType<typeof vi.fn>).mock
+      .calls[1]?.[0] as Record<string, unknown>;
+    expect(secondCallArg).not.toHaveProperty('expectedUpdatedAt');
+
+    // Stale automation proposal, kernel inbox conflict/eligibility, and handoff-locked time entry errors normalize accurately
+    expect(
+      normalizeManagerApprovalsError({ status: 409, code: 'PROJECT_AUTOMATION_PROPOSAL_STALE' }),
+    ).toMatchObject({ ok: false, kind: 'conflict', code: 'PROJECT_AUTOMATION_PROPOSAL_STALE' });
+    expect(
+      normalizeManagerApprovalsError({ status: 409, code: 'TIME_ENTRY_HANDOFF_LOCKED' }),
+    ).toMatchObject({ ok: false, kind: 'conflict', code: 'TIME_ENTRY_HANDOFF_LOCKED' });
+    expect(normalizeManagerApprovalsError({ code: 'STALE_REVISION' })).toMatchObject({
+      ok: false,
+      kind: 'conflict',
+      code: 'STALE_REVISION',
+    });
+    expect(normalizeManagerApprovalsError({ code: 'PROPOSAL_DECIDED' })).toMatchObject({
+      ok: false,
+      kind: 'conflict',
+      code: 'PROPOSAL_DECIDED',
+    });
+    expect(normalizeManagerApprovalsError({ code: 'NOT_ELIGIBLE' })).toMatchObject({
+      ok: false,
+      kind: 'forbidden',
+      code: 'NOT_ELIGIBLE',
+    });
 
     const rejected = await rejectAutomationProposalOnServer({
       client,
@@ -1431,6 +1618,7 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
       tainted: true as const,
       expiresAt: null,
       createdAt: '2026-12-20T07:00:00.000Z',
+      updatedAt: '2026-12-20T07:00:00.000Z',
     }));
 
     const saved = await cache.save(makeCachedSnapshot({ automations: manyAutomations }));
@@ -1512,6 +1700,7 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
       tainted: true as const,
       expiresAt: null,
       createdAt: '2026-12-20T07:00:00.000Z',
+      updatedAt: '2026-12-20T07:00:00.000Z',
     }));
 
     // Two consecutive failed saves (each failing after writing chunk 0 under a different generation)

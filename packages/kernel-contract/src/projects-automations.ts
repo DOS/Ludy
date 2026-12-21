@@ -617,6 +617,12 @@ export const zProjectAutomationProposalDecideFields = z.strictObject({
 export const zProjectAutomationProposalDecideInput = zProjectAutomationProposalDecideFields.extend({ idempotencyKey: zId });
 export type ProjectAutomationProposalDecideInput = z.input<typeof zProjectAutomationProposalDecideFields>;
 
+export const zProjectAutomationProposalApproveFields = zProjectAutomationProposalDecideFields.extend({
+  expectedUpdatedAt: z.iso.datetime({ offset: true }).max(64).optional(),
+});
+export const zProjectAutomationProposalApproveInput = zProjectAutomationProposalApproveFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationProposalApproveInput = z.input<typeof zProjectAutomationProposalApproveFields>;
+
 export const zProjectAutomationProposalApproveResult = z.object({
   proposal: zProjectAutomationProposal,
   appliedCount: z.number().int(),
