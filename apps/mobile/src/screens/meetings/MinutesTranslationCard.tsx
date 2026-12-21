@@ -126,7 +126,7 @@ function safeRetryAfterSeconds(value: unknown): number | null {
   return Math.max(1, Math.ceil(value));
 }
 
-function sanitizeBoundedDisplayText(
+function sanitizeBoundedDisplayLine(
   raw: unknown,
   maxCodePoints = TRANSLATION_SEGMENT_TEXT_MAX,
 ): string {
@@ -135,6 +135,55 @@ function sanitizeBoundedDisplayText(
   const cleaned = sanitizeHermesDisplayLine(preBounded);
   if (cleaned.length <= maxCodePoints) return cleaned;
   return Array.from(cleaned).slice(0, maxCodePoints).join('').trim();
+}
+
+function splitHermesDisplayLines(raw: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x0d) {
+      lines.push(raw.slice(start, i));
+      if (i + 1 < raw.length && raw.charCodeAt(i + 1) === 0x0a) {
+        i += 1;
+      }
+      start = i + 1;
+    } else if (code === 0x0a || code === 0x85 || code === 0x2028 || code === 0x2029) {
+      lines.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  lines.push(raw.slice(start));
+  return lines;
+}
+
+function sanitizeBoundedDisplayBlock(
+  raw: unknown,
+  maxCodePoints = TRANSLATION_SEGMENT_TEXT_MAX,
+): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const preBounded = raw.length > maxCodePoints * 2 ? raw.slice(0, maxCodePoints * 2) : raw;
+  const lines = splitHermesDisplayLines(preBounded);
+  const cleanedLines: string[] = [];
+  let consecutiveEmpty = 0;
+  for (const line of lines) {
+    const cleaned = sanitizeHermesDisplayLine(line);
+    if (cleaned === '') {
+      if (cleanedLines.length > 0 && consecutiveEmpty === 0) {
+        cleanedLines.push('');
+        consecutiveEmpty = 1;
+      }
+      continue;
+    }
+    consecutiveEmpty = 0;
+    cleanedLines.push(cleaned);
+  }
+  while (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1] === '') {
+    cleanedLines.pop();
+  }
+  const joined = cleanedLines.join('\n');
+  if (joined.length <= maxCodePoints) return joined;
+  return Array.from(joined).slice(0, maxCodePoints).join('').trim();
 }
 
 function buildBoundedSanitizedPublishedVersion(version: MinutesVersion): MinutesVersion {
@@ -149,7 +198,7 @@ function buildBoundedSanitizedPublishedVersion(version: MinutesVersion): Minutes
   for (const seg of rawSegments) {
     if (seg.key === 'summary') {
       if (hasSummary) continue;
-      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      const cleaned = sanitizeBoundedDisplayBlock(seg.text);
       if (cleaned !== '') {
         hasSummary = true;
         segments.push({ key: seg.key, text: cleaned });
@@ -158,7 +207,7 @@ function buildBoundedSanitizedPublishedVersion(version: MinutesVersion): Minutes
     }
     if (seg.key.startsWith('decision:')) {
       if (decisionCount >= MAX_MINUTES_TRANSLATION_DECISIONS) continue;
-      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      const cleaned = sanitizeBoundedDisplayBlock(seg.text);
       if (cleaned !== '') {
         decisionCount += 1;
         segments.push({ key: seg.key, text: cleaned });
@@ -167,7 +216,7 @@ function buildBoundedSanitizedPublishedVersion(version: MinutesVersion): Minutes
     }
     if (seg.key.startsWith('item:')) {
       if (itemCount >= MAX_MINUTES_TRANSLATION_ITEMS || seenItemKeys.has(seg.key)) continue;
-      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      const cleaned = sanitizeBoundedDisplayBlock(seg.text);
       if (cleaned !== '') {
         seenItemKeys.add(seg.key);
         itemCount += 1;
@@ -240,7 +289,7 @@ export function PublishedVersionDisplay(props: { version: MinutesVersion }) {
   const summary = useMemo(() => {
     for (const seg of boundedSegments) {
       if (seg.key === 'summary') {
-        return sanitizeBoundedDisplayText(seg.text);
+        return sanitizeBoundedDisplayBlock(seg.text);
       }
     }
     return '';
@@ -251,7 +300,7 @@ export function PublishedVersionDisplay(props: { version: MinutesVersion }) {
     for (const seg of boundedSegments) {
       if (out.length >= MAX_MINUTES_TRANSLATION_DECISIONS) break;
       if (!seg.key.startsWith('decision:')) continue;
-      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      const cleaned = sanitizeBoundedDisplayBlock(seg.text);
       if (cleaned !== '') {
         out.push(cleaned);
       }
@@ -265,7 +314,7 @@ export function PublishedVersionDisplay(props: { version: MinutesVersion }) {
     for (const seg of boundedSegments) {
       if (out.length >= MAX_MINUTES_TRANSLATION_ITEMS) break;
       if (!seg.key.startsWith('item:') || seenKeys.has(seg.key)) continue;
-      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      const cleaned = sanitizeBoundedDisplayBlock(seg.text);
       if (cleaned !== '') {
         seenKeys.add(seg.key);
         out.push({ key: seg.key, text: cleaned });
@@ -344,7 +393,7 @@ export function PrivateTranslationDisplay(props: {
       MAX_TRANSLATION_SEGMENT_CODES,
     );
     if (seg.state === 'refused') {
-      const safeOriginal = sanitizeBoundedDisplayText(originalText);
+      const safeOriginal = sanitizeBoundedDisplayBlock(originalText);
       if (safeOriginal === '') return null;
       return (
         <View key={segKey} style={{ gap: 4 }}>
@@ -358,7 +407,7 @@ export function PrivateTranslationDisplay(props: {
         </View>
       );
     }
-    const safeTranslated = sanitizeBoundedDisplayText(seg.text);
+    const safeTranslated = sanitizeBoundedDisplayBlock(seg.text);
     if (safeTranslated === '') return null;
     return (
       <View key={segKey} style={{ gap: 4 }}>
@@ -374,7 +423,7 @@ export function PrivateTranslationDisplay(props: {
     );
   }
 
-  const safeSummaryOriginal = sanitizeBoundedDisplayText(props.original.summary);
+  const safeSummaryOriginal = sanitizeBoundedDisplayBlock(props.original.summary);
   const summaryNode = safeSummaryOriginal
     ? renderSegmentLine('summary', safeSummaryOriginal)
     : null;
@@ -1499,7 +1548,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     const startEpoch = meetingsCache.epoch();
     if (!isSameTenantEpoch(startEpoch)) return;
 
-    const safeShareTitle = sanitizeBoundedDisplayText(
+    const safeShareTitle = sanitizeBoundedDisplayLine(
       meetingTitle,
       MAX_MINUTES_TRANSLATION_SHARE_TITLE_CODE_POINTS,
     );

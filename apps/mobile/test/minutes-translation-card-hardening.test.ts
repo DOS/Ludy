@@ -1099,7 +1099,26 @@ describe('MinutesTranslationCard hardening (#11240)', () => {
     tree = await driver.settle();
     expect(collectText(tree)).not.toContain(t('meetings.detail.minutesVersion.copied'));
 
-    // 2. shareText receives Hermes-sanitized meetingTitle (no BiDi, NUL, ZWSP, newline, lone surrogate).
+    // 2. shareText receives Hermes-sanitized meetingTitle (no BiDi, NUL, ZWSP, newline, lone surrogate)
+    // and preserves paragraph breaks while scrubbing hostile chars in shared summary text.
+    queryHarness.states['minutes-versions'].data = {
+      meetingId: MEETING_1,
+      from: 'vi',
+      versions: [
+        {
+          language: 'en',
+          publishedAt: '2026-12-18T05:15:00.000Z',
+          segments: [
+            {
+              key: 'summary',
+              text: '\u202eFirst paragraph\u0000.\n\nSecond\u200b paragraph\uD800.',
+            },
+            { key: 'decision:0', text: 'Ship phase 1 on Dec 10.' },
+          ],
+        },
+      ],
+    };
+    tree = driver.render(makeProps({ aiEnabled: false, meetingTitle: hostileTitle, sharePort }));
     (
       findButtonByLabel(tree, stubComponents.SecondaryButton, shareLabel)!.props[
         'onPress'
@@ -1108,6 +1127,8 @@ describe('MinutesTranslationCard hardening (#11240)', () => {
     expect(shareText).toHaveBeenCalledTimes(1);
     const shareArg = shareText.mock.calls[0]![0];
     expect(shareArg.title).toBe('Họp triển khai Q1');
+    expect(shareArg.message).toContain('First paragraph.\n\nSecond paragraph.');
+    expect(hasLoneSurrogate(shareArg.message)).toBe(false);
 
     // Mid-flight revocation while shareText awaits suppresses feedback on late resolution.
     driver.render(
@@ -1146,7 +1167,7 @@ describe('MinutesTranslationCard hardening (#11240)', () => {
     const hostileSegments: MinutesVersion['segments'] = [
       {
         key: 'summary',
-        text: '\u202eSummary\u0000 line\u200b \u{E0041}ok\uD800\nnext',
+        text: '\u202eSummary\u0000 line\u200b \u{E0041}ok\uD800\n\nnext',
       },
     ];
     for (let i = 0; i < MAX_MINUTES_TRANSLATION_DECISIONS + 30; i += 1) {
@@ -1171,10 +1192,13 @@ describe('MinutesTranslationCard hardening (#11240)', () => {
       },
     });
     const pubTexts = collectText(publishedTree);
-    expect(pubTexts).toContain('Summary line ok next');
+    expect(pubTexts).toContain('Summary line ok\n\nnext');
     expect(pubTexts).toContain('- Decision zero');
     expect(
-      pubTexts.every((line) => !hasStrippedDisplayChar(line) && !hasLoneSurrogate(line)),
+      pubTexts.every(
+        (line) =>
+          !hasStrippedDisplayChar(line.replace(/\n/g, ' ')) && !hasLoneSurrogate(line),
+      ),
     ).toBe(true);
     const renderedPubDecisions = pubTexts.filter((line) => line.startsWith('- Decision'));
     expect(renderedPubDecisions.length).toBeLessThanOrEqual(MAX_MINUTES_TRANSLATION_DECISIONS);
