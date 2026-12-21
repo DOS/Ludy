@@ -668,10 +668,15 @@ describe('minutes-segments.ts hardening (#11425)', () => {
       ' \t\r\n ',
     ];
 
+    for (const sample of invisibleSamples) {
+      expect(sourceSegments({ summary: sample, decisions: [sample] }, [{ id: ITEM_A_LOWER, title: sample }])).toEqual([]);
+    }
+
     expect(
       sourceSegments(
         {
-          summary: invisibleSamples.join(''),
+          // Join with spaces so lone high/low surrogates stay unpaired instead of forming U+10000.
+          summary: invisibleSamples.join(' '),
           decisions: [
             'Decision zero',
             '\u200b\u034f\u3164',

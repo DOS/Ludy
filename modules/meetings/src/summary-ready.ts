@@ -112,7 +112,7 @@ export const summaryReady = defineCommand({
       .executeTakeFirst();
     if (!row) throw new DomainError('NOT_FOUND', 404, 'Meeting not found');
     await ctx.emit(
-      SUMMARY_READY_EVENT,
+      'meetings.summary.ready',
       zSummaryReadyEvent.parse({ meetingId, runId, recorderUserId: userId, language: row.language }),
     );
     ctx.audit({ meetingId, runId });
