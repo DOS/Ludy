@@ -294,7 +294,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
   function purgeStatusQuery(
     targetKey: readonly unknown[] = statusQueryKey,
-    targetQc: ReturnType<typeof useQueryClient> = qc,
+    targetQc: ReturnType<typeof useQueryClient> = qcRef.current,
   ) {
     if (typeof targetQc.cancelQueries === 'function') {
       try {
@@ -413,19 +413,19 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   useEffect(() => {
     const prev = prevScopeRef.current;
     if (prev.scope !== currentScope) {
-      purgeStatusQuery(prev.queryKey, qc);
+      purgeStatusQuery(prev.queryKey);
       prevScopeRef.current = { scope: currentScope, queryKey: statusQueryKey };
     }
     scopeRef.current = currentScope;
     resetCardState();
-  }, [currentScope, qc, statusQueryKey]);
+  }, [currentScope, statusQueryKey]);
 
   useEffect(() => {
     if (accessRevoked || resultsRestricted || !eligible || !hasValidScope) {
       resetCardState();
-      purgeStatusQuery(statusQueryKey, qc);
+      purgeStatusQuery(statusQueryKey);
     }
-  }, [accessRevoked, resultsRestricted, eligible, hasValidScope, qc, statusQueryKey]);
+  }, [accessRevoked, resultsRestricted, eligible, hasValidScope, statusQueryKey]);
 
   useEffect(() => {
     if (isReadOnly) {
@@ -458,7 +458,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         isMatchingBoundUser(bound, normalizedUserId);
       if (!sameActiveTenant) {
         resetCardState();
-        purgeStatusQuery(statusQueryKey, qc);
+        purgeStatusQuery(statusQueryKey);
         return;
       }
       if (cur.readOnly) {
@@ -482,7 +482,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         void refetchRef.current().catch(() => {});
       }
     });
-  }, [serverUrl, orgSlug, normalizedUserId, hasValidScope, qc, statusQueryKey]);
+  }, [serverUrl, orgSlug, normalizedUserId, hasValidScope, statusQueryKey]);
 
   const statusQuery = useQuery<NextMeetingStatus, QueryReasonError>({
     queryKey: statusQueryKey,
@@ -547,9 +547,20 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         ) {
           throw createStaleSessionError(startEpoch, startScope);
         }
-        const err: QueryReasonError = Object.assign(new Error('refused'), {
-          reason: 'refused' as const,
-          retryAfterSeconds: null,
+        const candidate =
+          thrown && typeof thrown === 'object' ? (thrown as Partial<QueryReasonError>) : null;
+        const preservedReason: MeetingActionFailureReason =
+          typeof candidate?.reason === 'string' && candidate.reason.length > 0
+            ? candidate.reason
+            : 'refused';
+        const preservedRetryAfter =
+          typeof candidate?.retryAfterSeconds === 'number' &&
+          Number.isFinite(candidate.retryAfterSeconds)
+            ? candidate.retryAfterSeconds
+            : null;
+        const err: QueryReasonError = Object.assign(new Error(preservedReason), {
+          reason: preservedReason,
+          retryAfterSeconds: preservedRetryAfter,
           epoch: startEpoch,
           scope: startScope,
         });
@@ -578,9 +589,20 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         throw err;
       }
       if (normalizeMeetingId(outcome.value.meetingId) !== normalizedMeetingId) {
-        const err: QueryReasonError = Object.assign(new Error('refused'), {
-          reason: 'refused' as const,
-          retryAfterSeconds: null,
+        const candidate =
+          thrown && typeof thrown === 'object' ? (thrown as Partial<QueryReasonError>) : null;
+        const preservedReason: MeetingActionFailureReason =
+          typeof candidate?.reason === 'string' && candidate.reason.length > 0
+            ? candidate.reason
+            : 'refused';
+        const preservedRetryAfter =
+          typeof candidate?.retryAfterSeconds === 'number' &&
+          Number.isFinite(candidate.retryAfterSeconds)
+            ? candidate.retryAfterSeconds
+            : null;
+        const err: QueryReasonError = Object.assign(new Error(preservedReason), {
+          reason: preservedReason,
+          retryAfterSeconds: preservedRetryAfter,
           epoch: startEpoch,
           scope: startScope,
         });
@@ -642,7 +664,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
-        purgeStatusQuery(statusQueryKey, qc);
+        purgeStatusQuery(statusQueryKey);
         onScopeRevokedRef.current();
       }
       return;
@@ -650,7 +672,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
-        purgeStatusQuery(statusQueryKey, qc);
+        purgeStatusQuery(statusQueryKey);
         onMeetingNotFoundRef.current();
       }
     }
@@ -665,7 +687,6 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     serverUrl,
     orgSlug,
     normalizedUserId,
-    qc,
     statusQueryKey,
   ]);
 

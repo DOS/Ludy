@@ -127,22 +127,36 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
-const queryHarness = vi.hoisted(() => ({
-  registeredStatus: null as RegisteredQuery | null,
-  invalidateQueries: vi.fn(async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {}),
-  cancelQueries: vi.fn(
+const queryHarness = vi.hoisted(() => {
+  const invalidateQueries = vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {},
+  );
+  const cancelQueries = vi.fn(
     async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
-  ),
-  removeQueries: vi.fn((_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {}),
-  statusState: {
-    data: undefined as NextMeetingStatus | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null,
-    refetch: vi.fn(async () => ({ data: undefined, error: null })),
-  } as MockQueryState<NextMeetingStatus>,
-}));
+  );
+  const removeQueries = vi.fn(
+    (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {},
+  );
+  return {
+    registeredStatus: null as RegisteredQuery | null,
+    invalidateQueries,
+    cancelQueries,
+    removeQueries,
+    queryClient: {
+      invalidateQueries,
+      cancelQueries,
+      removeQueries,
+    },
+    statusState: {
+      data: undefined as NextMeetingStatus | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(async () => ({ data: undefined, error: null })),
+    } as MockQueryState<NextMeetingStatus>,
+  };
+});
 
 const actionsMock = vi.hoisted(() => ({
   loadNextMeetingStatus: vi.fn(),
@@ -228,11 +242,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
-    useQueryClient: () => ({
-      invalidateQueries: queryHarness.invalidateQueries,
-      cancelQueries: queryHarness.cancelQueries,
-      removeQueries: queryHarness.removeQueries,
-    }),
+    useQueryClient: () => queryHarness.queryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
