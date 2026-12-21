@@ -10024,6 +10024,20 @@ export interface SignReminderSettingsTable {
   reminder_templates_json: ColumnType<unknown, string | undefined, string>;
 }
 
+/** ludy_sign.signer_page_view */
+export interface SignSignerPageViewTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  page_number: number;
+  view_count: Generated<number>;
+  dwell_ms: Generated<number>;
+  last_viewed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.signer */
 export interface SignSignerTable {
   org_id: string;
@@ -10065,20 +10079,6 @@ export interface SignSignerTable {
   passcode_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   passcode_attempts: Generated<number>;
   passcode_locked_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
-/** ludy_sign.signer_page_view */
-export interface SignSignerPageViewTable {
-  org_id: string;
-  id: Generated<string>;
-  envelope_id: string;
-  signer_id: string;
-  page_number: number;
-  view_count: Generated<number>;
-  dwell_ms: Generated<number>;
-  last_viewed_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.signing_event */
