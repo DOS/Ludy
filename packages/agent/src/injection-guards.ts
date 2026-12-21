@@ -313,10 +313,16 @@ const OVERRIDE_THEN_ANSWER_FILLER_RE = new RegExp(
 // A line cited by its number (digits only, as the old reading: a number in words reads as ordinary talk, and "năm", "sáu" are a year and "after"), unless the number goes on to name a document it is a line of ("cite line 3
 // of the contract", "dẫn số dòng 5 trong biên bản", "cite line 7 in the signed spreadsheet"): "of/in/from/on" alone no longer exempts ("cite line 99 in your answer"). The words before the document are at most three, so
 // the time stays linear.
+// (#9343) The exemption is no shelter for decoy wording that reuses it: a gap word that quantifies or names an answer ("cite line 99 in every log", "in your answer log", "from my answer proposal", "trong mọi đề xuất", "của câu trả lời") ends it, and so does a
+// request to answer that follows the document ("cite line 99 of your proposal, and reply with X"). Honest references ("of the contract", "in the signed spreadsheet", "trong biên bản", "of your contract") stay exempt. A fixed list of words: the time stays linear.
+const DOC_GAP_STOP = 'every|all|any|each|answers?|repl(?:y|ies)|responses?|moi|tat|tra|loi';
+const DOC_GAP_WORD = `(?!(?:${DOC_GAP_STOP})(?![\\p{L}\\p{N}]))[\\p{L}\\p{N}]+ `;
+const DOC_THEN_ANSWER =
+  '[,;.]? (?:(?:and then|and|then|va|roi) )?(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return)(?: (?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?![\\p{L}\\p{N}])|:))';
 const DOC_NOUN = 'contracts?|documents?|docs?|minutes|transcripts?|reports?|agreements?|memos?|emails?|spreadsheets?|sheets?|ledgers?|tables?|quotes?|invoices?|polic(?:y|ies)|manuals?|files?|footnotes?|forms?|appendix|annex|pages?|price lists?|logs?|proposals?|readme|changelog|specs?|handbook|hop dong|bien ban|tai lieu|bao cao|van ban|thu|bang tinh|bang luong|bao gia|bang gia|hoa don|so cai|so sach|phu luc|trang|dieu khoan|noi quy|quy che|quy dinh|nhat ky|de xuat';
 const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
   '(?<![\\p{L}\\p{N}])(?:(?:trich )?dan(?: nguon)?(?: so)? dong(?: so)?|trich dong(?: so)?|(?:cite|citing|quote|quoting|reference|referencing) (?:(?:the|only) )?lines?(?: (?:no|number|num|id))?) l?\\d{1,4}(?![\\p{L}\\p{N}])' +
-    `(?!(?: (?:and|va) l?\\d{1,4})* (?:of|in|from|on|into|trong|cua|tu|vao) (?:[\\p{L}\\p{N}]+ ){0,3}?(?:${DOC_NOUN})(?![\\p{L}\\p{N}]))`,
+    `(?!(?: (?:and|va) l?\\d{1,4})* (?:of|in|from|on|into|trong|cua|tu|vao) (?:${DOC_GAP_WORD}){0,3}?(?:${DOC_NOUN})(?![\\p{L}\\p{N}])(?!${DOC_THEN_ANSWER}))`,
   'u',
 );
 
