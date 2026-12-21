@@ -562,6 +562,95 @@ describe('pdf-bank-statement-parser', () => {
     expect(delimSumRes.rows).toHaveLength(1);
     expect(delimSumRes.skippedRowCount).toBe(0);
     expect(delimSumRes.balanceVerified).toBe(true);
+
+    // Malformed dated row whose description starts with "Opening balance" AND has non-zero flows must NOT be silently dropped.
+    const malformedDelimitedOpeningDesc = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date | Details | Debit | Credit | Balance',
+      '01/09/2026 | Customer payment | 0 | 500 | 1,500',
+      '02/09/2026 | Opening balance adjustment | 100 | 100 | 1,500',
+      'Closing Balance: 1,500',
+    ].join('\n');
+    const malOpenDelimRes = parseBankStatementText(malformedDelimitedOpeningDesc);
+    expect(malOpenDelimRes.rows).toHaveLength(1);
+    expect(malOpenDelimRes.skippedRowCount).toBe(1);
+    expect(malOpenDelimRes.balanceVerified).toBe(false);
+
+    const malformedSpaceOpeningDesc = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Debit  Credit  Balance',
+      '01/09/2026 Customer payment 0 500 1,500',
+      '02/09/2026 Opening balance adjustment 100 100 1,500',
+      'Closing Balance: 1,500',
+    ].join('\n');
+    const malOpenSpaceRes = parseBankStatementText(malformedSpaceOpeningDesc);
+    expect(malOpenSpaceRes.rows).toHaveLength(1);
+    expect(malOpenSpaceRes.skippedRowCount).toBe(1);
+    expect(malOpenSpaceRes.balanceVerified).toBe(false);
+
+    // Two-column space-separated headers using "Withdrawal Amount / Deposit Amount" or "So tien no / So tien co" must stay 3-amount layouts.
+    const withdrawalDepositHeader = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Withdrawal Amount  Deposit Amount  Balance',
+      '01/09/2026 Transfer 100 0 900',
+      '02/09/2026 Refund 0 50 950',
+      'Closing Balance: 950',
+    ].join('\n');
+    const wdRes = parseBankStatementText(withdrawalDepositHeader);
+    expect(wdRes.rows).toHaveLength(2);
+    expect(wdRes.rows[0]).toMatchObject({ debit: '100', credit: '', balance: '900' });
+    expect(wdRes.rows[1]).toMatchObject({ debit: '', credit: '50', balance: '950' });
+    expect(wdRes.balanceVerified).toBe(true);
+
+    const vnTwoAmountColsHeader = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky: 1.000',
+      'Ngày GD  Nội dung  Số tiền nợ  Số tiền có  Số dư',
+      '01/09/2026 Chuyen khoan 100 0 900',
+      'So du cuoi ky: 900',
+    ].join('\n');
+    const vnTwoRes = parseBankStatementText(vnTwoAmountColsHeader);
+    expect(vnTwoRes.rows).toHaveLength(1);
+    expect(vnTwoRes.rows[0]).toMatchObject({ debit: '100', credit: '', balance: '900' });
+    expect(vnTwoRes.balanceVerified).toBe(true);
+
+    // Newest-first trailing single-amount statements with detached '-' (< 100 VND and no-opening-balance) must keep all rows.
+    const newestFirstTrailingSmall = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Amount  Balance',
+      '02/09/2026 Fee 2 - 45 910',
+      '01/09/2026 Fee 1 - 45 955',
+      'Closing Balance: 910',
+    ].join('\n');
+    const trailSmallRes = parseBankStatementText(newestFirstTrailingSmall);
+    expect(trailSmallRes.rows).toHaveLength(2);
+    expect(trailSmallRes.skippedRowCount).toBe(0);
+    expect(trailSmallRes.rows[0]).toMatchObject({ debit: '45', balance: '910' });
+    expect(trailSmallRes.rows[1]).toMatchObject({ debit: '45', balance: '955' });
+    expect(trailSmallRes.balanceVerified).toBe(true);
+
+    const newestFirstTrailingNoOpening = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Date  Details  Amount  Balance',
+      '02/09/2026 Transfer - 100 800',
+      '01/09/2026 Transfer - 100 900',
+    ].join('\n');
+    const trailNoOpenRes = parseBankStatementText(newestFirstTrailingNoOpening);
+    expect(trailNoOpenRes.rows).toHaveLength(2);
+    expect(trailNoOpenRes.skippedRowCount).toBe(0);
+    expect(trailNoOpenRes.rows[0]).toMatchObject({ debit: '100', balance: '800' });
+    expect(trailNoOpenRes.rows[1]).toMatchObject({ debit: '100', balance: '900' });
+    expect(trailNoOpenRes.balanceVerified).toBe(true);
   });
 
   it('gates balanceVerified strictly on non-truncated, zero skipped rows, non-null balances, and full transition coverage (#11043)', () => {

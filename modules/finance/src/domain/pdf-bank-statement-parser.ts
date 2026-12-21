@@ -258,10 +258,16 @@ function isTableHeaderLine(folded: string): boolean {
     folded.includes('ghi co') ||
     folded.includes('phat sinh no') ||
     folded.includes('phat sinh co') ||
+    folded.includes('so tien no') ||
+    folded.includes('so tien co') ||
     folded.includes('rut ra') ||
     folded.includes('gui vao') ||
+    folded.includes('tien ra') ||
+    folded.includes('tien vao') ||
     folded.includes('debit') ||
     folded.includes('credit') ||
+    folded.includes('withdrawal') ||
+    folded.includes('deposit') ||
     folded.includes('so tien') ||
     folded.includes('amount');
   const hasBalance = folded.includes('so du') || folded.includes('balance');
@@ -300,9 +306,11 @@ function parseDelimitedHeader(line: string, delimiter: '|' | '\t'): DelimitedCol
       debitCol === null &&
       (cell.includes('ghi no') ||
         cell.includes('phat sinh no') ||
+        cell.includes('so tien no') ||
         cell.includes('rut ra') ||
         cell.includes('tien ra') ||
         cell.includes('debit') ||
+        cell.includes('withdrawal') ||
         cell === 'no')
     ) {
       debitCol = i;
@@ -312,9 +320,11 @@ function parseDelimitedHeader(line: string, delimiter: '|' | '\t'): DelimitedCol
       creditCol === null &&
       (cell.includes('ghi co') ||
         cell.includes('phat sinh co') ||
+        cell.includes('so tien co') ||
         cell.includes('gui vao') ||
         cell.includes('tien vao') ||
         cell.includes('credit') ||
+        cell.includes('deposit') ||
         cell === 'co')
     ) {
       creditCol = i;
@@ -393,13 +403,13 @@ function findHeaderLayout(lines: readonly string[]): HeaderLayout | null {
     if (!isTableHeaderLine(folded)) continue;
 
     const debitPos = Math.min(
-      ...['ghi no', 'phat sinh no', 'rut ra', 'debit'].map((k) => {
+      ...['ghi no', 'phat sinh no', 'so tien no', 'tien ra', 'rut ra', 'debit', 'withdrawal'].map((k) => {
         const idx = folded.indexOf(k);
         return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
       }),
     );
     const creditPos = Math.min(
-      ...['ghi co', 'phat sinh co', 'gui vao', 'credit'].map((k) => {
+      ...['ghi co', 'phat sinh co', 'so tien co', 'tien vao', 'gui vao', 'credit', 'deposit'].map((k) => {
         const idx = folded.indexOf(k);
         return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
       }),
@@ -423,11 +433,6 @@ function findHeaderLayout(lines: readonly string[]): HeaderLayout | null {
       descPos < Number.MAX_SAFE_INTEGER &&
       balancePos < Number.MAX_SAFE_INTEGER &&
       balancePos < descPos;
-    const hasAmountKeyword = folded.includes('so tien') || folded.includes('amount');
-    const singleAmountColumn =
-      hasAmountKeyword &&
-      debitPos === Number.MAX_SAFE_INTEGER &&
-      creditPos === Number.MAX_SAFE_INTEGER;
 
     let delimitedColumns: DelimitedColumnMap | null = null;
     if (line.includes('|')) {
@@ -435,6 +440,15 @@ function findHeaderLayout(lines: readonly string[]): HeaderLayout | null {
     } else if (line.includes('\t')) {
       delimitedColumns = parseDelimitedHeader(line, '\t');
     }
+
+    const amountKeywordMatches = folded.match(/(?:\bso\s+tien\b|\bamount\b)/g) ?? [];
+    const singleAmountColumn = delimitedColumns
+      ? delimitedColumns.amountCol !== null &&
+        delimitedColumns.debitCol === null &&
+        delimitedColumns.creditCol === null
+      : amountKeywordMatches.length === 1 &&
+        debitPos === Number.MAX_SAFE_INTEGER &&
+        creditPos === Number.MAX_SAFE_INTEGER;
 
     return {
       headerLineIndex: i,
@@ -551,10 +565,6 @@ function isDatedBalanceSummaryLine(
   labels: readonly string[],
   delimitedCols?: DelimitedColumnMap | null,
 ): boolean {
-  const afterDate = folded
-    .replace(/^(?:\d{1,5}\s+)?(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?[\s|:-]+/, '')
-    .trim();
-  if (labels.some((label) => afterDate.startsWith(label))) return true;
   if (delimitedCols && line.includes(delimitedCols.delimiter)) {
     const cells = line.split(delimitedCols.delimiter).map((c) => c.trim());
     const hasLabelCell = cells.some((c) => {
@@ -574,7 +584,27 @@ function isDatedBalanceSummaryLine(
       (amountVal !== null && !amountVal.isZero());
     return !hasFlow;
   }
-  return false;
+
+  const afterDate = folded
+    .replace(/^(?:\d{1,5}\s+)?(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?[\s|:-]+/, '')
+    .trim();
+  const matchedLabel = labels.find((label) => afterDate.startsWith(label));
+  if (!matchedLabel) return false;
+
+  // Verify zero debit/credit flow on non-delimited dated lines (at most one non-zero balance amount token).
+  const tailTokens = afterDate
+    .slice(matchedLabel.length)
+    .split(/[|\t\s:()]+/)
+    .filter(Boolean);
+  let nonZeroAmountCount = 0;
+  for (const tok of tailTokens) {
+    if (/^(?:vnd|vnđ|usd|eur|đ|₫)$/i.test(tok)) continue;
+    const parsed = parseBankStatementTextAmount(tok);
+    if (parsed !== null && !parsed.isZero()) {
+      nonZeroAmountCount += 1;
+    }
+  }
+  return nonZeroAmountCount <= 1;
 }
 
 function extractLabeledBalance(
@@ -1006,16 +1036,10 @@ function parseSpaceSeparatedRow(
       }
     }
     if (n >= 2) {
-      const candidateDetached =
+      // Preserve detached '-' / '+' sign in single-amount layouts without relying on top-to-bottom prevBalance
+      // (statement order may be newest-first, so chronological balance verification happens in the post-pass).
+      const hasDetachedSign =
         layout.singleAmountColumn && n >= 3 && (trimmedWork[n - 3] === '-' || trimmedWork[n - 3] === '+');
-      let hasDetachedSign = candidateDetached;
-      if (candidateDetached && trimmedWork[n - 3] === '-' && prevBalance !== null) {
-        const plainAmt = parseBankStatementTextAmount(trimmedWork[n - 2] ?? '');
-        const plainBal = parseBankStatementTextAmount(trimmedWork[n - 1] ?? '');
-        if (plainAmt && plainBal && prevBalance.plus(plainAmt.abs()).equals(plainBal)) {
-          hasDetachedSign = false;
-        }
-      }
       const t0 = hasDetachedSign ? `${trimmedWork[n - 3]}${trimmedWork[n - 2] ?? ''}` : (trimmedWork[n - 2] ?? '');
       const t1 = trimmedWork[n - 1] ?? '';
       const a0 = isLikelyAmountToken(t0) ? parseBankStatementTextAmount(t0) : null;
