@@ -57912,6 +57912,8 @@ export const en = {
     },
     actions: {
       requestDocuments: 'Request documents',
+      loadingBankLine: 'Loading bank line...',
+      confirmBankMatch: 'Confirm bank match',
       viewDocumentRequests: 'View document requests',
       copyReminder: 'Copy Zalo/Email reminder',
       copiedReminder: 'Reminder copied',
@@ -57925,7 +57927,6 @@ export const en = {
       copyFailed: 'Could not copy to clipboard. Please try again.',
     },
     drawer: {
-      bankLineDescription: 'Invoice {invoiceRef} - {seller}',
       notePrefix: 'Missing CIT expense evidence for invoice {invoiceRef} dated {date}. Required:',
     },
   },

@@ -57936,6 +57936,8 @@ export const vi = {
     },
     actions: {
       requestDocuments: 'Yêu cầu chứng từ',
+      loadingBankLine: 'Đang tải dòng sao kê...',
+      confirmBankMatch: 'Xác nhận khớp sao kê',
       viewDocumentRequests: 'Xem yêu cầu chứng từ',
       copyReminder: 'Sao chép nhắc Zalo/Email',
       copiedReminder: 'Đã sao chép nhắc nhở',
@@ -57949,7 +57951,6 @@ export const vi = {
       copyFailed: 'Không thể sao chép vào bộ nhớ tạm. Vui lòng thử lại.',
     },
     drawer: {
-      bankLineDescription: 'HĐ {invoiceRef} - {seller}',
       notePrefix: 'Bổ sung chứng từ chi phí TNDN cho hóa đơn {invoiceRef} ngày {date}. Còn thiếu:',
     },
   },

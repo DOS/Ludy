@@ -12,7 +12,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   CIT_EVIDENCE_CATEGORY_VALUES,
   CIT_EVIDENCE_ITEM_KIND_VALUES,
-  type BankLine,
+  type BankLineVoucher,
   type CitEvidenceCategoryContract,
   type CitEvidenceChecklistOut,
   type CitEvidenceInvoiceRowContract,
@@ -32,7 +32,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
-import { orpc } from '../../lib/api.ts';
+import { errorMessage, orpc } from '../../lib/api.ts';
 import { copyText } from '../../lib/document-request-link.ts';
 import { formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
@@ -140,30 +140,17 @@ export function hasActiveDocumentRequest(
   return req.itemStatus === 'pending' || req.itemStatus === 'received';
 }
 
-const NIL_IMPORT_ID = '00000000-0000-0000-0000-000000000000';
+const PLACEHOLDER_BANK_LINE_ID = '00000000-0000-0000-0000-000000000000';
 
-/** Builds a type-safe BankLine payload for Wave 6A DocumentRequestDrawer using decimal.js (zero JS float math). */
-export function buildPrefilledBankLineForInvoice(
-  invoice: Pick<
-    CitEvidenceInvoiceRowContract,
-    'invoiceDate' | 'invoiceSeries' | 'invoiceNumber' | 'total'
-  > & { bankLineId: string },
-  description: string,
-): BankLine {
-  const totalDec = money(invoice.total);
-  const outgoingAmount = totalDec.greaterThan(0) ? totalDec.negated().toFixed() : totalDec.toFixed();
-  const ref = formatCitInvoiceRef(invoice);
-  return {
-    id: invoice.bankLineId,
-    date: invoice.invoiceDate,
-    description,
-    amount: outgoingAmount,
-    balance: null,
-    reference: ref === '#' ? null : ref,
-    ambiguous: false,
-    importId: NIL_IMPORT_ID,
-    state: { status: 'open' },
-  };
+/** Returns true only when the invoice has a confirmed bank-line match safe for 1-click Wave 6A request links. */
+export function isConfirmedBankLinkedInvoice(
+  invoice: Pick<CitEvidenceInvoiceRowContract, 'bankLineId' | 'bankLineMatchKind' | 'status'>,
+): boolean {
+  return (
+    invoice.bankLineId !== null &&
+    invoice.bankLineMatchKind === 'matched' &&
+    invoice.status !== 'complete'
+  );
 }
 
 /** Builds a human-readable missing-document note to prefill Wave 6A DocumentRequestDrawer. */
@@ -258,7 +245,7 @@ export function CitExpenseEvidencePanel({
   const panelBaseId = useId();
   const ownDrawerId = `cit-evidence-legal-drawer-${panelBaseId}`;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const feedbackRef = useRef<HTMLDivElement | null>(null);
+  const feedbackRef = useRef<HTMLParagraphElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [selectedCategory, setSelectedCategory] = useState<CitEvidenceCategoryFilter>('all');
@@ -282,6 +269,15 @@ export function CitExpenseEvidencePanel({
     setCopyFeedbackMessage(null);
     setLocalCitation(null);
   }, [month, legalEntityId]);
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedTargetId(null);
+    setCopyFeedbackMessage(null);
+  }, [locale]);
 
   useEffect(() => {
     return () => {
@@ -318,6 +314,7 @@ export function CitExpenseEvidencePanel({
   );
 
   const ai = useAiAvailability('finance', { enabled: ready });
+  const aiAllowed = ai.status !== 'off' && ai.status !== 'budgetStop';
   const summaryBase = orpc.financeMonthEnd.citEvidenceSummary.queryOptions({
     input: {
       ...queryInput,
@@ -328,14 +325,33 @@ export function CitExpenseEvidencePanel({
   const summaryQuery = useQuery<CitEvidenceSummaryOut>({
     ...summaryBase,
     queryKey: [...summaryBase.queryKey, checklistDigest] as const,
-    enabled:
-      ready &&
-      checklistDigest !== null &&
-      ai.status !== 'off' &&
-      ai.status !== 'budgetStop',
+    enabled: ready && checklistDigest !== null && aiAllowed,
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const drawerBankLineId =
+    canRequestDocs &&
+    drawerTarget !== null &&
+    drawerTarget.bankLineId !== null &&
+    drawerTarget.bankLineMatchKind === 'matched'
+      ? drawerTarget.bankLineId
+      : null;
+
+  const drawerBankLineQuery = useQuery<BankLineVoucher>({
+    ...orpc.bank.lineVoucher.queryOptions({
+      input: { bankLineId: drawerBankLineId ?? PLACEHOLDER_BANK_LINE_ID },
+    }),
+    enabled: drawerBankLineId !== null,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (drawerBankLineId !== null && drawerBankLineQuery.isError) {
+      toast(errorMessage(drawerBankLineQuery.error), 'error');
+      setDrawerTarget(null);
+    }
+  }, [drawerBankLineId, drawerBankLineQuery.isError, drawerBankLineQuery.error]);
 
   const itemLabels = useMemo(() => {
     const out = {} as Record<CitEvidenceItemKindContract, string>;
@@ -433,8 +449,9 @@ export function CitExpenseEvidencePanel({
     }
   };
 
-  const lySummaryData = summaryQuery.isFetching || summaryQuery.isError ? undefined : summaryQuery.data;
-  const aiUsed = ai.status !== 'off' && ai.status !== 'budgetStop' && lySummaryData?.ai === 'used';
+  const lySummaryData =
+    !aiAllowed || summaryQuery.isFetching || summaryQuery.isError ? undefined : summaryQuery.data;
+  const aiUsed = aiAllowed && lySummaryData?.ai === 'used';
 
   const incompleteTotal = checklist
     ? checklist.summary.incompleteInvoiceCount +
@@ -555,16 +572,19 @@ export function CitExpenseEvidencePanel({
           </div>
         </div>
 
-        <div ref={feedbackRef} role="status" aria-live="polite" className={copyFeedbackMessage ? '' : 'sr-only'}>
-          {copyFeedbackMessage ? (
-            <p
-              className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs font-medium text-success"
-              data-testid="cit-evidence-copy-feedback"
-            >
-              {copyFeedbackMessage}
-            </p>
-          ) : null}
-        </div>
+        <p
+          ref={feedbackRef}
+          role="status"
+          aria-live="polite"
+          data-testid="cit-evidence-copy-feedback"
+          className={
+            copyFeedbackMessage
+              ? 'rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs font-medium text-success'
+              : 'sr-only'
+          }
+        >
+          {copyFeedbackMessage ?? ''}
+        </p>
 
         {isPending ? (
           <div className="space-y-2" data-testid="cit-evidence-loading">
@@ -807,12 +827,18 @@ export function CitExpenseEvidencePanel({
                   const invoiceRef = formatCitInvoiceRef(inv);
                   const sellerDisplay = sanitizeSellerLabel(inv.sellerName, t('sellerUnknown'));
                   const activeDocReq = hasActiveDocumentRequest(inv);
-                  const showBankRequestFlow = inv.bankLineId !== null && inv.status !== 'complete';
+                  const showBankRequestFlow = isConfirmedBankLinkedInvoice(inv);
+                  const showCandidateBankConfirmLink =
+                    inv.bankLineId !== null &&
+                    inv.bankLineMatchKind === 'candidate' &&
+                    inv.status !== 'complete';
                   const supplierReminderDraft =
                     inv.bankLineId === null && inv.missingCount > 0
                       ? findReminderDraftForInvoice(checklist, inv.documentId)
                       : null;
                   const showNonBankCopyFlow = supplierReminderDraft !== null;
+                  const isLoadingThisBankLine =
+                    drawerTarget?.documentId === inv.documentId && drawerBankLineQuery.isPending;
                   const exposurePositive = money(inv.citExposure).greaterThan(0);
 
                   return (
@@ -997,12 +1023,17 @@ export function CitExpenseEvidencePanel({
                                   type="button"
                                   variant="default"
                                   size="sm"
+                                  disabled={isLoadingThisBankLine}
                                   className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
                                   onClick={() => setDrawerTarget(inv)}
                                   data-testid={`cit-evidence-request-docs-${inv.documentId}`}
                                 >
                                   <NavIcon name="bank" className="mr-1.5 size-4 shrink-0" />
-                                  <span>{t('actions.requestDocuments')}</span>
+                                  <span>
+                                    {isLoadingThisBankLine
+                                      ? t('actions.loadingBankLine')
+                                      : t('actions.requestDocuments')}
+                                  </span>
                                 </Button>
                               ) : orgLoaded ? (
                                 <span
@@ -1012,6 +1043,19 @@ export function CitExpenseEvidencePanel({
                                   {t('actions.viewerReadOnlyHint')}
                                 </span>
                               ) : null
+                            ) : null}
+
+                            {showCandidateBankConfirmLink ? (
+                              <Link
+                                to="/$slug/bank"
+                                params={{ slug }}
+                                search={{ month }}
+                                className={ACTION_LINK_CLASS}
+                                data-testid={`cit-evidence-confirm-bank-match-${inv.documentId}`}
+                              >
+                                <NavIcon name="bank" className="size-3.5" />
+                                <span>{t('actions.confirmBankMatch')}</span>
+                              </Link>
                             ) : null}
 
                             {showNonBankCopyFlow ? (
@@ -1036,7 +1080,7 @@ export function CitExpenseEvidencePanel({
                               </Button>
                             ) : null}
 
-                            {inv.bankLineId === null && inv.status !== 'complete' ? (
+                            {(inv.bankLineId === null || showCandidateBankConfirmLink) && inv.status !== 'complete' ? (
                               <Link
                                 to="/$slug/intake"
                                 params={{ slug }}
@@ -1072,19 +1116,15 @@ export function CitExpenseEvidencePanel({
         )}
       </Card>
 
-      {/* Wave 6A Closed-Loop DocumentRequestDrawer (fail-closed RBAC gated) */}
-      {canRequestDocs && drawerTarget && drawerTarget.bankLineId && effectiveLegalEntityId ? (
+      {/* Wave 6A Closed-Loop DocumentRequestDrawer (confirmed match + real BankLine + fail-closed RBAC) */}
+      {canRequestDocs &&
+      drawerTarget &&
+      drawerBankLineId &&
+      drawerBankLineQuery.data?.line &&
+      effectiveLegalEntityId ? (
         <DocumentRequestDrawer
           key={drawerTarget.documentId}
-          bankLines={[
-            buildPrefilledBankLineForInvoice(
-              { ...drawerTarget, bankLineId: drawerTarget.bankLineId },
-              t('drawer.bankLineDescription', {
-                invoiceRef: formatCitInvoiceRef(drawerTarget),
-                seller: sanitizeSellerLabel(drawerTarget.sellerName, t('sellerUnknown')),
-              }),
-            ),
-          ]}
+          bankLines={[drawerBankLineQuery.data.line]}
           legalEntityId={effectiveLegalEntityId}
           open={true}
           onOpenChange={(nextOpen) => {
