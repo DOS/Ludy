@@ -153,6 +153,7 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
     if (!adminPool) throw new Error('adminPool not initialized');
     const docId = randomUUID();
     const moveId = randomUUID();
+    const entryId = randomUUID();
     const client = await adminPool.connect();
     try {
       await client.query('BEGIN');
@@ -173,6 +174,20 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
            (org_id, id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date, $6, 'document_line', $7::uuid, 1, 1)`,
         [org.orgId, moveId, org.entity, itemId, date, qty, docId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, $4, 'finance.purchase_document', $5::uuid, $6::uuid)`,
+        [org.orgId, entryId, date, `Purchase ${invoiceNo}`, docId, org.entity],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '156', $3, 0, NULL, $4::uuid),
+           ($1::uuid, $2::uuid, 2, '331', 0, $3, $5::uuid, $4::uuid)`,
+        [org.orgId, entryId, amount, org.entity, partyId],
       );
       await client.query('COMMIT');
       return moveId;
@@ -282,15 +297,16 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
     await seedManualMove(orgA, skuUnpriced, '2025-07-18', '-2', null);
 
     // Seed GL balances as of 2025-07-31:
-    // 152: 2,000,000; 153: 1,000,000; 155: 3,000,000; 156: 20,000,000; 2294: 1,500,000 (Cr); 1381: 500,000 (Dr)
-    // 632 operating COGS in July: 12,000,000; plus a 911 closing entry of 12,000,000 Cr 632 (MUST be excluded!)
-    await seedJournalEntry(orgA, '2025-07-01', 'Nhap ton kho 15x & 1381', [
+    // Purchases above already posted Dr 156 = 21,000,000 (10M + 10M + 1M).
+    // Add 152: 2M; 153: 1M; 155: 3M; 1381: 500k; 2294: 1.5M (Cr);
+    // 632 operating COGS in July: 12M (Cr 156) + 1.5M (Cr 2294) = 13.5M;
+    // plus a 911 closing entry of 13.5M Cr 632 (MUST be excluded!).
+    await seedJournalEntry(orgA, '2025-07-01', 'Nhap ton kho 152/153/155 & 1381', [
       { account: '152', debit: '2000000', credit: '0' },
       { account: '153', debit: '1000000', credit: '0' },
       { account: '155', debit: '3000000', credit: '0' },
-      { account: '156', debit: '20000000', credit: '0' },
       { account: '1381', debit: '500000', credit: '0' },
-      { account: '1121', debit: '0', credit: '26500000' },
+      { account: '1121', debit: '0', credit: '6500000' },
     ]);
     await seedJournalEntry(orgA, '2025-07-20', 'Gia von hoat dong thang 07', [
       { account: '632', debit: '12000000', credit: '0' },
@@ -333,20 +349,23 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
 
     expect(() => zFinanceInventoryHealthOut.parse(out)).not.toThrow();
 
-    // GL assertions: 152=2M, 153=1M, 155=3M, 156=(20M-12M)=8M => gross=14M, provision2294=1.5M => net=12.5M
+    // GL assertions: 152=2M, 153=1M, 155=3M, 156=(21M-12M)=9M => gross=15M, provision2294=1.5M => net=13.5M
     expect(out.gl.gl152).toBe('2000000');
     expect(out.gl.gl153).toBe('1000000');
     expect(out.gl.gl155).toBe('3000000');
-    expect(out.gl.gl156).toBe('8000000');
-    expect(out.gl.glInventoryGross).toBe('14000000');
+    expect(out.gl.gl156).toBe('9000000');
+    expect(out.gl.glInventoryGross).toBe('15000000');
     expect(out.gl.existingProvision2294).toBe('1500000');
     expect(out.gl.negative2294Anomaly).toBe(false);
-    expect(out.gl.glInventoryNet).toBe('12500000');
+    expect(out.gl.glInventoryNet).toBe('13500000');
     expect(out.gl.waitingShortage1381).toBe('500000');
+    expect(out.gl.subledger156Value).toBe('14500000');
+    expect(out.gl.reconciliationGap156).toBe('-5500000');
+    expect(out.gl.glSubledgerMismatch).toBe(true);
     // Period COGS = 12M + 1.5M = 13.5M (911 closing entry excluded!)
     expect(out.gl.periodCogs).toBe('13500000');
-    // DIO = 14,000,000 * 31 / 13,500,000 = 32.148... -> 32.1
-    expect(out.gl.dioDays).toBe('32.1');
+    // DIO = 15,000,000 * 31 / 13,500,000 = 34.444... -> 34.4
+    expect(out.gl.dioDays).toBe('34.4');
 
     // Aging assertions: SKU-ACT active (6M), SKU-DEAD dead_180_plus (10M, neverSold=true, 202d idle because July move was reversed!)
     expect(out.aging.positiveSkuCount).toBe(2);
