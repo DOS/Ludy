@@ -161,7 +161,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   state.client = new QC({
     defaultOptions: {
-      queries: { retry: false, retryOnMount: false, staleTime: Infinity },
+      queries: { retry: false, retryDelay: 0, retryOnMount: false, staleTime: Infinity },
       mutations: { retry: false },
     },
   });
@@ -336,6 +336,8 @@ function clickNode(node: FakeDomNode | null) {
 }
 
 async function flushMicrotasks() {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
   for (let i = 0; i < 6; i += 1) await Promise.resolve();
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
@@ -747,6 +749,26 @@ describe('NotesMeetingsHub & OpenItemLine hardening (#11355)', () => {
         />,
       ),
     ).toBe('');
+    expect(state.meetingsListCalls).toBe(0);
+    expect(state.agendaListCalls).toBe(0);
+
+    // Org mismatch (slug="org-b" while liveOrgSlug="org-a") disables queries cleanly.
+    await domHarness.teardownScopedDom();
+    state.client.clear();
+    state.liveOrgSlug = 'org-a';
+    state.meetingsListImpl = async () => [makeMeeting({ id: MEETING_1_ID, title: 'Should not load' })];
+    state.agendaListImpl = async () => ({ enabled: true, events: [makeEvent()] });
+    state.meetingsListCalls = 0;
+    state.agendaListCalls = 0;
+    await mountNode(
+      'vi',
+      <NotesMeetingsHub
+        slug="org-b"
+        writer={true}
+        existingNotes={[]}
+        onOpenNote={() => undefined}
+      />,
+    );
     expect(state.meetingsListCalls).toBe(0);
     expect(state.agendaListCalls).toBe(0);
   });

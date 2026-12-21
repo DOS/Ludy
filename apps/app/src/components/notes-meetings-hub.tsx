@@ -16,7 +16,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
-import { isModuleOff } from '../lib/errors.ts';
+import { isMfaRequired, isModuleOff, isOrgAccessRevoked, isUnauthenticated } from '../lib/errors.ts';
 import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { buildMeetingPrepNoteDraft, findExistingMeetingPrepNote } from '../lib/notes-meeting-bridge.ts';
 import { useDefaultMeetingNotebookPref } from '../lib/notes-nav-prefs.ts';
@@ -36,6 +36,16 @@ const MAX_HUB_ITEMS = 5;
 const MAX_JS_DATE_MS = 8.64e15;
 const ISO_DATE_OR_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|[+-](\d{2}):?(\d{2}))?)?$/;
+
+function shouldRetryHubQuery(count: number, error: unknown): boolean {
+  return (
+    !isModuleOff(error) &&
+    !isUnauthenticated(error) &&
+    !isMfaRequired(error) &&
+    !isOrgAccessRevoked(error) &&
+    count < 1
+  );
+}
 
 function isValidIsoCalendarDate(year: number, month: number, day: number): boolean {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
@@ -186,17 +196,17 @@ export function NotesMeetingsHub({
   const resolvedLocale: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const meetingsOn = meetingsInstalled();
 
-  const [prevSlug, setPrevSlug] = useState(slug);
+  const [prevSlug, setPrevSlug] = useState(normalizedSlug);
   const [savingMeetingId, setSavingMeetingId] = useState<string | null>(null);
   const [creatingEventId, setCreatingEventId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [prepError, setPrepError] = useState<unknown>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcriptSession, setTranscriptSession] = useState<TranscriptSession | null>(null);
-  const [storedDefaultNotebookId, setStoredDefaultNotebookId] = useDefaultMeetingNotebookPref(slug);
+  const [storedDefaultNotebookId, setStoredDefaultNotebookId] = useDefaultMeetingNotebookPref(normalizedSlug);
 
-  if (prevSlug !== slug) {
-    setPrevSlug(slug);
+  if (prevSlug !== normalizedSlug) {
+    setPrevSlug(normalizedSlug);
     setSavingMeetingId(null);
     setCreatingEventId(null);
     setSaveError(null);
@@ -206,9 +216,8 @@ export function NotesMeetingsHub({
   }
 
   const mountedRef = useRef(true);
-  const activeSlugRef = useRef(slug);
-  activeSlugRef.current = slug;
-  const lastSlugRef = useRef(slug);
+  const activeSlugRef = useRef(normalizedSlug);
+  const lastSlugRef = useRef(normalizedSlug);
   const saveLockRef = useRef(false);
   const saveRequestIdRef = useRef(0);
   const prepLockRef = useRef(false);
@@ -230,14 +239,14 @@ export function NotesMeetingsHub({
     ...orpc.meetings.list.queryOptions({ input: { limit: 30 } }),
     enabled: writer && !inTrash && meetingsOn && orgMatches,
     staleTime: 60_000,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
+    retry: shouldRetryHubQuery,
   });
 
   const agendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
     enabled: writer && !inTrash && meetingsOn && orgMatches,
     staleTime: 60_000,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
+    retry: shouldRetryHubQuery,
   });
 
   const meetingsModuleOff = isModuleOff(meetingsQuery.error);
@@ -438,23 +447,17 @@ export function NotesMeetingsHub({
   }, []);
 
   useEffect(() => {
-    activeSlugRef.current = slug;
-    if (lastSlugRef.current === slug) return;
-    lastSlugRef.current = slug;
+    activeSlugRef.current = normalizedSlug;
+    if (lastSlugRef.current === normalizedSlug) return;
+    lastSlugRef.current = normalizedSlug;
     saveRequestIdRef.current += 1;
     saveLockRef.current = false;
     prepRequestIdRef.current += 1;
     prepLockRef.current = false;
     pendingRetryRef.current = null;
-    setSavingMeetingId(null);
-    setCreatingEventId(null);
-    setSaveError(null);
-    setPrepError(null);
-    setTranscriptOpen(false);
-    setTranscriptSession(null);
     saveResetRef.current();
     prepResetRef.current();
-  }, [slug]);
+  }, [normalizedSlug]);
 
   useEffect(() => {
     if (!retryFocus.pending) return;
@@ -477,12 +480,12 @@ export function NotesMeetingsHub({
   const isCreatingAny = creatingEventId !== null;
 
   const handleSaveSummary = (meeting: MeetingListItem) => {
-    if (!orgMatches || !isSameOrgContext(slug, activeSlugRef) || saveLockRef.current || isSavingAny) {
+    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || saveLockRef.current || isSavingAny) {
       return;
     }
     saveLockRef.current = true;
     const requestId = ++saveRequestIdRef.current;
-    const originSlug = slug;
+    const originSlug = normalizedSlug;
     const originEpoch = getCacheEpoch(queryClient);
     setSaveError(null);
     setSavingMeetingId(meeting.id);
@@ -504,12 +507,12 @@ export function NotesMeetingsHub({
   };
 
   const handleCreatePrepNote = (event: AgendaEvent) => {
-    if (!orgMatches || !isSameOrgContext(slug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
+    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef) || prepLockRef.current || isCreatingAny) {
       return;
     }
     prepLockRef.current = true;
     const requestId = ++prepRequestIdRef.current;
-    const originSlug = slug;
+    const originSlug = normalizedSlug;
     const originEpoch = getCacheEpoch(queryClient);
     setPrepError(null);
     setCreatingEventId(event.id);
@@ -531,8 +534,8 @@ export function NotesMeetingsHub({
   };
 
   const handleOpenTranscript = () => {
-    if (!orgMatches || !isSameOrgContext(slug, activeSlugRef)) return;
-    setTranscriptSession({ originSlug: slug, originEpoch: getCacheEpoch(queryClient) });
+    if (!orgMatches || !isSameOrgContext(normalizedSlug, activeSlugRef)) return;
+    setTranscriptSession({ originSlug: normalizedSlug, originEpoch: getCacheEpoch(queryClient) });
     setTranscriptOpen(true);
   };
 
@@ -547,7 +550,7 @@ export function NotesMeetingsHub({
         {meetingsStripsVisible && (
           <Link
             to="/$slug/meetings"
-            params={{ slug }}
+            params={{ slug: normalizedSlug }}
             className="inline-flex items-center text-xs text-link underline max-md:min-h-11"
             data-testid="notes-meetings-hub-open-meetings"
           >
@@ -586,7 +589,10 @@ export function NotesMeetingsHub({
           <NativeSelect
             id={selectId}
             value={resolvedDefaultNotebookId ?? ''}
-            onChange={(e) => setStoredDefaultNotebookId(e.target.value || null)}
+            onChange={(e) => {
+              if (!orgMatches) return;
+              setStoredDefaultNotebookId(e.target.value || null);
+            }}
             className="w-full sm:w-56 max-md:min-h-11"
             data-testid="notes-hub-default-notebook-select"
           >
@@ -660,7 +666,7 @@ export function NotesMeetingsHub({
                       <div className="min-w-0 flex-1">
                         <Link
                           to="/$slug/meetings/$id"
-                          params={{ slug, id: meeting.id }}
+                          params={{ slug: normalizedSlug, id: meeting.id }}
                           className="inline-flex max-w-full items-center font-medium text-foreground hover:text-link hover:underline max-md:min-h-11"
                         >
                           <span className="truncate">{safeTitle}</span>
@@ -793,7 +799,7 @@ export function NotesMeetingsHub({
       {transcriptOpen && transcriptSession && (
         <Suspense fallback={null}>
           <LazyNoteTranscriptDialog
-            key={slug}
+            key={normalizedSlug}
             open={transcriptOpen}
             onOpenChange={(nextOpen) => {
               setTranscriptOpen(nextOpen);
@@ -801,17 +807,17 @@ export function NotesMeetingsHub({
                 setTranscriptSession(null);
               }
             }}
-            slug={slug}
+            slug={normalizedSlug}
             notebooks={notebooks}
             defaultNotebookId={resolvedDefaultNotebookId}
             onOpenNote={(noteId, opts) => {
-              if (!isCurrentOrgEpoch(transcriptSession.originSlug, transcriptSession.originEpoch)) {
+              if (!mountedRef.current || !isCurrentOrgEpoch(transcriptSession.originSlug, transcriptSession.originEpoch)) {
                 return;
               }
               onOpenNote(noteId, opts);
             }}
             onCreated={(res) => {
-              if (!isCurrentOrgEpoch(transcriptSession.originSlug, transcriptSession.originEpoch)) {
+              if (!mountedRef.current || !isCurrentOrgEpoch(transcriptSession.originSlug, transcriptSession.originEpoch)) {
                 return;
               }
               if (onTranscriptNoteCreated) {
