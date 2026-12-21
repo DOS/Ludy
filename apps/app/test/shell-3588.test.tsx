@@ -399,12 +399,12 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
     expect(shell('/acme/journal')).not.toContain('data-testid="account-menu-trigger"');
   });
 
-  it('houses org switcher, icon theme toggle, VI/EN locale toggle, support/status links, and sign-out inside AccountPanel', () => {
+  it('houses org switcher, icon theme toggle, VI/EN locale toggle, support/status links, and sign-out inside AccountPanel without the retired /clients link (#11001)', () => {
     const orgs = [
       { orgId: '1', slug: 'acme', name: LONG_NAME },
       { orgId: '2', slug: 'beta', name: 'Beta Co' },
     ];
-    for (const [locale, langLabel, themeLabel, allClients, signOutLabel] of [
+    for (const [locale, langLabel, themeLabel, retiredAllClients, signOutLabel] of [
       ['vi', 'Ngôn ngữ', 'Giao diện', 'Tất cả doanh nghiệp', 'Đăng xuất'],
       ['en', 'Language', 'Theme', 'All companies', 'Sign out'],
     ] as const) {
@@ -413,7 +413,8 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
         <AccountPanel slug="acme" orgs={orgs} email="chu.cong.ty@example.com" onSignOut={() => undefined} />,
       );
       expect(panel).toContain('data-testid="org-menu"');
-      expect(panel).toContain(allClients);
+      expect(panel).not.toContain(retiredAllClients);
+      expect(panel).not.toContain('/clients');
       expect(panel).toContain(`>${langLabel}</span>`);
       expect(panel).toContain(`>${themeLabel}</span>`);
       expect(panel).toContain(`aria-label="${langLabel}"`);
@@ -434,6 +435,7 @@ describe('SH-5: GlobalTopBar and drawer AccountPopover preserve active org conte
       <AccountPanel slug="acme" orgs={orgs.slice(0, 1)} email="chu.cong.ty@example.com" onSignOut={() => undefined} />,
     );
     expect(singleOrgPanel).not.toContain('Tất cả doanh nghiệp');
+    expect(singleOrgPanel).not.toContain('/clients');
   });
 });
 

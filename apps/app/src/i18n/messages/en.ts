@@ -154,7 +154,6 @@ export const en = {
     legalEntity: 'Legal entity',
     uploadEntity: 'Book into',
     org: 'Organization',
-    allClients: 'All companies',
     addOrg: 'Add organization',
     projectTabs: {
       workItems: 'Work items',
@@ -443,7 +442,7 @@ export const en = {
     vyDrawer: {
       trigger: 'Ask {name}',
       title: 'AI Coworker {name}',
-      aiOff: 'AI is off on this server. Ledgers, approvals, and tasks continue to run normally.',
+      aiOff: 'AI is off on this server. Approvals, tasks, and core workflows continue working normally.',
       noPermission: 'Your role does not have permission to work with {name}. The shortcuts below still work normally.',
       budgetStop: '{name} has exhausted this month\'s AI budget. Core processes still run normally.',
       feedTab: 'Feed',
@@ -628,8 +627,8 @@ export const en = {
     interrupting: 'Stopping...',
     interruptedNotice: 'Stopped the reply at your request.',
     states: {
-      noPermission: 'Your role does not include permission to work with {name}. Core screens and ledgers continue working normally.',
-      aiOff: 'AI is turned off on this server. Ledgers, approvals, and core workflows continue working normally.',
+      noPermission: 'Your role does not include permission to work with {name}. Core screens and workflows continue working normally.',
+      aiOff: 'AI is turned off on this server. Approvals, tasks, and core workflows continue working normally.',
       budgetStop: "{name} has reached this month's AI budget. Core workflows continue working normally.",
       unconfigured: 'Live AI coworker chat is not enabled on this server yet.',
       killSwitch: 'AI coworker chat is paused by the emergency stop switch. Core workflows continue working normally.',
@@ -989,8 +988,8 @@ export const en = {
   },
   overview: {
     title: 'Overview',
-    subtitle: 'What waits for you in this organization, and the tax deadlines ahead.',
-    lastActivity: 'What waits for you, and the tax deadlines ahead. Last activity at {when}.',
+    subtitle: 'What is waiting for you across your organization.',
+    lastActivity: 'What is waiting for you across your organization. Last activity at {when}.',
     vy: {
       label: 'Quick ask {name}',
       inputLabel: 'Ask {name} or open a workflow',

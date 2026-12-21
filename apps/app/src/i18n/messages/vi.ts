@@ -172,7 +172,6 @@ export const vi = {
     legalEntity: 'Pháp nhân',
     uploadEntity: 'Ghi sổ vào',
     org: 'Tổ chức',
-    allClients: 'Tất cả doanh nghiệp',
     addOrg: 'Thêm tổ chức',
     projectTabs: {
       workItems: 'Công việc',
@@ -465,7 +464,7 @@ export const vi = {
     vyDrawer: {
       trigger: 'Hỏi {name}',
       title: 'Đồng nghiệp AI {name}',
-      aiOff: 'AI đang tắt trên máy chủ này. Sổ sách, duyệt chứng từ và công việc vẫn chạy bình thường.',
+      aiOff: 'AI đang tắt trên máy chủ này. Duyệt việc, công việc và các quy trình cốt lõi vẫn hoạt động bình thường.',
       noPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {name}. Các lối tắt bên dưới vẫn mở bình thường.',
       budgetStop: '{name} đã dùng hết ngân sách AI tháng này. Các quy trình chính vẫn chạy bình thường.',
       feedTab: 'Dòng tin',
@@ -650,11 +649,11 @@ export const vi = {
     interrupting: 'Đang dừng...',
     interruptedNotice: 'Đã dừng lượt trả lời theo yêu cầu của bạn.',
     states: {
-      noPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {name}. Sổ sách và các màn hình chính vẫn hoạt động bình thường.',
-      aiOff: 'AI đang tắt trên máy chủ này. Sổ sách, duyệt chứng từ và công việc vẫn chạy bình thường.',
-      budgetStop: '{name} đã dùng hết ngân sách AI tháng này. Sổ sách và mọi việc không cần AI vẫn chạy bình thường.',
+      noPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {name}. Các quy trình và màn hình chính vẫn hoạt động bình thường.',
+      aiOff: 'AI đang tắt trên máy chủ này. Duyệt việc, công việc và các quy trình cốt lõi vẫn hoạt động bình thường.',
+      budgetStop: '{name} đã dùng hết ngân sách AI tháng này. Các quy trình cốt lõi và mọi việc không cần AI vẫn hoạt động bình thường.',
       unconfigured: 'Trò chuyện trực tiếp với đồng nghiệp AI chưa được bật trên máy chủ này.',
-      killSwitch: 'Tính năng đồng nghiệp AI đang tạm dừng theo công tắc khẩn cấp. Sổ sách và mọi việc không cần AI vẫn chạy bình thường.',
+      killSwitch: 'Tính năng đồng nghiệp AI đang tạm dừng theo công tắc khẩn cấp. Các quy trình cốt lõi và mọi việc không cần AI vẫn hoạt động bình thường.',
       oauthRequired: 'Tài khoản cần đăng nhập hợp lệ để trò chuyện với đồng nghiệp AI.',
       coworkerInactive: 'Đồng nghiệp AI {name} chưa được kích hoạt cho tổ chức này. Hãy nhờ quản trị viên bật trong phần Đội ngũ AI.',
     },
@@ -1011,8 +1010,8 @@ export const vi = {
   },
   overview: {
     title: 'Tổng quan',
-    subtitle: 'Những việc đang chờ bạn ở tổ chức này và các hạn thuế sắp tới.',
-    lastActivity: 'Những việc đang chờ bạn và các hạn thuế sắp tới. Hoạt động gần nhất lúc {when}.',
+    subtitle: 'Những việc đang chờ bạn trong tổ chức.',
+    lastActivity: 'Những việc đang chờ bạn trong tổ chức. Hoạt động gần nhất lúc {when}.',
     vy: {
       label: 'Hỏi nhanh {name}',
       inputLabel: 'Nhập câu hỏi hoặc việc cần mở cùng {name}',

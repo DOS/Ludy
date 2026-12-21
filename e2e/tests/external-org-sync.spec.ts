@@ -36,9 +36,9 @@ test('self-host mode (EXTERNAL_ORG_SYNC_MODE=off) renders org switcher, Settings
   const second = await createOrg(page, 'Công ty Tự Chủ Hai');
   await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
 
-  // Multi-org without activeOrgId lands on /clients.
+  // Multi-org without activeOrgId lands directly on the first org's Vy workspace (#11001).
   await page.goto('/');
-  await expect(page).toHaveURL(/\/clients$/);
+  await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
 
   // Settings -> General shows plain slug with no synced badge and no read-only input.
   await page.goto(`/${first}/settings`);

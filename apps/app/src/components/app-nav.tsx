@@ -1957,15 +1957,6 @@ export function AccountPanel({
           {t('org')}
         </p>
         <OrgMenu slug={slug} orgs={orgs} onNavigate={onNavigate} />
-        {orgs.length > 1 && (
-          <Link
-            to="/clients"
-            onClick={onNavigate}
-            className="flex min-h-11 items-center rounded-md px-2 text-sm text-link hover:bg-accent hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8"
-          >
-            {t('allClients')}
-          </Link>
-        )}
       </div>
       <div className="space-y-2 border-t pt-2.5">
         <div className="flex items-center justify-between gap-2 px-1">

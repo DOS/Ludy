@@ -537,6 +537,25 @@ describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
     expect(serialized).not.toMatch(/assistant|trợ lý/i);
   });
 
+  it('uses neutral Business OS wording in shared shell AI-off and overview copy (#11001)', () => {
+    const shellCopy = JSON.stringify({
+      vi: {
+        vyDrawerAiOff: viMessages.nav.vyDrawer.aiOff,
+        coworkerStates: viMessages.coworkerChat.states,
+        overviewSubtitle: viMessages.overview.subtitle,
+        overviewLastActivity: viMessages.overview.lastActivity,
+      },
+      en: {
+        vyDrawerAiOff: enMessages.nav.vyDrawer.aiOff,
+        coworkerStates: enMessages.coworkerChat.states,
+        overviewSubtitle: enMessages.overview.subtitle,
+        overviewLastActivity: enMessages.overview.lastActivity,
+      },
+    });
+    expect(shellCopy).not.toMatch(/[\u2013\u2014]/);
+    expect(shellCopy).not.toMatch(/Ledgers|Sổ sách|hạn thuế|tax deadlines/i);
+  });
+
   it('uses zero HTML sinks in coworker-chat components', () => {
     const src = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'coworker-chat-drawer.tsx'), 'utf8');
     expect(src).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);

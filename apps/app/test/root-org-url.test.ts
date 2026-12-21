@@ -14,7 +14,10 @@ vi.mock('../src/lib/auth.ts', async (original) => ({
 }));
 
 type Router = (typeof import('../src/router.tsx'))['router'];
+type ApiMod = typeof import('../src/lib/api.ts');
 let appRouter: Router;
+let appOrpc: ApiMod['orpc'];
+let appQueryClient: ApiMod['queryClient'];
 
 beforeAll(async () => {
   session.modules = [...MODULE_IDS];
@@ -34,6 +37,7 @@ beforeAll(async () => {
   vi.stubGlobal('localStorage', storage);
   vi.stubGlobal('sessionStorage', storage);
   ({ router: appRouter } = await import('../src/router.tsx'));
+  ({ orpc: appOrpc, queryClient: appQueryClient } = await import('../src/lib/api.ts'));
 }, 30_000);
 
 async function navigateTo(initialUrl: string) {
@@ -145,8 +149,33 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
 
     const onboarding = await navigateTo('/onboarding');
     expect(onboarding.state.matches.at(-1)?.routeId).toBe('/onboarding');
+  });
 
-    const clients = await navigateTo('/clients');
-    expect(clients.state.matches.at(-1)?.routeId).toBe('/clients');
+  it('redirects retired /clients through / to the active or first org Vy workspace without matching /$slug (#11001)', async () => {
+    const baseMe = {
+      userId: '00000000-0000-4000-8000-000000000010',
+      email: 'owner@example.com',
+      displayName: null,
+    };
+    const orgs = [
+      { orgId: '00000000-0000-4000-8000-000000000001', slug: 'acme', name: 'Acme', role: 'owner' as const },
+      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'beta', name: 'Beta', role: 'owner' as const },
+    ];
+    const meKey = appOrpc.me.get.queryOptions().queryKey;
+    try {
+      appQueryClient.setQueryData(meKey, { ...baseMe, orgs, activeOrgId: null });
+      const firstOrg = await navigateTo('/clients');
+      expect(firstOrg.state.location.pathname).toBe('/acme/vy');
+
+      appQueryClient.setQueryData(meKey, { ...baseMe, orgs, activeOrgId: '00000000-0000-4000-8000-000000000002' });
+      const activeOrg = await navigateTo('/clients');
+      expect(activeOrg.state.location.pathname).toBe('/beta/vy');
+
+      appQueryClient.setQueryData(meKey, { ...baseMe, orgs: [], activeOrgId: null });
+      const empty = await navigateTo('/clients');
+      expect(empty.state.location.pathname).toBe('/onboarding');
+    } finally {
+      appQueryClient.clear();
+    }
   });
 });
