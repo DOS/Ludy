@@ -99,6 +99,14 @@ describe('meeting-minutes-workbench hardening (#11342)', () => {
       items: [],
     });
     expect(text).toContain('👨‍👩‍👧');
+    const tails = formatConciseChatRecapPlainText({
+      title: 'Họp',
+      published: true,
+      decisions: ['\u{1F469}\u{1F3FD}‍\u{1F4BB} và \u{1F469}‍❤️‍\u{1F468}'],
+      items: [],
+    });
+    expect(tails).toContain('\u{1F469}\u{1F3FD}‍\u{1F4BB}');
+    expect(tails).toContain('\u{1F469}‍❤️‍\u{1F468}');
     expect(text).toContain('ab');
   });
 
