@@ -284,6 +284,23 @@ describe('Wave 36B Slice 3: @Vy Omnichannel Portal Notification Drafter UI (#111
       'utf8',
     );
     expect(agentsSource).toContain("'projects_portal_notification_draft'");
+
+    const portalPanelSource = readFileSync(
+      fileURLToPath(new URL('../src/components/project-portal-panel.tsx', import.meta.url)),
+      'utf8',
+    );
+    expect(portalPanelSource).toContain('PortalNotificationVyBar');
+    expect(portalPanelSource).toContain('renderNotificationAiDraft');
+
+    const composeDialogSource = readFileSync(
+      fileURLToPath(
+        new URL('../src/components/projects/portal-notification-compose-dialog.tsx', import.meta.url),
+      ),
+      'utf8',
+    );
+    expect(composeDialogSource).toContain("channel: 'email'");
+    expect(composeDialogSource).toContain("channel: 'zns'");
+    expect(composeDialogSource).toContain("channel: 'zalo_manual'");
   });
 
   it('maps every fallback aiState to its localized notice key', () => {

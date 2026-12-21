@@ -49,7 +49,7 @@ export interface PortalNotificationVyBarProps {
   onApplyDraft: (draft: PortalNotificationVyDraftApplyPayload) => void;
 }
 
-export type PortalNotificationVyFallbackNoticeKey =
+type PortalNotificationVyFallbackNoticeKey =
   | 'fallbackAiOff'
   | 'fallbackPaused'
   | 'fallbackBudget'
