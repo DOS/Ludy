@@ -89,7 +89,6 @@ const AiUsagePage = lazyRouteComponent(() => import('./routes/ai-usage.tsx'), 'A
 const AuditPage = lazyRouteComponent(() => import('./routes/audit.tsx'), 'AuditPage');
 const PersonalDataPage = lazyRouteComponent(() => import('./routes/personal-data.tsx'), 'PersonalDataPage');
 const AuthPage = lazyRouteComponent(() => import('./routes/auth.tsx'), 'AuthPage');
-const ClientsPage = lazyRouteComponent(() => import('./routes/clients.tsx'), 'ClientsPage');
 const DocumentsPage = lazyRouteComponent(() => import('./routes/documents.tsx'), 'DocumentsPage');
 const IntakePage = lazyRouteComponent(() => import('./routes/intake.tsx'), 'IntakePage');
 const GuidePage = lazyRouteComponent(() => import('./routes/guide.tsx'), 'GuidePage');
@@ -339,17 +338,23 @@ const indexRoute = createRoute({
       await auth().signOut({ scope: 'local' });
       throw redirect({ to: '/login' });
     });
-    // Active synced org (ADR-0068 Step 3, #8039) lands on its Vy home (#10889); otherwise several orgs land on clients, one on Vy home, none on onboarding.
+    // Active synced org (ADR-0068 Step 3, #8039) or first org lands on its Vy home (#10889, #11001); no orgs lands on onboarding.
     const landing = landingFor(me.orgs, me.activeOrgId);
-    if (landing.to === 'clients') throw redirect({ to: '/clients' });
-    if (landing.to === 'overview') throw redirect({ to: '/$slug/vy', params: { slug: landing.slug } });
-    throw redirect({ to: '/onboarding' });
+    if (landing.to === 'overview') throw redirect({ to: '/$slug/vy', params: { slug: landing.slug }, replace: true });
+    throw redirect({ to: '/onboarding', replace: true });
   },
 });
 
-// Every org of the user with what waits in it and its next VAT deadline (issue #318); the landing page with several
-// orgs, and linked from the sidebar then.
-const clientsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/clients', beforeLoad: requireAuth, component: ClientsPage });
+// Legacy /clients accounting-firm dashboard retired (#11001): redirect cleanly to / so existing links/bookmarks never
+// 404 and no user is ever trapped without a back button.
+const clientsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/clients',
+  beforeLoad: async () => {
+    await requireAuth();
+    throw redirect({ to: '/', replace: true });
+  },
+});
 
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,

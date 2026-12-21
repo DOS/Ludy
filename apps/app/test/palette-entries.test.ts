@@ -71,7 +71,6 @@ function stringsFor(locale: 'vi' | 'en') {
       currentChoice: tp.currentChoice,
       switchOrg: (name: string) => tp.switchOrg.replace('{name}', name),
       switchLocale: (name: string) => tp.switchLocale.replace('{name}', name),
-      allClients: tn.allClients,
       addOrg: tn.addOrg,
       themeName: (th: 'light' | 'dark' | 'system') => tc.themes[th],
       signOut: tc.signOut,
@@ -160,7 +159,6 @@ describe('buildQuickActionEntries', () => {
       onQuickCapture: () => calls.push('quickCapture'),
       onNewTeamTask: () => calls.push('teamTask'),
       onSwitchOrg: (orgSlug) => calls.push(`switchOrg:${orgSlug}`),
-      onOpenClients: () => calls.push('clients'),
       onAddOrg: () => calls.push('addOrg'),
       onSetLocale: (next) => calls.push(`locale:${next}`),
       onSetTheme: (next) => calls.push(`theme:${next}`),
@@ -198,12 +196,11 @@ describe('buildQuickActionEntries', () => {
     expect(viewer.entries.find((e) => e.id === 'action:new-task')).toBeUndefined();
   });
 
-  it('handles Switch organization cleanly for both multi-org and single-org users', () => {
+  it('handles Switch organization cleanly for both multi-org and single-org users without the retired /clients entry (#11001)', () => {
     const multi = makeEntries('vi', { orgs: twoOrgs });
     const multiMenu = findSubmenuEntry(multi.entries, 'action:switch-org');
     expect(multiMenu?.children?.map((c) => c.id)).toEqual([
       'switch-org:huong-duong',
-      'switch-org:clients',
       'switch-org:add',
     ]);
     const multiItems = resolvePaletteResults(multi.entries, 'huong', [], multiMenu);
@@ -213,10 +210,10 @@ describe('buildQuickActionEntries', () => {
 
     const single = makeEntries('vi', { orgs: oneOrg });
     const singleMenu = findSubmenuEntry(single.entries, 'action:switch-org');
-    expect(singleMenu?.children?.map((c) => c.id)).toEqual(['switch-org:add', 'switch-org:clients']);
+    expect(singleMenu?.children?.map((c) => c.id)).toEqual(['switch-org:add']);
     singleMenu?.children?.[0]?.run();
-    singleMenu?.children?.[1]?.run();
-    expect(single.calls).toEqual(['addOrg', 'clients']);
+    singleMenu?.run();
+    expect(single.calls).toEqual(['addOrg', 'addOrg']);
   });
 
   it('synchronizes Switch theme live with theme-runtime and ThemeSwitcher in AccountPopover', async () => {
@@ -252,7 +249,6 @@ describe('buildQuickActionEntries', () => {
         onQuickCapture: () => undefined,
         onNewTeamTask: () => undefined,
         onSwitchOrg: () => undefined,
-        onOpenClients: () => undefined,
         onAddOrg: () => undefined,
         onSetLocale: () => undefined,
         onSetTheme: runtime.setThemeSetting,
