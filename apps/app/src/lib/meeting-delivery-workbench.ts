@@ -20,8 +20,8 @@ import { foldSearchText } from './meeting-series-workbench.ts';
 import { copyText, type CopyEnv } from './minutes-link.ts';
 import { copyTextWithFallback } from './project-calendar-ics.ts';
 
-const RAW_UUID_PATTERN = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
-const PAREN_UUID_PATTERN = /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])\s*\)/gi;
+const RAW_UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const SCRUBBED_UUID_SENTINEL = '\uFFF9';
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
@@ -75,10 +75,70 @@ export interface ReminderOverdueItemLike {
 }
 
 // ---------------------------------------------------------------------------
+// Runtime Guards
+// ---------------------------------------------------------------------------
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeProp(obj: unknown, key: string): unknown {
+  if (!isObjectRecord(obj)) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArray<T>(items: unknown): T[] {
+  if (!Array.isArray(items)) return [];
+  let len: number;
+  try {
+    len = items.length;
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      out.push(items[i] as T);
+    } catch {
+      // Skip elements whose getter throws.
+    }
+  }
+  return out;
+}
+
+function safeRecordEntries<T>(items: unknown): T[] {
+  if (!Array.isArray(items)) return [];
+  let len: number;
+  try {
+    len = items.length;
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let entry: unknown;
+    try {
+      entry = items[i];
+    } catch {
+      continue;
+    }
+    if (isObjectRecord(entry)) {
+      out.push(entry as T);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Sanitization & Clipboard
 // ---------------------------------------------------------------------------
 
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
+  if (typeof value !== 'string' || value === '') return '';
   const normalized = value.toWellFormed().replace(/\r\n?/g, '\n');
   let out = '';
   for (const ch of normalized) {
@@ -100,40 +160,96 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       (code >= 0x2066 && code <= 0x2069);
     const isInvisibleFormat =
       code === 0x00ad ||
+      code === 0x034f ||
+      code === 0x115f ||
+      code === 0x1160 ||
+      code === 0x180e ||
       code === 0x200b ||
       code === 0x200c ||
-      code === 0x2060 ||
-      code === 0xfeff;
+      (code >= 0x2060 && code <= 0x2064) ||
+      code === 0x3164 ||
+      code === 0xfeff ||
+      code === 0xffa0 ||
+      (code >= 0xfff9 && code <= 0xfffc) ||
+      (code >= 0xe0000 && code <= 0xe007f);
     if (!isControl && !isBidi && !isInvisibleFormat) {
       out += ch;
     }
   }
-  return out;
+  return out.normalize('NFC');
 }
 
-/** Strips C0/C1 controls, Unicode bidi/invisible format chars, lone surrogates, and (by default) raw UUIDs from a single-line string. */
+function isParenUuidFiller(ch: string): boolean {
+  return ch === ',' || ch === ';' || ch.trim() === '';
+}
+
+function collapseSentinelParens(text: string): string {
+  const out: string[] = [];
+  const stack: Array<{ outIdx: number; hasSentinel: boolean; hasOther: boolean }> = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? '';
+    if (ch === '(') {
+      stack.push({ outIdx: out.length, hasSentinel: false, hasOther: false });
+      out.push(ch);
+      continue;
+    }
+    if (ch === ')') {
+      const frame = stack.pop();
+      if (frame !== undefined && frame.hasSentinel && !frame.hasOther) {
+        out.length = frame.outIdx;
+        out.push(SCRUBBED_UUID_SENTINEL);
+        const parent = stack[stack.length - 1];
+        if (parent !== undefined) parent.hasSentinel = true;
+      } else {
+        out.push(ch);
+        const parent = stack[stack.length - 1];
+        if (parent !== undefined) parent.hasOther = true;
+      }
+      continue;
+    }
+    out.push(ch);
+    const top = stack[stack.length - 1];
+    if (top !== undefined) {
+      if (ch === SCRUBBED_UUID_SENTINEL) top.hasSentinel = true;
+      else if (!isParenUuidFiller(ch)) top.hasOther = true;
+    }
+  }
+  return out.join('');
+}
+
+function scrubUuidTokens(strippedText: string): string {
+  if (strippedText === '') return '';
+  let out = strippedText;
+  for (;;) {
+    const marked = out.replace(RAW_UUID_PATTERN, SCRUBBED_UUID_SENTINEL);
+    if (marked === out) return out;
+    out = collapseSentinelParens(marked).replaceAll(SCRUBBED_UUID_SENTINEL, '');
+  }
+}
+
+/** Strips C0/C1 controls, Unicode bidi/invisible format/tag chars, lone surrogates, and (by default) raw/embedded UUIDs from a single-line NFC string. */
 export function sanitizeDeliveryInline(
   value: string | null | undefined,
-  options: { stripUuids?: boolean } = {},
+  options?: { stripUuids?: boolean } | null,
 ): string {
   if (typeof value !== 'string' || value === '') return '';
   const stripped = stripUnsafeChars(value, false);
-  if (options.stripUuids === false) {
+  if (options?.stripUuids === false) {
     return stripped.replace(/ {2,}/g, ' ').trim();
   }
-  return stripped.replace(PAREN_UUID_PATTERN, '').replace(RAW_UUID_PATTERN, '').replace(/\s+/g, ' ').trim();
+  return scrubUuidTokens(stripped).replace(/\s+/g, ' ').trim();
 }
 
 /**
- * Strips C0/C1 controls, Unicode bidi/invisible format chars, lone surrogates, and (by default) raw UUIDs while
- * preserving intentional newlines and leading indentation.
+ * Strips C0/C1 controls, Unicode bidi/invisible format/tag chars, lone surrogates, and (by default) raw/embedded UUIDs while
+ * normalizing to NFC and preserving intentional newlines and leading indentation.
  */
 export function sanitizeDeliveryMultiline(
   value: string | null | undefined,
-  options: { stripUuids?: boolean } = {},
+  options?: { stripUuids?: boolean } | null,
 ): string {
   if (typeof value !== 'string' || value === '') return '';
-  const stripUuids = options.stripUuids !== false;
+  const stripUuids = options?.stripUuids !== false;
   const stripped = stripUnsafeChars(value, true);
   return stripped
     .split('\n')
@@ -142,9 +258,9 @@ export function sanitizeDeliveryMultiline(
       const indent = indentMatch ? indentMatch[0] : '';
       let body = line.slice(indent.length);
       if (stripUuids) {
-        body = body.replace(PAREN_UUID_PATTERN, '').replace(RAW_UUID_PATTERN, '');
+        body = scrubUuidTokens(body);
       }
-      body = body.replace(/ {2,}/g, ' ').trimEnd();
+      body = body.replace(/ {2,}/g, ' ').trim();
       return body === '' ? '' : `${indent}${body}`;
     })
     .join('\n')
@@ -155,9 +271,11 @@ export function sanitizeDeliveryMultiline(
 /**
  * Copies non-empty plain text using `copyText` when a custom environment is injected (tests) or
  * `copyTextWithFallback` in the browser (Clipboard API first, then `execCommand('copy')`).
+ * Rejects whitespace-only and invisible-only strings without invoking clipboard APIs.
  */
 export async function copyDeliveryText(text: string, env?: CopyEnv): Promise<boolean> {
-  if (typeof text !== 'string' || text.trim() === '') return false;
+  if (typeof text !== 'string') return false;
+  if (stripUnsafeChars(text, false).replace(/\u200D/g, '').trim() === '') return false;
   try {
     if (env !== undefined) {
       return (await copyText(text, env)) === true;
@@ -172,9 +290,22 @@ export async function copyDeliveryText(text: string, env?: CopyEnv): Promise<boo
 // 1. Summary Translation Workbench
 // ---------------------------------------------------------------------------
 
+function normalizeTranslationKey(key: unknown): string {
+  if (typeof key !== 'string') return '';
+  const trimmed = key.trim();
+  if (trimmed === '') return '';
+  if (trimmed.toLowerCase().startsWith('item:')) {
+    const rawId = trimmed.slice(5).trim();
+    return rawId === '' ? '' : `item:${rawId.toLowerCase()}`;
+  }
+  return trimmed;
+}
+
 /** True when a translated segment was refused or carries one or more verification marks. */
 export function isTranslationSegmentNeedsReview(segment: Pick<TranslationSegment, 'state' | 'codes'>): boolean {
-  return segment.state === 'refused' || segment.codes.length > 0;
+  if (!isObjectRecord(segment)) return false;
+  if (safeProp(segment, 'state') === 'refused') return true;
+  return safeArray<unknown>(safeProp(segment, 'codes')).length > 0;
 }
 
 /** Counts translated segments aligned with the displayed summary, decisions, and items. */
@@ -182,8 +313,28 @@ export function summarizeTranslationSegments(
   translation: Pick<Translations['translations'][number], 'segments'>,
   original: TranslationOriginalLike,
 ): TranslationSegmentSummary {
-  const byKey = new Map<string, TranslationSegment>(translation.segments.map((s) => [s.key, s]));
-  const keys: string[] = ['summary', ...original.decisions.map((_, i) => `decision:${i}`), ...original.items.map((item) => `item:${item.id}`)];
+  if (!isObjectRecord(translation) || !isObjectRecord(original)) {
+    return { total: 0, ok: 0, marked: 0, refused: 0, needsReview: 0 };
+  }
+  const byKey = new Map<string, TranslationSegment>();
+  for (const seg of safeRecordEntries<TranslationSegment>(safeProp(translation, 'segments'))) {
+    const normKey = normalizeTranslationKey(safeProp(seg, 'key'));
+    if (normKey !== '') {
+      byKey.set(normKey, seg);
+    }
+  }
+  const decisions = safeArray<unknown>(safeProp(original, 'decisions'));
+  const items = safeRecordEntries<{ id?: unknown; title?: unknown }>(safeProp(original, 'items'));
+  const keys: string[] = ['summary'];
+  for (let i = 0; i < decisions.length; i += 1) {
+    keys.push(`decision:${i}`);
+  }
+  for (const item of items) {
+    const rawId = safeProp(item, 'id');
+    if (typeof rawId === 'string' && rawId.trim() !== '') {
+      keys.push(`item:${rawId.trim().toLowerCase()}`);
+    }
+  }
   let total = 0;
   let ok = 0;
   let marked = 0;
@@ -192,9 +343,9 @@ export function summarizeTranslationSegments(
     const seg = byKey.get(key);
     if (!seg) continue;
     total += 1;
-    if (seg.state === 'refused') {
+    if (safeProp(seg, 'state') === 'refused') {
       refused += 1;
-    } else if (seg.codes.length > 0) {
+    } else if (safeArray<unknown>(safeProp(seg, 'codes')).length > 0) {
       marked += 1;
     } else {
       ok += 1;
@@ -222,57 +373,95 @@ export interface FormatTranslatedSummaryInput {
  * header, refused/mark annotations, private note, and zero internal UUIDs.
  */
 export function formatTranslatedSummaryCopy(input: FormatTranslatedSummaryInput): string {
-  const byKey = new Map<string, TranslationSegment>(input.translation.segments.map((s) => [s.key, s]));
-  const refusedNote = sanitizeDeliveryInline(input.labels.refusedNote);
+  if (!isObjectRecord(input)) return '';
+  const translation = safeProp(input, 'translation');
+  const original = safeProp(input, 'original');
+  if (!isObjectRecord(translation) || !isObjectRecord(original)) return '';
+  const labels = safeProp(input, 'labels');
 
-  const renderSegment = (key: string, originalText: string, multiline: boolean): string | null => {
+  const byKey = new Map<string, TranslationSegment>();
+  for (const seg of safeRecordEntries<TranslationSegment>(safeProp(translation, 'segments'))) {
+    const normKey = normalizeTranslationKey(safeProp(seg, 'key'));
+    if (normKey !== '') {
+      byKey.set(normKey, seg);
+    }
+  }
+
+  const rawRefusedNote = safeProp(labels, 'refusedNote');
+  const refusedNote = sanitizeDeliveryInline(typeof rawRefusedNote === 'string' ? rawRefusedNote : '');
+  const rawMarkLabel = safeProp(labels, 'markLabel');
+  const safeMarkLabel = (code: unknown): string => {
+    if (typeof rawMarkLabel !== 'function' || typeof code !== 'string') return '';
+    try {
+      const resolved: unknown = (rawMarkLabel as (this: unknown, value: string) => unknown).call(labels, code);
+      return typeof resolved === 'string' ? sanitizeDeliveryInline(resolved) : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const renderSegment = (key: string, originalText: unknown, multiline: boolean): string | null => {
     const seg = byKey.get(key);
     if (!seg) return null;
-    if (seg.state === 'refused') {
-      const cleanOrig = multiline ? sanitizeDeliveryMultiline(originalText) : sanitizeDeliveryInline(originalText);
+    if (safeProp(seg, 'state') === 'refused') {
+      const origStr = typeof originalText === 'string' ? originalText : '';
+      const cleanOrig = multiline ? sanitizeDeliveryMultiline(origStr) : sanitizeDeliveryInline(origStr);
       if (cleanOrig === '') return refusedNote !== '' ? `(${refusedNote})` : null;
       return refusedNote !== '' ? `${cleanOrig} (${refusedNote})` : cleanOrig;
     }
-    const cleanText = multiline ? sanitizeDeliveryMultiline(seg.text) : sanitizeDeliveryInline(seg.text);
-    const marks = seg.codes
-      .map((code) => sanitizeDeliveryInline(input.labels.markLabel(code)))
+    const rawSegText = safeProp(seg, 'text');
+    const segStr = typeof rawSegText === 'string' ? rawSegText : '';
+    const cleanText = multiline ? sanitizeDeliveryMultiline(segStr) : sanitizeDeliveryInline(segStr);
+    const marks = safeArray<unknown>(safeProp(seg, 'codes'))
+      .map((code) => safeMarkLabel(code))
       .filter((label) => label !== '');
     if (cleanText === '' && marks.length === 0) return null;
     return marks.length > 0 ? `${cleanText} [${marks.join('; ')}]`.trim() : cleanText;
   };
 
-  const summaryLine = renderSegment('summary', input.original.summary, true);
-  const decisionLines = input.original.decisions.flatMap((d, i) => {
+  const summaryLine = renderSegment('summary', safeProp(original, 'summary'), true);
+  const decisionLines = safeArray<unknown>(safeProp(original, 'decisions')).flatMap((d, i) => {
     const line = renderSegment(`decision:${i}`, d, false);
     return line !== null ? [`- ${line}`] : [];
   });
-  const itemLines = input.original.items.flatMap((item) => {
-    const line = renderSegment(`item:${item.id}`, item.title, false);
-    return line !== null ? [`- ${line}`] : [];
-  });
+  const itemLines = safeRecordEntries<{ id?: unknown; title?: unknown }>(safeProp(original, 'items')).flatMap(
+    (item) => {
+      const rawId = safeProp(item, 'id');
+      if (typeof rawId !== 'string' || rawId.trim() === '') return [];
+      const line = renderSegment(`item:${rawId.trim().toLowerCase()}`, safeProp(item, 'title'), false);
+      return line !== null ? [`- ${line}`] : [];
+    },
+  );
 
   if (summaryLine === null && decisionLines.length === 0 && itemLines.length === 0) {
     return '';
   }
 
   const blocks: string[] = [];
+  const rawHeader = safeProp(labels, 'header');
+  const rawStaleNote = safeProp(labels, 'staleNote');
   const headerLines = [
-    sanitizeDeliveryInline(input.labels.header),
-    ...(input.translation.stale && input.labels.staleNote ? [sanitizeDeliveryInline(input.labels.staleNote)] : []),
+    sanitizeDeliveryInline(typeof rawHeader === 'string' ? rawHeader : ''),
+    ...(Boolean(safeProp(translation, 'stale')) && typeof rawStaleNote === 'string'
+      ? [sanitizeDeliveryInline(rawStaleNote)]
+      : []),
   ].filter((line) => line !== '');
   if (headerLines.length > 0) blocks.push(headerLines.join('\n'));
 
   if (summaryLine !== null) blocks.push(summaryLine);
   if (decisionLines.length > 0) {
-    const heading = sanitizeDeliveryInline(input.labels.decisionsHeading);
+    const rawDecisionsHeading = safeProp(labels, 'decisionsHeading');
+    const heading = sanitizeDeliveryInline(typeof rawDecisionsHeading === 'string' ? rawDecisionsHeading : '');
     blocks.push(heading !== '' ? [heading, ...decisionLines].join('\n') : decisionLines.join('\n'));
   }
   if (itemLines.length > 0) {
-    const heading = sanitizeDeliveryInline(input.labels.itemsHeading);
+    const rawItemsHeading = safeProp(labels, 'itemsHeading');
+    const heading = sanitizeDeliveryInline(typeof rawItemsHeading === 'string' ? rawItemsHeading : '');
     blocks.push(heading !== '' ? [heading, ...itemLines].join('\n') : itemLines.join('\n'));
   }
 
-  const privateNote = sanitizeDeliveryInline(input.labels.privateNote);
+  const rawPrivateNote = safeProp(labels, 'privateNote');
+  const privateNote = sanitizeDeliveryInline(typeof rawPrivateNote === 'string' ? rawPrivateNote : '');
   if (privateNote !== '') blocks.push(privateNote);
   return blocks.join('\n\n');
 }
@@ -281,20 +470,23 @@ export function formatTranslatedSummaryCopy(input: FormatTranslatedSummaryInput)
 // 2. Transcript Translation Progress
 // ---------------------------------------------------------------------------
 
-function nonNegativeFiniteInt(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+function nonNegativeFiniteInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
 /** Computes clamped progressbar metrics (0..100) from transcript translation status counters. */
 export function computeTranscriptProgress(
   status: Pick<TranscriptTranslationStatus, 'chunksDone' | 'chunksTotal' | 'translated' | 'remaining' | 'stale' | 'lines'>,
 ): TranscriptProgressMetrics {
-  const chunksTotal = nonNegativeFiniteInt(status.chunksTotal);
-  const chunksDone = nonNegativeFiniteInt(status.chunksDone);
-  const translated = nonNegativeFiniteInt(status.translated);
-  const remaining = nonNegativeFiniteInt(status.remaining);
-  const stale = nonNegativeFiniteInt(status.stale);
-  const totalLines = nonNegativeFiniteInt(status.lines);
+  if (!isObjectRecord(status)) {
+    return { percent: 0, chunksDone: 0, chunksTotal: 0, translated: 0, remaining: 0, stale: 0, totalLines: 0 };
+  }
+  const chunksTotal = nonNegativeFiniteInt(safeProp(status, 'chunksTotal'));
+  const chunksDone = nonNegativeFiniteInt(safeProp(status, 'chunksDone'));
+  const translated = nonNegativeFiniteInt(safeProp(status, 'translated'));
+  const remaining = nonNegativeFiniteInt(safeProp(status, 'remaining'));
+  const stale = nonNegativeFiniteInt(safeProp(status, 'stale'));
+  const totalLines = nonNegativeFiniteInt(safeProp(status, 'lines'));
 
   let percent = 0;
   if (remaining === 0 && (translated > 0 || stale > 0 || (chunksTotal > 0 && chunksDone >= chunksTotal))) {
@@ -324,6 +516,12 @@ const KNOWN_SHARE_CHECK_CATEGORIES: Record<ShareCheckCategory, true> = {
   other: true,
 };
 
+const KNOWN_SHARE_CHECK_KINDS: Record<ShareCheckFlag['kind'], true> = {
+  summary: true,
+  decision: true,
+  item: true,
+};
+
 function normalizeShareCheckCategory(category: unknown): ShareCheckCategory {
   return typeof category === 'string' && Object.hasOwn(KNOWN_SHARE_CHECK_CATEGORIES, category)
     ? (category as ShareCheckCategory)
@@ -334,16 +532,17 @@ function normalizeShareCheckCategory(category: unknown): ShareCheckCategory {
 export function countShareCheckFlagsByCategory(
   flags: readonly Pick<ShareCheckFlag, 'category'>[],
 ): Record<ShareCheckCategoryFilter, number> {
+  const validFlags = safeRecordEntries<Pick<ShareCheckFlag, 'category'>>(flags);
   const counts: Record<ShareCheckCategoryFilter, number> = {
-    all: flags.length,
+    all: validFlags.length,
     internal_price: 0,
     people_hr: 0,
     about_person: 0,
     internal_plan: 0,
     other: 0,
   };
-  for (const flag of flags) {
-    counts[normalizeShareCheckCategory(flag.category)] += 1;
+  for (const flag of validFlags) {
+    counts[normalizeShareCheckCategory(safeProp(flag, 'category'))] += 1;
   }
   return counts;
 }
@@ -361,8 +560,10 @@ export function filterShareCheckFlags<T extends Pick<ShareCheckFlag, 'category'>
   flags: readonly T[],
   filter: ShareCheckCategoryFilter,
 ): T[] {
-  if (filter === 'all') return [...flags];
-  return flags.filter((flag) => normalizeShareCheckCategory(flag.category) === filter);
+  const validFlags = safeRecordEntries<T>(flags);
+  if (filter === 'all') return validFlags;
+  if (typeof filter !== 'string' || !Object.hasOwn(KNOWN_SHARE_CHECK_CATEGORIES, filter)) return [];
+  return validFlags.filter((flag) => normalizeShareCheckCategory(safeProp(flag, 'category')) === filter);
 }
 
 export interface FormatShareCheckChecklistInput {
@@ -378,23 +579,50 @@ export interface FormatShareCheckChecklistInput {
 
 /** Formats flagged pre-share lines as a control/bidi-safe plain-text review checklist with zero raw UUIDs. */
 export function formatShareCheckChecklistCopy(input: FormatShareCheckChecklistInput): string {
+  if (!isObjectRecord(input)) return '';
+  const validFlags = safeRecordEntries<ShareCheckFlag>(safeProp(input, 'flags'));
+  if (validFlags.length === 0) return '';
+  const labels = safeProp(input, 'labels');
+  const rawLineLabel = safeProp(labels, 'lineLabel');
+  const rawKindLabel = safeProp(labels, 'kindLabel');
+  const rawCategoryLabel = safeProp(labels, 'categoryLabel');
+
+  const callLabel = <A>(fn: unknown, arg: A): string => {
+    if (typeof fn !== 'function') return '';
+    try {
+      const resolved: unknown = (fn as (this: unknown, value: A) => unknown).call(labels, arg);
+      return typeof resolved === 'string' ? sanitizeDeliveryInline(resolved) : '';
+    } catch {
+      return '';
+    }
+  };
+
   const itemLines: string[] = [];
-  for (const flag of input.flags) {
-    const cleanText = sanitizeDeliveryInline(flag.text);
+  for (const flag of validFlags) {
+    const rawText = safeProp(flag, 'text');
+    const cleanText = sanitizeDeliveryInline(typeof rawText === 'string' ? rawText : '');
     if (cleanText === '') continue;
-    const meta = [
-      sanitizeDeliveryInline(input.labels.lineLabel(flag.n)),
-      sanitizeDeliveryInline(input.labels.kindLabel(flag.kind)),
-      sanitizeDeliveryInline(input.labels.categoryLabel(flag.category)),
-    ].filter((part) => part !== '');
+    const rawN = safeProp(flag, 'n');
+    const lineNo = typeof rawN === 'number' && Number.isFinite(rawN) ? Math.floor(rawN) : 0;
+    const linePart = lineNo > 0 ? callLabel(rawLineLabel, lineNo) : '';
+    const rawKind = safeProp(flag, 'kind');
+    const kindPart =
+      typeof rawKind === 'string' && Object.hasOwn(KNOWN_SHARE_CHECK_KINDS, rawKind)
+        ? callLabel(rawKindLabel, rawKind as ShareCheckFlag['kind'])
+        : '';
+    const normalizedCategory = normalizeShareCheckCategory(safeProp(flag, 'category'));
+    const categoryPart = callLabel(rawCategoryLabel, normalizedCategory);
+    const meta = [linePart, kindPart, categoryPart].filter((part) => part !== '');
     itemLines.push(meta.length > 0 ? `- [${meta.join(' | ')}] ${cleanText}` : `- ${cleanText}`);
   }
   if (itemLines.length === 0) return '';
   const blocks: string[] = [];
-  const header = sanitizeDeliveryInline(input.labels.header);
+  const rawHeader = safeProp(labels, 'header');
+  const header = sanitizeDeliveryInline(typeof rawHeader === 'string' ? rawHeader : '');
   if (header !== '') blocks.push(header);
   blocks.push(itemLines.join('\n'));
-  const note = sanitizeDeliveryInline(input.labels.note);
+  const rawNote = safeProp(labels, 'note');
+  const note = sanitizeDeliveryInline(typeof rawNote === 'string' ? rawNote : '');
   if (note !== '') blocks.push(note);
   return blocks.join('\n\n');
 }
@@ -412,15 +640,22 @@ export function reconcileSelectedChannelId(
   currentId: string | null,
   channels: readonly Pick<ChatPreviewChannel, 'id'>[],
 ): string | null {
-  const validChannels = channels.filter((c) => typeof c.id === 'string' && c.id.trim() !== '');
-  if (validChannels.length === 0) return null;
+  const validIds: Array<{ raw: string; norm: string }> = [];
+  for (const channel of safeRecordEntries<Pick<ChatPreviewChannel, 'id'>>(channels)) {
+    const id = safeProp(channel, 'id');
+    if (typeof id === 'string') {
+      const norm = id.trim().toLowerCase();
+      if (norm !== '') validIds.push({ raw: id, norm });
+    }
+  }
+  if (validIds.length === 0) return null;
   const normalizedCurrent = typeof currentId === 'string' ? currentId.trim().toLowerCase() : '';
   if (normalizedCurrent !== '') {
-    const matched = validChannels.find((c) => c.id.trim().toLowerCase() === normalizedCurrent);
-    if (matched) return matched.id;
+    const matched = validIds.find((entry) => entry.norm === normalizedCurrent);
+    if (matched) return matched.raw;
   }
-  if (validChannels.length === 1) {
-    return validChannels[0]?.id ?? null;
+  if (validIds.length === 1) {
+    return validIds[0]?.raw ?? null;
   }
   return null;
 }
@@ -431,11 +666,12 @@ export function countChatChannelsByKind(
 ): Record<ChatChannelKindFilter, number> {
   let slack = 0;
   let teams = 0;
-  for (const channel of channels) {
-    if (channel.kind === 'slack') slack += 1;
-    else if (channel.kind === 'teams') teams += 1;
+  for (const channel of safeRecordEntries<Pick<ChatPreviewChannel, 'kind'>>(channels)) {
+    const kind = safeProp(channel, 'kind');
+    if (kind === 'slack') slack += 1;
+    else if (kind === 'teams') teams += 1;
   }
-  return { all: channels.length, slack, teams };
+  return { all: slack + teams, slack, teams };
 }
 
 /** Filters Slack/Teams channels by kind and Vietnamese-folded token query across label and host. */
@@ -444,13 +680,21 @@ export function filterChatChannels<T extends Pick<ChatPreviewChannel, 'kind' | '
   kindFilter: ChatChannelKindFilter,
   query: string,
 ): T[] {
-  const byKind = kindFilter === 'all' ? [...channels] : channels.filter((c) => c.kind === (kindFilter as MeetingChatKind));
-  const tokens = foldSearchText(query)
+  const validChannels = safeRecordEntries<T>(channels);
+  const byKind =
+    kindFilter === 'all'
+      ? validChannels
+      : kindFilter === 'slack' || kindFilter === 'teams'
+        ? validChannels.filter((c) => safeProp(c, 'kind') === (kindFilter as MeetingChatKind))
+        : [];
+  const tokens = foldSearchText(typeof query === 'string' ? query : '')
     .split(' ')
     .filter((token) => token !== '');
   if (tokens.length === 0) return byKind;
   return byKind.filter((channel) => {
-    const hay = `${foldSearchText(channel.label)} ${foldSearchText(channel.host)}`.trim();
+    const rawLabel = safeProp(channel, 'label');
+    const rawHost = safeProp(channel, 'host');
+    const hay = `${foldSearchText(typeof rawLabel === 'string' ? rawLabel : '')} ${foldSearchText(typeof rawHost === 'string' ? rawHost : '')}`.trim();
     return hay !== '' && tokens.every((token) => hay.includes(token));
   });
 }
@@ -469,16 +713,78 @@ function sanitizeSafeHttpUrl(link: string | null): string {
   }
 }
 
+function normalizeChatMessage(message: unknown): ChatMessage | null {
+  if (!isObjectRecord(message)) return null;
+  const rawLang = safeProp(message, 'lang');
+  const lang: 'vi' | 'en' = rawLang === 'en' ? 'en' : 'vi';
+  const rawTitle = safeProp(message, 'title');
+  const title = typeof rawTitle === 'string' ? rawTitle : '';
+  const rawDay = safeProp(message, 'day');
+  const day = typeof rawDay === 'string' ? rawDay : '';
+  const rawSummary = safeProp(message, 'summary');
+  const summary = typeof rawSummary === 'string' ? rawSummary : '';
+  const decisions = safeArray<unknown>(safeProp(message, 'decisions')).filter(
+    (d): d is string => typeof d === 'string',
+  );
+  const items = safeRecordEntries<ChatMessage['items'][number]>(safeProp(message, 'items'))
+    .map((item) => {
+      const itemTitle = safeProp(item, 'title');
+      const who = safeProp(item, 'who');
+      const when = safeProp(item, 'when');
+      return {
+        title: typeof itemTitle === 'string' ? itemTitle : '',
+        who: typeof who === 'string' ? who : '',
+        when: typeof when === 'string' ? when : '',
+      };
+    })
+    .filter((item) => item.title !== '' || item.who !== '' || item.when !== '');
+  if (title === '' && day === '' && summary === '' && decisions.length === 0 && items.length === 0) {
+    return null;
+  }
+  return {
+    v: 1,
+    lang,
+    title,
+    day,
+    summary,
+    decisions,
+    items,
+  };
+}
+
 /**
  * Formats the exact Slack/Teams minutes message (`chatMessageText(message, link)`) for 1-click plain-text copy:
- * strips control/bidi/invisible characters everywhere, scrubs raw UUIDs from prose lines, and keeps only validated
+ * strips control/bidi/invisible characters everywhere, scrubs raw/embedded UUIDs from prose lines, and keeps only validated
  * credential-free `http:`/`https:` meeting URLs clickable.
  */
 export function formatChatMessageCopy(message: ChatMessage, link: string | null): string {
-  const body = sanitizeDeliveryMultiline(chatMessageText(message, null), { stripUuids: true });
+  const safeMessage = normalizeChatMessage(message);
+  if (safeMessage === null) return '';
+  let rawBody: string;
+  try {
+    rawBody = chatMessageText(safeMessage, null);
+  } catch {
+    return '';
+  }
+  let cleanedRawBody = rawBody;
+  if (safeMessage.day === '' && safeMessage.lang === 'vi') {
+    const syntheticDayPrefix = `${safeMessage.title}\n//`;
+    if (
+      rawBody === syntheticDayPrefix ||
+      rawBody.startsWith(`${syntheticDayPrefix}\n`)
+    ) {
+      cleanedRawBody = `${safeMessage.title}${rawBody.slice(syntheticDayPrefix.length)}`;
+    }
+  }
+  const body = sanitizeDeliveryMultiline(cleanedRawBody, { stripUuids: true });
   const safeLink = sanitizeSafeHttpUrl(link);
   if (safeLink === '') return body;
-  const fullLines = chatMessageText(message, safeLink).split('\n');
+  let fullLines: string[];
+  try {
+    fullLines = chatMessageText(safeMessage, safeLink).split('\n');
+  } catch {
+    return body;
+  }
   const linkLine = stripUnsafeChars(fullLines[fullLines.length - 1] ?? '', false).trim();
   if (body === '') return linkLine;
   return linkLine !== '' ? `${body}\n\n${linkLine}` : body;
@@ -535,11 +841,14 @@ export function sortReminderItemsByOverdue<T extends Pick<ReminderOverdueItemLik
   items: readonly T[],
   now: Date = new Date(),
 ): T[] {
+  const validItems = safeRecordEntries<T>(items);
+  if (validItems.length === 0) return [];
   const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
   const finiteNow = Number.isFinite(nowMs);
-  return items
+  return validItems
     .map((item, index) => {
-      const parsed = parseValidIsoDay(item.dueOn);
+      const rawDueOn = safeProp(item, 'dueOn');
+      const parsed = typeof rawDueOn === 'string' ? parseValidIsoDay(rawDueOn) : null;
       const rawLate =
         finiteNow && parsed !== null
           ? Math.floor((nowMs - parsed.vnMidnightMs) / DAY_MS)
@@ -568,15 +877,20 @@ export function filterReminderItems<T extends Pick<ReminderOverdueItemLike, 'tit
   items: readonly T[],
   query: string,
 ): T[] {
-  const tokens = foldSearchText(query)
+  const validItems = safeRecordEntries<T>(items);
+  if (validItems.length === 0) return [];
+  const tokens = foldSearchText(typeof query === 'string' ? query : '')
     .split(' ')
     .filter((token) => token !== '');
-  if (tokens.length === 0) return [...items];
-  return items.filter((item) => {
-    const parsed = parseValidIsoDay(item.dueOn);
+  if (tokens.length === 0) return validItems;
+  return validItems.filter((item) => {
+    const rawDueOn = safeProp(item, 'dueOn');
+    const dueOnStr = typeof rawDueOn === 'string' ? rawDueOn : '';
+    const parsed = parseValidIsoDay(dueOnStr);
     const displayDay = parsed ? `${parsed.dayStr}/${parsed.monthStr}/${parsed.yearStr}` : '';
-    const rawDueOn = typeof item.dueOn === 'string' ? item.dueOn : '';
-    const hay = `${foldSearchText(item.title)} ${foldSearchText(rawDueOn)} ${foldSearchText(displayDay)}`.trim();
+    const rawTitle = safeProp(item, 'title');
+    const titleStr = typeof rawTitle === 'string' ? rawTitle : '';
+    const hay = `${foldSearchText(titleStr)} ${foldSearchText(dueOnStr)} ${foldSearchText(displayDay)}`.trim();
     return hay !== '' && tokens.every((token) => hay.includes(token));
   });
 }
