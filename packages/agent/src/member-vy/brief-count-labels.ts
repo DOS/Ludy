@@ -43,11 +43,17 @@ const COUNT_FIGURE =
 // any other kind (a decision, an open item, a deal, a bill, an invoice, the facts of the other features that use `briefFiguresPaired`) is never labelled, whatever its text says.
 const LABELLED_KINDS = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation)(?![\p{L}\p{N}])/u;
 
+// The most pieces a line has (a name, a title, the titles of its pending items) and the longest one: the caps of the lines of `briefLines`, with room.
+const MAX_TYPED_PIECES = 16;
+const MAX_TYPED_CHARS = 300;
+
 /**
  * The text of a fact with every piece a person typed taken out, and the counts those pieces write. `typed` is the pieces in the order they sit in the text (`BriefLine.typed`): each is looked for after the one before, and
  * taken out once. A piece that cannot be found in order (a caller whose pieces do not match its line) gives null, and the fact is then read as having no label of its own. Linear: one scan of the text.
  */
 export function withoutTypedPieces(factText: string, typed: readonly string[]): { text: string; free: string[] } | null {
+  // More pieces than a line has, or a piece longer than any the code writes, is a caller that does not match its line: not found (fail closed).
+  if (typed.length > MAX_TYPED_PIECES || typed.some((piece) => piece.length > MAX_TYPED_CHARS)) return null;
   let text = '';
   let at = 0;
   const free: string[] = [];

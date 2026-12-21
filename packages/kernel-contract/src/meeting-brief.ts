@@ -287,9 +287,6 @@ export interface BriefLine {
   text: string;
   // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the words and parts code wraps around it.
   title?: string;
-  // For the lines that write counts with a fixed grammar (a payable, a receivable, an eSign contract, a confirmed obligation): every piece of `text` a person typed (the party's name, the contract or obligation title, the titles of its pending items), in the order they sit in
-  // `text`, each as it sits there. The count labels of a sentence are read from the words code wrote around these pieces, never from the pieces, so a name or a title that writes "signed: 2 of 2" or "2 open invoices" labels nothing (#11333). Not sent to the model.
-  typed?: string[];
   source: BriefSource;
 }
 
@@ -329,7 +326,26 @@ const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in pr
  * The model is given exactly these lines, a sentence cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
  */
 export function briefLines(facts: BriefFacts): BriefLine[] {
-  const lines: Omit<BriefLine, 'n'>[] = [];
+  return builtLines(facts).map((built, index) => {
+    const line = { ...built };
+    delete line.typed;
+    return { ...line, n: index + 1 };
+  });
+}
+
+/**
+ * For each line of `briefLines`, in the same order, the pieces of its text a person typed (#11333), or undefined for a line that has none: for a payable, a receivable, an eSign contract and a confirmed obligation, the party's
+ * name, the contract or obligation title and the titles of its pending items, each as it sits in the line's `text`, in the order they sit there. These lines write counts in a fixed grammar ("signed: A of B", "N open invoices",
+ * "N overdue"...) and a name or a title that writes the same words must label no count: the check of a sentence reads the labels from what code wrote around these pieces. Server side only (kept out of `BriefLine`, which the
+ * page and the mobile app build the same): the checks of the brief take it, the model is never given it. Pure.
+ */
+export function briefTypedPieces(facts: BriefFacts): Array<string[] | undefined> {
+  return builtLines(facts).map((line) => line.typed);
+}
+
+// The lines of a brief before they are numbered, with the typed pieces of the ones that have them.
+function builtLines(facts: BriefFacts): Array<Omit<BriefLine, 'n'> & { typed?: string[] }> {
+  const lines: Array<Omit<BriefLine, 'n'> & { typed?: string[] }> = [];
   if (facts.previous) {
     const source: BriefSource = { type: 'meeting', id: facts.previous.meetingId };
     for (const decision of facts.decisions) lines.push({ kind: 'decision', text: `Decision of the last meeting: ${oneLine(decision, TEXT_CHARS)}`, source });
@@ -461,5 +477,5 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
       });
     }
   }
-  return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+  return lines.slice(0, BRIEF_LINES_MAX);
 }

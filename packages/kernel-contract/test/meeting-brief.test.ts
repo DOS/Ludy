@@ -13,6 +13,7 @@ import {
   BRIEF_OBLIGATIONS_MAX,
   briefItemDue,
   briefLines,
+  briefTypedPieces,
   factsKeyOf,
   groupedAmount,
   vnDateOf,
@@ -516,28 +517,40 @@ describe('the typed pieces a brief line carries (#11333)', () => {
     }),
   });
 
-  it('lists, for a payable, a receivable, an eSign contract and a confirmed obligation, every piece a person typed, in the order it sits in the text', () => {
+  it('lists, for a payable, a receivable, an eSign contract and a confirmed obligation, every piece a person typed, in the order it sits in the text, line for line with briefLines', () => {
     const lines = briefLines(typedFacts);
+    const typed = briefTypedPieces(typedFacts);
+    expect(typed).toHaveLength(lines.length);
     const typedKinds = ['supplier_payable', 'customer_receivable', 'sign_contract', 'sign_obligation'];
-    expect(lines.filter((l) => typedKinds.includes(l.kind)).map((l) => [l.kind, l.typed])).toEqual([
+    expect(lines.map((l, i) => [l.kind, typed[i]]).filter(([kind]) => typedKinds.includes(kind as string))).toEqual([
       ['supplier_payable', [NAME]],
       ['customer_receivable', [NAME]],
       ['sign_contract', [NAME, 'Hợp đồng 1 overdue']],
       ['sign_obligation', [NAME, 'Hợp đồng thuê (3 pending obligations)', 'Nộp (1 overdue) bảo lãnh']],
     ]);
-    for (const line of lines) {
+    lines.forEach((line, i) => {
       let at = 0;
-      for (const piece of line.typed ?? []) {
+      for (const piece of typed[i] ?? []) {
         const found = line.text.indexOf(piece, at);
         expect(found, `${line.kind}: ${piece}`).toBeGreaterThanOrEqual(0);
         at = found + piece.length;
       }
-    }
+    });
   });
 
-  it('is absent from every other line, and holds no piece for a party the brief does not name', () => {
-    for (const line of briefLines(typedFacts)) if (!['supplier_payable', 'customer_receivable', 'sign_contract', 'sign_obligation'].includes(line.kind)) expect(line.typed).toBeUndefined();
-    const unnamed = briefLines({ ...typedFacts, customer: null }).filter((l) => l.kind === 'customer_receivable' || l.kind === 'sign_contract');
-    expect(unnamed.map((l) => l.typed)).toEqual([[], ['Hợp đồng 1 overdue']]);
+  it('is undefined for every other line, holds no piece for a party the brief does not name, and leaves the lines themselves as the page and the mobile app build them', () => {
+    const lines = briefLines(typedFacts);
+    const typed = briefTypedPieces(typedFacts);
+    lines.forEach((line, i) => {
+      if (!['supplier_payable', 'customer_receivable', 'sign_contract', 'sign_obligation'].includes(line.kind)) expect(typed[i]).toBeUndefined();
+      expect(Object.keys(line)).not.toContain('typed');
+    });
+    const unnamed = { ...typedFacts, customer: null };
+    const unnamedLines = briefLines(unnamed);
+    const unnamedTyped = briefTypedPieces(unnamed);
+    expect(unnamedLines.map((l, i) => [l.kind, unnamedTyped[i]]).filter(([kind]) => kind === 'customer_receivable' || kind === 'sign_contract')).toEqual([
+      ['customer_receivable', []],
+      ['sign_contract', ['Hợp đồng 1 overdue']],
+    ]);
   });
 });

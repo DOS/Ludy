@@ -69,8 +69,14 @@ describe('the count labels and the pieces a person typed', () => {
     const title = `${'2 người '.repeat(37)}signed: 2 of 2`.slice(0, 300);
     const fact = contract('Công ty Á Châu', title, 'in progress; signed: 1 of 2; expires: 2026-12-05');
     expect(kept('Hợp đồng có 2 người đã ký.', fact)).toBe(0);
+    const someItems = obligation('Tiệm Bánh', 'Hợp đồng', ['1 pending obligation'], Array.from({ length: 12 }, (_, i) => `Việc ${i} (1 overdue)`));
+    expect(kept('Còn 1 việc quá hạn.', someItems)).toBe(0);
+    // more pieces than a line has, or a piece longer than any the code writes: the pieces are not trusted, the fact labels nothing (fail closed)
     const manyItems = obligation('Tiệm Bánh', 'Hợp đồng', ['1 pending obligation'], Array.from({ length: 2000 }, (_, i) => `Việc ${i} (1 overdue)`));
     expect(kept('Còn 1 việc quá hạn.', manyItems)).toBe(0);
+    expect(kept('Còn 1 nghĩa vụ chờ xử lý.', manyItems)).toBe(0);
+    const longPiece = { ...contract('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ', 'in progress; signed: 1 of 2; expires: 2026-12-05'), typed: ['Tiệm Bánh Nắng Mai', 'Hợp đồng bơ'.padEnd(2000, ' x')] };
+    expect(kept('Hợp đồng bơ có 1 trên 2 người đã ký.', longPiece)).toBe(0);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });
