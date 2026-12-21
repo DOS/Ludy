@@ -51989,7 +51989,7 @@ export const en = {
       passwordField: 'Account Password',
       taxCodeField: 'Organization Tax Code (optional)',
       endpointUrlField: 'Custom API endpoint URL (optional, https)',
-      misaEndpointHint: 'Use https://developer.misa.vn/apis with Client ID and Client Secret for MISA Developer Open API Gateway, or leave blank for legacy esignapp.misa.vn.',
+      misaEndpointHint: 'Use https://developer.misa.vn/apis with Client ID and Client Secret (MISA Open API), or leave blank for esignapp.misa.vn.',
       enableSandboxButton: 'Enable Sandbox PAdES',
       saveButton: 'Save settings',
       testButton: 'Test connection',

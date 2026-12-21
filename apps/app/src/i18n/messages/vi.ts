@@ -52014,7 +52014,7 @@ export const vi = {
       passwordField: 'Mật khẩu đăng nhập',
       taxCodeField: 'Mã số thuế đơn vị (tùy chọn)',
       endpointUrlField: 'Địa chỉ máy chủ API (tùy chọn, https)',
-      misaEndpointHint: 'Dùng https://developer.misa.vn/apis với Client ID và Client Secret cho cổng MISA Developer Open API, hoặc để trống để dùng mặc định esignapp.misa.vn.',
+      misaEndpointHint: 'Dùng https://developer.misa.vn/apis với Client ID và Client Secret (cổng MISA Open API), hoặc để trống cho esignapp.misa.vn.',
       enableSandboxButton: 'Bật Sandbox PAdES',
       saveButton: 'Lưu cấu hình',
       testButton: 'Kiểm tra kết nối',
