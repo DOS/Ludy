@@ -90,9 +90,15 @@ function setupMic(over: Partial<MicPageDeps> = {}, opts: { root?: FakeMicEl | nu
   const addEventListener = vi.fn((t: string, l: () => void) => {
     winListeners.set(t, l);
   });
-  const win: MicPageDeps['window'] & { close: ReturnType<typeof vi.fn> } = {
+  const close = vi.fn<() => void>();
+  const win: {
+    top: unknown;
+    close: typeof close;
+    addEventListener: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
+  } = {
     top: null as unknown,
-    close: vi.fn(),
+    close,
     addEventListener,
   };
   win.top = win;
@@ -558,7 +564,7 @@ describe('popup-disclosure sanitization and DOM guard hardening (#11254)', () =>
 
     // 2. Throwing activeElement getter on ShadowRoot and ownerDocument never breaks sync.
     const hostileDoc: PopupDisclosureDocumentLike = {
-      get activeElement() {
+      get activeElement(): Node | null {
         throw new Error('activeElement denied');
       },
     };
