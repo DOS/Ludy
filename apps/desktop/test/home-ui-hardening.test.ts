@@ -302,7 +302,10 @@ describe('home-ui.ts hardening (#11237)', () => {
     const toggle = nodes.find((n) => n.className === 'home-prep-toggle')!;
     const body = nodes.find((n) => n.className === 'home-prep-body')!;
     const copyBtn = nodes.find((n) => n.className.includes('home-prep-copy'))!;
-    expect(body.id).toBe('home-prep-body-a-1-x');
+    expect(body.id).toMatch(/^home-prep-body-a-1-x-[0-9a-z]+$/);
+    const otherCard = buildPrepCard(makePrep('a-1-x'), new Set(), undefined, env.doc as unknown as DocArg, Date.now()) as unknown as FakeElement;
+    const otherBody = walk(otherCard).find((n) => n.className === 'home-prep-body')!;
+    expect(otherBody.id).not.toBe(body.id);
     expect(toggle.getAttribute('aria-controls')).toBe(body.id);
 
     copyBtn.focus();

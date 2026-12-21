@@ -105,7 +105,12 @@ function isNonBlankDomIdLocal(value: unknown): value is string {
 
 function safeDomIdSuffixLocal(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(DOM_ID_UNSAFE_CHARS_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_DOM_ID_SUFFIX_CHARS);
+  const readable = raw.replace(DOM_ID_UNSAFE_CHARS_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_DOM_ID_SUFFIX_CHARS);
+  if (!readable) return '';
+  // Short hash of the raw id keeps ids distinct when sanitizing or truncation would collide (a/b vs a-b).
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i += 1) hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0;
+  return `${readable}-${hash.toString(36)}`;
 }
 
 // Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302/#10743).
