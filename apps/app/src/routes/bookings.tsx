@@ -42,6 +42,7 @@ import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } fr
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
+import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import {
   BOOKING_UUID_RE,
   EMPTY_BOOKING_FILTER,
@@ -177,6 +178,7 @@ function BookingRow({
   now,
   nameOf,
   editor,
+  znsVisible,
   reviewAsk,
   reviewLinks,
   onOpenDetail,
@@ -188,6 +190,7 @@ function BookingRow({
   now: number;
   nameOf: (userId: string) => string | null;
   editor: boolean;
+  znsVisible: boolean;
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
   onOpenDetail: (bookingId: string, tab?: BookingDetailTab) => void;
@@ -316,7 +319,7 @@ function BookingRow({
               {confirmContact.error && <ErrorText>{errorMessage(confirmContact.error)}</ErrorText>}
             </div>
           )}
-          {b.status === 'confirmed' && b.visitor.phone && b.znsConsent.recorded && (
+          {znsVisible && b.status === 'confirmed' && b.visitor.phone && b.znsConsent.recorded && (
             <div className="mt-2 space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 {b.znsConsent.proven ? (
@@ -544,6 +547,7 @@ export function BookingsPage() {
 
   const { userId } = useMe();
   const org = useQuery(orpc.org.get.queryOptions());
+  const znsVisible = useZaloZnsVisible({ localizationPack: org.data?.localizationPack });
   const manager = org.data?.role === 'owner' || org.data?.role === 'admin';
   const bookings = useQuery({
     ...orpc.crm.bookings.list.queryOptions({ input: { scope: manager ? scope : 'mine', period, withSuggestions: true } }),
@@ -989,6 +993,7 @@ export function BookingsPage() {
                   now={now}
                   nameOf={nameOf}
                   editor={editor}
+                  znsVisible={znsVisible}
                   reviewAsk={reviewAskByBookingId.get(b.id) ?? null}
                   reviewLinks={reviewLinks}
                   onOpenDetail={openBookingDetail}
@@ -1030,6 +1035,7 @@ export function BookingsPage() {
           zone={zone}
           userId={userId}
           editor={editor}
+          znsVisible={znsVisible}
           nameOf={nameOf}
           initialTab={detailTab}
           onClose={closeBookingDetail}

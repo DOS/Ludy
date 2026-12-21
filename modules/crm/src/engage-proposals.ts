@@ -4,7 +4,7 @@
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
 import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
@@ -196,6 +196,31 @@ export const bookingRebookInviteApproved = defineCommand({
   },
 });
 
+// Refuse Zalo ZNS proposals for global orgs that do not have an active Zalo OA channel configured (#11197).
+async function assertOrgZnsAvailableForProposal(ctx: CommandContext): Promise<void> {
+  const { rows } = await sql<{ localization_pack: string | null; has_active_zalo_oa: boolean }>`
+    SELECT
+      t.localization_pack,
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.channel_connection cc
+        WHERE cc.org_id = t.org_id
+          AND cc.provider = 'zalo_oa'
+          AND cc.status = 'active'
+      ) AS has_active_zalo_oa
+    FROM ludy_kernel.tenant t
+    WHERE t.org_id = ${ctx.orgId}::uuid
+    LIMIT 1`.execute(ctx.trx);
+  const row = rows[0];
+  if (row?.localization_pack === 'global' && !row.has_active_zalo_oa) {
+    throw new DomainError(
+      'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
+      409,
+      'Zalo ZNS is not available for global organizations without an active Zalo OA channel; use email or conversation reply instead',
+    );
+  }
+}
+
 export const bookingZnsRemindApproved = defineCommand({
   name: 'crm.booking.zns_remind_approved',
   input: zApprovedCall(bookingZnsRemind.input),
@@ -207,6 +232,7 @@ export const bookingZnsRemindApproved = defineCommand({
   target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    await assertOrgZnsAvailableForProposal(ctx);
     const queued = await ctx.run<Record<string, unknown>>('crm.booking.zns_remind', input.payload);
     ctx.audit({ approved_command: 'crm.booking.zns_remind' });
     return queued;
@@ -224,6 +250,7 @@ export const orderZnsNotifyApproved = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    await assertOrgZnsAvailableForProposal(ctx);
     const queued = await ctx.run<Record<string, unknown>>('crm.order.zns_notify', input.payload);
     ctx.audit({ approved_command: 'crm.order.zns_notify' });
     return queued;

@@ -364,26 +364,47 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
       // Not read only; it changes nothing by itself (a proposal waits), so it is not destructive; a second call is a second proposal, so not idempotent.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       read: async (args) => {
-        if (spec.command === 'crm.order.zns_notify_approved') {
-          const noticeType = args.noticeType as OrderZnsNoticeType;
-          const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
-          if (!znsStatus.configured) {
-            throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+        if (
+          (spec.command === 'crm.booking.zns_remind_approved' || spec.command === 'crm.order.zns_notify_approved') &&
+          typeof runtime.query === 'function'
+        ) {
+          const canRead = Boolean(actor.mcp?.scopes?.includes('ludy.read'));
+          let localizationPack: string | undefined;
+          if (canRead) {
+            const about = await runtime.query<{ localizationPack?: string }>('kernel.mcp.about', {}, { actor, orgId });
+            localizationPack = about.localizationPack;
           }
-          if (!znsStatus.channelActive) {
-            throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
-          }
-          const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
-          if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
-            throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
-          }
-          if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
-            throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
-              monthKey: znsStatus.monthKey,
-              spentVnd: znsStatus.spentVnd,
-              monthlyCapVnd: znsStatus.monthlyCapVnd,
-              unitCostVnd: unitCost,
-            });
+          if (spec.command === 'crm.order.zns_notify_approved' || (canRead && localizationPack === 'global')) {
+            const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
+            // Refuse ZNS proposals for global orgs without an active Zalo OA channel before surfacing VN-only setup prompts (#11197).
+            if (localizationPack === 'global' && !znsStatus.channelActive) {
+              throw new DomainError(
+                'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
+                409,
+                'Zalo ZNS is not available for global organizations without an active Zalo OA channel; use email or conversation reply instead',
+              );
+            }
+            if (spec.command === 'crm.order.zns_notify_approved') {
+              const noticeType = args.noticeType as OrderZnsNoticeType;
+              if (!znsStatus.configured) {
+                throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+              }
+              if (!znsStatus.channelActive) {
+                throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
+              }
+              const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
+              if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
+                throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
+              }
+              if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
+                throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
+                  monthKey: znsStatus.monthKey,
+                  spentVnd: znsStatus.spentVnd,
+                  monthlyCapVnd: znsStatus.monthlyCapVnd,
+                  unitCostVnd: unitCost,
+                });
+              }
+            }
           }
         }
         if (spec.command === 'crm.whatsapp.template_send_approved' && typeof runtime.query === 'function') {
