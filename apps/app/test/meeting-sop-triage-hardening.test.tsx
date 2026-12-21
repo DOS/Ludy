@@ -296,7 +296,8 @@ describe('MeetingSopVyDialogHost fencing (#11339)', () => {
       });
       expect(onSuccess).not.toHaveBeenCalled();
       expect(state.toasts).toEqual([]);
-      expect(state.invalidations).toBe(0);
+      // The saved note is refreshed in the cache, but no UI feedback fires.
+      expect(state.invalidations).toBe(1);
       await act(async () => {
         root.unmount();
       });
@@ -324,7 +325,28 @@ describe('MeetingSopVyDialogHost fencing (#11339)', () => {
     await pending;
     expect(onSuccess).not.toHaveBeenCalled();
     expect(state.toasts).toEqual([]);
-    expect(state.invalidations).toBe(0);
+    expect(state.invalidations).toBe(1);
+  });
+
+  it('keeps an apply stale after switching to another note and back', async () => {
+    const gate = deferred<unknown>();
+    state.setSopImpl = () => gate.promise;
+    const onSuccess = vi.fn();
+    const { render } = mount();
+    await render(baseProps({ onSuccess }));
+    let pending!: Promise<void> | void;
+    await act(async () => {
+      pending = state.applied?.(4, { suggestedReviewDays: 90 });
+      await flushMicrotasks();
+    });
+    await render(baseProps({ onSuccess, noteId: 'note-2' }));
+    await render(baseProps({ onSuccess }));
+    await act(async () => {
+      gate.resolve({ revision: 5 });
+      await pending;
+    });
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(state.toasts).toEqual([]);
   });
 });
 

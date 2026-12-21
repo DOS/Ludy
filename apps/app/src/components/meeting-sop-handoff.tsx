@@ -97,7 +97,12 @@ export function MeetingSopVyDialogHost({
   const scope = typeof slug === 'string' && typeof noteId === 'string' ? `${slug}:${noteId}` : '';
   const mountedRef = useRef(true);
   const scopeRef = useRef(scope);
-  scopeRef.current = scope;
+  // Bumped on every scope change, so an apply started in scope A stays stale after A -> B -> A.
+  const epochRef = useRef(0);
+  if (scopeRef.current !== scope) {
+    scopeRef.current = scope;
+    epochRef.current += 1;
+  }
   const applyingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -119,7 +124,9 @@ export function MeetingSopVyDialogHost({
     return null;
   }
 
-  const isCurrent = (applyScope: string) => mountedRef.current && scopeRef.current === applyScope;
+  const renderEpoch = epochRef.current;
+  const isCurrent = (applyScope: string, applyEpoch: number) =>
+    mountedRef.current && scopeRef.current === applyScope && epochRef.current === applyEpoch;
 
   return (
     <NoteSopVyDialog
@@ -130,7 +137,8 @@ export function MeetingSopVyDialogHost({
       onOpenChange={onOpenChange}
       onApplied={async (nextRevision, { suggestedReviewDays }) => {
         const applyScope = scope;
-        if (!isCurrent(applyScope) || applyingRef.current.has(applyScope)) return;
+        const applyEpoch = renderEpoch;
+        if (!isCurrent(applyScope, applyEpoch) || applyingRef.current.has(applyScope)) return;
         const inFlight = applyingRef.current;
         inFlight.add(applyScope);
         try {
@@ -161,9 +169,11 @@ export function MeetingSopVyDialogHost({
             }
           }
 
-          // The org or note changed, or the host unmounted, while the request ran: stay silent.
-          if (!isCurrent(applyScope)) return;
+          // The note text (and maybe its review day) is saved on the server either way, so refresh the notes
+          // cache to avoid a stale revision; stay silent otherwise when the org or note changed or the host
+          // unmounted while the request ran.
           void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+          if (!isCurrent(applyScope, applyEpoch)) return;
           onSuccess({
             revision: finalRevision,
             sopStatus,
