@@ -589,20 +589,9 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         throw err;
       }
       if (normalizeMeetingId(outcome.value.meetingId) !== normalizedMeetingId) {
-        const candidate =
-          thrown && typeof thrown === 'object' ? (thrown as Partial<QueryReasonError>) : null;
-        const preservedReason: MeetingActionFailureReason =
-          typeof candidate?.reason === 'string' && candidate.reason.length > 0
-            ? candidate.reason
-            : 'refused';
-        const preservedRetryAfter =
-          typeof candidate?.retryAfterSeconds === 'number' &&
-          Number.isFinite(candidate.retryAfterSeconds)
-            ? candidate.retryAfterSeconds
-            : null;
-        const err: QueryReasonError = Object.assign(new Error(preservedReason), {
-          reason: preservedReason,
-          retryAfterSeconds: preservedRetryAfter,
+        const err: QueryReasonError = Object.assign(new Error('refused'), {
+          reason: 'refused' as const,
+          retryAfterSeconds: null,
           epoch: startEpoch,
           scope: startScope,
         });
