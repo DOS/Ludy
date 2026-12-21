@@ -657,13 +657,26 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
     expect(runtimeHarness.reportKernelError).toHaveBeenCalledWith(unauthErr);
 
+    const makeKernelErrorCapture = () => {
+      let fn: ((err: unknown) => void) | undefined;
+      return {
+        capture: (cb: ((err: unknown) => void) | undefined) => {
+          fn = cb;
+        },
+        invoke: (err: unknown) => {
+          expect(fn).toBeDefined();
+          fn?.(err);
+        },
+      };
+    };
+
     // Epoch changed mid-flight -> onKernelError suppressed
     resetHarness();
     const epochDeferred = createDeferred<{ ok: false; reason: 'auth' }>();
-    let capturedOnKernelError: ((err: unknown) => void) | undefined;
+    const epochCapture = makeKernelErrorCapture();
     actionsOverride.loadMeetingSpeakingStyle = vi.fn(
       (deps: { onKernelError?: (err: unknown) => void }) => {
-        capturedOnKernelError = deps.onKernelError;
+        epochCapture.capture(deps.onKernelError);
         return epochDeferred.promise;
       },
     );
@@ -671,7 +684,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     driverEpoch.render(makeCardProps());
     const pEpoch = queryHarness.registered!.queryFn({ signal: new AbortController().signal });
     runtimeHarness.epoch += 1;
-    capturedOnKernelError?.(unauthErr);
+    epochCapture.invoke(unauthErr);
     epochDeferred.resolve({ ok: false, reason: 'auth' });
     await expect(pEpoch).rejects.toThrow('stale-session');
     expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
@@ -679,10 +692,10 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     // Cross-tenant org switch mid-flight -> onKernelError suppressed
     resetHarness();
     const orgDeferred = createDeferred<{ ok: false; reason: 'auth' }>();
-    capturedOnKernelError = undefined;
+    const orgCapture = makeKernelErrorCapture();
     actionsOverride.loadMeetingSpeakingStyle = vi.fn(
       (deps: { onKernelError?: (err: unknown) => void }) => {
-        capturedOnKernelError = deps.onKernelError;
+        orgCapture.capture(deps.onKernelError);
         return orgDeferred.promise;
       },
     );
@@ -690,7 +703,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     driverOrg.render(makeCardProps());
     const pOrg = queryHarness.registered!.queryFn({ signal: new AbortController().signal });
     runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
-    capturedOnKernelError?.(unauthErr);
+    orgCapture.invoke(unauthErr);
     orgDeferred.resolve({ ok: false, reason: 'auth' });
     await expect(pOrg).rejects.toThrow('stale-session');
     expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
@@ -698,10 +711,10 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     // Aborted signal mid-flight -> onKernelError suppressed
     resetHarness();
     const abortDeferred = createDeferred<{ ok: false; reason: 'auth' }>();
-    capturedOnKernelError = undefined;
+    const abortCapture = makeKernelErrorCapture();
     actionsOverride.loadMeetingSpeakingStyle = vi.fn(
       (deps: { onKernelError?: (err: unknown) => void }) => {
-        capturedOnKernelError = deps.onKernelError;
+        abortCapture.capture(deps.onKernelError);
         return abortDeferred.promise;
       },
     );
@@ -710,7 +723,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     const controller = new AbortController();
     const pAbort = queryHarness.registered!.queryFn({ signal: controller.signal });
     controller.abort();
-    capturedOnKernelError?.(unauthErr);
+    abortCapture.invoke(unauthErr);
     abortDeferred.resolve({ ok: false, reason: 'auth' });
     await expect(pAbort).rejects.toThrow('stale-session');
     expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
@@ -718,10 +731,10 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     // Unmounted mid-flight -> onKernelError suppressed
     resetHarness();
     const unmountDeferred = createDeferred<{ ok: false; reason: 'auth' }>();
-    capturedOnKernelError = undefined;
+    const unmountCapture = makeKernelErrorCapture();
     actionsOverride.loadMeetingSpeakingStyle = vi.fn(
       (deps: { onKernelError?: (err: unknown) => void }) => {
-        capturedOnKernelError = deps.onKernelError;
+        unmountCapture.capture(deps.onKernelError);
         return unmountDeferred.promise;
       },
     );
@@ -729,7 +742,7 @@ describe('SpeakingStyleCard hardening (#10852)', () => {
     driverUnmount.render(makeCardProps());
     const pUnmount = queryHarness.registered!.queryFn({ signal: new AbortController().signal });
     driverUnmount.unmount();
-    capturedOnKernelError?.(unauthErr);
+    unmountCapture.invoke(unauthErr);
     unmountDeferred.resolve({ ok: false, reason: 'auth' });
     await expect(pUnmount).rejects.toThrow('stale-session');
     expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
