@@ -28,6 +28,7 @@ import {
   loadNextMeetingStatus,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { isUnicodeControlOrFormat, sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   canShowNextMeetingCard,
   extractPublishedOpenAgendaItems,
@@ -86,8 +87,101 @@ function isStaleSessionError(err: QueryReasonError | null | undefined): boolean 
   );
 }
 
-function isMatchingBoundUser(bound: string | null, expectedUserId: string | null): boolean {
-  return expectedUserId === null ? bound === null : bound === expectedUserId;
+const DEFAULT_NEXT_MEETING_LENGTH_MINUTES = 60;
+
+function normalizeUserId(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeMeetingId(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+export function isMatchingBoundUser(
+  bound: string | null | undefined,
+  expectedUserId: string | null | undefined,
+): boolean {
+  const safeBound = normalizeUserId(bound);
+  const safeExpected = normalizeUserId(expectedUserId);
+  return safeBound.length > 0 && safeExpected.length > 0 && safeBound === safeExpected;
+}
+
+export function normalizeNextMeetingLengthMinutes(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    return DEFAULT_NEXT_MEETING_LENGTH_MINUTES;
+  }
+  return value;
+}
+
+function sanitizeHermesEditableLine(raw: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isUnicodeControlOrFormat(cp)) {
+            if (i > chunkStart) out += raw.slice(chunkStart, i);
+            chunkStart = i + 2;
+          }
+          i += 1;
+          continue;
+        }
+      }
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0b ||
+      code === 0x0c ||
+      code === 0x0d ||
+      code === 0x85 ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      out += ' ';
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isUnicodeControlOrFormat(code)) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  const cleaned =
+    chunkStart === 0 ? raw : chunkStart < raw.length ? out + raw.slice(chunkStart) : out;
+  return cleaned.normalize('NFC');
+}
+
+function sanitizeAgendaItems(items: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const clean = sanitizeHermesDisplayLine(item);
+    if (clean.length === 0 || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
 }
 
 function formatNextActionError(outcome: {
@@ -101,7 +195,7 @@ function formatNextActionError(outcome: {
     outcome.retryAfterSeconds > 0
   ) {
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(Math.ceil(outcome.retryAfterSeconds)),
     });
   }
   return t(safeMeetingErrorKey(outcome.reason));
@@ -128,9 +222,23 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
   const palette = usePalette();
   const qc = useQueryClient();
-  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-  const normalizedMeetingId = meetingId.trim().toLowerCase();
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${normalizedMeetingId}`;
+  const normalizedMeetingId = normalizeMeetingId(meetingId);
+  const normalizedUserId = normalizeUserId(userId);
+  const hasValidScope =
+    normalizedUserId.length > 0 &&
+    normalizedMeetingId.length > 0 &&
+    serverUrl.trim().length > 0 &&
+    orgSlug.trim().length > 0;
+  const client = useMemo(
+    () => (serverUrl.trim().length > 0 ? clientFor(serverUrl) : null),
+    [serverUrl],
+  );
+  const currentScope = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}\u001f${normalizedMeetingId}`;
+  const statusQueryKey = useMemo(
+    () =>
+      ['meetings', 'next-status', serverUrl, orgSlug, normalizedUserId, normalizedMeetingId] as const,
+    [serverUrl, orgSlug, normalizedUserId, normalizedMeetingId],
+  );
 
   const eligible = canShowNextMeetingCard({
     isRecorder,
@@ -142,7 +250,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
   const [pickedDay, setPickedDay] = useState('');
   const [timeText, setTimeText] = useState('09:00');
-  const [lengthMinutes, setLengthMinutes] = useState(60);
+  const [lengthMinutes, setLengthMinutes] = useState(DEFAULT_NEXT_MEETING_LENGTH_MINUTES);
   const [inviteTitle, setInviteTitle] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [sharingMode, setSharingMode] = useState<'copy' | 'share' | null>(null);
@@ -162,6 +270,13 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   const refreshingRef = useRef(false);
   const refreshSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const prevScopeRef = useRef<{ scope: string; queryKey: readonly unknown[] }>({
+    scope: currentScope,
+    queryKey: statusQueryKey,
+  });
+  const qcRef = useRef(qc);
+  const latestStatusQueryKeyRef = useRef<readonly unknown[]>(statusQueryKey);
+  const hasValidScopeRef = useRef(hasValidScope);
   const eligibleRef = useRef(eligible);
   const isReadOnlyRef = useRef(isReadOnly);
   const accessRevokedRef = useRef(accessRevoked);
@@ -176,6 +291,28 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   const staleAutoRetriedErrRef = useRef<Error | null>(null);
   const isFetchingRef = useRef(false);
   const refetchRef = useRef<() => Promise<unknown>>(async () => undefined);
+
+  function purgeStatusQuery(
+    targetKey: readonly unknown[] = statusQueryKey,
+    targetQc: ReturnType<typeof useQueryClient> = qc,
+  ) {
+    if (typeof targetQc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(targetQc.cancelQueries({ queryKey: targetKey, exact: true })).catch(
+          () => undefined,
+        );
+      } catch {
+        // Never block teardown or revocation on query cancel failures.
+      }
+    }
+    if (typeof targetQc.removeQueries === 'function') {
+      try {
+        targetQc.removeQueries({ queryKey: targetKey, exact: true });
+      } catch {
+        // Never block teardown or revocation on query cache purge failures.
+      }
+    }
+  }
 
   function resetCardState() {
     actingRef.current = false;
@@ -192,7 +329,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (!mountedRef.current) return;
     setPickedDay('');
     setTimeText('09:00');
-    setLengthMinutes(60);
+    setLengthMinutes(DEFAULT_NEXT_MEETING_LENGTH_MINUTES);
     setInviteTitle('');
     setSubmitting(false);
     setSharingMode(null);
@@ -217,13 +354,14 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   }
 
   function isSameActiveTenant(): boolean {
+    if (!hasValidScope) return false;
     const cur = session.state();
     const bound = session.boundUserId();
     return (
       cur.status === 'active' &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      isMatchingBoundUser(bound, userId)
+      isMatchingBoundUser(bound, normalizedUserId)
     );
   }
 
@@ -255,26 +393,39 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       requestSeqRef.current += 1;
       shareSeqRef.current += 1;
       refreshSeqRef.current += 1;
+      purgeStatusQuery(latestStatusQueryKeyRef.current, qcRef.current);
     };
   }, []);
 
   useEffect(() => {
+    qcRef.current = qc;
+    latestStatusQueryKeyRef.current = statusQueryKey;
+  }, [qc, statusQueryKey]);
+
+  useEffect(() => {
+    hasValidScopeRef.current = hasValidScope;
     eligibleRef.current = eligible;
     isReadOnlyRef.current = isReadOnly;
     accessRevokedRef.current = accessRevoked;
     resultsRestrictedRef.current = resultsRestricted;
-  }, [eligible, isReadOnly, accessRevoked, resultsRestricted]);
+  }, [hasValidScope, eligible, isReadOnly, accessRevoked, resultsRestricted]);
 
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.scope !== currentScope) {
+      purgeStatusQuery(prev.queryKey, qc);
+      prevScopeRef.current = { scope: currentScope, queryKey: statusQueryKey };
+    }
     scopeRef.current = currentScope;
     resetCardState();
-  }, [currentScope]);
+  }, [currentScope, qc, statusQueryKey]);
 
   useEffect(() => {
-    if (accessRevoked || resultsRestricted || !eligible) {
+    if (accessRevoked || resultsRestricted || !eligible || !hasValidScope) {
       resetCardState();
+      purgeStatusQuery(statusQueryKey, qc);
     }
-  }, [accessRevoked, resultsRestricted, eligible]);
+  }, [accessRevoked, resultsRestricted, eligible, hasValidScope, qc, statusQueryKey]);
 
   useEffect(() => {
     if (isReadOnly) {
@@ -300,13 +451,17 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       observedEpoch = curEpoch;
       const sameActiveTenant =
         !epochChanged &&
+        hasValidScope &&
         cur.status === 'active' &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        isMatchingBoundUser(bound, userId);
+        isMatchingBoundUser(bound, normalizedUserId);
       if (!sameActiveTenant) {
         resetCardState();
-      } else if (cur.readOnly) {
+        purgeStatusQuery(statusQueryKey, qc);
+        return;
+      }
+      if (cur.readOnly) {
         clearTransientOnlineState();
         return;
       }
@@ -316,6 +471,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         staleErr !== null &&
         staleAutoRetriedErrRef.current !== staleErr &&
         !isFetchingRef.current &&
+        hasValidScopeRef.current &&
         eligibleRef.current &&
         !accessRevokedRef.current &&
         !resultsRestrictedRef.current &&
@@ -326,12 +482,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         void refetchRef.current().catch(() => {});
       }
     });
-  }, [serverUrl, orgSlug, userId]);
-
-  const statusQueryKey = useMemo(
-    () => ['meetings', 'next-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  }, [serverUrl, orgSlug, normalizedUserId, hasValidScope, qc, statusQueryKey]);
 
   const statusQuery = useQuery<NextMeetingStatus, QueryReasonError>({
     queryKey: statusQueryKey,
@@ -340,8 +491,10 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       const startScope = currentScope;
       if (
         signal?.aborted ||
+        !client ||
         !mountedRef.current ||
         scopeRef.current !== startScope ||
+        !hasValidScopeRef.current ||
         !isSameOnlineTenantEpoch(startEpoch) ||
         !eligibleRef.current ||
         accessRevokedRef.current ||
@@ -350,32 +503,63 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       ) {
         throw createStaleSessionError(startEpoch, startScope);
       }
-      const outcome = await loadNextMeetingStatus(
-        {
-          client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => {
-            if (
-              !signal?.aborted &&
-              mountedRef.current &&
-              scopeRef.current === startScope &&
-              isSameOnlineTenantEpoch(startEpoch)
-            ) {
-              void session.reportKernelError(err);
-            }
+      let outcome: Awaited<ReturnType<typeof loadNextMeetingStatus>>;
+      try {
+        outcome = await loadNextMeetingStatus(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => {
+              if (
+                !signal?.aborted &&
+                mountedRef.current &&
+                scopeRef.current === startScope &&
+                hasValidScopeRef.current &&
+                eligibleRef.current &&
+                !accessRevokedRef.current &&
+                !resultsRestrictedRef.current &&
+                !isReadOnlyRef.current &&
+                isSameOnlineTenantEpoch(startEpoch)
+              ) {
+                void session.reportKernelError(err);
+              }
+            },
           },
-        },
-        {
-          meetingId,
-          role,
-          isRecorder,
-          accessRevoked,
-        },
-      );
+          {
+            meetingId: normalizedMeetingId,
+            role,
+            isRecorder,
+            accessRevoked,
+          },
+        );
+      } catch (thrown) {
+        if (
+          signal?.aborted ||
+          !mountedRef.current ||
+          scopeRef.current !== startScope ||
+          !hasValidScopeRef.current ||
+          !isSameOnlineTenantEpoch(startEpoch) ||
+          !eligibleRef.current ||
+          accessRevokedRef.current ||
+          resultsRestrictedRef.current ||
+          isReadOnlyRef.current ||
+          (thrown instanceof Error && thrown.name === 'AbortError')
+        ) {
+          throw createStaleSessionError(startEpoch, startScope);
+        }
+        const err: QueryReasonError = Object.assign(new Error('refused'), {
+          reason: 'refused' as const,
+          retryAfterSeconds: null,
+          epoch: startEpoch,
+          scope: startScope,
+        });
+        throw err;
+      }
       if (
         signal?.aborted ||
         !mountedRef.current ||
         scopeRef.current !== startScope ||
+        !hasValidScopeRef.current ||
         !isSameOnlineTenantEpoch(startEpoch) ||
         !eligibleRef.current ||
         accessRevokedRef.current ||
@@ -393,7 +577,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         });
         throw err;
       }
-      if (outcome.value.meetingId.trim().toLowerCase() !== normalizedMeetingId) {
+      if (normalizeMeetingId(outcome.value.meetingId) !== normalizedMeetingId) {
         const err: QueryReasonError = Object.assign(new Error('refused'), {
           reason: 'refused' as const,
           retryAfterSeconds: null,
@@ -404,7 +588,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       }
       return outcome.value;
     },
-    enabled: eligible && !isReadOnly,
+    enabled: eligible && !isReadOnly && hasValidScope,
     staleTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -435,6 +619,8 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     }
     if (
       !mountedRef.current ||
+      !hasValidScope ||
+      !hasValidScopeRef.current ||
       !eligible ||
       !eligibleRef.current ||
       accessRevoked ||
@@ -456,6 +642,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        purgeStatusQuery(statusQueryKey, qc);
         onScopeRevokedRef.current();
       }
       return;
@@ -463,33 +650,61 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        purgeStatusQuery(statusQueryKey, qc);
         onMeetingNotFoundRef.current();
       }
     }
   }, [
     statusQuery.error,
     currentScope,
+    hasValidScope,
     eligible,
     accessRevoked,
     resultsRestricted,
     isReadOnly,
     serverUrl,
     orgSlug,
-    userId,
+    normalizedUserId,
+    qc,
+    statusQueryKey,
   ]);
 
   const status =
-    statusQuery.data && statusQuery.data.meetingId.trim().toLowerCase() === normalizedMeetingId
+    statusQuery.data &&
+    hasValidScope &&
+    normalizeMeetingId(statusQuery.data.meetingId) === normalizedMeetingId
       ? statusQuery.data
       : null;
-  const resolved = useMemo(
-    () => (status ? resolveNextMeetingOptions(status) : { suggested: false, options: [] }),
+  const resolved = useMemo(() => {
+    if (!status) return { suggested: false, options: [] };
+    const raw = resolveNextMeetingOptions(status);
+    const seenDays = new Set<string>();
+    const options: typeof raw.options = [];
+    for (const opt of raw.options) {
+      const cleanDay = sanitizeHermesDisplayLine(opt.day);
+      if (cleanDay.length === 0 || seenDays.has(cleanDay)) continue;
+      seenDays.add(cleanDay);
+      const cleanItemTitle =
+        opt.itemTitle !== null ? sanitizeHermesDisplayLine(opt.itemTitle) || null : null;
+      options.push({
+        ...opt,
+        day: cleanDay,
+        itemTitle: cleanItemTitle,
+      });
+    }
+    return { suggested: raw.suggested, options };
+  }, [status]);
+
+  const safeStatusTitle = useMemo(
+    () => (status ? sanitizeHermesDisplayLine(status.title) : ''),
     [status],
   );
+  const safeMeetingTitle = useMemo(() => sanitizeHermesDisplayLine(meetingTitle), [meetingTitle]);
 
   useEffect(() => {
     if (
       !status ||
+      !hasValidScope ||
       !eligible ||
       accessRevoked ||
       resultsRestricted ||
@@ -499,10 +714,10 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       return;
     }
     if (!userEditedLengthRef.current) {
-      setLengthMinutes(status.lengthMinutes);
+      setLengthMinutes(normalizeNextMeetingLengthMinutes(status.lengthMinutes));
     }
     if (!userEditedTitleRef.current) {
-      setInviteTitle(status.title || meetingTitle);
+      setInviteTitle(safeStatusTitle || safeMeetingTitle);
     }
     const first = resolved.options[0];
     if (!first) {
@@ -521,19 +736,25 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     status,
     resolved.options,
     pickedDay,
-    meetingTitle,
+    safeStatusTitle,
+    safeMeetingTitle,
+    hasValidScope,
     eligible,
     accessRevoked,
     resultsRestricted,
     isReadOnly,
     serverUrl,
     orgSlug,
-    userId,
+    normalizedUserId,
   ]);
 
-  const fallbackAgenda = useMemo(() => extractPublishedOpenAgendaItems(results), [results]);
+  const fallbackAgenda = useMemo(
+    () => sanitizeAgendaItems(extractPublishedOpenAgendaItems(results)),
+    [results],
+  );
+  const statusAgenda = useMemo(() => sanitizeAgendaItems(status?.agenda), [status]);
 
-  if (!eligible) {
+  if (!eligible || !hasValidScope) {
     return null;
   }
 
@@ -549,6 +770,13 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
     return null;
   }
+  const activeQueryErrorText =
+    !isReadOnly && activeQueryError !== null
+      ? formatNextActionError({
+          reason: activeQueryError.reason ?? 'refused',
+          retryAfterSeconds: activeQueryError.retryAfterSeconds ?? null,
+        })
+      : null;
 
   const shareActing = sharingMode !== null;
   const refreshBusy = (statusQuery.isFetching && !statusQuery.isPending) || refreshing;
@@ -559,13 +787,16 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     : (resolved.options[0]?.day ?? '');
   const chosenOption = resolved.options.find((o) => o.day === activeDay) ?? null;
   const parsedMinute = parseNextMeetingClockToMinute(timeText);
-  const lengthOptions = (NEXT_MEETING_LENGTH_PRESETS as readonly number[]).includes(lengthMinutes)
+  const safeLengthMinutes = normalizeNextMeetingLengthMinutes(lengthMinutes);
+  const lengthOptions = (NEXT_MEETING_LENGTH_PRESETS as readonly number[]).includes(
+    safeLengthMinutes,
+  )
     ? [...NEXT_MEETING_LENGTH_PRESETS]
-    : [...NEXT_MEETING_LENGTH_PRESETS, lengthMinutes].sort((a, b) => a - b);
+    : [...NEXT_MEETING_LENGTH_PRESETS, safeLengthMinutes].sort((a, b) => a - b);
 
-  const effectiveTitle = (inviteTitle.trim() || status?.title || meetingTitle).trim();
-  const effectiveAgenda =
-    status && status.agenda.length > 0 ? status.agenda : fallbackAgenda;
+  const effectiveTitle =
+    sanitizeHermesDisplayLine(inviteTitle) || safeStatusTitle || safeMeetingTitle;
+  const effectiveAgenda = statusAgenda.length > 0 ? statusAgenda : fallbackAgenda;
 
   function markEdited() {
     setConfirmedResult(null);
@@ -576,6 +807,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   function isStillValidShare(activeScope: string, startEpoch: number, seq: number): boolean {
     return (
       shareSeqRef.current === seq &&
+      hasValidScopeRef.current &&
       eligibleRef.current &&
       !accessRevokedRef.current &&
       !resultsRestrictedRef.current &&
@@ -587,6 +819,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (
       !text ||
       shareActingRef.current ||
+      !hasValidScopeRef.current ||
       !eligibleRef.current ||
       accessRevokedRef.current ||
       resultsRestrictedRef.current
@@ -629,6 +862,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     if (
       !text ||
       shareActingRef.current ||
+      !hasValidScopeRef.current ||
       !eligibleRef.current ||
       accessRevokedRef.current ||
       resultsRestrictedRef.current
@@ -682,6 +916,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       statusQuery.isFetching ||
       refreshingRef.current ||
       actingRef.current ||
+      !hasValidScopeRef.current ||
       !eligibleRef.current ||
       accessRevokedRef.current ||
       resultsRestrictedRef.current ||
@@ -717,7 +952,10 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
   async function handleConfirmCalendarBlock() {
     if (
+      !client ||
       !status ||
+      !hasValidScope ||
+      !hasValidScopeRef.current ||
       !eligible ||
       !eligibleRef.current ||
       isReadOnly ||
@@ -755,6 +993,11 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
               mountedRef.current &&
               scopeRef.current === activeScope &&
               requestSeqRef.current === seq &&
+              hasValidScopeRef.current &&
+              eligibleRef.current &&
+              !accessRevokedRef.current &&
+              !resultsRestrictedRef.current &&
+              !isReadOnlyRef.current &&
               isSameOnlineTenantEpoch(startEpoch)
             ) {
               void session.reportKernelError(err);
@@ -762,10 +1005,10 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
           },
         },
         {
-          meetingId,
+          meetingId: normalizedMeetingId,
           day: activeDay,
           startMinute: parsedMinute,
-          lengthMinutes,
+          lengthMinutes: safeLengthMinutes,
           confirmed: true,
           role,
           isRecorder,
@@ -777,6 +1020,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         !mountedRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        !hasValidScopeRef.current ||
         !eligibleRef.current ||
         accessRevokedRef.current ||
         resultsRestrictedRef.current ||
@@ -789,17 +1033,28 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       if (!outcome.ok) {
         setConfirmedResult(null);
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeStatusQuery(statusQueryKey, qc);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeStatusQuery(statusQueryKey, qc);
           onMeetingNotFoundRef.current();
           return;
         }
         setSubmitError(formatNextActionError(outcome));
         if (
-          outcome.reason === 'next-meeting-date-invalid' ||
-          outcome.reason === 'next-meeting-slot-busy'
+          (outcome.reason === 'next-meeting-date-invalid' ||
+            outcome.reason === 'next-meeting-slot-busy') &&
+          mountedRef.current &&
+          scopeRef.current === activeScope &&
+          requestSeqRef.current === seq &&
+          hasValidScopeRef.current &&
+          eligibleRef.current &&
+          !accessRevokedRef.current &&
+          !resultsRestrictedRef.current &&
+          !isReadOnlyRef.current &&
+          isSameOnlineTenantEpoch(startEpoch)
         ) {
           try {
             await statusQuery.refetch();
@@ -811,7 +1066,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       }
 
       setConfirmedResult(outcome.value);
-      const userScopeKey = userId ?? '';
+      const userScopeKey = normalizedUserId;
       try {
         await Promise.all([
           qc.invalidateQueries({
@@ -828,6 +1083,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         mountedRef.current &&
         scopeRef.current === activeScope &&
         requestSeqRef.current === seq &&
+        hasValidScopeRef.current &&
         eligibleRef.current &&
         !accessRevokedRef.current &&
         !resultsRestrictedRef.current &&
@@ -845,6 +1101,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         mountedRef.current &&
         scopeRef.current === activeScope &&
         requestSeqRef.current === seq &&
+        hasValidScopeRef.current &&
         eligibleRef.current &&
         !accessRevokedRef.current &&
         !resultsRestrictedRef.current &&
@@ -874,8 +1131,12 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         ]}
       >
         <SectionHeading>{t('meetings.detail.next.title')}</SectionHeading>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View
+          accessibilityLiveRegion="polite"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+        >
           <ActivityIndicator
+            accessibilityRole="progressbar"
             accessibilityLabel={t('meetings.detail.next.refresh')}
             color={palette.primary}
           />
@@ -885,9 +1146,35 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     );
   }
 
-  // Calendar disconnected / no proposed slots / offline / load error: show 1-tap open-items agenda fallback when open items exist.
+  // Calendar disconnected / no proposed slots / offline / load error: show 1-tap open-items agenda fallback when open items exist,
+  // or a compact retryable error card when loading failed and open items are empty.
   if (isReadOnly || activeQueryError !== null || !status || !hasOptions) {
     if (effectiveAgenda.length === 0) {
+      if (activeQueryErrorText !== null) {
+        return (
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+            ]}
+          >
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <SectionHeading>{t('meetings.detail.next.title')}</SectionHeading>
+              </View>
+              <SecondaryButton
+                label={t('meetings.detail.next.refresh')}
+                busy={refreshBusy}
+                disabled={statusQuery.isFetching || refreshing || submitting}
+                onPress={() => void handleRefreshStatus()}
+              />
+            </View>
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+              <Body tone="danger">{activeQueryErrorText}</Body>
+            </Banner>
+          </View>
+        );
+      }
       return null;
     }
     const fallbackText = formatNextMeetingOpenItemsFallbackText({
@@ -924,6 +1211,12 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
         <Body tone="muted">{fallbackNote}</Body>
 
+        {activeQueryErrorText ? (
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Body tone="danger">{activeQueryErrorText}</Body>
+          </Banner>
+        ) : null}
+
         <View style={{ gap: 4 }}>
           <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
             {t('meetings.detail.next.agendaTitle')}
@@ -949,7 +1242,11 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         </View>
 
         {shareFeedback ? (
-          <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+          <Banner
+            tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}
+            accessibilityRole={shareFeedback.tone === 'danger' ? 'alert' : 'summary'}
+            accessibilityLiveRegion={shareFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+          >
             <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
               {shareFeedback.text}
             </Body>
@@ -1095,11 +1392,11 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
             <ChoiceChip
               key={mins}
               label={t('meetings.detail.next.minutes', { n: String(mins) })}
-              selected={lengthMinutes === mins}
+              selected={safeLengthMinutes === mins}
               disabled={submitting}
               onPress={() => {
                 userEditedLengthRef.current = true;
-                setLengthMinutes(mins);
+                setLengthMinutes(normalizeNextMeetingLengthMinutes(mins));
                 markEdited();
               }}
             />
@@ -1109,7 +1406,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
       <View style={{ gap: 6 }}>
         <Body tone="muted">
-          {t('meetings.detail.next.calendarTitle', { title: status.title })}
+          {t('meetings.detail.next.calendarTitle', { title: safeStatusTitle || safeMeetingTitle })}
         </Body>
         <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
           {t('meetings.detail.next.inviteTitleLabel')}
@@ -1119,11 +1416,11 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
           value={inviteTitle}
           editable={!submitting}
           maxLength={NEXT_MEETING_TITLE_MAX}
-          placeholder={status.title || meetingTitle}
+          placeholder={safeStatusTitle || safeMeetingTitle}
           placeholderTextColor={palette.muted}
           onChangeText={(val) => {
             userEditedTitleRef.current = true;
-            setInviteTitle(val);
+            setInviteTitle(sanitizeHermesEditableLine(val));
             setShareFeedback(null);
           }}
           style={[
@@ -1153,7 +1450,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       <Body tone="muted">{t('meetings.detail.next.effect')}</Body>
 
       {parsedMinute === null ? (
-        <Banner tone="warn">
+        <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
           <Body tone="warning">{t('meetings.detail.next.needTime')}</Body>
         </Banner>
       ) : null}
@@ -1184,13 +1481,13 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       </View>
 
       {submitError ? (
-        <Banner tone="danger">
+        <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
           <Body tone="danger">{submitError}</Body>
         </Banner>
       ) : null}
 
       {confirmedResult ? (
-        <Banner tone="info">
+        <Banner tone="info" accessibilityLiveRegion="polite">
           <View style={{ gap: 4 }}>
             <View style={{ alignSelf: 'flex-start' }}>
               <Badge
@@ -1209,7 +1506,11 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       ) : null}
 
       {shareFeedback ? (
-        <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+        <Banner
+          tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}
+          accessibilityRole={shareFeedback.tone === 'danger' ? 'alert' : 'summary'}
+          accessibilityLiveRegion={shareFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+        >
           <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
             {shareFeedback.text}
           </Body>
