@@ -26,7 +26,7 @@ export interface FollowupSource {
   // The days quiet; since the expected close; since the sent quote of the draft was sent; for an expiring quote the days left (0 on its last day); since the quote was viewed; or quiet days before customer reply. Never below 0.
   days: number;
   // The deal's current sent quote, if it has one; null for a deal with none or a reply-based draft.
-  quote: { id: string; label: string; total: string; validUntil: string } | null;
+  quote: { id: string; label: string; total: string; currency: string; validUntil: string } | null;
 }
 
 const zFollowupSourceInput = z.union([
@@ -53,7 +53,7 @@ export const followupSource = defineQuery({
           contactEmail: viewed.contactEmail,
           orgName: viewed.orgName,
           days: viewed.days,
-          quote: { id: viewed.quoteId, label: viewed.label, total: viewed.total, validUntil: viewed.validUntil },
+          quote: { id: viewed.quoteId, label: viewed.label, total: viewed.total, currency: viewed.currency, validUntil: viewed.validUntil },
         };
       }
       if (input.reason === 'customer_replied') {
@@ -159,8 +159,8 @@ export const followupSource = defineQuery({
         : step.reason === 'quote_expiring'
           ? sql`q.valid_until ASC, q.id ASC`
           : sql`coalesce(q.sent_at, q.created_at) DESC, q.id DESC`;
-    const sent = await sql<{ id: string; number: string | null; revision: number; total: string; valid_until: string; left_days: number; sent_days: number }>`
-      SELECT q.id, q.number, q.revision, q.total::text AS total, q.valid_until::text AS valid_until,
+    const sent = await sql<{ id: string; number: string | null; revision: number; currency: string; total: string; valid_until: string; left_days: number; sent_days: number }>`
+      SELECT q.id, q.number, q.revision, q.currency, q.total::text AS total, q.valid_until::text AS valid_until,
              greatest((q.valid_until - (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date), 0)::int AS left_days,
              greatest(((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - (coalesce(q.sent_at, q.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date), 0)::int AS sent_days
       FROM ludy_crm.quote q
@@ -179,7 +179,7 @@ export const followupSource = defineQuery({
       contactEmail: step.party_email,
       orgName: step.org_name,
       days: quote && step.reason === 'quote_expiring' ? quote.left_days : quote && step.reason === 'quote_unanswered' ? quote.sent_days : step.days,
-      quote: quote ? { id: quote.id, label: quote.revision > 1 ? `${quote.number}-R${quote.revision}` : (quote.number as string), total: quote.total, validUntil: quote.valid_until } : null,
+      quote: quote ? { id: quote.id, label: quote.revision > 1 ? `${quote.number}-R${quote.revision}` : (quote.number as string), total: quote.total, currency: quote.currency, validUntil: quote.valid_until } : null,
     };
   },
 });

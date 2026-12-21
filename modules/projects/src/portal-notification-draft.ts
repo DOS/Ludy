@@ -234,23 +234,39 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
         const { rows } = await sql<{
           id: string;
           client_title: string | null;
+          approval_required: boolean;
           task_title: string;
           due_on: string | null;
           source_ref: unknown;
+          latest_verdict: 'approved' | 'changes_requested' | null;
+          latest_resolution_status: 'open' | 'resolved' | null;
         }>`
           SELECT
             pt.id,
             pt.client_title,
+            pt.approval_required,
             t.title AS task_title,
             CASE
               WHEN ${showDueDate}::boolean AND t.due IS NOT NULL
                 THEN pg_catalog.to_char(t.due AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
               ELSE NULL
             END AS due_on,
-            t.source_ref
+            t.source_ref,
+            latest_fb.verdict AS latest_verdict,
+            latest_fb.resolution_status AS latest_resolution_status
           FROM ludy_projects.portal_task pt
           JOIN ludy_kernel.task t
             ON t.org_id = pt.org_id AND t.id = pt.task_id
+          LEFT JOIN LATERAL (
+            SELECT pf.verdict, pf.resolution_status
+            FROM ludy_projects.portal_feedback pf
+            WHERE pf.org_id = pt.org_id
+              AND pf.portal_link_id = pt.portal_link_id
+              AND pf.portal_task_id = pt.id
+              AND pf.verdict IN ('approved', 'changes_requested')
+            ORDER BY pf.created_at DESC, pf.id DESC
+            LIMIT 1
+          ) latest_fb ON true
           WHERE pt.org_id = ${ctx.orgId}::uuid
             AND pt.project_id = ${project.id}::uuid
             AND pt.portal_link_id = ${link.id}::uuid
@@ -269,10 +285,29 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
             'Hạng mục có nguồn từ cuộc họp cần đặt tiêu đề hiển thị cho khách hàng trước khi soạn thông báo',
           );
         }
+        const approvalRequired = Boolean(row.approval_required);
+        let statusTag: 'pending_approval' | 'approved' | 'changes_requested' | 'not_required';
+        let pendingCount: number;
+        if (!approvalRequired) {
+          statusTag = 'not_required';
+          pendingCount = 0;
+        } else if (row.latest_verdict === 'approved') {
+          statusTag = 'approved';
+          pendingCount = 0;
+        } else if (
+          row.latest_verdict === 'changes_requested' &&
+          row.latest_resolution_status !== 'resolved'
+        ) {
+          statusTag = 'changes_requested';
+          pendingCount = 0;
+        } else {
+          statusTag = 'pending_approval';
+          pendingCount = 1;
+        }
         base.itemTitle = cleanClientTitle || clampSingleLine(row.task_title, TITLE_MAX);
         base.dueOn = normalizeIsoDate(row.due_on);
-        base.statusTag = 'pending_approval';
-        base.pendingCount = 1;
+        base.statusTag = statusTag;
+        base.pendingCount = pendingCount;
         return base;
       }
 
@@ -317,6 +352,7 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
             )
             FROM ludy_projects.portal_feedback pf
             WHERE pf.org_id = pt.org_id
+              AND pf.portal_link_id = pt.portal_link_id
               AND pf.portal_task_id = pt.id
               AND pf.verdict IN ('approved', 'changes_requested')
             ORDER BY pf.created_at DESC, pf.id DESC

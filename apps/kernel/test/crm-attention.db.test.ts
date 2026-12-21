@@ -374,7 +374,7 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
     const offCoworker = crmFollowupAi(null, new DraftBudget({ perUserPerMinute: 100, perOrgPerMinute: 100 }));
 
     const viewedFacts = await o.query<FollowupSource>(o.member, 'crm.followup.source', { reason: 'quote_viewed', quoteId: quote.id });
-    expect(viewedFacts).toMatchObject({ reason: 'quote_viewed', dealId: deal.id, contactName: 'Công ty Hoa Sen', quote: { id: quote.id, label: 'BG-2026-4001', total: quote.total } });
+    expect(viewedFacts).toMatchObject({ reason: 'quote_viewed', dealId: deal.id, contactName: 'Công ty Hoa Sen', quote: { id: quote.id, label: 'BG-2026-4001', total: quote.total, currency: 'VND' } });
     const viewedDraft = await draftCrmFollowup(
       { ai: aiCoworker },
       o.orgId,
@@ -406,6 +406,31 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
     await expect(
       o.query<FollowupSource>(o.limited, 'crm.followup.source', { reason: 'customer_replied', partyId: party, conversationId: convId }),
     ).rejects.toMatchObject({ code: 'CONVERSATION_NOT_FOUND' });
+
+    // Foreign-currency quote_viewed follow-up carries USD currency and renders USD instead of dong (#11380).
+    const usdSaved = await o.exec<{ id: string }>(o.member, 'crm.quote.save', {
+      dealId: deal.id,
+      currency: 'USD',
+      lines: [{ kind: 'item', description: 'Export package', unit: 'pack', quantity: '1', unitPrice: '500.00', vatRate: '0%' }],
+    });
+    await rows(
+      "UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-4099', sent_at = now() - make_interval(days => 1), sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 15 WHERE org_id = $1 AND id = $2",
+      [o.orgId, usdSaved.id],
+    );
+    await o.viewQuoteLink(usdSaved.id);
+    const usdViewedFacts = await o.query<FollowupSource>(o.member, 'crm.followup.source', { reason: 'quote_viewed', quoteId: usdSaved.id });
+    expect(usdViewedFacts).toMatchObject({
+      reason: 'quote_viewed',
+      quote: { id: usdSaved.id, label: 'BG-2026-4099', total: '500.0000', currency: 'USD' },
+    });
+    const usdViewedAi = await draftCrmFollowup({ ai: aiCoworker }, o.orgId, o.member, usdViewedFacts, undefined);
+    expect(usdViewedAi.ai).toBe('used');
+    expect(usdViewedAi.text).toContain('500,00 USD');
+    expect(usdViewedAi.text).not.toContain('đồng');
+    const usdViewedOff = await draftCrmFollowup({ ai: offCoworker }, o.orgId, o.member, usdViewedFacts, undefined);
+    expect(usdViewedOff.ai).toBe('off');
+    expect(usdViewedOff.text).toContain('500,00 USD');
+    expect(usdViewedOff.text).not.toContain('đồng');
   });
 
   it('satisfies table PK, RLS, org_purge, and zero IP/UA capture in quote_link_view', async () => {
