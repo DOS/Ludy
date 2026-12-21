@@ -10,9 +10,11 @@ import {
   columnCalcValue,
   columnForecast,
   dealCloseDeltaDays,
+  dealTopTabOf,
   isDealOverdue,
   isEmptyBoard,
   moveCard,
+  normalizeDealView,
   readDealView,
   showAllClosed,
   sortBoardCards,
@@ -106,18 +108,24 @@ describe('"Xem tất cả" in a closed column (docs/plan/crm.md section 6)', () 
   });
 });
 
-describe('the view in the address (#3647, #10328)', () => {
-  it('reads the view `?tab=` names, including reports, and nothing for another value', () => {
+describe('the view in the address (#3647, #10328, #11029)', () => {
+  it('reads the view `?tab=` names, aliases legacy reports to analytics, and returns undefined for unknown values', () => {
     expect(readDealView('?tab=next')).toBe('next');
     expect(readDealView('?x=1&tab=list')).toBe('list');
-    expect(readDealView('?tab=reports')).toBe('reports');
+    expect(readDealView('?tab=analytics')).toBe('analytics');
+    expect(readDealView('?tab=reports')).toBe('analytics');
+    expect(normalizeDealView('reports')).toBe('analytics');
+    expect(dealTopTabOf('board')).toBe('overview');
+    expect(dealTopTabOf('list')).toBe('overview');
+    expect(dealTopTabOf('next')).toBe('overview');
+    expect(dealTopTabOf('analytics')).toBe('analytics');
     expect(readDealView('?tab=archived')).toBeUndefined();
     expect(readDealView('')).toBeUndefined();
   });
 
   it('sets the view and keeps the rest of the address', () => {
     expect(withDealView('', 'list')).toBe('?tab=list');
-    expect(withDealView('', 'reports')).toBe('?tab=reports');
+    expect(withDealView('', 'analytics')).toBe('?tab=analytics');
     expect(withDealView('?q=abc&tab=board', 'next')).toBe('?q=abc&tab=next');
   });
 });

@@ -97,12 +97,14 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(page.getByLabel('Phụ trách')).toBeVisible();
     await expect(page.getByTestId('deal-fields-button')).toBeVisible();
     await expect(page.getByLabel('Từ số tiền')).toHaveCount(0);
-    // Báo cáo tab holds the KPI strip and SalesWeekCard.
-    await page.getByTestId('deals-reports-tab').click();
-    await expect(page.getByTestId('deals-reports-panel')).toBeVisible();
+    // Analytics tab (#11029) holds the KPI strip, weighted forecast, pipeline by stage, and SalesWeekCard.
+    await page.getByTestId('deals-analytics-tab').click();
+    await expect(page.getByTestId('deals-analytics-panel')).toBeVisible();
     await expect(page.getByTestId('deals-stat-strip')).toBeVisible();
+    await expect(page.getByTestId('deals-pipeline-by-stage')).toBeVisible();
+    await expect(page.getByTestId('deals-forecast-by-month')).toBeVisible();
     await expect(page.getByTestId('crm-sales-week-card')).toBeVisible();
-    await page.getByRole('tab', { name: 'Bảng' }).click();
+    await page.getByTestId('deals-overview-tab').click();
     await expect(board).toBeVisible();
   });
 

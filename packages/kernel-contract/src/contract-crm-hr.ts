@@ -371,6 +371,8 @@ import {
   zDealCreate,
   zDealDelete,
   zDealDeleted,
+  zDealForecast,
+  zDealForecastQuery,
   zDealImportCsvInput,
   zDealImportCsvResult,
   zDealListQuery,
@@ -1401,8 +1403,9 @@ export const crmContract = {
     list: oc.input(zDealListQuery).output(zDealPage),
     get: oc.input(zDealRef).output(zDeal),
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
-    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084).
+    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084) and weighted forecast (#11029).
     analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
+    forecast: oc.input(zDealForecastQuery).output(zDealForecast),
     insights: oc.input(zDealAnalyticsQuery).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
