@@ -589,7 +589,12 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
       const base = memoryStore();
       const createdIds: string[] = [];
       let appendCalls = 0;
+      let removeCount = 0;
       let releaseSlowWrite: () => void = () => undefined;
+      let resolveLateRemove: () => void = () => undefined;
+      const lateRemoveDone = new Promise<void>((resolve) => {
+        resolveLateRemove = resolve;
+      });
       const slowStore: ChunkStore = {
         ...base,
         put: async (meta) => {
@@ -605,6 +610,11 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
             });
           }
           return base.append(id, seq, chunk);
+        },
+        remove: async (id) => {
+          await base.remove(id);
+          removeCount += 1;
+          if (removeCount >= 2) resolveLateRemove();
         },
       };
 
@@ -622,11 +632,14 @@ describe('recording-controller & recording-indicator hardening (#11113)', () => 
 
       expect(api.upload).toHaveBeenCalledTimes(1);
       expect(getRecorderSnapshot().phase).toBe('idle');
+      expect(removeCount).toBe(1);
 
       // Now the slow write finally resolves after uploadRecording already removed the entry.
       releaseSlowWrite();
+      await lateRemoveDone;
       await flush();
 
+      expect(removeCount).toBe(2);
       expect(createdIds).toHaveLength(1);
       expect(await base.list('acme:u1')).toHaveLength(0);
       expect(await base.chunks(createdIds[0]!)).toHaveLength(0);

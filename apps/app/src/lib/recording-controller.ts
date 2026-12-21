@@ -350,7 +350,7 @@ function onTick(): void {
   if (!l) return;
   const elapsed = clock.elapsedMs(Date.now());
   tick += 1;
-  if (tick % 10 === 0) void l.writer.touch(elapsed).catch(() => undefined);
+  if (tick % 10 === 0) trackPending(l, () => l.writer.touch(elapsed));
   if (state.phase === 'recording' && elapsed >= MAX_MS) {
     toast(translate('record.maxLength'), 'error');
     stop();
@@ -742,11 +742,14 @@ async function onStopped(l: Live): Promise<void> {
       if (l.writer.meta().stopped === undefined) {
         const mark = l.writer.markStopped('unknown');
         if (drainTimedOut) {
-          void mark.catch(() => undefined);
+          trackPending(l, () => mark);
         } else {
           const remaining = Math.min(PENDING_DRAIN_TIMEOUT_MS, Math.max(0, drainDeadline - Date.now()));
-          if (remaining > 0) await waitWithin(mark, remaining);
-          else void mark.catch(() => undefined);
+          const settled = remaining > 0 ? await waitWithin(mark, remaining) : false;
+          if (!settled) {
+            drainTimedOut = true;
+            trackPending(l, () => mark);
+          }
         }
       }
     } catch {
