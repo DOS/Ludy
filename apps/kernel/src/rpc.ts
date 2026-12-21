@@ -11157,6 +11157,20 @@ export function createRpcHandler(
           return runtime.execute('email.sender_domain.remove', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      setDefaultDomain: os.email.setDefaultDomain.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sender_domain.set_default', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      deliverabilityHealth: os.email.deliverabilityHealth.handler(({ context }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.deliverability.health', {}, { actor, orgId })),
+      ),
+      resumeApiGuard: os.email.resumeApiGuard.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          runtime.execute('email.api_guard.resume', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+        ),
+      ),
       from: os.email.from.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.sender.from', input, { actor, orgId }))),
       topics: os.email.topics.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.topic.list', {}, { actor, orgId }))),
       createTopic: os.email.createTopic.handler(({ context, input }) =>

@@ -58,20 +58,8 @@ interface PendingEntry {
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): ludy_notes.notebook_share_{link_view,link_open,otp_request,otp_verify} graduated to CHECKED and ludy_notes.personal_erase_notebook_share_machinery graduated to EXEMPT below.
 // #10764 (External Email API v1.2, graduated from Step 0 #10766): ludy_email.api_v1_{templates_list,template_get,domains_list} graduated to CHECKED below.
 // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_submit graduated to CHECKED below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10875 (Email Huong 2 Slice 2, Step 0): 4-arg resolve_send_context overload supporting explicit fromDomain selection.
-  {
-    fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10875 (Email Huong 2 Slice 2 Step 0: 4-arg resolve_send_context overload supporting explicit fromDomain selection gated by api_key scope email:send, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-];
+// #10875 (Email Huong 2 Slice 2, graduated from Step 0 #10885): ludy_email.api_v1_resolve_send_context(text,text,uuid,text) graduated to CHECKED and ludy_email.api_guard_resume(timestamp with time zone) graduated to EXEMPT below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -135,11 +123,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_email.api_guard_resume(timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)',
-    { reason: '#10875 (Email Huong 2 Slice 2 Step 0: human-only R2 External API deliverability guard resume definer)', expires: '2027-07-31' },
   ],
   [
     'ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)',
@@ -293,6 +276,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-click.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.campaign_open_record(uuid,uuid,integer)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-open.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_message_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_contact_upsert(text,text,text,text,text,text,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
@@ -802,6 +786,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.api_key_list()', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)'],
   ['ludy_kernel.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)'],
   ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
+  ['ludy_email.api_guard_resume(timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
