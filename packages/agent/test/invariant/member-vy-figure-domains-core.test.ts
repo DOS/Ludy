@@ -61,6 +61,9 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 người nợ hóa đơn quá hạn.', [OBLIGATION_2]],
   ['Có 2 người có hóa đơn quá hạn.', [OBLIGATION_2]],
   ['Hóa đơn có 1 người quá hạn.', [OBLIGATION_1]],
+  // a head noun with its own figure in a sentence that also counts people is that figure's, never the people's (review of #11401)
+  ['Hợp đồng 2 hóa đơn có 1 người đã ký.', [SIGN, RECEIVABLE_3_2]],
+  ['Hợp đồng 1 hóa đơn có 2 người đã ký.', [SIGN, RECEIVABLE_3_2]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],
