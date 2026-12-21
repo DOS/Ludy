@@ -772,4 +772,45 @@ describe('MonthEndHubView rendering', () => {
     expect(vnHtml).not.toContain('data-testid="vn-only-route-notice"');
     expect(vnHtml).toContain('data-testid="month-end-stat-strip"');
   });
+
+  it('suppresses cached AI summary and top actions when AI is off or budget-stopped (#11233)', async () => {
+    const aiOffHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(aiOffHtml).toContain('data-ai-mode="fallback"');
+    expect(aiOffHtml).not.toContain(SAMPLE_LY_AI.summary);
+    expect(aiOffHtml).not.toContain('Fix 2 tax portal invoice mismatches before locking.');
+    expect(aiOffHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+    expect(aiOffHtml).toContain('data-testid="month-end-top-action-bank_cash_arap"');
+
+    const budgetStopHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: true, state: 'stop', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(budgetStopHtml).toContain('data-ai-mode="fallback"');
+    expect(budgetStopHtml).not.toContain(SAMPLE_LY_AI.summary);
+    expect(budgetStopHtml).not.toContain('Book 3 remaining bank statement lines.');
+    expect(budgetStopHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+  });
+
+  it('renders keyboard-focusable table scroll region and sr-only caption on Managerial P&L table (#11233)', async () => {
+    const html = await renderHub({
+      locale: 'vi',
+      initialTab: 'managerial_pnl',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    const regionMatch = /<div[^>]*data-slot="table-container"[^>]*>/i.exec(html);
+    expect(regionMatch?.[0]).toBeTruthy();
+    expect(regionMatch?.[0]).toContain('tabindex="0"');
+    expect(regionMatch?.[0]).toContain('role="region"');
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(regionMatch?.[0] ?? '')?.[1];
+    expect(labelledBy).toBeTruthy();
+    expect(html).toContain(`id="${labelledBy}"`);
+    expect(html).toMatch(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*"[^>]*>/);
+  });
 });

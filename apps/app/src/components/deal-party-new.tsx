@@ -60,7 +60,8 @@ export function NewPartyGroup({ initialName, onCreated, onCancel }: { initialNam
     try {
       const result = await resolveNewParty({
         phone: orNull(phone),
-        search: async (filters) => (await queryClient.fetchQuery({ ...orpc.crm.contacts.list.queryOptions({ input: { filters } }), staleTime: 0 })).items,
+        search: async (filters) =>
+          (await queryClient.fetchQuery({ ...orpc.crm.contacts.list.queryOptions({ input: { filters, includeArchived: true } }), staleTime: 0 })).items,
         create: () =>
           create.mutateAsync({
             kind,
