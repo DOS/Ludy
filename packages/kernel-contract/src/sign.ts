@@ -7127,6 +7127,8 @@ export const zSignInviteDraftInput = z
     tone: zSignInviteDraftTone.default('formal'),
     language: z.enum(['vi', 'en']).default('vi'),
     isReminder: z.boolean().default(false),
+    focusPageNumber: z.number().int().min(1).max(500).optional(),
+    focusPageDwellMs: z.number().int().min(100).max(86_400_000).optional(),
   })
   .refine((v) => Boolean(v.envelopeId || v.docTitle), {
     message: 'Either envelopeId or docTitle is required',
@@ -9256,3 +9258,93 @@ export const zSignTemplateInstallStarterCommandResult = z.strictObject({
   blankClauses: z.array(z.string()),
 });
 export type SignTemplateInstallStarterCommandResult = z.infer<typeof zSignTemplateInstallStarterCommandResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 37C Slice 105 (#11285): Privacy-preserving page-by-page signer engagement
+// ---------------------------------------------------------------------------
+
+export const SIGN_PAGE_ENGAGEMENT_MIN_PAGE = 1;
+export const SIGN_PAGE_ENGAGEMENT_MAX_PAGE = 500;
+export const SIGN_PAGE_ENGAGEMENT_MIN_DWELL_MS = 100;
+export const SIGN_PAGE_ENGAGEMENT_MAX_DWELL_MS = 600_000;
+
+export const zSignPublicPageEngagementInput = z.strictObject({
+  token: zSignToken,
+  pageNumber: z.number().int().min(-100_000).max(100_000),
+  dwellMs: z.number().int().min(-100_000).max(100_000_000),
+});
+export type SignPublicPageEngagementInput = z.infer<typeof zSignPublicPageEngagementInput>;
+
+export type SignEnvelopeEngagementInput = {
+  envelopeId: string;
+};
+export const zSignEnvelopeEngagementInput: z.ZodType<
+  SignEnvelopeEngagementInput,
+  SignEnvelopeEngagementInput
+> = z.strictObject({
+  envelopeId: zId,
+});
+
+export type SignEnvelopeEngagementPageItem = {
+  pageNumber: number;
+  viewCount: number;
+  dwellMs: number;
+  lastViewedAt: string | null;
+};
+export const zSignEnvelopeEngagementPageItem: z.ZodType<
+  SignEnvelopeEngagementPageItem,
+  SignEnvelopeEngagementPageItem
+> = z.strictObject({
+  pageNumber: z.number().int().min(1).max(SIGN_PAGE_ENGAGEMENT_MAX_PAGE),
+  viewCount: z.number().int().min(0),
+  dwellMs: z.number().int().min(0),
+  lastViewedAt: z.string().nullable(),
+});
+
+export type SignEnvelopeEngagementSignerItem = {
+  signerId: string;
+  signerName: string;
+  roleLabel: string;
+  status: string;
+  totalViewCount: number;
+  totalDwellMs: number;
+  topPageNumber: number | null;
+  lastViewedAt: string | null;
+  pages: SignEnvelopeEngagementPageItem[];
+};
+export const zSignEnvelopeEngagementSignerItem: z.ZodType<
+  SignEnvelopeEngagementSignerItem,
+  SignEnvelopeEngagementSignerItem
+> = z.strictObject({
+  signerId: zId,
+  signerName: z.string(),
+  roleLabel: z.string(),
+  status: z.string(),
+  totalViewCount: z.number().int().min(0),
+  totalDwellMs: z.number().int().min(0),
+  topPageNumber: z.number().int().min(1).max(SIGN_PAGE_ENGAGEMENT_MAX_PAGE).nullable(),
+  lastViewedAt: z.string().nullable(),
+  pages: z.array(zSignEnvelopeEngagementPageItem),
+});
+
+export type SignEnvelopeEngagementResult = {
+  envelopeId: string;
+  pageCount: number | null;
+  totalViewCount: number;
+  totalDwellMs: number;
+  topPageNumber: number | null;
+  pages: SignEnvelopeEngagementPageItem[];
+  signers: SignEnvelopeEngagementSignerItem[];
+};
+export const zSignEnvelopeEngagementResult: z.ZodType<
+  SignEnvelopeEngagementResult,
+  SignEnvelopeEngagementResult
+> = z.strictObject({
+  envelopeId: zId,
+  pageCount: z.number().int().min(1).nullable(),
+  totalViewCount: z.number().int().min(0),
+  totalDwellMs: z.number().int().min(0),
+  topPageNumber: z.number().int().min(1).max(SIGN_PAGE_ENGAGEMENT_MAX_PAGE).nullable(),
+  pages: z.array(zSignEnvelopeEngagementPageItem),
+  signers: z.array(zSignEnvelopeEngagementSignerItem),
+});

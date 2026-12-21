@@ -565,6 +565,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',
     omit: ['signer_ip_hash'],
   },
+  'sign.signer_page_view': {
+    from: '(SELECT spv.* FROM ludy_sign.signer_page_view spv WHERE ludy_sign.is_exportable_envelope_id(spv.org_id, spv.envelope_id))',
+    omit: [],
+  },
   'sign.field': {
     from: '(SELECT f.* FROM ludy_sign.field f WHERE ludy_sign.is_exportable_envelope_id(f.org_id, f.envelope_id))',
     omit: [],

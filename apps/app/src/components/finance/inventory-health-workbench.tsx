@@ -43,6 +43,7 @@ import {
 } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../../i18n/locale.ts';
+import { useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
@@ -457,12 +458,13 @@ export function buildInventoryHealthFallbackCommentary(
   data: FinanceInventoryHealthOut,
   locale: Locale,
   t: InventoryHealthTranslator,
+  bookCurrency: string = 'VND',
 ): string {
   const parts: string[] = [
     t('commentary.fallbackLead', {
       asOf: formatDate(data.asOf, locale),
-      gross: formatMoney(data.gl.glInventoryGross, locale, 'VND'),
-      net: formatMoney(data.gl.glInventoryNet, locale, 'VND'),
+      gross: formatMoney(data.gl.glInventoryGross, locale, bookCurrency),
+      net: formatMoney(data.gl.glInventoryNet, locale, bookCurrency),
     }),
   ];
 
@@ -477,8 +479,8 @@ export function buildInventoryHealthFallbackCommentary(
   if (!isZeroMoney(data.aging.slowDeadTotalValue)) {
     parts.push(
       t('commentary.fallbackSlowDead', {
-        slowTotal: formatMoney(data.aging.slowDeadTotalValue, locale, 'VND'),
-        deadTotal: formatMoney(data.aging.dead180PlusValue, locale, 'VND'),
+        slowTotal: formatMoney(data.aging.slowDeadTotalValue, locale, bookCurrency),
+        deadTotal: formatMoney(data.aging.dead180PlusValue, locale, bookCurrency),
         count: String(data.aging.slowDeadTotalCount),
       }),
     );
@@ -488,7 +490,7 @@ export function buildInventoryHealthFallbackCommentary(
     parts.push(
       t('commentary.fallbackNegativeStock', {
         count: String(data.cogsHealth.negativeStockCount),
-        understated: formatMoney(data.cogsHealth.totalEstimatedUnderstatedCogsVnd, locale, 'VND'),
+        understated: formatMoney(data.cogsHealth.totalEstimatedUnderstatedCogsVnd, locale, bookCurrency),
       }),
     );
   }
@@ -497,7 +499,7 @@ export function buildInventoryHealthFallbackCommentary(
     parts.push(
       t('commentary.fallbackUnclosedMonths', {
         count: String(data.cogsHealth.unclosedMonths.length),
-        cogs: formatMoney(data.cogsHealth.unpostedProvisionalCogsVnd, locale, 'VND'),
+        cogs: formatMoney(data.cogsHealth.unpostedProvisionalCogsVnd, locale, bookCurrency),
       }),
     );
   }
@@ -505,7 +507,7 @@ export function buildInventoryHealthFallbackCommentary(
   if (data.gl.glSubledgerMismatch) {
     parts.push(
       t('commentary.fallbackGlGap', {
-        gap: formatMoney(data.gl.reconciliationGap156, locale, 'VND'),
+        gap: formatMoney(data.gl.reconciliationGap156, locale, bookCurrency),
       }),
     );
   }
@@ -560,6 +562,7 @@ export function InventoryHealthWorkbench({
   const t = useTranslations('stock.health');
   const root = useTranslations();
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
 
   const periodSelectId = useId();
   const agingTableHeadingId = useId();
@@ -651,8 +654,8 @@ export function InventoryHealthWorkbench({
   const aiUsed = liveCommentary?.ai === 'used' && Boolean(liveCommentary.summary.trim());
 
   const fallbackCommentary = useMemo(
-    () => (data && !isEmpty ? buildInventoryHealthFallbackCommentary(data, locale, t) : ''),
-    [data, isEmpty, locale, t],
+    () => (data && !isEmpty ? buildInventoryHealthFallbackCommentary(data, locale, t, bookCurrency) : ''),
+    [data, isEmpty, locale, t, bookCurrency],
   );
   const commentaryText = aiUsed
     ? (liveCommentary?.summary.trim() ?? fallbackCommentary)
@@ -1002,11 +1005,11 @@ export function InventoryHealthWorkbench({
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
-                <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, bookCurrency)}</MoneyText>
               </p>
               <p className="text-xs text-subtle-foreground">
                 {t('kpi.netCarryingSub', {
-                  net: formatMoney(data.gl.glInventoryNet, locale, 'VND'),
+                  net: formatMoney(data.gl.glInventoryNet, locale, bookCurrency),
                   skus: String(data.aging.positiveSkuCount),
                 })}
               </p>
@@ -1030,12 +1033,12 @@ export function InventoryHealthWorkbench({
                       : 'text-foreground',
                 )}
               >
-                <MoneyText>{formatMoney(data.aging.slowDeadTotalValue, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(data.aging.slowDeadTotalValue, locale, bookCurrency)}</MoneyText>
               </p>
               <p className="text-xs text-subtle-foreground">
                 {t('kpi.slowDeadSub', {
                   count: String(data.aging.slowDeadTotalCount),
-                  dead: formatMoney(data.aging.dead180PlusValue, locale, 'VND'),
+                  dead: formatMoney(data.aging.dead180PlusValue, locale, bookCurrency),
                 })}
               </p>
             </Card>
@@ -1056,7 +1059,7 @@ export function InventoryHealthWorkbench({
               <p className="text-xs text-subtle-foreground">
                 {data.gl.dioDays !== null
                   ? t('kpi.dioBasis', {
-                      cogs: formatMoney(data.gl.periodCogs, locale, 'VND'),
+                      cogs: formatMoney(data.gl.periodCogs, locale, bookCurrency),
                       days: String(data.gl.periodDays),
                     })
                   : t('kpi.dioNoDataHint')}
@@ -1087,7 +1090,7 @@ export function InventoryHealthWorkbench({
               </div>
               <p className="text-xs text-subtle-foreground">
                 {t('kpi.provisionBalanceSub', {
-                  amount: formatMoney(data.gl.existingProvision2294, locale, 'VND'),
+                  amount: formatMoney(data.gl.existingProvision2294, locale, bookCurrency),
                 })}
                 {' · '}
                 {data.cogsHealth.lastClosedMonth
@@ -1133,7 +1136,7 @@ export function InventoryHealthWorkbench({
               </div>
               <Badge variant="outline" className={WRAP_BADGE_CLASS}>
                 {t('aging.positiveStockTotal', {
-                  amount: formatMoney(data.aging.positiveStockValue, locale, 'VND'),
+                  amount: formatMoney(data.aging.positiveStockValue, locale, bookCurrency),
                   count: String(data.aging.positiveSkuCount),
                 })}
               </Badge>
@@ -1225,7 +1228,7 @@ export function InventoryHealthWorkbench({
                           {bucket.skuCount}
                         </TableCell>
                         <TableCell className="text-right">
-                          <MoneyText>{formatMoney(bucket.closingValue, locale, 'VND')}</MoneyText>
+                          <MoneyText>{formatMoney(bucket.closingValue, locale, bookCurrency)}</MoneyText>
                         </TableCell>
                         <TableCell className="text-right tabular-nums text-muted-foreground">
                           {formatDecimal(bucket.sharePct, locale, 1)}%
@@ -1248,7 +1251,7 @@ export function InventoryHealthWorkbench({
                       {t('aging.neverSoldDisclosure', { count: String(data.aging.neverSoldCount) })}
                     </dt>
                     <dd className="font-medium text-foreground">
-                      <MoneyText>{formatMoney(data.aging.neverSoldValue, locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatMoney(data.aging.neverSoldValue, locale, bookCurrency)}</MoneyText>
                     </dd>
                   </div>
                 )}
@@ -1261,7 +1264,7 @@ export function InventoryHealthWorkbench({
                     </dt>
                     <dd className="font-medium text-foreground">
                       <MoneyText>
-                        {formatMoney(data.aging.buckets.unknown_age.closingValue, locale, 'VND')}
+                        {formatMoney(data.aging.buckets.unknown_age.closingValue, locale, bookCurrency)}
                       </MoneyText>
                     </dd>
                   </div>
@@ -1437,12 +1440,12 @@ export function InventoryHealthWorkbench({
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-right align-top">
                             <div className="font-semibold text-foreground">
-                              <MoneyText>{formatMoney(sku.closingValue, locale, 'VND')}</MoneyText>
+                              <MoneyText>{formatMoney(sku.closingValue, locale, bookCurrency)}</MoneyText>
                             </div>
                             {sku.unitCost !== null ? (
                               <div className="text-xs text-muted-foreground tabular-nums">
                                 {t('slowDeadTable.unitCostSub', {
-                                  amount: formatMoney(sku.unitCost, locale, 'VND'),
+                                  amount: formatMoney(sku.unitCost, locale, bookCurrency),
                                 })}
                               </div>
                             ) : null}
@@ -1515,7 +1518,7 @@ export function InventoryHealthWorkbench({
                             understated: formatMoney(
                               data.cogsHealth.totalEstimatedUnderstatedCogsVnd,
                               locale,
-                              'VND',
+                              bookCurrency,
                             ),
                           })}
                         </p>
@@ -1533,7 +1536,7 @@ export function InventoryHealthWorkbench({
                                 </span>
                                 <span className="shrink-0 text-destructive">
                                   <MoneyText>
-                                    {formatMoney(sku.estimatedUnderstatedCogsVnd, locale, 'VND')}
+                                    {formatMoney(sku.estimatedUnderstatedCogsVnd, locale, bookCurrency)}
                                   </MoneyText>
                                 </span>
                               </li>
@@ -1647,7 +1650,7 @@ export function InventoryHealthWorkbench({
                             amount: formatMoney(
                               data.cogsHealth.unpostedProvisionalCogsVnd,
                               locale,
-                              'VND',
+                              bookCurrency,
                             ),
                           })}
                         </p>
@@ -1672,7 +1675,7 @@ export function InventoryHealthWorkbench({
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
                           {t('cogs.shortage1381Body', {
-                            amount: formatMoney(data.gl.waitingShortage1381, locale, 'VND'),
+                            amount: formatMoney(data.gl.waitingShortage1381, locale, bookCurrency),
                           })}
                         </p>
                         <div className="flex flex-wrap gap-2 pt-1">
@@ -1704,7 +1707,7 @@ export function InventoryHealthWorkbench({
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
                           {t('cogs.glGapBody', {
-                            gap: formatMoney(data.gl.reconciliationGap156, locale, 'VND'),
+                            gap: formatMoney(data.gl.reconciliationGap156, locale, bookCurrency),
                           })}
                         </p>
                         <div className="flex flex-wrap gap-2 pt-1">
@@ -1779,7 +1782,7 @@ export function InventoryHealthWorkbench({
                           <span className="font-mono">TK {row.code}</span> · {row.label}
                         </TableCell>
                         <TableCell className="text-right text-xs">
-                          <MoneyText>{formatMoney(row.value, locale, 'VND')}</MoneyText>
+                          <MoneyText>{formatMoney(row.value, locale, bookCurrency)}</MoneyText>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1788,7 +1791,7 @@ export function InventoryHealthWorkbench({
                         {t('gl.accounts.gross')}
                       </TableCell>
                       <TableCell className="text-right text-xs font-semibold">
-                        <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, 'VND')}</MoneyText>
+                        <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, bookCurrency)}</MoneyText>
                       </TableCell>
                     </TableRow>
                     <TableRow>
@@ -1802,7 +1805,7 @@ export function InventoryHealthWorkbench({
                         )}
                       >
                         <MoneyText>
-                          {formatMoney(data.gl.existingProvision2294, locale, 'VND')}
+                          {formatMoney(data.gl.existingProvision2294, locale, bookCurrency)}
                         </MoneyText>
                       </TableCell>
                     </TableRow>
@@ -1811,7 +1814,7 @@ export function InventoryHealthWorkbench({
                         {t('gl.accounts.net')}
                       </TableCell>
                       <TableCell className="text-right text-xs">
-                        <MoneyText>{formatMoney(data.gl.glInventoryNet, locale, 'VND')}</MoneyText>
+                        <MoneyText>{formatMoney(data.gl.glInventoryNet, locale, bookCurrency)}</MoneyText>
                       </TableCell>
                     </TableRow>
                   </TableBody>
@@ -1830,7 +1833,7 @@ export function InventoryHealthWorkbench({
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-muted-foreground">{t('gl.subledger156Label')}</span>
                   <span className="font-medium text-foreground">
-                    <MoneyText>{formatMoney(data.gl.subledger156Value, locale, 'VND')}</MoneyText>
+                    <MoneyText>{formatMoney(data.gl.subledger156Value, locale, bookCurrency)}</MoneyText>
                   </span>
                 </div>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1841,7 +1844,7 @@ export function InventoryHealthWorkbench({
                       data.gl.glSubledgerMismatch ? 'text-warning' : 'text-success',
                     )}
                   >
-                    <MoneyText>{formatMoney(data.gl.reconciliationGap156, locale, 'VND')}</MoneyText>
+                    <MoneyText>{formatMoney(data.gl.reconciliationGap156, locale, bookCurrency)}</MoneyText>
                   </span>
                 </div>
                 {data.gl.glSubledgerMismatch && (
@@ -1896,7 +1899,7 @@ export function InventoryHealthWorkbench({
                 <dt className="text-muted-foreground">{t('provision.current2294Label')}</dt>
                 <dd className="mt-0.5 text-sm font-semibold text-foreground">
                   <MoneyText>
-                    {formatMoney(data.provisionHint.existing2294Balance, locale, 'VND')}
+                    {formatMoney(data.provisionHint.existing2294Balance, locale, bookCurrency)}
                   </MoneyText>
                 </dd>
               </div>
@@ -1904,7 +1907,7 @@ export function InventoryHealthWorkbench({
                 <dt className="text-muted-foreground">{t('provision.stagnantDeadRefLabel')}</dt>
                 <dd className="mt-0.5 text-sm font-semibold text-foreground">
                   <MoneyText>
-                    {formatMoney(data.provisionHint.stagnantAndDeadValue, locale, 'VND')}
+                    {formatMoney(data.provisionHint.stagnantAndDeadValue, locale, bookCurrency)}
                   </MoneyText>
                 </dd>
               </div>
@@ -1912,7 +1915,7 @@ export function InventoryHealthWorkbench({
                 <dt className="text-muted-foreground">{t('provision.dead180RefLabel')}</dt>
                 <dd className="mt-0.5 text-sm font-semibold text-foreground">
                   <MoneyText>
-                    {formatMoney(data.provisionHint.dead180PlusValue, locale, 'VND')}
+                    {formatMoney(data.provisionHint.dead180PlusValue, locale, bookCurrency)}
                   </MoneyText>
                 </dd>
               </div>
@@ -1939,7 +1942,7 @@ export function InventoryHealthWorkbench({
                                 amount: formatMoney(
                                   data.provisionHint.prerequisites.waitingShortage1381,
                                   locale,
-                                  'VND',
+                                  bookCurrency,
                                 ),
                               })
                             : t(`provision.blocks.${reason}`)}
@@ -2092,7 +2095,7 @@ export function InventoryHealthWorkbench({
                       <dt className="text-muted-foreground">{t('provision.current2294Label')}</dt>
                       <dd className="font-semibold text-foreground">
                         <MoneyText>
-                          {formatMoney(data.provisionHint.existing2294Balance, locale, 'VND')}
+                          {formatMoney(data.provisionHint.existing2294Balance, locale, bookCurrency)}
                         </MoneyText>
                       </dd>
                     </div>
@@ -2221,10 +2224,10 @@ export function InventoryHealthWorkbench({
                                   {line.account}
                                 </TableCell>
                                 <TableCell className="text-right tabular-nums text-foreground">
-                                  {formatMoney(line.debit, locale, 'VND')}
+                                  {formatMoney(line.debit, locale, bookCurrency)}
                                 </TableCell>
                                 <TableCell className="text-right tabular-nums text-foreground">
-                                  {formatMoney(line.credit, locale, 'VND')}
+                                  {formatMoney(line.credit, locale, bookCurrency)}
                                 </TableCell>
                               </TableRow>
                             ))}
@@ -2235,10 +2238,10 @@ export function InventoryHealthWorkbench({
                                 {t('provision.columns.total')}
                               </TableHead>
                               <TableCell className="text-right font-semibold tabular-nums text-foreground">
-                                {formatMoney(validBalancedDraft.totalDebit, locale, 'VND')}
+                                {formatMoney(validBalancedDraft.totalDebit, locale, bookCurrency)}
                               </TableCell>
                               <TableCell className="text-right font-semibold tabular-nums text-foreground">
-                                {formatMoney(validBalancedDraft.totalCredit, locale, 'VND')}
+                                {formatMoney(validBalancedDraft.totalCredit, locale, bookCurrency)}
                               </TableCell>
                             </TableRow>
                           </TableFooter>

@@ -4770,6 +4770,7 @@ type Refined = Tables<{
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
   'ludy_sign.reminder_settings': G.SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
+  'ludy_sign.signer_page_view': G.SignSignerPageViewTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
