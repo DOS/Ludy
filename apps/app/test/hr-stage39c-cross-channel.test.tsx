@@ -350,7 +350,7 @@ function collectLeafStrings(
 }
 
 function extractPlaceholders(text: string): string[] {
-  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)/g)].map((m) => m[1]!))].sort();
+  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)(?=\s*[,}])/g)].map((m) => m[1]!))].sort();
 }
 
 function renderHtml(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
