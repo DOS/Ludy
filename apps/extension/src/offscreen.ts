@@ -2,7 +2,17 @@
 // The offscreen document: it holds the capture, because a service worker cannot (ADR-0047 point 10). It answers only the
 // background worker's messages and reports the elapsed time once a second for the REC badge.
 import { startCapture, type Running } from './capture-run.ts';
-import { isOwnSender, parseCaptureStart, type CaptureStart, type Lost, type PauseReply, type StartReply, type StopReply, type Tick } from './messages.ts';
+import {
+  isOwnSender,
+  parseCaptureStart,
+  type CaptureStart,
+  type Lost,
+  type OffscreenMessage,
+  type PauseReply,
+  type StartReply,
+  type StopReply,
+  type Tick,
+} from './messages.ts';
 
 const LOST_TITLE_MAX_CODE_POINTS = 200;
 // Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}, including \u200B-\u200D, \uFEFF, \u2060, \u00AD),
@@ -47,6 +57,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+type OffscreenMessageType = OffscreenMessage['type'];
+
+function isOffscreenMessageType(value: unknown): value is OffscreenMessageType {
+  return (
+    value === 'capture-status' ||
+    value === 'capture-start' ||
+    value === 'capture-pause' ||
+    value === 'capture-resume' ||
+    value === 'capture-stop'
+  );
 }
 
 function sanitizeNonNegativeNumber(value: unknown, fallback = 0): number {
@@ -184,14 +206,16 @@ function enqueuePauseOperation(action: 'pause' | 'resume'): Promise<PauseReply> 
 }
 
 function handleMessage(raw: unknown, sender: unknown, respond: (response?: unknown) => void): boolean | undefined {
-  let type: unknown;
+  let type: OffscreenMessageType;
   try {
     // Only this extension's own worker commands the capture.
     const ownId = typeof chrome !== 'undefined' ? chrome.runtime?.id : undefined;
     if (!isOwnSender(sender, ownId)) return undefined;
     if (!isPlainObject(raw)) return undefined;
     if (readOwn(raw, 'target') !== 'offscreen') return undefined;
-    type = readOwn(raw, 'type');
+    const rawType = readOwn(raw, 'type');
+    if (!isOffscreenMessageType(rawType)) return undefined;
+    type = rawType;
   } catch {
     return undefined;
   }
