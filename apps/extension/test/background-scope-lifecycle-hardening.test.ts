@@ -1064,13 +1064,13 @@ describe('background worker scope and lifecycle hardening (#11109)', () => {
     });
 
     bg.storageData['ludy-extension-state'] = newState;
-    bg.emitStorageChanged({
+    await bg.fireStorageChanged({
       'ludy-extension-state': { oldValue: oldState, newValue: newState },
     });
     await settle();
 
     expect(bg.sentMessages.filter((m) => m.type === 'capture-stop')).toHaveLength(1);
     expect(bg.storageData[RECORDING_KEY]).toBeUndefined();
-    expect(bg.closeDocumentCalls).toBe(1);
+    expect(bg.getCloseDocumentCalls()).toBe(1);
   });
 });
