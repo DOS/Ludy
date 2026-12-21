@@ -7,9 +7,10 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tans
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
+import { DEAL_BULK_MAX, DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -18,6 +19,7 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DealBoard, DealsEmpty } from '../components/deal-board.tsx';
+import { DealBulkBar } from '../components/deal-bulk-bar.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
 import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
@@ -44,7 +46,7 @@ const SCOPE = 'crm.deal';
 // The search waits for a pause in typing, so one request goes out per word and not per key.
 const SEARCH_PAUSE_MS = 300;
 
-function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; onOpen: () => void }) {
+function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, selected, selectDisabled, onSelect, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; selected: boolean; selectDisabled: boolean; onSelect: (checked: boolean) => void; onOpen: () => void }) {
   const t = useTranslations('deals');
   const { locale } = useLocaleSetting();
   // A move into a lost stage asks for an optional reason first.
@@ -71,6 +73,15 @@ function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, 
   return (
     <>
       <TableRow data-testid="deal-row">
+        <TableCell className="w-10">
+          <Checkbox
+            checked={selected}
+            disabled={selectDisabled}
+            aria-label={t('bulk.selectRow', { title: deal.title })}
+            data-testid="deal-row-checkbox"
+            onCheckedChange={(on) => onSelect(on === true)}
+          />
+        </TableCell>
         <TableCell className="text-sm">
           {/* The deal opens in its side sheet: details, quotes, bookings and meetings (#3648). */}
           <button type="button" onClick={onOpen} data-testid="deal-row-open" className="rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
@@ -195,6 +206,7 @@ export function DealsPage() {
   const [createDialog, setCreateDialog] = useState<{ open: boolean; initialStageId?: string | null }>({ open: false });
   const [importOpen, setImportOpen] = useState(false);
   const [stagesOpen, setStagesOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View; view?: string } | undefined;
@@ -302,6 +314,7 @@ export function DealsPage() {
     appliedViewRef.current = null;
     setBar(EMPTY_DEAL_FILTER);
     setSort(null);
+    setSelectedIds(new Set());
     setViewSelection({ key: scopeKey, id: readInitialView() });
     // Re-initialize view selection when switching org.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -358,6 +371,13 @@ export function DealsPage() {
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
   const applied: FilterAst = dealFilterToAst({ ...bar, search: searchTerm });
   const viewed = applied.all.length > 0 || sort !== null;
+  const selectionResetKey = `${slug}|${view}|${JSON.stringify(applied)}|${JSON.stringify(sort)}`;
+  const prevSelectionResetRef = useRef(selectionResetKey);
+  useEffect(() => {
+    if (prevSelectionResetRef.current === selectionResetKey) return;
+    prevSelectionResetRef.current = selectionResetKey;
+    setSelectedIds(new Set());
+  }, [selectionResetKey]);
   const applyView = ({ filters: next, sort: nextSort }: ViewState) => {
     setBar(astToDealFilter(next));
     setSort(nextSort);
@@ -373,7 +393,7 @@ export function DealsPage() {
     }),
     enabled: view === 'list',
   });
-  const rows = deals.data?.pages.flatMap((p) => p.items) ?? [];
+  const rows = useMemo(() => deals.data?.pages.flatMap((p) => p.items) ?? [], [deals.data]);
   const dealPartyIds = useMemo(() => [...new Set(rows.map((d) => d.partyId))].slice(0, 100), [rows]);
   const hygieneBatch = useQuery({
     ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: dealPartyIds } }),
@@ -414,7 +434,33 @@ export function DealsPage() {
     setViewClear((n) => n + 1);
     setView(wideScreen() ? 'board' : 'list');
   };
-  const head = [t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
+  const selectedDeals = useMemo(() => rows.filter((d) => selectedIds.has(d.id)).slice(0, DEAL_BULK_MAX), [rows, selectedIds]);
+  const selectedIdSet = useMemo(() => new Set(selectedDeals.map((d) => d.id)), [selectedDeals]);
+  const selectableIds = useMemo(() => rows.slice(0, DEAL_BULK_MAX).map((d) => d.id), [rows]);
+  const allSelectableChecked = selectableIds.length > 0 && selectableIds.every((id) => selectedIdSet.has(id));
+  const someSelected = selectedIdSet.size > 0 && !allSelectableChecked;
+  const cappedAtMax = selectedIdSet.size >= DEAL_BULK_MAX && (rows.length > DEAL_BULK_MAX || Boolean(deals.hasNextPage));
+  const toggleSelectAll = (checked: boolean) => {
+    setSelectedIds(checked ? new Set(selectableIds) : new Set());
+  };
+  const toggleSelectDeal = (dealId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(rows.filter((r) => prev.has(r.id)).map((r) => r.id));
+      if (!checked) next.delete(dealId);
+      else if (next.size < DEAL_BULK_MAX) next.add(dealId);
+      return next;
+    });
+  };
+  const selectAllHeader = (
+    <Checkbox
+      checked={allSelectableChecked}
+      indeterminate={someSelected}
+      aria-label={rows.length > DEAL_BULK_MAX || deals.hasNextPage ? t('bulk.selectAllCapped', { max: DEAL_BULK_MAX }) : t('bulk.selectAll')}
+      data-testid="deals-select-all-checkbox"
+      onCheckedChange={(on) => toggleSelectAll(on === true)}
+    />
+  );
+  const head = [selectAllHeader, t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
 
   return (
@@ -556,17 +602,53 @@ export function DealsPage() {
               }}
             />
           ) : deals.isPending || stages.isPending ? (
-            <TableSkeleton columns={6} />
+            <TableSkeleton columns={7} />
           ) : (deals.error || stages.error) && rows.length === 0 ? (
             <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
           ) : rows.length === 0 ? (
             filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setCreateDialog({ open: true })} onImportCsv={() => setImportOpen(true)} />
           ) : (
             <>
-              <DataTable head={head} numeric={[3]} stacked>
-                {rows.map((d) => (
-                  <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => openDealDetail(d.id)} />
-                ))}
+              <div className="mb-2 flex items-center justify-between gap-2 sm:hidden">
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                  <Checkbox
+                    checked={allSelectableChecked}
+                    indeterminate={someSelected}
+                    aria-label={rows.length > DEAL_BULK_MAX || deals.hasNextPage ? t('bulk.selectAllCapped', { max: DEAL_BULK_MAX }) : t('bulk.selectAll')}
+                    onCheckedChange={(on) => toggleSelectAll(on === true)}
+                  />
+                  <span>{t('bulk.selectAllShort')}</span>
+                </label>
+              </div>
+              <DealBulkBar
+                selectedDeals={selectedDeals}
+                cappedAtMax={cappedAtMax}
+                canEdit={canEdit}
+                stages={stageList}
+                members={members}
+                orgSlug={slug}
+                onClearSelection={() => setSelectedIds(new Set())}
+              />
+              <DataTable head={head} numeric={[4]} stacked>
+                {rows.map((d) => {
+                  const isSelected = selectedIdSet.has(d.id);
+                  return (
+                    <DealRow
+                      key={d.id}
+                      deal={d}
+                      hygiene={hygieneByParty.get(d.partyId) ?? null}
+                      stages={stageList}
+                      members={members}
+                      canEdit={canEdit}
+                      canDelete={d.canDelete}
+                      columns={head.length}
+                      selected={isSelected}
+                      selectDisabled={!isSelected && selectedIdSet.size >= DEAL_BULK_MAX}
+                      onSelect={(checked) => toggleSelectDeal(d.id, checked)}
+                      onOpen={() => openDealDetail(d.id)}
+                    />
+                  );
+                })}
               </DataTable>
               {deals.hasNextPage && (
                 <div className="mt-3">

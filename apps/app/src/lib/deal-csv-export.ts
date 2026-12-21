@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Formula-injection-safe UTF-8 BOM CSV exporter for Deals List View (#11030).
+// Prepends UTF-8 BOM so Vietnamese diacritics render cleanly in Excel, formats VND amounts as exact
+// decimal strings via decimal.js (never JS floats), and prefixes leading formula triggers (=, +, -, @, \t, \r)
+// with a single quote before RFC 4180 quoting.
+import type { Deal, DealStageKind, PipelineStage } from '@ludy/kernel-contract';
+import { money, toMoney } from '@ludy/l10n-vn';
+
+export const DEAL_CSV_UTF8_BOM = '\uFEFF';
+
+const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
+
+export interface DealCsvMember {
+  userId: string;
+  displayName: string | null;
+  email: string;
+}
+
+export interface DealCsvExportLabels {
+  headers: {
+    title: string;
+    party: string;
+    stage: string;
+    status: string;
+    amount: string;
+    currency: string;
+    expectedClose: string;
+    owner: string;
+    lostReason: string;
+    closedAt: string;
+    createdAt: string;
+  };
+  statusLabels: Readonly<Record<DealStageKind, string>>;
+}
+
+export function neutralizeCsvFormula(raw: string): string {
+  if (FORMULA_INJECTION_PREFIX.test(raw) || FORMULA_INJECTION_PREFIX.test(raw.trimStart())) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+export function escapeCsvCell(raw: string): string {
+  const safe = neutralizeCsvFormula(raw);
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+export function formatDealCsvAmount(amount: string): string {
+  return toMoney(money(amount));
+}
+
+export function buildDealsCsv(
+  deals: readonly Deal[],
+  stages: readonly PipelineStage[],
+  members: readonly DealCsvMember[],
+  labels: DealCsvExportLabels,
+): string {
+  const stageNameById = new Map(stages.map((s) => [s.id, s.name]));
+  const memberLabelById = new Map(members.map((m) => [m.userId, m.displayName ?? m.email]));
+
+  const headerCells = [
+    labels.headers.title,
+    labels.headers.party,
+    labels.headers.stage,
+    labels.headers.status,
+    labels.headers.amount,
+    labels.headers.currency,
+    labels.headers.expectedClose,
+    labels.headers.owner,
+    labels.headers.lostReason,
+    labels.headers.closedAt,
+    labels.headers.createdAt,
+  ];
+
+  const lines: string[] = [headerCells.map(escapeCsvCell).join(',')];
+
+  for (const deal of deals) {
+    const stageName = stageNameById.get(deal.stageId) ?? '';
+    const statusLabel = labels.statusLabels[deal.stageKind] ?? deal.stageKind;
+    const ownerLabel = deal.ownerUserId !== null ? (memberLabelById.get(deal.ownerUserId) ?? '') : '';
+    const rowCells = [
+      deal.title,
+      deal.partyName,
+      stageName,
+      statusLabel,
+      formatDealCsvAmount(deal.amount),
+      deal.currency,
+      deal.expectedClose ?? '',
+      ownerLabel,
+      deal.lostReason ?? '',
+      deal.closedAt ? deal.closedAt.slice(0, 10) : '',
+      deal.createdAt.slice(0, 10),
+    ];
+    lines.push(rowCells.map(escapeCsvCell).join(','));
+  }
+
+  return `${DEAL_CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+export function dealsCsvFilename(orgSlug?: string, dateStr?: string): string {
+  const cleanSlug = (orgSlug ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const datePart = dateStr ?? new Date().toISOString().slice(0, 10);
+  return `${cleanSlug ? `${cleanSlug}-` : ''}deals-${datePart}.csv`;
+}
+
+export function downloadDealsCsv(filename: string, csvContent: string): void {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
