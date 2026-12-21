@@ -980,8 +980,12 @@ CREATE TRIGGER append_only_truncate
   FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.reject_mutation();
 ALTER TABLE ludy_hr.commission_statement_line ENABLE ALWAYS TRIGGER append_only_truncate;
 
--- Prevent unlinking or reassigning payroll_employee.user_id while draft commission lines
--- exist for that employee, blocking beneficiary anti-self-approval bypass via temporary unlink.
+-- Prevent unlinking or reassigning payroll_employee.user_id to bypass anti-self-approval:
+-- 1. No unlink/reassignment while any draft commission line exists for that employee.
+-- 2. No unilateral self-unlink of an active employee when another eligible approver exists
+--    (blocking the unlink-before-create bypass).
+-- 3. No linking/re-linking an employee to a user who previously reviewed a commission line
+--    for that employee when another eligible approver exists (blocking unlink -> review -> relink).
 -- System/migration writes and PDPL erasure remain permitted.
 CREATE OR REPLACE FUNCTION ludy_hr.commission_employee_unlink_guard()
 RETURNS trigger
@@ -991,11 +995,11 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_actor text;
+  v_user uuid;
+  v_sole_owner boolean;
+  v_has_other_l1 boolean;
 BEGIN
   IF NEW.user_id IS NOT DISTINCT FROM OLD.user_id THEN
-    RETURN NEW;
-  END IF;
-  IF OLD.user_id IS NULL THEN
     RETURN NEW;
   END IF;
   IF OLD.erased_at IS NOT NULL OR NEW.erased_at IS NOT NULL THEN
@@ -1007,7 +1011,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF EXISTS (
+  IF OLD.user_id IS NOT NULL AND EXISTS (
     SELECT 1
       FROM ludy_hr.commission_statement_line l
      WHERE l.org_id = OLD.org_id
@@ -1015,6 +1019,53 @@ BEGIN
        AND l.status = 'draft'
   ) THEN
     RAISE EXCEPTION 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' USING ERRCODE = '42501';
+  END IF;
+
+  v_user := ludy_kernel.ctx_user_id();
+  v_sole_owner := ludy_hr.is_sole_owner_org(OLD.org_id);
+
+  IF OLD.user_id IS NOT NULL AND OLD.user_id = v_user AND OLD.status = 'active' THEN
+    v_has_other_l1 := OLD.department_id IS NOT NULL AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.department d
+        JOIN ludy_kernel.tenant_member m
+          ON m.org_id = d.org_id
+         AND m.user_id = d.manager_user_id
+       WHERE d.org_id = OLD.org_id
+         AND d.id = OLD.department_id
+         AND d.archived_at IS NULL
+         AND d.manager_user_id IS NOT NULL
+         AND d.manager_user_id <> OLD.user_id
+         AND m.role IN ('owner', 'admin', 'member')
+    );
+    IF NOT (v_sole_owner AND NOT v_has_other_l1) THEN
+      RAISE EXCEPTION 'HR_COMMISSION_SELF_UNLINK_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF NEW.user_id IS NOT NULL THEN
+    v_has_other_l1 := NEW.department_id IS NOT NULL AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.department d
+        JOIN ludy_kernel.tenant_member m
+          ON m.org_id = d.org_id
+         AND m.user_id = d.manager_user_id
+       WHERE d.org_id = OLD.org_id
+         AND d.id = NEW.department_id
+         AND d.archived_at IS NULL
+         AND d.manager_user_id IS NOT NULL
+         AND d.manager_user_id <> NEW.user_id
+         AND m.role IN ('owner', 'admin', 'member')
+    );
+    IF NOT (v_sole_owner AND NOT v_has_other_l1) AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.commission_statement_line l
+       WHERE l.org_id = OLD.org_id
+         AND l.employee_id = OLD.id
+         AND l.reviewed_by = NEW.user_id
+    ) THEN
+      RAISE EXCEPTION 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   RETURN NEW;

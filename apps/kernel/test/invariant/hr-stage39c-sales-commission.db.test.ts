@@ -770,6 +770,11 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
   it('3. enforces anti-self-approval/self-cancel vs sole-owner OPC, L1 department scoping with zero salary exposure, and zero raw VND/PII in audit_event', async () => {
     const o = await setupOrg('authz');
 
+    // Beneficiary owner cannot unilaterally self-unlink BEFORE any draft line exists in a multi-approver org
+    await expect(
+      o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: o.empOwnerId, userId: null }),
+    ).rejects.toMatchObject({ status: 403, code: 'HR_COMMISSION_SELF_UNLINK_FORBIDDEN' });
+
     // Line belonging to owner (beneficiary in a multi-approver org)
     const ownerLine = await o.exec<HrCommissionStatementActionResult>(
       o.admin,
@@ -794,9 +799,35 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
       o.exec(o.owner, 'hr.commission.statement.cancel', { lineId: ownerLine.lineId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Beneficiary owner cannot bypass anti-self-approval by unlinking payroll_employee.user_id while draft exists
+    // Neither owner nor admin can unlink payroll_employee.user_id while a draft commission line exists
     await expect(
       o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: o.empOwnerId, userId: null }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
+    await expect(
+      o.exec(o.admin, 'hr.payroll.employee.link_member', { employeeId: o.empOwnerId, userId: null }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
+
+    // An admin who approved a commission line for an unlinked employee cannot later link themselves to that employee
+    const empUnlinked = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.leDefault,
+      displayName: 'Nhan Vien Chua Lien Ket 39C',
+      departmentId: o.deptAId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    const empUnlinkedId = empUnlinked.employeeId as string;
+    const unlinkedLine = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      { periodMonth: '2026-11', employeeId: empUnlinkedId, grossRevenueVnd: '10000000' },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: unlinkedLine.lineId });
+    await expect(
+      o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empUnlinkedId, userId: o.admin }),
     ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
 
     // Direct SQL trigger also blocks beneficiary self-approve, self-cancel, and draft-time unlink

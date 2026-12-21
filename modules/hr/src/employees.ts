@@ -2096,7 +2096,14 @@ export const employeeLinkMember = defineCommand({
         throw new DomainError(
           'HR_COMMISSION_DRAFT_BLOCKS_UNLINK',
           409,
-          'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp',
+          'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp hoặc thành viên này đã từng duyệt hoa hồng của hồ sơ đó',
+        );
+      }
+      if (typeof pg.message === 'string' && pg.message.includes('HR_COMMISSION_SELF_UNLINK_FORBIDDEN')) {
+        throw new DomainError(
+          'HR_COMMISSION_SELF_UNLINK_FORBIDDEN',
+          403,
+          'Bạn không thể tự gỡ hoặc đổi liên kết tài khoản khỏi hồ sơ nhân viên của chính mình khi tổ chức có người duyệt khác',
         );
       }
       throw error;
