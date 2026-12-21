@@ -488,7 +488,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                 <Textarea
                   id={`${idPrefix}-key-pem`}
                   rows={3}
-                  placeholder="-----BEGIN PRIVATE KEY-----"
+                  placeholder="PKCS#8 PEM"
                   value={privateKeyPem}
                   onChange={(e) => setPrivateKeyPem(e.target.value)}
                   data-testid="sign-seal-key-pem"

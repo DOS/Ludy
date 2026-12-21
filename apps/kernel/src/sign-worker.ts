@@ -60,6 +60,7 @@ import {
   CaProviderError,
   SANDBOX_CA_SECRET,
   createSandboxCaAdapter,
+  signDigestWithCscPinned,
   type CaProviderId,
   type CaSignSession,
   type CaSigningAdapter,
@@ -67,7 +68,6 @@ import {
 import { sweepSignPendingBulkWork } from './sign-bulk-worker.ts';
 import {
   openOrgSealCredential,
-  signDigestWithCscCloudHsm,
   signDigestWithLocalSealKey,
 } from './sign-seal-config.ts';
 
@@ -740,12 +740,12 @@ export async function runSignPdfSealJob(
             privateKeyPem: secretPayload.privateKeyPem!,
             ...(secretPayload.pkcs12Passphrase ? { passphrase: secretPayload.pkcs12Passphrase } : {}),
           })
-        : await signDigestWithCscCloudHsm({
+        : await signDigestWithCscPinned({
             cscBaseUrl: sealConfig.cscBaseUrl!,
             cscCredentialId: sealConfig.cscCredentialId!,
             cscApiSecret: secretPayload.cscApiSecret!,
             digestSha256,
-            ...(secretPayload.certPem ? { certPem: secretPayload.certPem } : {}),
+            certPem: secretPayload.certPem!,
           });
       if (signed.subFilter !== expectedSubFilter) {
         throw new DomainError(
@@ -793,6 +793,11 @@ export async function runSignPdfSealJob(
       // preserve the valid $0 self-signed sealedBytes so a lapsed org cert never fails a fully signed contract.
       // Transient 5xx/429/timeout/network errors rethrow so pg-boss retries the job.
       const isPermanentDomain = error instanceof DomainError && error.status >= 400 && error.status < 500;
+      const isPermanentCa =
+        error instanceof CaProviderError &&
+        (error.kind === 'credentials' ||
+          error.kind === 'unsafe_url' ||
+          error.kind === 'invalid_request');
       const isPermanentEgress =
         error instanceof EgressError &&
         (error.code === 'blocked' ||
@@ -800,15 +805,17 @@ export async function runSignPdfSealJob(
           error.code === 'redirects' ||
           error.code === 'too_large');
       const isPermanentCred = error instanceof CredentialError;
-      if (isPermanentDomain || isPermanentEgress || isPermanentCred || deps.finalAttempt) {
+      if (isPermanentDomain || isPermanentCa || isPermanentEgress || isPermanentCred || deps.finalAttempt) {
         const reasonCode =
           error instanceof DomainError
             ? error.code
-            : error instanceof EgressError
-              ? `EGRESS_${error.code.toUpperCase()}`
-              : error instanceof CredentialError
-                ? 'CREDENTIAL_OPEN_FAILED'
-                : 'BYO_TRANSIENT_EXHAUSTED';
+            : error instanceof CaProviderError
+              ? `CSC_${error.kind.toUpperCase()}`
+              : error instanceof EgressError
+                ? `EGRESS_${error.code.toUpperCase()}`
+                : error instanceof CredentialError
+                  ? 'CREDENTIAL_OPEN_FAILED'
+                  : 'BYO_TRANSIENT_EXHAUSTED';
         console.warn(
           `[sign-seal] BYO seal skipped (${reasonCode}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
         );

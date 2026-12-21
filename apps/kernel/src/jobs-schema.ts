@@ -413,9 +413,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsManage]: ['provider:ad_platform'],
   // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
   [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
-  // eSign inspect/CA/sweeps talk only to internal crove-extract or DB; signPdfSeal optionally calls an org-configured HTTPS CSC Cloud HSM via egressFetch (#11286).
+  // eSign jobs talk only to internal crove-extract/DB or pinned CA adapters in @ludy/sign (#3323, #11286).
   [QUEUES.signPdfInspect]: 'none',
-  [QUEUES.signPdfSeal]: ['tenant_url'],
+  [QUEUES.signPdfSeal]: 'none',
   [QUEUES.signCaReconcile]: 'none',
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',

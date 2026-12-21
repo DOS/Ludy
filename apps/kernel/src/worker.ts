@@ -2691,9 +2691,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           workerDb: deps.workerDb,
           appOn: (orgId) => deps.runtime.appOn(orgId, 'sign', { fresh: true }),
           enqueueInspect: (orgId, envelopeId) => enqueueSignInspect(boss, orgId, envelopeId),
-          // sign-pdf-seal carries tenant_url egress (#11286), so only the outbox relay (sign.envelope.seal_queued
-          // and kernel.org.apps_changed) enqueues it directly.
-          enqueueSeal: async () => {},
+          enqueueSeal: (orgId, envelopeId) => enqueueSignSeal(boss, orgId, envelopeId),
           enqueueTemplateInspect: (orgId, templateId) => enqueueSignTemplateInspect(boss, orgId, templateId),
           enqueueCaReconcile: (orgId, requestId) => enqueueSignCaReconcile(boss, orgId, requestId),
           enqueueBulkDispatch: (orgId, bulkSendId) => enqueueSignBulkBatch(boss, orgId, bulkSendId),

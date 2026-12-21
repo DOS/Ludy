@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // PostgreSQL 17 integration tests for Wave 37D opt-in BYO PDF Document Sealing config (#11286):
 //   - Tenant isolation & RLS (owner/admin writes, member read-only with masked admin metadata, agent reads none)
-//   - Fresh MFA step-up requirement when enabling BYO seal or updating credentials
+//   - Fresh MFA step-up requirement when enabling BYO seal, updating credentials, or disabling
 //   - Expired certificate rejection on save
+//   - CSC URL-change secret re-entry guard (including 2-step null -> URL sequence)
 //   - Encrypted credential storage (ciphertext never returned in API responses)
-//   - Disable command reverting cleanly to $0 self_signed default
+//   - Disable command preserving mode when clearCredential: false and reverting to $0 self_signed when true
 //   - org_purge deleting ludy_sign.org_seal_config rows
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -20,10 +21,14 @@ import {
   Runtime,
   generateVaultKey,
   parseVaultKey,
+  sha256Hex,
   type BlobStore,
+  type UserActor,
 } from '@ludy/kernel-runtime';
 import { signCommands, signQueries } from '@ludy/mod-sign';
-import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
+import { AVAILABLE_MODULES } from '../src/config.ts';
+import { orgPurgeCommand } from '../src/org-purge.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { sealOrgSealCredential } from '../src/sign-seal-config.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -32,30 +37,32 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 
 class MemoryStore implements BlobStore {
   readonly blobs = new Map<string, Uint8Array>();
-  async put(key: string, data: Uint8Array) {
-    this.blobs.set(key, data);
-    return { generation: '1' };
+
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return `content:${sha256Hex(bytes)}`;
   }
+
   async get(key: string) {
-    const data = this.blobs.get(key);
-    if (!data) throw new Error(`missing blob ${key}`);
-    return { data, generation: '1' };
+    const found = this.blobs.get(key);
+    if (!found) throw new Error(`missing blob: ${key}`);
+    return found;
   }
+
   async delete(key: string) {
     this.blobs.delete(key);
-  }
-  async head(key: string) {
-    const data = this.blobs.get(key);
-    return data ? { size: data.byteLength, generation: '1' } : null;
   }
 }
 
 describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () => {
   const dbName = `ludy_test_seal_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let tenantDb: Db;
   let workerDb: Db;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   beforeAll(async () => {
     adminPool = new pg.Pool({ connectionString: ADMIN });
@@ -71,24 +78,42 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     };
     await setRolePasswords(testAdminUrl, passwords);
 
-    const appUrl = new URL(testAdminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = passwords.ludy_app;
-    const workerUrl = new URL(testAdminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = passwords.ludy_worker;
+    const login = (role: string, pw: string) => {
+      const u = new URL(testAdminUrl);
+      u.username = role;
+      u.password = pw;
+      return u.toString();
+    };
 
-    tenantDb = createDb(createPool(appUrl.toString()));
-    workerDb = createDb(createPool(workerUrl.toString()));
+    appPool = createPool({ connectionString: login('ludy_app', passwords.ludy_app), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', passwords.ludy_worker), max: 4 });
+    tenantDb = createDb(appPool);
+    workerDb = createDb(workerPool);
 
     const store = new MemoryStore();
-    runtime = new Runtime({
-      db: tenantDb,
-      workerDb,
-      manifests: TEST_MANIFESTS,
-      commands: [...buildKernelCommands(), orgPurgeCommand({ store }), ...signCommands],
-      queries: [...kernelQueries(), ...signQueries],
+    const kernelCmds = [
+      ...buildKernelCommands({ shippedModules: AVAILABLE_MODULES }),
+      orgPurgeCommand({ store }),
+    ];
+    const kernelQrys = kernelQueries({
+      inboundDomain: null,
+      apps: {
+        shipped: AVAILABLE_MODULES,
+        deployment: AVAILABLE_MODULES,
+        entitlements: async () => AVAILABLE_MODULES,
+      },
     });
+
+    runtime = new Runtime(tenantDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+    })
+      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: signCommands, queries: signQueries });
+
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
+      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: signCommands, queries: signQueries });
   }, 120_000);
 
   afterAll(async () => {
@@ -121,17 +146,28 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     return { orgId, ownerId, memberId };
   }
 
-  it('enforces MFA step-up, rejects expired certs, masks member metadata, disables cleanly, and purges on org_purge', async () => {
+  it('enforces MFA step-up, rejects expired certs, guards CSC URL rotation, masks member metadata, disables cleanly, and purges on org_purge', async () => {
     const { orgId, ownerId, memberId } = await seedOrg();
     const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
-    const ownerNoMfa = { type: 'user' as const, userId: ownerId };
-    const ownerFreshMfa = {
-      type: 'user' as const,
+    const ownerNoMfa: UserActor = {
+      type: 'user',
       userId: ownerId,
-      aal: 'aal2' as const,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
+    const ownerFreshMfa: UserActor = {
+      type: 'user',
+      userId: ownerId,
+      sessionId: randomUUID(),
+      aal: 'aal2',
       mfaAt: Math.floor(Date.now() / 1000),
     };
-    const memberActor = { type: 'user' as const, userId: memberId };
+    const memberActor: UserActor = {
+      type: 'user',
+      userId: memberId,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
 
     // Default state: $0 self-signed, disabled.
     const initial = await runtime.query<SignSealConfigView>('sign.seal_config.get', {}, { actor: ownerNoMfa, orgId });
@@ -289,7 +325,14 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
       SET deleted_at = pg_catalog.now() - interval '40 days'
       WHERE org_id = ${orgId}::uuid
     `.execute(workerDb);
-    const purgeResult = await runOrgPurge({ runtime, store: new MemoryStore() }, orgId, 30);
+    const purgeResult = await workerRuntime.execute<{
+      outcome: string;
+      counts?: { deleted?: Record<string, number> };
+    }>(
+      'kernel.org.purge',
+      { minDays: 30 },
+      { actor: { type: 'system', component: 'test.seal_purge' }, orgId },
+    );
     expect(purgeResult.outcome).toBe('ok');
     expect(purgeResult.counts?.deleted?.['ludy_sign.org_seal_config']).toBe(1);
   });
