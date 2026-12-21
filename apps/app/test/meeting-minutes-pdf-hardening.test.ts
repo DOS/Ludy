@@ -16,6 +16,7 @@ import {
   neutralizePdfTags,
   wrapAsciiSegment,
   type MeetingMinutesPdfInput,
+  type MeetingMinutesPdfSigner,
 } from '../src/lib/meeting-minutes-pdf.ts';
 
 const PAGE_BOTTOM_Y = 62;
@@ -212,7 +213,7 @@ describe('meeting-minutes-pdf hardening (#11306)', () => {
             [],
             { name: 'Lê Hoàng Nam', roleLabel: 'Người lập biên bản' },
             { name: sym, roleLabel: throwingObj },
-          ] as unknown as MeetingMinutesPdfInput['signers'],
+          ] as unknown as MeetingMinutesPdfSigner[],
         }),
       ),
     );
@@ -235,7 +236,7 @@ describe('meeting-minutes-pdf hardening (#11306)', () => {
       buildMeetingMinutesPdfBytes(
         makeBaseInput({
           sections: [null, { title: undefined, text: undefined }, { title: null, text: sym }] as unknown as MeetingMinutesPdfInput['sections'],
-          signers: [null, undefined, 123, sym, []] as unknown as MeetingMinutesPdfInput['signers'],
+          signers: [null, undefined, 123, sym, []] as unknown as MeetingMinutesPdfSigner[],
         }),
       ),
     );
