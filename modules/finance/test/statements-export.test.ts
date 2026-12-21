@@ -72,18 +72,28 @@ describe('buildStatementsWorkbook', () => {
     );
     const b01 = rowsOf(workbook.getWorksheet('B01-DNN'));
     expect(b01.slice(4, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
-      ['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)', 'Số đầu năm (2025-12-31)'],
-      ['Thuế GTGT được khấu trừ', '181', 360000, 100000],
-      ['TỔNG CỘNG TÀI SẢN', '200', 360000, 100000],
-      // Amounts stay exact, and a line the start of year has nothing on reads 0.
-      ['Phải trả người bán', '311', 3960000, '-12345678901234567'],
-      ['TỔNG CỘNG NGUỒN VỐN', '500', 360000, 100000],
+      ['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)', 'Số đầu năm (2025-12-31)', 'Chênh lệch (VND)', 'Chênh lệch (%)'],
+      ['Thuế GTGT được khấu trừ', '181', 360000, 100000, 260000, 260],
+      ['TỔNG CỘNG TÀI SẢN', '200', 360000, 100000, 260000, 260],
+      // Amounts and large deltas stay exact, and a line the start of year has nothing on reads 0.
+      ['Phải trả người bán', '311', 3960000, '-12345678901234567', '12345678905194567', 100],
+      ['TỔNG CỘNG NGUỒN VỐN', '500', 360000, 100000, 260000, 260],
     ]);
     const b02 = rowsOf(workbook.getWorksheet('B02-DNN'));
     expect(b02.slice(4, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
-      ['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Cùng kỳ năm trước (2025-09)', 'Kỳ liền trước (2026-08)'],
-      ['Chi phí quản lý kinh doanh', '24', 1800000, 900000, 1800000],
-      ['=SUM(A1)', '60', -1800000, -900000, 0],
+      [
+        'Chỉ tiêu',
+        'Mã số',
+        'Kỳ này',
+        'Cùng kỳ năm trước (2025-09)',
+        'Chênh lệch cùng kỳ (VND)',
+        'Chênh lệch cùng kỳ (%)',
+        'Kỳ liền trước (2026-08)',
+        'Chênh lệch kỳ trước (VND)',
+        'Chênh lệch kỳ trước (%)',
+      ],
+      ['Chi phí quản lý kinh doanh', '24', 1800000, 900000, 900000, 100, 1800000, 0, 0],
+      ['=SUM(A1)', '60', -1800000, -900000, -900000, -100, 0, -1800000, 'N/A'],
     ]);
   });
 
@@ -162,8 +172,8 @@ describe('buildStatementsWorkbook', () => {
       }),
     );
     expect(rowsOf(year.getWorksheet('B02-DNN')).slice(4, 6)).toEqual([
-      ['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)'],
-      ['Chi phí quản lý kinh doanh', '24', 1800000, 5000],
+      ['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)', 'Chênh lệch (VND)', 'Chênh lệch (%)'],
+      ['Chi phí quản lý kinh doanh', '24', 1800000, 5000, 1795000, 35900],
     ]);
     // B01 has no start of year here: its header row keeps the three columns.
     expect(rowsOf(year.getWorksheet('B01-DNN'))[4]).toEqual(['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)']);
@@ -258,8 +268,8 @@ describe('buildStatementsWorkbook', () => {
     expect(b03Rows[0]).toEqual([DRAFT_NOTICE]);
     expect(b03Rows[1]).toEqual([B03_DRAFT_NOTICE]);
     expect(b03Rows[2]).toEqual(['Đơn vị: demo']);
-    expect(b03Rows[5]).toEqual(['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)']);
-    expect(b03Rows[7]).toEqual(['Lưu chuyển tiền thuần từ hoạt động kinh doanh', '20', 50000000, 40000000]);
+    expect(b03Rows[5]).toEqual(['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)', 'Chênh lệch (VND)', 'Chênh lệch (%)']);
+    expect(b03Rows[7]).toEqual(['Lưu chuyển tiền thuần từ hoạt động kinh doanh', '20', 50000000, 40000000, 10000000, 25]);
     const b09Rows = rowsOf(workbook.getWorksheet('B09-DNN'));
     expect(b09Rows[0]).toEqual([DRAFT_NOTICE]);
     expect(b09Rows[1]).toEqual([B09_DRAFT_NOTICE]);
