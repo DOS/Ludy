@@ -289,6 +289,14 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
     expect(legacyDoc.localizationPack).toBe('vn');
     const legacyPublicView = (await quoteView(rt, { token: createdLink.token })) as QuoteDocument;
     expect(legacyPublicView.localizationPack).toBe('vn');
+
+    // 9. Quote suggest_source never passes a legacy VND deal amount as a USD price source on global orgs.
+    const suggestUsd = await o.query<{ currency?: string; dealAmount: string | null }>(o.member, 'crm.quote.suggest_source', {
+      dealId: deal.id,
+      currency: 'USD',
+    });
+    expect(suggestUsd.currency).toBe('USD');
+    expect(suggestUsd.dealAmount).toBeNull();
   });
 
   it('preserves VND / 10% VAT / Vietnamese PDF and single-currency reports for vn orgs', async () => {

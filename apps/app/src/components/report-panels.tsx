@@ -393,10 +393,25 @@ export function QuotesPanel({ slug }: { slug: string }) {
     </Link>
   );
   const of = (status: string) => report.data?.byStatus.find((s) => s.status === status);
-  const total = report.data ? report.data.byStatus.reduce((n, s) => n + s.count, 0) : 0;
   const reportCurrency = report.data?.currency ?? orgBaseCurrency;
   const currencyGroups = report.data?.byCurrency ?? [];
   const isMixedCurrencies = Boolean(report.data?.mixedCurrencies && currencyGroups.length > 1);
+  // Dimensionless counts sum safely across currencies; monetary totals stay grouped per currency so a zero-base-currency mixed report never appears empty.
+  const countOfStatus = (status: string): number => {
+    if (!report.data) return 0;
+    if (!isMixedCurrencies) return of(status)?.count ?? 0;
+    return currencyGroups.reduce((n, g) => n + (g.byStatus.find((s) => s.status === status)?.count ?? 0), 0);
+  };
+  const sentCount = !report.data
+    ? 0
+    : !isMixedCurrencies
+      ? report.data.sent.count
+      : currencyGroups.reduce((n, g) => n + g.sent.count, 0);
+  const total = !report.data
+    ? 0
+    : !isMixedCurrencies
+      ? report.data.byStatus.reduce((n, s) => n + s.count, 0)
+      : currencyGroups.reduce((n, g) => n + g.byStatus.reduce((gn, s) => gn + s.count, 0), 0);
   const formatSentTotal = (): string => {
     if (!report.data) return f.money('0', reportCurrency);
     if (!isMixedCurrencies) return f.money(report.data.sent.total, reportCurrency);
@@ -442,32 +457,32 @@ export function QuotesPanel({ slug }: { slug: string }) {
               density="compact"
               label={t('sent')}
               value={<MoneyText>{formatSentTotal()}</MoneyText>}
-              hint={t('count', { count: report.data.sent.count })}
+              hint={t('count', { count: sentCount })}
             />
             <StatCard
               density="compact"
               label={t('waiting')}
               value={<MoneyText>{formatStatusTotal('sent', of('sent')?.total ?? '0')}</MoneyText>}
-              hint={t('count', { count: of('sent')?.count ?? 0 })}
+              hint={t('count', { count: countOfStatus('sent') })}
             />
             <StatCard
               density="compact"
               label={t('accepted')}
               value={<MoneyText>{formatStatusTotal('accepted', of('accepted')?.total ?? '0')}</MoneyText>}
-              hint={t('count', { count: of('accepted')?.count ?? 0 })}
+              hint={t('count', { count: countOfStatus('accepted') })}
             />
             <StatCard
               density="compact"
               label={t('declined')}
               value={<MoneyText>{formatStatusTotal('declined', of('declined')?.total ?? '0')}</MoneyText>}
-              hint={t('count', { count: of('declined')?.count ?? 0 })}
+              hint={t('count', { count: countOfStatus('declined') })}
             />
           </StatStrip>
           <DataTable head={[t('status'), t('quotes'), t('amount')]} numeric={[1, 2]}>
             {report.data.byStatus.map((s) => (
               <TableRow key={s.status}>
                 <TableCell className="text-sm">{t(`statuses.${s.status}`)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.number(s.count)}</TableCell>
+                <TableCell className="text-right text-sm tabular-nums">{f.number(countOfStatus(s.status))}</TableCell>
                 <TableCell className="text-right text-sm tabular-nums">{formatStatusTotal(s.status, s.total)}</TableCell>
               </TableRow>
             ))}

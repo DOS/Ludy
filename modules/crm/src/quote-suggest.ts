@@ -50,11 +50,12 @@ export const quoteSuggestSource = defineQuery({
       .select(['base_currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    const orgBaseCurrency = tenant?.base_currency ?? 'VND';
+    const orgBaseCurrency = (tenant?.base_currency ?? 'VND').trim().toUpperCase();
     const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
+    const storedDealCurrency = (row.currency || 'VND').trim().toUpperCase();
     // Temporary fallback until #11193 switches deal creation to tenant.base_currency on global orgs.
-    const dealCurrency = row.currency && row.currency !== 'VND' ? row.currency : orgBaseCurrency;
-    const currency = input.currency ?? dealCurrency;
+    const defaultQuoteCurrency = storedDealCurrency !== 'VND' ? storedDealCurrency : orgBaseCurrency;
+    const currency = (input.currency ?? defaultQuoteCurrency).trim().toUpperCase();
     const setting = await sql<{ auto_draft: boolean }>`SELECT auto_draft FROM ludy_kernel.conversation_setting WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
     const wordsAllowed = setting.rows[0]?.auto_draft ?? true;
     const messages: string[] = [];
@@ -95,8 +96,8 @@ export const quoteSuggestSource = defineQuery({
       vatRate: r.vat_rate,
     }));
     const amount = money(row.amount);
-    // Never pass a deal's amount as a price source when the quote is denominated in a different currency.
-    const dealAmount = currency === dealCurrency && amount.greaterThan(0) ? amount.toFixed() : null;
+    // Never pass a deal's amount as a price source when the quote currency differs from the deal's actual stored currency.
+    const dealAmount = currency === storedDealCurrency && amount.greaterThan(0) ? amount.toFixed() : null;
     return {
       dealTitle: row.title,
       dealAmount,
