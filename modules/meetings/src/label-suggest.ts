@@ -5,8 +5,8 @@
 import { MEETING_LABELS_MAX, zSummaryRef, zSummaryStart, zSummaryStarted, zSummaryStatus } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { isSummaryEnabled, lockRecorderMeeting } from './summary-run.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
 const LABEL_SUGGEST_FEATURE = 'meetings.label_suggest';
 
@@ -21,9 +21,21 @@ export const labelSuggestStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the label by hand');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for labels');
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for labels');
+    }
+    // Hold the meeting row FOR NO KEY UPDATE and re-verify active retention and recorder ownership before counting labels or starting a metered Vy run (#11210).
+    await lockRecorderMeeting(
+      ctx.trx,
+      ctx.orgId,
+      input.meetingId,
+      userId,
+      now,
+      () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for labels'),
+    );
     // A count of the labels the recorder reads (the table's row policy), at most five rows.
     const have = await ctx.trx
       .selectFrom('ludy_meetings.meeting_label')
@@ -46,8 +58,9 @@ export const labelSuggestStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    const reason = meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase() ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });

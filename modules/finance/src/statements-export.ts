@@ -73,6 +73,7 @@ function statementSheet(
   notices: readonly string[] = [],
   // The codes of total assets and total sources the unbalanced warnings of the columns name.
   totals: { assets: string; sources: string } = { assets: '200', sources: '500' },
+  currency = 'VND',
 ): { sheet: ExcelJS.Worksheet; columnCount: number } {
   const sheet = workbook.addWorksheet(name);
   const columnCount = 3 + comparisons.length * 3;
@@ -100,7 +101,7 @@ function statementSheet(
   comparisons.forEach((c, i) => {
     const suffix = comparisons.length > 1 && c.varianceSuffix ? ` ${c.varianceSuffix}` : '';
     setText(head.getCell(`compare${i}`), c.header);
-    setText(head.getCell(`deltaVnd${i}`), `Chênh lệch${suffix} (VND)`);
+    setText(head.getCell(`deltaVnd${i}`), `Chênh lệch${suffix} (${currency})`);
     setText(head.getCell(`deltaPct${i}`), `Chênh lệch${suffix} (%)`);
   });
   head.font = { bold: true };
@@ -159,6 +160,7 @@ export async function buildStatementsWorkbook(
   // The form's own name: B01-DNN / B02-DNN under Circular 133, B 01-DN / B 02-DN under Circular 99.
   const form = tt99 ? 'DN' : 'DNN';
   const totals = b01For(statements.regime ?? 'tt133');
+  const currency = (statements.currency ?? 'VND').trim().toUpperCase();
   const b01 = statementSheet(
     workbook,
     `B01-${form}`,
@@ -181,6 +183,7 @@ export async function buildStatementsWorkbook(
       : [],
     tt99 ? [B01_TT99_DRAFT] : [],
     totals,
+    currency,
   );
   if (!statements.b01.balanced) {
     const note = b01.sheet.addRow([]);
@@ -220,6 +223,9 @@ export async function buildStatementsWorkbook(
           ]
         : []),
     ],
+    [],
+    totals,
+    currency,
   );
   if (tt99) setText(b02.sheet.addRow([]).getCell('label'), TT99_NOTICE);
   const extraSheets: Array<{ sheet: ExcelJS.Worksheet; columnCount: number }> = [];
@@ -245,6 +251,8 @@ export async function buildStatementsWorkbook(
           ]
         : [],
       [B03_DRAFT_NOTICE],
+      totals,
+      currency,
     );
     extraSheets.push(b03);
   }

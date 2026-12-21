@@ -15,6 +15,7 @@ import {
   DIGEST_ITEMS_MAX,
   DIGEST_MEETINGS_MAX,
   SERIES_TASK_STATUSES,
+  followupClean,
   zAskStarted,
   zBriefEmpty,
   zDigestAsk,
@@ -24,14 +25,87 @@ import {
   type DigestMeeting,
   type DigestStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { dayAfter, vnDay, vnDayStart } from './retention.ts';
 import { openItemsOfBatch } from './series.ts';
-import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES, clockNow } from './transcript.ts';
+
+export { clockNow };
 
 export const DIGEST_FEATURE = 'meetings.digest';
+export const DIGEST_START_LOCK_PREFIX = 'meetings.digest.start';
+/** Maximum JSONB decision entries scanned per meeting so pathological arrays stay bounded. */
+export const DIGEST_DECISIONS_SCAN_MAX = DIGEST_DECISIONS_MAX * 4;
+
+/** Require a direct authenticated user actor, rejecting system/agent actors and delegated MCP grants. */
+function directUserOf(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  const userId = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+  if (userId === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  return userId;
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.digest.start` calls per (org, user). */
+export function digestStartLockKey(orgId: string, userId: string): string {
+  return `${DIGEST_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
+async function lockDigestStart(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
+  const key = digestStartLockKey(orgId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the digest DomainError code and HTTP status (fail closed). */
+export function assertDigestVyAllowed(reason: DigestStatus['reason']): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('DIGEST_OFF', 422, 'Vy writing the weekly recap is not turned on here');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  }
+  throw new DomainError('DIGEST_OFF', 422, 'Vy writing the weekly recap is not turned on here');
+}
+
+/** Strips lone surrogates, controls, newlines, BiDi/zero-width invisibles, and outer whitespace from a decision entry. */
+export function sanitizeDigestDecision(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return followupClean(raw, true);
+}
+
+/** Extracts cleaned, non-empty decisions from a meeting's JSONB array, bounding both scanned entries and kept items. */
+export function extractDigestDecisions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const scanLimit = Math.min(raw.length, DIGEST_DECISIONS_SCAN_MAX);
+  // Keep at most DIGEST_DECISIONS_MAX + 1 valid decisions per meeting so digestFacts can still detect `cut`.
+  const keepLimit = DIGEST_DECISIONS_MAX + 1;
+  const out: string[] = [];
+  for (let i = 0; i < scanLimit; i += 1) {
+    const cleaned = sanitizeDigestDecision(raw[i]);
+    if (cleaned === '') continue;
+    out.push(cleaned);
+    if (out.length >= keepLimit) break;
+  }
+  return out;
+}
+
+/** Converts a DB `started_at` value into a finite ISO 8601 string, falling back to `fallback` so corrupt values never throw RangeError. */
+export function safeStartedAtIso(raw: unknown, fallback: Date): string {
+  if (raw instanceof Date) {
+    if (Number.isFinite(raw.getTime())) return raw.toISOString();
+  } else if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
+  } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
+  }
+  return Number.isFinite(fallback.getTime()) ? fallback.toISOString() : new Date(0).toISOString();
+}
 
 export const digestFacts = defineQuery({
   name: 'meetings.digest.facts',
@@ -39,9 +113,9 @@ export const digestFacts = defineQuery({
   access: ROLES,
   sensitive: true,
   handler: async (ctx, input): Promise<DigestFacts> => {
-    userOf(ctx.actor);
+    directUserOf(ctx.actor);
     // The window is Vietnam calendar days, as the card's date is: "7 days" is today and the 6 days before it, from the start of that day, so a meeting at 08:00 last Friday is still there on Friday afternoon (#7313).
-    const now = new Date();
+    const now = clockNow(ctx);
     const since = new Date(vnDayStart(dayAfter(now, -(input.days - 1))));
     // The meetings the caller reads (row security), not yet past their text date, that have something to show (a published decision, or a published item still open: the same rules the facts below keep), newest first.
     // A meeting whose published result holds no decision, or whose items are all finished, takes no place: the limit counts the meetings that can show something, so older meetings with a decision are not pushed out
@@ -92,10 +166,15 @@ export const digestFacts = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', ids)
+      .orderBy('meeting_id')
+      .orderBy('id')
+      .limit(DIGEST_MEETINGS_MAX)
       .execute();
-    const decisionsOf = new Map(
-      results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '')] as const),
-    );
+    const decisionsOf = new Map<string, string[]>();
+    for (const r of results) {
+      const cleaned = extractDigestDecisions(r.decisions);
+      if (cleaned.length > 0) decisionsOf.set(r.meeting_id, cleaned);
+    }
     const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
     const out: DigestMeeting[] = [];
     let decisionsLeft = DIGEST_DECISIONS_MAX;
@@ -111,7 +190,9 @@ export const digestFacts = defineQuery({
       if (decisions.length < allDecisions.length || items.length < allItems.length) cut = true;
       decisionsLeft -= decisions.length;
       itemsLeft -= items.length;
-      if (decisions.length > 0 || items.length > 0) out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), decisions, items });
+      if (decisions.length > 0 || items.length > 0) {
+        out.push({ meetingId: meeting.id, title: meeting.title, startedAt: safeStartedAtIso(meeting.started_at, now), decisions, items });
+      }
     }
     return zDigestFacts.parse({ days: input.days, meetings: out, cut, empty: out.length === 0 });
   },
@@ -124,7 +205,7 @@ export const digestStatus = defineQuery({
   input: zBriefEmpty,
   access: ROLES,
   handler: async (ctx): Promise<DigestStatus> => {
-    userOf(ctx.actor);
+    directUserOf(ctx.actor);
     const reason = await vyReason(ctx);
     return zDigestStatus.parse({ enabled: reason === null, reason, estimate: null });
   },
@@ -140,8 +221,12 @@ export const digestStart = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx) => {
-    userOf(ctx.actor);
-    if (!isSummaryEnabled()) throw new DomainError('DIGEST_OFF', 422, 'Vy writing the weekly recap is not turned on here');
+    const userId = directUserOf(ctx.actor);
+    // Reject off/forbidden/paused/spent callers before taking the advisory lock so blocked calls never contend on locks.
+    assertDigestVyAllowed(await vyReason(ctx));
+    await lockDigestStart(ctx.trx, ctx.orgId, userId);
+    // Re-check under the advisory lock so a kill switch, permission change, or budget exhaustion while waiting cannot start a run.
+    assertDigestVyAllowed(await vyReason(ctx));
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: DIGEST_FEATURE, subjectType: DIGEST_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });
     return zAskStarted.parse({ runId: started.runId });

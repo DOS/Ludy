@@ -18,6 +18,7 @@ import {
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { CLOSING_ACCOUNT } from './domain/tt133-reports.ts';
 import { averageOf, basisMonths, buildExpenseVariance, monthBounds, sourceKindOf, type BooksRow, type MonthAmounts, type VarianceLine } from './domain/expense-variance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -151,7 +152,10 @@ async function accountNames(ctx: QueryContext, regime: string, version: string, 
 const text = (value: DecimalValue): string => (value.isZero() ? '0' : value.toFixed());
 
 export async function financeExpenseVariance(ctx: QueryContext, input: { month: string; legalEntityId?: string | undefined }): Promise<FinanceExpenseVariance> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
   const today = await databaseToday(ctx.trx);
   // A month in progress against whole months would flag false drops: only an ended month is compared.
   if (input.month >= today.slice(0, 7)) throw monthNotEnded();
@@ -167,7 +171,7 @@ export async function financeExpenseVariance(ctx: QueryContext, input: { month: 
     .where('legal_entity_id', '=', entity)
     .executeTakeFirst();
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
-  const result = buildExpenseVariance(input.month, amounts, books, booksStart);
+  const result = buildExpenseVariance(input.month, amounts, books, booksStart, bookCurrency);
   const window = { from: monthBounds(basis.average[0] ?? basis.previous).from, to: monthBounds(input.month).to };
   const any = await ctx.trx
     .selectFrom('ludy_finance.journal_entry')
@@ -192,8 +196,8 @@ export async function financeExpenseVariance(ctx: QueryContext, input: { month: 
       .filter((r) => r.line_code === line.code && (r.party_id !== null || r.entry_id !== null))
       .map((r): ExpenseVarianceContributor => {
         const amount = new Decimal(r.m_net ?? '0');
-        // The basis that flagged the line: the month before, or the average of the three months (rounded half up to whole dong, like the line's own).
-        const basisAmount = line.against === 'previous' ? new Decimal(r.p_net ?? '0') : averageOf([new Decimal(r.a_sum ?? '0').dividedBy(3)]);
+        // The basis that flagged the line: the month before, or the average of the three months (rounded half up to the book currency's minor units, like the line's own).
+        const basisAmount = line.against === 'previous' ? new Decimal(r.p_net ?? '0') : averageOf([new Decimal(r.a_sum ?? '0').dividedBy(3)], bookCurrency);
         const party = r.party_id ? parties.get(r.party_id) : undefined;
         return {
           kind: r.party_id ? 'supplier' : 'voucher',

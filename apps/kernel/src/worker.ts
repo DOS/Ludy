@@ -36,6 +36,12 @@ import { PROJECTS_SOP_PLAYBOOK_SWEEP_MS, sweepProjectsSopPlaybooks } from './pro
 import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
+import {
+  runProjectsPortalZnsDeliverJob,
+  sweepProjectsPortalNotificationOverdue,
+  sweepProjectsPortalZnsStale,
+  type ProjectsPortalZnsDeliverJob,
+} from './projects-portal-notify-worker.ts';
 import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
 import {
   PROJECTS_AUTOMATION_OVERDUE_CRON,
@@ -3320,12 +3326,48 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           );
         }
       }
+      // Client Portal overdue approval/payment/doc reminders & stale ZNS settlement (#11180, Wave 36B Slice 1) ride the same zero-egress 15-minute job.
+      try {
+        const portalRemindersDone = await sweepProjectsPortalNotificationOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (portalRemindersDone.created + portalRemindersDone.failures > 0) {
+          console.log(
+            `[projects-portal-reminders] orgs=${portalRemindersDone.orgs} scanned=${portalRemindersDone.scanned} created=${portalRemindersDone.created} notified=${portalRemindersDone.notified} failures=${portalRemindersDone.failures}`,
+          );
+        }
+      } catch (error) {
+        console.error('[projects-portal-reminders] sweep failed', error);
+      }
+      try {
+        const portalZnsStaleDone = await sweepProjectsPortalZnsStale({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (portalZnsStaleDone.settled + portalZnsStaleDone.failures > 0) {
+          console.log(
+            `[projects-portal-zns-stale] orgs=${portalZnsStaleDone.orgs} settled=${portalZnsStaleDone.settled} failures=${portalZnsStaleDone.failures}`,
+          );
+        }
+      } catch (error) {
+        console.error('[projects-portal-zns-stale] sweep failed', error);
+      }
     });
     await boss.schedule(QUEUES.projectsAutomationOverdue, PROJECTS_AUTOMATION_OVERDUE_CRON, null, {
       tz: RETENTION_TZ,
       missed: 'once',
       expireInSeconds: PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
     });
+    await boss.work<ProjectsPortalZnsDeliverJob>(
+      QUEUES.projectsPortalZnsDeliver,
+      { batchSize: 1 },
+      async ([job]) => {
+        if (!job) return;
+        await runProjectsPortalZnsDeliverJob(
+          {
+            runtime: deps.runtime,
+            broker: deps.channels?.broker,
+            publisher: deps.channels?.publishers?.zalo_oa,
+          },
+          job.data,
+        );
+      },
+    );
     await boss.work<ProjectsAutomationWebhookJob>(
       QUEUES.projectsAutomationWebhook,
       { batchSize: 1 },
@@ -5574,6 +5616,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     QUEUES.signSmsDeliver,
                     { orgId: row.org_id, deliveryId } satisfies SignMessagingDeliverJob,
                     { singletonKey: jobKey(row.org_id, QUEUES.signSmsDeliver, deliveryId), retryLimit: 0 },
+                  );
+                }
+              }
+              if (projects && row.type === 'projects.portal.zns_queued') {
+                const notificationId = String(row.payload.notificationId ?? row.payload.notification_id ?? '');
+                if (notificationId) {
+                  await boss.send(
+                    QUEUES.projectsPortalZnsDeliver,
+                    { orgId: row.org_id, notificationId } satisfies ProjectsPortalZnsDeliverJob,
+                    { singletonKey: jobKey(row.org_id, QUEUES.projectsPortalZnsDeliver, notificationId), retryLimit: 0 },
                   );
                 }
               }

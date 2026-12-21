@@ -26,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 
 function serializeParamMap(paramMap: OrderZnsParamMap): string {
   return Object.entries(paramMap)
@@ -233,8 +234,12 @@ function OrderZnsTemplateRow({
 
 export function OrderZnsSettings() {
   const t = useTranslations('quotes.orders.zns');
-  const data = useQuery(orpc.crm.salesOrders.znsTemplates.queryOptions({ input: {} }));
   const channels = useQuery(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }));
+  const znsVisible = useZaloZnsVisible({ channels: channels.data });
+  const data = useQuery({
+    ...orpc.crm.salesOrders.znsTemplates.queryOptions({ input: {} }),
+    enabled: znsVisible,
+  });
   const zaloChannels = (channels.data ?? []).filter((c) => c.provider === 'zalo_oa' && c.status === 'active');
 
   const [channelConnectionId, setChannelConnectionId] = useState('');
@@ -274,6 +279,8 @@ export function OrderZnsSettings() {
       monthlyCapVnd: monthlyCapVnd.trim(),
     });
   };
+
+  if (!znsVisible) return null;
 
   return (
     <section className="space-y-4 border-t border-border pt-4" aria-label={t('settingsTitle')}>
@@ -381,7 +388,11 @@ export function OrderZnsPanel({
   canEdit: boolean;
 }) {
   const t = useTranslations('quotes.orders.zns');
-  const panel = useQuery(orpc.crm.salesOrders.znsPanel.queryOptions({ input: { orderId } }));
+  const znsVisible = useZaloZnsVisible();
+  const panel = useQuery({
+    ...orpc.crm.salesOrders.znsPanel.queryOptions({ input: { orderId } }),
+    enabled: znsVisible,
+  });
   const [noticeType, setNoticeType] = useState<OrderZnsNoticeType>('order_confirmed');
   const [sentInfo, setSentInfo] = useState<string | null>(null);
 
@@ -419,6 +430,8 @@ export function OrderZnsPanel({
   const selectedEnabled = enabledTemplates.some((tmpl) => tmpl.noticeType === noticeType);
   const effectiveNoticeType = selectedEnabled ? noticeType : (enabledTemplates[0]?.noticeType ?? 'order_confirmed');
   const canSendNow = Boolean(d && d.blockedReason === null && enabledTemplates.length > 0);
+
+  if (!znsVisible) return null;
 
   return (
     <section

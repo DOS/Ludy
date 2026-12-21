@@ -62,19 +62,34 @@ export interface ConsentInput {
 
 export type ConsentBlocker = ReturnType<typeof startBlocker>;
 
-const INVISIBLE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+const LONE_SURROGATE_RE = /\p{Cs}+/gu;
+const INVISIBLE_TITLE_CHARS_RE =
+  /(?:[\p{Cc}\p{Cf}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function visibleTitle(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(INVISIBLE_CONTROL_OR_FORMAT_RE, '').trim();
+  return raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(INVISIBLE_TITLE_CHARS_RE, '')
+    .normalize('NFC')
+    .trim();
 }
 
 // Why a recording cannot start yet, or null. An unknown consent method counts as none.

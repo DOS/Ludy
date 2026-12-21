@@ -9,8 +9,8 @@ import { zId, zLocalDate, zMoney } from './schemas.ts';
 // A customer rarely has more open invoices than this on the switch date; the cap keeps a request small and the readers bounded.
 export const OPENING_INVOICES_MAX_PER_LINE = 200;
 
-// A whole positive amount of VND as text; the command refuses zero.
-const zWholeVnd = z.string().regex(/^\d{1,16}$/, 'whole amount');
+// A non-negative book-currency amount as text (up to 4 decimals); the command enforces the org's minor-unit scale and refuses zero.
+const zBookAmount = z.string().regex(/^\d{1,16}(?:\.\d{1,4})?$/, 'book-currency amount');
 
 export const zOpeningInvoiceRow = z.object({
   // As printed on the invoice; 1 to 50 characters after trimming.
@@ -18,7 +18,7 @@ export const zOpeningInvoiceRow = z.object({
   issueDate: zLocalDate,
   // Null: the due date is the issue date plus the terms the readers use for an invoice with no due date.
   dueDate: zLocalDate.nullable(),
-  amount: zWholeVnd,
+  amount: zBookAmount,
 });
 export type OpeningInvoiceRow = z.infer<typeof zOpeningInvoiceRow>;
 

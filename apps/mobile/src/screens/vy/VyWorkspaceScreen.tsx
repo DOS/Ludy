@@ -32,6 +32,7 @@ import {
   createIdempotencyKey,
   formatDateTimeShort,
   formatMoney,
+  resolveOrgCurrency,
   type Locale,
 } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
@@ -173,6 +174,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
   });
 
   const resolvedOrgId = orgId ?? orgDetailQuery.data?.orgId ?? null;
+  const orgBaseCurrency = orgDetailQuery.data?.baseCurrency ?? null;
   const permissionsLoaded = orgDetailQuery.isSuccess;
   const vyAllowed = canUseVy(orgDetailQuery.data?.permissions);
 
@@ -561,7 +563,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
                           </Text>
                           {item.amount ? (
                             <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
-                              {formatMoney(item.amount, item.currency ?? 'VND', locale)}
+                              {formatMoney(item.amount, resolveOrgCurrency(item.currency, orgBaseCurrency), locale)}
                             </Text>
                           ) : null}
                         </View>

@@ -17,6 +17,7 @@ import {
   type ExpenseBudgetStatus,
 } from '@ludy/kernel-contract';
 import { addMonths, booksOnDate, monthBounds, type BooksRow, type MonthAmounts } from './expense-variance.ts';
+import { minorUnits } from './money.ts';
 
 const ZERO = new Decimal(0);
 const HUNDRED = new Decimal(100);
@@ -199,6 +200,7 @@ export interface BuildExpenseBudgetsInput {
   monthlyAmounts: readonly MonthAmounts[];
   manualBudgets: ReadonlyMap<ExpenseBudgetCategory, string>;
   orgRules?: readonly OrgAccountCategoryRule[] | undefined;
+  bookCurrency?: string | undefined;
 }
 
 export interface BuildExpenseBudgetsOutput {
@@ -211,6 +213,7 @@ export interface BuildExpenseBudgetsOutput {
 
 /** Build the complete Budget vs Actual view for one legal entity and month. */
 export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpenseBudgetsOutput {
+  const scale = minorUnits((input.bookCurrency ?? 'VND').trim().toUpperCase());
   const { regime, chartVersion, months: defaultMonthsUsed } = usableDefaultMonths(input.month, input.today, input.books, input.booksStart);
 
   // Aggregate net operating expenses by month and category.
@@ -240,7 +243,7 @@ export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpen
     let defaultBudget = ZERO;
     if (defaultMonthsUsed.length > 0) {
       const sum = defaultMonthsUsed.reduce((acc, m) => acc.plus(monthAmount(m, category)), ZERO);
-      const avg = sum.dividedBy(defaultMonthsUsed.length).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      const avg = sum.dividedBy(defaultMonthsUsed.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
       defaultBudget = avg.lessThan(ZERO) ? ZERO : avg;
     }
 

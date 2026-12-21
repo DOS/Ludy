@@ -121,6 +121,22 @@ describe('the build-time policy (apps/app/vite-csp.ts)', () => {
     expect(() => cspOriginsFromEnv({ VITE_API_URL: API, VITE_STORAGE_ORIGIN: 'http://files.example.com' })).toThrow(/VITE_STORAGE_ORIGIN must be https/);
     expect(cspOriginsFromEnv({ VITE_API_URL: 'http://localhost:8080' })?.apiOrigin).toBe('http://localhost:8080');
   });
+
+  it('includes VITE_API_URL_ALIASES API origins in connect-src, media-src, and frame-src (#11158)', () => {
+    const origins = cspOriginsFromEnv({
+      VITE_API_URL: 'https://api.ludy.vn',
+      VITE_API_URL_ALIASES: 'https://app.ludy.so=https://api.ludy.so',
+    });
+    expect(origins?.apiAliasOrigins).toEqual(['https://api.ludy.so']);
+    const policy = metaCsp(origins!);
+    expect(policy).toContain("connect-src 'self' https://api.ludy.vn https://api.ludy.so");
+    expect(policy).toContain("media-src 'self' blob: https://api.ludy.vn https://api.ludy.so");
+    expect(policy).toContain('frame-src https://api.ludy.vn https://api.ludy.so');
+    expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so=http://api.ludy.so' })).toThrow(/must be https/);
+    expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so/path=https://api.ludy.so' })).toThrow(/origin only/);
+    expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so=https://*.ludy.so' })).toThrow(/wildcard/);
+    expect(() => cspOriginsFromEnv({ VITE_API_URL_ALIASES: 'https://app.ludy.so=https://api.ludy.so' })).toThrow(/requires VITE_API_URL/);
+  });
 });
 
 describe('the ignored build step', () => {

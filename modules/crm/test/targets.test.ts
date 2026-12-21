@@ -145,4 +145,43 @@ describe('sales target period and attainment calculations (#9551 Slice 2)', () =
       attainmentPct: '75.0',
     });
   });
+
+  it('uses org base currency and exposes other-currency metadata for USD global orgs (#11193)', () => {
+    const u1 = '00000000-0000-4000-8000-000000000001';
+    const progress = computeSalesTargetProgress({
+      periodKind: 'month',
+      periodStart: '2026-05-01',
+      periodEnd: '2026-05-31',
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR'],
+      targets: [
+        {
+          id: '00000000-0000-4000-8000-000000000020',
+          periodKind: 'month',
+          periodStart: '2026-05-01',
+          periodEnd: '2026-05-31',
+          scopeKind: 'org',
+          userId: null,
+          targetAmount: '50000.00',
+          currency: 'USD',
+          createdAt: '2026-05-01T00:00:00.000Z',
+          updatedAt: '2026-05-01T00:00:00.000Z',
+        },
+      ],
+      wonByOwner: [{ user_id: u1, deal_count: 1, amount: '12500.50' }],
+      openByOwner: [{ user_id: u1, deal_count: 2, amount: '8000.25' }],
+      memberOptions: [{ userId: u1, name: 'Alex Morgan', role: 'member' }],
+    });
+
+    expect(progress.currency).toBe('USD');
+    expect(progress.otherCurrencyCount).toBe(2);
+    expect(progress.otherCurrencies).toEqual(['EUR']);
+    expect(progress.org.currency).toBe('USD');
+    expect(progress.org.targetAmount).toBe('50000');
+    expect(progress.org.actualWonAmount).toBe('12500.5');
+    expect(progress.org.openPipelineAmount).toBe('8000.25');
+    expect(progress.org.remainingAmount).toBe('37499.5');
+    expect(progress.org.attainmentPct).toBe('25.0');
+  });
 });

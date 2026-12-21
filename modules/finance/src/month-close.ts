@@ -8,15 +8,18 @@ import { sql } from 'kysely';
 import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
+import { minorUnits } from './domain/money.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
 import { buildMonthClose, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
@@ -213,6 +216,8 @@ async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): P
 // missing, as the year-end item does, and the Fixed assets screen is where its refusal is shown.
 async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
   if (!monthOver(b, today)) return null;
+  const bookCurrency = await orgBookCurrency(ctx);
+  const minorFactor = new Decimal(10).pow(minorUnits(bookCurrency)).toFixed(0);
   const { rows } = await sql<{ has_assets: boolean; has_open: boolean }>`
     WITH posted_assets AS (
       SELECT DISTINCT dl.asset_id
@@ -251,14 +256,14 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
             CASE
               WHEN month_calc.month_index < f.months - 1
               THEN pg_catalog.div(
-                f.cost - f.brought_forward_amount,
+                (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                 NULLIF(f.months - f.brought_forward_months, 0)::numeric
-              )
+              ) / ${minorFactor}::numeric
               ELSE (f.cost - f.brought_forward_amount)
-                - pg_catalog.div(
-                  f.cost - f.brought_forward_amount,
+                - (pg_catalog.div(
+                  (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                   NULLIF(f.months - f.brought_forward_months, 0)::numeric
-                )
+                ) / ${minorFactor}::numeric)
                 * (f.months - f.brought_forward_months - 1)
             END
           ) > 0

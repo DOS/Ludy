@@ -87,8 +87,14 @@ export const AI_FEATURES = {
   'finance.owner_tax_brief': 'finance',
   // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.supplier_risk_summary': 'finance',
+  // Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093): reads strictly aggregate counts by category/status and total CIT exposure VND only (zero vendor names, zero MSTs, zero invoice numbers, zero UUIDs), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.cit_evidence_summary': 'finance',
+  // Ly coworker's metered strictly PII-free Tax-Audit Dossier readiness brief (Wave 8B-1, #11096): reads strictly scope/period, 5-folder file counts, 7-account closed statuses, and missing-source counts only (zero VND amounts, zero vendor names, zero MSTs, zero document IDs/UUIDs), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.tax_dossier_readiness': 'finance',
   // Ly coworker's metered PII-free Working Capital (DSO/DPO), AR/AP Aging & Concentration executive commentary (Wave 7C-2A, #10960): reads strictly aggregate aging buckets, DSO/DPO/gap days, Top-3 concentration percentages, and watchlist aggregate count/VND only (zero party names, zero MSTs, zero contact details), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.working_capital_commentary': 'finance',
+  // Ly coworker's metered PII-free Inventory Capital Health executive commentary (Wave 8C-1, #11094): reads strictly aggregate GL/sub-ledger balances, 60/90/180d+ aging totals, DIO days, negative-stock/unpriced/unclosed counts, and TT48 TK 2294 readiness flags only (zero SKU names/codes, zero supplier names, zero document IDs), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.inventory_health_commentary': 'finance',
   // Ly coworker's metered PII-free Comparative Financial Statement Variance commentary (Wave 7C-1A, #10958): reads strictly aggregated statement line codes, numeric deltaVnd/deltaPct, and period labels only (zero counterparty names, zero MSTs, zero voucher descriptions), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.statement_variance_commentary': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
@@ -294,6 +300,8 @@ export const AI_FEATURES = {
   'projects.change_order_draft': 'projects',
   // Vy's on-demand Legal-Clause Polisher, Handover Terms Polisher & Unsigned-Document Follow-Up Drafter (#10710, Wave 34A Slice 3): zero tools, <<< >>> fenced untrusted text, hard internal-margin/retro/PII redaction, decimal.js number/currency verifier + 100% deterministic VI/EN fallback; zero DB writes or auto-sends.
   'projects.esign_handoff_draft': 'projects',
+  // Vy's on-demand Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor (#11108, Wave 36A Slice 3): zero tools, <<< >>> fenced untrusted freelancer submissions, deterministic decimal.js risk flags & PIT reminder, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.work_order_audit': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
   // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

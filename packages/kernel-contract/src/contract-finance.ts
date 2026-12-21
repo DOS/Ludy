@@ -470,11 +470,33 @@ import {
   zCarryForwardResolveOut,
 } from './finance-month-end.ts';
 import {
+  zCitEvidenceChecklistAsk,
+  zCitEvidenceChecklistOut,
+  zCitEvidenceSummaryAsk,
+  zCitEvidenceSummaryOut,
+} from './finance-cit-evidence.ts';
+import {
+  zTbSupportingRollForwardAsk,
+  zTbSupportingRollForwardOut,
+  zTaxAuditDossierAsk,
+  zTaxAuditDossierExportAsk,
+  zTaxAuditDossierExportOut,
+  zTaxAuditDossierPreviewOut,
+  zTaxAuditDossierReadinessAsk,
+  zTaxAuditDossierReadinessOut,
+} from './finance-tax-audit-dossier.ts';
+import {
   zFinanceWorkingCapitalAsk,
   zFinanceWorkingCapitalCommentaryAsk,
   zFinanceWorkingCapitalCommentaryOut,
   zFinanceWorkingCapitalOut,
 } from './finance-working-capital.ts';
+import {
+  zFinanceInventoryHealthAsk,
+  zFinanceInventoryHealthCommentaryAsk,
+  zFinanceInventoryHealthCommentaryOut,
+  zFinanceInventoryHealthOut,
+} from './finance-inventory-health.ts';
 import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
@@ -1473,6 +1495,12 @@ export const financeContractParts = {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
     supplierRisk: oc.input(zSupplierRiskScanAsk).output(zSupplierRiskScanOut),
     supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
+    citEvidenceChecklist: oc.input(zCitEvidenceChecklistAsk).output(zCitEvidenceChecklistOut),
+    citEvidenceSummary: oc.input(zCitEvidenceSummaryAsk).output(zCitEvidenceSummaryOut),
+    tbSupportingRollForward: oc.input(zTbSupportingRollForwardAsk).output(zTbSupportingRollForwardOut),
+    taxAuditDossierPreview: oc.input(zTaxAuditDossierAsk).output(zTaxAuditDossierPreviewOut),
+    taxAuditDossierExport: oc.input(zTaxAuditDossierExportAsk).output(zTaxAuditDossierExportOut),
+    taxAuditDossierReadiness: oc.input(zTaxAuditDossierReadinessAsk).output(zTaxAuditDossierReadinessOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
@@ -1502,6 +1530,11 @@ export const financeContractParts = {
   financeWorkingCapital: {
     workbench: oc.input(zFinanceWorkingCapitalAsk).output(zFinanceWorkingCapitalOut),
     commentary: oc.input(zFinanceWorkingCapitalCommentaryAsk).output(zFinanceWorkingCapitalCommentaryOut),
+  },
+  // Wave 8C-1 (Refs #11094): Inventory Capital Health (60/90/180d+ aging, negative-stock & unclosed COGS TK 632, GL 152-156 tie-out, TT48 TK 2294 hint & Ly commentary).
+  financeInventoryHealth: {
+    workbench: oc.input(zFinanceInventoryHealthAsk).output(zFinanceInventoryHealthOut),
+    commentary: oc.input(zFinanceInventoryHealthCommentaryAsk).output(zFinanceInventoryHealthCommentaryOut),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of

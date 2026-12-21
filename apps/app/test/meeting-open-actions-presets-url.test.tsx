@@ -752,7 +752,7 @@ describe('MeetingOpenActions quick-triage chips, URL sync, org reset, and checkl
       expect(loc.search).toContain('oaOwner=unassigned');
 
       // Group by meeting syncs oaGroup=meeting and copy checklist respects grouping.
-      const groupSelect = container.querySelector('#open-actions-group-by');
+      const groupSelect = container.querySelector('[data-testid="open-actions-group-select"]');
       await act(async () => {
         if (groupSelect) setSelectValue(groupSelect, 'meeting');
       });
@@ -784,7 +784,7 @@ describe('MeetingOpenActions quick-triage chips, URL sync, org reset, and checkl
       expect(loc.search).toContain('oaGroup=meeting');
 
       // Typing in search debounces URL sync and flushes immediately on blur (syncing filters.q, Reset, and oaQ).
-      const searchInput = container.querySelector('#open-actions-q');
+      const searchInput = container.querySelector('[data-testid="open-actions-search-input"]');
       const beforeSearchCalls = replaceCalls.length;
       await act(async () => {
         if (searchInput) typeInput(searchInput, 'hợp đồng');
@@ -864,7 +864,7 @@ describe('MeetingOpenActions quick-triage chips, URL sync, org reset, and checkl
       expect(container.querySelector('[data-testid="open-actions-preset-mine"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelector('[data-testid="open-actions-preset-overdue"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelector('[data-testid="open-actions-grouped-owner"]')).not.toBeNull();
-      expect((container.querySelector('#open-actions-q') as FakeDomNode | null)?.value).toBe('báo giá');
+      expect((container.querySelector('[data-testid="open-actions-search-input"]') as FakeDomNode | null)?.value).toBe('báo giá');
       expect(container.querySelector('[data-testid="open-actions-copy-checklist"]')?.textContent).toBe(
         en.meetings.openActions.copyChecklist,
       );

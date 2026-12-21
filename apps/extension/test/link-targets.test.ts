@@ -78,7 +78,7 @@ describe('extension linkTargets (#8723)', () => {
     const bodies: unknown[] = [];
     const client = createClient('https://api.ludy.vn', 'crx_tok', async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return jsonResponse(200, { json: { meetingId: 'mtg-1' } });
+      return jsonResponse(200, { json: { meetingId: '99999999-9999-4999-8999-999999999999' } });
     });
 
     await client.createMeeting({

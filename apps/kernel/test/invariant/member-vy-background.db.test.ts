@@ -183,6 +183,9 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #10855 (Stage 39C, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // #11135 (Stage 39D, Step 0): workforce headcount budget lines and monthly payroll budget plans closed to MCP contexts (graduated in S39D-1).
+  { t: "ludy_hr.headcount_budget_line", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_hr.payroll_budget_plan", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -256,6 +259,9 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_work_order", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_work_order_attachment", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_work_order_submission", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_messaging_settings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_notification", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_zns_consent", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
@@ -264,10 +270,7 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
 const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_rating graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
-  // #11199 (Projects Wave 36B Step 0 -> #11180): client portal messaging settings, notification queue, and PDPL ZNS consent tables.
-  { t: "ludy_projects.portal_messaging_settings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.portal_notification", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.portal_zns_consent", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  // #11180 (Projects Wave 36B Slice 1, graduated from Step 0 #11199): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
@@ -327,6 +330,9 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #10855 (Stage 39C, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // #11135 (Stage 39D, Step 0): workforce headcount budget lines and monthly payroll budget plans closed to member_vy (graduated in S39D-1).
+  { t: "ludy_hr.headcount_budget_line", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_hr.payroll_budget_plan", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,

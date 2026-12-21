@@ -115,20 +115,27 @@ export interface EvaluatedClaimSummary {
   lyFlags: EmployeeAdvanceLyFlag[];
 }
 
-export function evaluateExpenseClaimLines(rawLines: readonly EvaluatedClaimLineInput[]): EvaluatedClaimSummary {
-  const paymentCheckInputs: PaymentCheckInvoice[] = rawLines.map((line) => {
-    const lineTotal = money(line.amountNet).plus(money(line.vatAmount));
-    return {
-      id: String(line.lineNo),
-      issueDate: line.invoiceDate ?? line.expenseDate,
-      total: canonical(lineTotal),
-      paymentMethod: line.paymentMethod === 'bank' ? 'Chuyển khoản' : 'Tiền mặt',
-      sellerTaxCode: line.vendorTaxCode,
-      partyId: line.vendorName,
-    };
-  });
+export function evaluateExpenseClaimLines(
+  rawLines: readonly EvaluatedClaimLineInput[],
+  options?: { localizationPack?: string | undefined },
+): EvaluatedClaimSummary {
+  const isVn = (options?.localizationPack ?? 'vn').trim().toLowerCase() === 'vn';
+  const paymentCheckInputs: PaymentCheckInvoice[] = isVn
+    ? rawLines.map((line) => {
+        const lineTotal = money(line.amountNet).plus(money(line.vatAmount));
+        return {
+          id: String(line.lineNo),
+          issueDate: line.invoiceDate ?? line.expenseDate,
+          total: canonical(lineTotal),
+          paymentMethod: line.paymentMethod === 'bank' ? 'Chuyển khoản' : 'Tiền mặt',
+          sellerTaxCode: line.vendorTaxCode,
+          partyId: line.vendorName,
+        };
+      })
+    : [];
 
-  const flagged = findPaymentChecks(paymentCheckInputs);
+  // Vietnam 5M VND non-cash VAT gate (Decree 181/2025/ND-CP Art. 26) applies strictly to localizationPack === 'vn'.
+  const flagged = isVn ? findPaymentChecks(paymentCheckInputs) : new Set<string>();
 
   let totalNet = new Decimal(0);
   let totalVat = new Decimal(0);

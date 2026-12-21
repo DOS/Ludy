@@ -381,7 +381,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       if (url.endsWith('/api/rpc/notes/clip')) {
         const parsed = JSON.parse(String(init?.body ?? '{}')) as { json: { title: string; body: string; sourceUrl?: string } };
         clipCalls.push(parsed.json);
-        return new Response(JSON.stringify({ json: { noteId: 'n1', revision: 1 } }), { status: 200 });
+        return new Response(JSON.stringify({ json: { noteId: '99999999-9999-4999-8999-999999999999', revision: 1 } }), { status: 200 });
       }
       if (url.endsWith('/api/rpc/meetings/extensionStatus')) {
         const parsed = JSON.parse(String(init?.body ?? '{}')) as { json?: { meetingId?: string } };
@@ -394,7 +394,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
         }
         if (opts.spoofedLegacyMeetingIds?.includes(meetingId)) {
           return new Response(
-            JSON.stringify({ json: { meetingId: 'm-different', status: 'ready', hasAudio: false, hasVideo: false, keepVideo: false, liveNotes: false } }),
+            JSON.stringify({ json: { meetingId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', status: 'ready', hasAudio: false, hasVideo: false, keepVideo: false, liveNotes: false } }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
@@ -898,7 +898,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
     }
 
     const legacyUnownedLost: LostState = {
-      meetingId: 'm-legacy-unowned',
+      meetingId: '10000000-0000-4000-8000-000000000009',
       title: 'Bản rớt cũ bí mật',
       reason: 'tab_closed',
       at: Date.now() - 30_000,
@@ -992,10 +992,15 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       chunkCount: 3,
       updatedAt: Date.now() - 60_000,
     };
+    const legacyMineId = '10000000-0000-4000-8000-000000000001';
+    const legacyOtherId = '10000000-0000-4000-8000-000000000002';
+    const legacySpoofedId = '10000000-0000-4000-8000-000000000003';
+    const legacyHangId = '10000000-0000-4000-8000-000000000004';
+    const legacyLostMineId = '10000000-0000-4000-8000-000000000005';
     const pendingPopup = await mountPopup({
       meTokenId: 'tok-1',
-      ownedLegacyMeetingIds: ['m-legacy-mine'],
-      spoofedLegacyMeetingIds: ['m-legacy-spoofed'],
+      ownedLegacyMeetingIds: [legacyMineId],
+      spoofedLegacyMeetingIds: [legacySpoofedId],
       pendingRecordings: [
         {
           ...base,
@@ -1028,21 +1033,21 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           ...base,
           id: 'rec-legacy-mine',
           scope: 'org1',
-          meetingId: 'm-legacy-mine',
+          meetingId: legacyMineId,
           title: 'Bản lưu cũ của tôi',
         },
         {
           ...base,
           id: 'rec-legacy-other',
           scope: 'org1',
-          meetingId: 'm-legacy-other',
+          meetingId: legacyOtherId,
           title: 'Bản lưu cũ của người khác',
         },
         {
           ...base,
           id: 'rec-legacy-spoofed',
           scope: 'org1',
-          meetingId: 'm-legacy-spoofed',
+          meetingId: legacySpoofedId,
           title: 'Bản lưu cũ giả mạo 200',
         },
       ],
@@ -1060,25 +1065,25 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       expect(text).not.toContain('Bản lưu cũ giả mạo 200');
       expect(pendingPopup.buttonsNamed(VIETNAMESE.discard)).toHaveLength(2);
       expect(new Set(pendingPopup.extensionStatusCalls)).toEqual(
-        new Set(['m-legacy-mine', 'm-legacy-other', 'm-legacy-spoofed']),
+        new Set([legacyMineId, legacyOtherId, legacySpoofedId]),
       );
-      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-mine')).toHaveLength(1);
-      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-other')).toHaveLength(1);
-      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-spoofed').length).toBeGreaterThanOrEqual(1);
-      expect(pendingPopup.storageData[pendingScopeKey('m-legacy-mine')]).toEqual({
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === legacyMineId)).toHaveLength(1);
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === legacyOtherId)).toHaveLength(1);
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === legacySpoofedId).length).toBeGreaterThanOrEqual(1);
+      expect(pendingPopup.storageData[pendingScopeKey(legacyMineId)]).toEqual({
         orgId: 'org1',
         address: 'https://api.ludy.vn',
         tokenId: 'tok-1',
       });
-      expect(pendingPopup.storageData[pendingScopeKey('m-legacy-other')]).toBeUndefined();
-      expect(pendingPopup.storageData[pendingScopeKey('m-legacy-spoofed')]).toBeUndefined();
+      expect(pendingPopup.storageData[pendingScopeKey(legacyOtherId)]).toBeUndefined();
+      expect(pendingPopup.storageData[pendingScopeKey(legacySpoofedId)]).toBeUndefined();
     } finally {
       await pendingPopup.cleanup();
     }
 
     const nonBlockingPendingPopup = await mountPopup({
       meTokenId: 'tok-1',
-      hangLegacyMeetingIds: ['m-legacy-hang'],
+      hangLegacyMeetingIds: [legacyHangId],
       pendingRecordings: [
         {
           ...base,
@@ -1093,7 +1098,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           ...base,
           id: 'rec-legacy-hang',
           scope: 'org1',
-          meetingId: 'm-legacy-hang',
+          meetingId: legacyHangId,
           title: 'Bản lưu cũ đang treo mạng',
         },
       ],
@@ -1111,14 +1116,14 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
     }
 
     const legacyLostSample: LostState = {
-      meetingId: 'm-legacy-lost-mine',
+      meetingId: legacyLostMineId,
       title: 'Phiên tự dừng trước nâng cấp',
       reason: 'tab_closed',
       at: Date.now() - 30_000,
       uploaded: true,
     };
     const recoveredLostPopup = await mountPopup({
-      ownedLegacyMeetingIds: ['m-legacy-lost-mine'],
+      ownedLegacyMeetingIds: [legacyLostMineId],
       initialLost: legacyLostSample,
     });
     try {
@@ -1127,7 +1132,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       });
       expect(recoveredLostPopup.root.textContentValue()).toContain('Phiên tự dừng trước nâng cấp');
       expect(recoveredLostPopup.storageData[LOST_KEY]).toMatchObject({
-        meetingId: 'm-legacy-lost-mine',
+        meetingId: legacyLostMineId,
         orgId: 'org1',
         address: 'https://api.ludy.vn',
         tokenId: 'tok-1',
@@ -1667,13 +1672,16 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
 
   it('rejects malformed or incomplete 2xx extensionStatus responses as unknown (#4725)', async () => {
     const { createClient } = await import('../src/api.ts');
+    const meetingOne = '20000000-0000-4000-8000-000000000001';
+    const meetingTwo = '20000000-0000-4000-8000-000000000002';
     const makeClient = (status: number, body: unknown) =>
       createClient('https://api.ludy.vn', 'crx_test', async () => new Response(JSON.stringify(body), { status }));
-    expect(await makeClient(200, { html: true }).extensionMeetingOwned('m1')).toBe('unknown');
-    expect(await makeClient(200, { json: { meetingId: 'm1', status: 'ready' } }).extensionMeetingOwned('m1')).toBe('unknown');
-    expect(await makeClient(200, { json: { meetingId: 'm2', status: 'ready', keepVideo: false, liveNotes: false, hasAudio: false, hasVideo: false } }).extensionMeetingOwned('m1')).toBe('unknown');
-    expect(await makeClient(200, { json: { meetingId: 'm1', status: 'ready', keepVideo: false, liveNotes: false, hasAudio: false, hasVideo: false } }).extensionMeetingOwned('m1')).toBe('owned');
-    expect(await makeClient(404, { code: 'NOT_FOUND' }).extensionMeetingOwned('m1')).toBe('not_owned');
+    expect(await makeClient(200, { html: true }).extensionMeetingOwned(meetingOne)).toBe('unknown');
+    expect(await makeClient(200, { json: { meetingId: meetingOne, status: 'ready' } }).extensionMeetingOwned(meetingOne)).toBe('unknown');
+    expect(await makeClient(200, { json: { meetingId: meetingTwo, status: 'ready', keepVideo: false, liveNotes: false, hasAudio: false, hasVideo: false } }).extensionMeetingOwned(meetingOne)).toBe('unknown');
+    expect(await makeClient(200, { json: { meetingId: meetingOne, status: 'ready', keepVideo: false, liveNotes: false, hasAudio: false, hasVideo: false } }).extensionMeetingOwned(meetingOne)).toBe('owned');
+    expect(await makeClient(404, { code: 'NOT_FOUND' }).extensionMeetingOwned(meetingOne)).toBe('not_owned');
+    expect(await makeClient(200, { json: { meetingId: 'm1', status: 'ready', keepVideo: false, liveNotes: false, hasAudio: false, hasVideo: false } }).extensionMeetingOwned('m1')).toBe('unknown');
   });
 
   it('clears stale RECORDING_KEY on start when getContexts is unavailable and no offscreen capture is active (#4725)', async () => {
@@ -1775,15 +1783,17 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
   });
 
   it('verifies and upgrades pending recordings whose pendingScopeKey lacks tokenId (#4725)', async () => {
+    const noTokenMineId = '30000000-0000-4000-8000-000000000001';
+    const noTokenOtherId = '30000000-0000-4000-8000-000000000002';
     const popup = await mountPopup({
       meTokenId: 'tok-1',
-      ownedLegacyMeetingIds: ['m-no-token-mine'],
+      ownedLegacyMeetingIds: [noTokenMineId],
       pendingRecordings: [
         {
           id: 'rec-no-token-mine',
           scope: 'org1',
           address: 'https://api.ludy.vn',
-          meetingId: 'm-no-token-mine',
+          meetingId: noTokenMineId,
           title: 'Bản lưu cũ có scope thiếu tokenId',
           kind: 'audio',
           mimeType: 'audio/webm',
@@ -1796,7 +1806,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           id: 'rec-no-token-other',
           scope: 'org1',
           address: 'https://api.ludy.vn',
-          meetingId: 'm-no-token-other',
+          meetingId: noTokenOtherId,
           title: 'Bản lưu thiếu tokenId của người khác',
           kind: 'audio',
           mimeType: 'audio/webm',
@@ -1814,7 +1824,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       const text = popup.root.textContentValue();
       expect(text).toContain('Bản lưu cũ có scope thiếu tokenId');
       expect(text).not.toContain('Bản lưu thiếu tokenId của người khác');
-      expect(popup.storageData[pendingScopeKey('m-no-token-mine')]).toEqual({
+      expect(popup.storageData[pendingScopeKey(noTokenMineId)]).toEqual({
         orgId: 'org1',
         address: 'https://api.ludy.vn',
         tokenId: 'tok-1',

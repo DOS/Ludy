@@ -24,9 +24,28 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), client, queryClient: cache.current, errorMessage: (e: unknown) => String(e) };
 });
 
+const sheetState = vi.hoisted(() => ({
+  lastContentProps: null as null | { id?: string | undefined; finalFocus?: unknown },
+}));
+
 vi.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div data-testid="sheet">{children}</div> : null),
-  SheetContent: ({ children }: { children: ReactNode }) => <div data-testid="sheet-content">{children}</div>,
+  SheetContent: ({
+    id,
+    finalFocus,
+    children,
+  }: {
+    id?: string | undefined;
+    finalFocus?: unknown;
+    children: ReactNode;
+  }) => {
+    sheetState.lastContentProps = { id, finalFocus };
+    return (
+      <div id={id} data-testid="sheet-content">
+        {children}
+      </div>
+    );
+  },
   SheetHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   SheetBody: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
     <div data-slot="sheet-body" {...rest}>
@@ -152,5 +171,52 @@ describe('DocumentRequestDrawer (#9562, #9597, #9726)', () => {
     expect(htmlEn).toContain('Upload link is ready');
     expect(htmlEn).toContain('shown once for security');
     expect(htmlEn).toContain(`Upload documents directly (no login required): ${url}`);
+  });
+
+  it('prefills recipient name and missing-document note when initialRecipientName and initialNote are supplied (#11095)', () => {
+    setActiveLocale('vi');
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <DocumentRequestDrawer
+            bankLines={sampleLines}
+            legalEntityId="00000000-0000-4000-8000-0000000000e1"
+            open={true}
+            onOpenChange={() => {}}
+            initialRecipientName="Công ty TNHH Minh Anh"
+            initialNote="Bổ sung hợp đồng dịch vụ và biên bản nghiệm thu."
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('value="Công ty TNHH Minh Anh"');
+    expect(html).toContain('Bổ sung hợp đồng dịch vụ và biên bản nghiệm thu.');
+  });
+
+  it('forwards optional drawerId and finalFocus props to SheetContent (#11233)', () => {
+    setActiveLocale('vi');
+    sheetState.lastContentProps = null;
+    const focusTargetRef = { current: null };
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <DocumentRequestDrawer
+            bankLines={sampleLines}
+            legalEntityId="00000000-0000-4000-8000-0000000000e1"
+            open={true}
+            drawerId="cit-doc-req-drawer-test"
+            finalFocus={focusTargetRef}
+            onOpenChange={() => {}}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('id="cit-doc-req-drawer-test"');
+    const captured = sheetState.lastContentProps as {
+      id?: string | undefined;
+      finalFocus?: unknown;
+    } | null;
+    expect(captured?.id).toBe('cit-doc-req-drawer-test');
+    expect(captured?.finalFocus).toBe(focusTargetRef);
   });
 });

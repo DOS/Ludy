@@ -4,7 +4,7 @@
 // never edited: a correction is a reversing move. Stock only mirrors the books; nothing here changes an entry. The imported marketplace orders (#2515) list below the report, and
 // their shipped lines that named no item wait next to the invoice ones, assigned the same way.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { STOCK_ITEM_LIST_SEARCH_MAX, STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
@@ -27,6 +27,7 @@ import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type
 import { StockCounts } from '../components/stock-counts.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
+import { InventoryHealthWorkbench } from '../components/finance/inventory-health-workbench.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
 import { StockLotsSection } from '../components/stock-lots.tsx';
 import { StockMarketplaceWritebackSection } from '../components/stock-marketplace-writeback.tsx';
@@ -43,11 +44,15 @@ import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 const NUM = 'text-right tabular-nums whitespace-nowrap';
-const STOCK_TABS = ['inventory', 'movements', 'warehouses', 'settings'] as const;
+const STOCK_TABS = ['inventory', 'health', 'movements', 'warehouses', 'settings'] as const;
 const ITEMS_PAGE_SIZE = 50;
 const ITEMS_SEARCH_PAUSE_MS = 250;
 
-const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
+const refresh = () =>
+  Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.stock.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
+  ]);
 
 interface ItemFormState {
   itemId: string | null;
@@ -748,7 +753,8 @@ export function StockPage() {
   const [pageState, setPageState] = useState<{ filterKey: string; index: number }>({ filterKey, index: 0 });
   const page = pageState.filterKey === filterKey ? pageState.index : 0;
   const setPage = (next: number) => setPageState({ filterKey, index: Math.max(0, next) });
-  const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory');
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory', 'tab', location);
   const items = useQuery({
     ...orpc.stock.items.list.queryOptions({
       input: {
@@ -765,7 +771,7 @@ export function StockPage() {
   const hasMore = fetchedItems.length > ITEMS_PAGE_SIZE;
   const list = hasMore ? fetchedItems.slice(0, ITEMS_PAGE_SIZE) : fetchedItems;
   // Pickers on unassigned lines and secondary tabs need the unfiltered active catalog whenever the table is paginated or searched.
-  const needsPickerCatalog = activeTab !== 'inventory' || hasMore || searchTerm !== '' || page > 0;
+  const needsPickerCatalog = (activeTab !== 'inventory' && activeTab !== 'health') || hasMore || searchTerm !== '' || page > 0;
   const pickerItems = useQuery({
     ...orpc.stock.items.list.queryOptions({
       input: { legalEntityId: entity.legalEntityId, includeInactive: false },
@@ -833,6 +839,9 @@ export function StockPage() {
           <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
             <TabsTrigger value="inventory" className="flex-none px-3" data-testid="stock-tab-inventory">
               {t('tabs.inventory')}
+            </TabsTrigger>
+            <TabsTrigger value="health" className="flex-none px-3" data-testid="stock-tab-health">
+              {t('tabs.health')}
             </TabsTrigger>
             <TabsTrigger value="movements" className="flex-none px-3" data-testid="stock-tab-movements">
               {t('tabs.movements')}
@@ -989,6 +998,18 @@ export function StockPage() {
           <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
           <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
           <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+        </TabsContent>
+
+        <TabsContent value="health" className="pt-4">
+          <InventoryHealthWorkbench
+            key={`health-${entity.legalEntityId ?? 'all'}`}
+            slug={slug}
+            legalEntityId={entity.legalEntityId}
+            ready={entity.ready}
+            role={org.data?.role}
+            orgLoaded={org.isSuccess && org.data !== undefined}
+            onNavigateTab={setActiveTab}
+          />
         </TabsContent>
 
         <TabsContent value="movements" className="pt-4">

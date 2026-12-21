@@ -1251,7 +1251,7 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
     expect(listSource).toContain('upcomingAgendaQuery.isSuccess');
     expect(listSource).toContain('upcomingAgendaQuery.data.enabled');
     expect(listSource).toContain('upcomingAgendaQuery.data.events.length > 0');
-    expect(listSource).toContain("qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] })");
+    expect(listSource).toContain("qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] })");
     expect(listSource).toContain('nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, Date.now())');
     expect(listSource).toContain('agendaClockMs');
 

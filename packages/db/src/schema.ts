@@ -76,6 +76,8 @@ export const VAT_FILING_PERIODS = ['month', 'quarter'] as const;
 export const MEETING_CONSENT_POLICIES = ['standard', 'strict'] as const;
 export const HR_ADVANCE_CAP_MODES = ['reject', 'warn'] as const;
 export type HrAdvanceCapMode = (typeof HR_ADVANCE_CAP_MODES)[number];
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export type LocalizationPack = (typeof LOCALIZATION_PACKS)[number];
 
 export type TenantTable = Refine<
   G.KernelTenantTable,
@@ -85,6 +87,7 @@ export type TenantTable = Refine<
     vat_filing_period: (typeof VAT_FILING_PERIODS)[number] | null;
     meeting_consent_policy: Generated<(typeof MEETING_CONSENT_POLICIES)[number]>;
     hr_advance_cap_mode: Generated<HrAdvanceCapMode>;
+    localization_pack: Generated<LocalizationPack>;
     // inbound_token is the active inbound token. Every token ever issued, retired ones included, is in
     // ludy_kernel.inbound_address, which only definers read and write; rotation is the command kernel.inbound.rotate.
   }
@@ -1594,11 +1597,10 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
-// The CRM pipeline (#2225): a stage is open, or closes its deals as won or lost; a deal's amount is in VND for now.
+// The CRM pipeline (#2225, #11193): a stage is open, or closes its deals as won or lost; currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
-export const DEAL_CURRENCIES = ['VND'] as const;
 export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
-export type CrmDealTable = Refine<G.CrmDealTable, { currency: Generated<(typeof DEAL_CURRENCIES)[number]>; actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
+export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -1644,7 +1646,6 @@ export type CrmSalesTargetTable = Refine<
   {
     period_kind: (typeof SALES_TARGET_PERIOD_KINDS)[number];
     scope_kind: (typeof SALES_TARGET_SCOPE_KINDS)[number];
-    currency: Generated<(typeof DEAL_CURRENCIES)[number]>;
   }
 >;
 export const DEAL_NEXT_STEP_STATUSES = ['open', 'done', 'closed'] as const;
@@ -3641,6 +3642,47 @@ export type ProjectsPortalDocumentRequestTable = Refine<
   }
 >;
 
+export const PORTAL_NOTIFICATION_TARGET_KINDS = [
+  'deliverable_approval',
+  'change_order',
+  'doc_request',
+  'milestone_payment',
+  'portal_update',
+] as const;
+export type PortalNotificationTargetKind = (typeof PORTAL_NOTIFICATION_TARGET_KINDS)[number];
+
+export const PORTAL_NOTIFICATION_CHANNELS = ['email', 'zns', 'zalo_manual'] as const;
+export type PortalNotificationChannel = (typeof PORTAL_NOTIFICATION_CHANNELS)[number];
+
+export const PORTAL_NOTIFICATION_STATUSES = [
+  'pending_approval',
+  'queued',
+  'claimed',
+  'sent',
+  'failed',
+  'unknown',
+  'suppressed',
+  'dismissed',
+] as const;
+export type PortalNotificationStatus = (typeof PORTAL_NOTIFICATION_STATUSES)[number];
+
+export const PORTAL_NOTIFICATION_SOURCES = ['manual', 'overdue_sweep'] as const;
+export type PortalNotificationSource = (typeof PORTAL_NOTIFICATION_SOURCES)[number];
+
+export const PORTAL_NOTIFICATION_CONSENT_SOURCES = ['portal_manual', 'crm_manual', 'zalo_share_info'] as const;
+export type PortalNotificationConsentSource = (typeof PORTAL_NOTIFICATION_CONSENT_SOURCES)[number];
+
+export type ProjectsPortalNotificationTable = Refine<
+  G.ProjectsPortalNotificationTable,
+  {
+    target_kind: PortalNotificationTargetKind;
+    channel: PortalNotificationChannel;
+    status: Generated<PortalNotificationStatus>;
+    source: Generated<PortalNotificationSource>;
+    pdpl_consent_source: PortalNotificationConsentSource | null;
+  }
+>;
+
 export const PROJECT_CHANGE_ORDER_STATUSES = [
   'draft',
   'sent',
@@ -4645,7 +4687,10 @@ type Refined = Tables<{
   'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
+  'ludy_projects.portal_messaging_settings': G.ProjectsPortalMessagingSettingsTable;
+  'ludy_projects.portal_notification': ProjectsPortalNotificationTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
+  'ludy_projects.portal_zns_consent': G.ProjectsPortalZnsConsentTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;

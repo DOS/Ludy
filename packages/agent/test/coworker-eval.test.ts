@@ -19,7 +19,10 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -896,6 +899,30 @@ function createStubRuntime() {
         citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
         citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
         citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
+      },
+      usage: zeroUsage,
+    }),
+    projectWorkOrderSubmissionAudit: async () => ({
+      output: {
+        summary:
+          'Vòng 1 cho Nguyễn Minh An đề nghị 3.500.000 VND, cao hơn 500.000 VND so với thỏa thuận 3.000.000 VND, nộp trễ 2 ngày và có 1 liên kết cùng 1 tệp bàn giao.',
+        highlights: [
+          'Chênh lệch số tiền: đề nghị 3.500.000 VND so với thỏa thuận 3.000.000 VND, tăng 500.000 VND cần quản lý kiểm tra trước nghiệm thu.',
+          'Hồ sơ bàn giao gồm 1 liên kết và 1 tệp đính kèm, nộp ngày 2026-12-20 sau hạn 2026-12-18 khoảng 2 ngày.',
+          'Thầu phụ cá nhân có giá trị từ 2.000.000 VND cần lưu ý khấu trừ 10% thuế TNCN theo Thông tư 111/2013 hoặc bản cam kết 08/CK-TNCN (TK 3335).',
+        ],
+        checklistFindings: [
+          'Xác nhận lý do chênh lệch 500.000 VND trước khi bấm nghiệm thu.',
+        ],
+        verifiedAgreedAmount: '3000000',
+        verifiedClaimedAmount: '3500000',
+        verifiedDeliverableUrlCount: 1,
+        verifiedAttachmentCount: 1,
+        verifiedFlagCodes: [
+          'claimed_amount_mismatch',
+          'individual_pit_reminder',
+          'late_submission',
+        ],
       },
       usage: zeroUsage,
     }),
@@ -1829,10 +1856,31 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     })),
+    citEvidenceSummary: new CitEvidenceSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 3 hóa đơn cần hồ sơ chứng từ chi phí TNDN kỳ 2026-07 (3 mục còn thiếu) với rủi ro ước tính 6.200.000 VND.',
+      },
+      usage: zeroUsage,
+    })),
+    taxDossierReadiness: new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát hồ sơ kiểm tra thuế 5 thư mục kỳ 2026-07: còn 3 tài khoản CĐKT (TK 331, 335, 341) và 4 lưu ý cần bổ sung chứng từ trước khi xuất ZIP.',
+      },
+      usage: zeroUsage,
+    })),
     workingCapitalCommentary: new WorkingCapitalCommentaryCoworker(STUB_CONFIG, async () => ({
       output: {
         summary:
           'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    inventoryHealthCommentary: new InventoryHealthCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-07, cần rà soát tổng tồn kho 180.000.000 VND (DIO 62.0 ngày), 2 mặt hàng âm kho ước tính thiếu giá vốn 6.000.000 VND và 1 tháng chưa đóng sổ kho.',
       },
       usage: zeroUsage,
     })),

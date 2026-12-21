@@ -4,8 +4,11 @@
 // never reads the report's buyer columns.
 import { z } from 'zod';
 import { zMonth } from './journal-voucher.ts';
-import { MARKETPLACE_SETTLEMENT_MAX_LINES, MARKETPLACE_SETTLEMENT_MAX_MONTHS, zId, zJournalAmount, zJournalVoucherLine, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
+import { MARKETPLACE_SETTLEMENT_MAX_LINES, MARKETPLACE_SETTLEMENT_MAX_MONTHS, zId, zJournalVoucherLine, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
 import { STOCK_SUGGEST_LINES_MAX, zStockAiState, zStockFactor } from './stock.ts';
+
+// Vietnam marketplace settlements, payouts and fee clearings (Shopee, Lazada, TikTok Shop) are whole VND.
+const zWholeDong = z.string().regex(/^\d{1,15}$/, 'whole dong');
 
 export const MARKETPLACE_PLATFORM_KEYS = ['shopee', 'tiktok_shop', 'lazada'] as const;
 export const MARKETPLACE_STAGE_KEYS = ['placed', 'shipped', 'completed', 'cancelled', 'returned', 'unknown'] as const;
@@ -251,20 +254,20 @@ export const zMarketplaceSettlementProposal = zJournalVoucherProposal.extend({
   // A settlement posts as one general voucher per month of delivery (#2516 rework slice C1), all of them by this one proposal in one transaction: the proposal shows the entries of every month
   // one after the other in `lines` (each line's memo names its month) and lists the months, their entry dates and totals here; `date` is the settlement's last day and `total` the sum.
   // Each posted voucher holds only one month (at most 8 lines), so the combined proposal cap covers the full calendar span the importers accept (2000-01 to 2100-12, #4341).
-  months: z.array(z.strictObject({ month: zMonth, date: zLocalDate, total: zJournalAmount })).min(1).max(MARKETPLACE_SETTLEMENT_MAX_MONTHS),
+  months: z.array(z.strictObject({ month: zMonth, date: zLocalDate, total: zWholeDong })).min(1).max(MARKETPLACE_SETTLEMENT_MAX_MONTHS),
   platform: zMarketplacePlatform,
   periodFrom: zLocalDate,
   periodTo: zLocalDate,
-  sales: zJournalAmount,
-  sellerDiscount: zJournalAmount,
-  refund: zJournalAmount,
+  sales: zWholeDong,
+  sellerDiscount: zWholeDong,
+  refund: zWholeDong,
   // A household seller's withheld tax is one amount the platform gave, split into VAT and PIT only as an estimate (research D1, #3711 slice 5): what the platform withheld, what the household's rate pair
   // (after active VAT/PIT cuts; highest combined trade rate when mixed trades cannot be separated under Decree 252 Art. 44.2.b) would take from the revenue, and the difference (negative when the platform
   // withheld less). A fact beside the estimate for the annual certificate, never posted; absent for a seller with no withheld tax.
   taxEstimate: z
     .strictObject({
-      withheld: zJournalAmount,
-      expected: zJournalAmount,
+      withheld: zWholeDong,
+      expected: zWholeDong,
       difference: z.string().regex(/^-?\d+(\.\d{1,4})?$/),
       mixedTradeHighestRate: z.boolean().optional(),
     })
@@ -289,9 +292,9 @@ export const MARKETPLACE_PAYOUT_COMMAND = 'finance.marketplace_payout.record';
 // the smaller of it and the compensation, 711 with the rest. `incentive` (other > 0): Cr 711. `withheld_in_error` (tax withheld from a seller that is no household): Dr 1388 under the platform's party.
 export const MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX = 100;
 export const zMarketplacePayoutAdjustment = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('incentive'), lineId: zId, amount: zJournalAmount }),
-  z.strictObject({ kind: z.literal('carrier_compensation'), lineId: zId, amount: zJournalAmount, costAmount: zJournalAmount }),
-  z.strictObject({ kind: z.literal('withheld_in_error'), lineId: zId, amount: zJournalAmount }),
+  z.strictObject({ kind: z.literal('incentive'), lineId: zId, amount: zWholeDong }),
+  z.strictObject({ kind: z.literal('carrier_compensation'), lineId: zId, amount: zWholeDong, costAmount: zWholeDong }),
+  z.strictObject({ kind: z.literal('withheld_in_error'), lineId: zId, amount: zWholeDong }),
 ]);
 export type MarketplacePayoutAdjustment = z.infer<typeof zMarketplacePayoutAdjustment>;
 export const zMarketplacePayoutRequest = z.strictObject({ settlementId: zId, bankLineId: zId, adjustments: z.array(zMarketplacePayoutAdjustment).max(MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX).optional() });
@@ -304,9 +307,9 @@ export const zMarketplacePayoutProposal = zJournalVoucherProposal.extend({
   platform: zMarketplacePlatform,
   periodFrom: zLocalDate,
   periodTo: zLocalDate,
-  received: zJournalAmount,
-  fees: zJournalAmount,
-  taxWithheld: zJournalAmount,
+  received: zWholeDong,
+  fees: zWholeDong,
+  taxWithheld: zWholeDong,
   // The classification the entry was built with (#4303 S4); the approver's rebuild uses the same one. Ids, kinds and amounts only. A proposal stored before S4 has none.
   adjustments: z.array(zMarketplacePayoutAdjustment).max(MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX).default([]),
 });
@@ -326,9 +329,9 @@ export type MarketplaceFeeClearingRequest = z.infer<typeof zMarketplaceFeeCleari
 export const zMarketplaceFeeClearingProposal = zJournalVoucherProposal.extend({
   purchaseDocumentId: zId,
   platform: zMarketplacePlatform,
-  invoiceTotal: zJournalAmount,
-  alreadyCleared: zJournalAmount,
-  waiting: zJournalAmount,
-  amount: zJournalAmount,
+  invoiceTotal: zWholeDong,
+  alreadyCleared: zWholeDong,
+  waiting: zWholeDong,
+  amount: zWholeDong,
 });
 export type MarketplaceFeeClearingProposal = z.infer<typeof zMarketplaceFeeClearingProposal>;

@@ -33,6 +33,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-epoch.ts';
@@ -446,6 +447,7 @@ export function ProjectExpensesCard({
   marginSummary,
   financeEnabled,
   initialLiveFinanceStatus,
+  workOrderLinkedExpenseIds,
 }: {
   slug?: string | undefined;
   projectId: string;
@@ -456,6 +458,7 @@ export function ProjectExpensesCard({
   marginSummary?: ProjectMarginSummary | undefined;
   financeEnabled?: boolean | undefined;
   initialLiveFinanceStatus?: ProjectExpenseLiveFinanceStatusResult | undefined;
+  workOrderLinkedExpenseIds?: ReadonlySet<string> | undefined;
 }) {
   const t = useTranslations('projects.expenses');
   const f = useFormat();
@@ -791,7 +794,9 @@ export function ProjectExpensesCard({
         <ul className="space-y-2" data-testid="project-expenses-list">
           {combinedExpenses.map((expense) => {
             const liveItem = liveByExpenseId.get(expense.id) ?? null;
-            const isLocked = isExpenseFinanceLocked(expense);
+            const isWorkOrderLinked = workOrderLinkedExpenseIds?.has(expense.id) ?? false;
+            const isFinanceLocked = isExpenseFinanceLocked(expense);
+            const isLocked = isFinanceLocked || isWorkOrderLinked;
             const isBilled = expense.billedAt !== null;
             const canSelectForPassthrough =
               effectiveCanManage &&
@@ -813,10 +818,14 @@ export function ProjectExpensesCard({
               effectiveCanManage &&
               expense.canManage &&
               effectiveFinanceEnabled &&
+              !isWorkOrderLinked &&
               expense.voucherHandoffStatus === 'none' &&
               expense.financeVoucherProposalId === null;
             const showResetProposal =
-              effectiveCanManage && expense.canManage && liveItem?.canResetProposal === true;
+              effectiveCanManage &&
+              expense.canManage &&
+              !isWorkOrderLinked &&
+              liveItem?.canResetProposal === true;
             const showUnmarkBilled =
               effectiveCanManage && expense.canManage && canUnmarkExpenseBilled(expense, liveItem);
 
@@ -916,7 +925,24 @@ export function ProjectExpensesCard({
                         )
                       )}
 
-                      {isLocked && (
+                      {isWorkOrderLinked && (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Badge
+                                variant="outline"
+                                className="h-5 px-1.5 text-xs text-muted-foreground"
+                                data-testid={`expense-work-order-locked-badge-${expense.id}`}
+                              />
+                            }
+                          >
+                            {t('workOrderLockedBadge')}
+                          </TooltipTrigger>
+                          <TooltipContent>{t('workOrderLockedTooltip')}</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {isFinanceLocked && (
                         <Badge
                           variant="outline"
                           className="h-5 px-1.5 text-xs text-muted-foreground"

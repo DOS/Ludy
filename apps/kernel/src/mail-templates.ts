@@ -24,11 +24,13 @@ import { PAYMENT_REMINDER_TEMPLATE, paymentReminderMailTemplate } from './paymen
 import {
   NOTEBOOK_SHARE_OTP_MAIL_TEMPLATE,
   NOTE_SHARE_OTP_MAIL_TEMPLATE,
+  PORTAL_NOTIFICATION_MAIL_TEMPLATE,
   PORTAL_OTP_MAIL_TEMPLATE,
   ROADMAP_OTP_MAIL_TEMPLATE,
   ROADMAP_SHIPPED_MAIL_TEMPLATE,
 } from '@ludy/kernel-contract';
 import { notebookShareOtpMailTemplate, noteShareOtpMailTemplate } from './note-share-otp-mail.ts';
+import { portalNotificationMailTemplate } from './portal-notification-mail.ts';
 import { portalOtpMailTemplate } from './portal-otp-mail.ts';
 import { projectWeeklyStatusMailTemplate } from './project-weekly-status-mail.ts';
 import { roadmapOtpMailTemplate } from './roadmap-otp-mail.ts';
@@ -91,6 +93,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [ROADMAP_OTP_MAIL_TEMPLATE]: roadmapOtpMailTemplate,
   // Client portal 6-digit email OTP verification (#5894, ADR-0062).
   [PORTAL_OTP_MAIL_TEMPLATE]: portalOtpMailTemplate,
+  // Client portal omnichannel notification email (#11180, Wave 36B Slice 1).
+  [PORTAL_NOTIFICATION_MAIL_TEMPLATE]: portalNotificationMailTemplate,
   // Public read-only note share link 6-digit email OTP verification (#8344, Wave 17A Slice 2).
   [NOTE_SHARE_OTP_MAIL_TEMPLATE]: noteShareOtpMailTemplate,
   // Public read-only multi-page wiki notebook share link 6-digit email OTP verification (#10619, Wave 34D Slice 1).

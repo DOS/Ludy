@@ -43,6 +43,7 @@ export interface FinanceReportItem {
   to: FinanceReportRoute;
   ledgerReport?: LedgerTab | undefined;
   accountingTab?: 'overview' | 'workingCapital' | 'books' | undefined;
+  stockTab?: 'inventory' | 'health' | 'movements' | 'warehouses' | 'settings' | undefined;
   exportVoucherKind: ExportTemplateVoucherKind;
   keywords: readonly string[];
 }
@@ -318,6 +319,39 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     keywords: ['ton kho', 'the kho', 'nhap xuat ton', 'hang hoa', '156', 'stock', 'inventory'],
   },
   {
+    id: 'inventory_health',
+    code: 'TK-HTK',
+    category: 'stock_assets',
+    titleVi: 'Sức khỏe vốn tồn kho, tuổi kho & dự phòng 2294',
+    titleEn: 'Inventory capital health, aging & TK 2294 provision',
+    descriptionVi:
+      'Phân tích tuổi kho 60/90/180+ ngày, cảnh báo âm kho, kỳ chưa chốt giá vốn TK 632, đối chiếu sổ cái TK 152-156 và dự thảo dự phòng TK 2294 theo TT 48/2019.',
+    descriptionEn:
+      'Track 60/90/180d+ slow & dead stock aging, negative stock & unclosed TK 632 COGS alerts, GL 152-156 tie-out, and Circular 48/2019 TK 2294 draft provision.',
+    to: '/$slug/stock',
+    stockTab: 'health',
+    exportVoucherKind: 'purchase',
+    keywords: [
+      'suc khoe ton kho',
+      'von ton kho',
+      'tuoi kho',
+      'hang cham luan chuyen',
+      'ton chet',
+      'du phong giam gia',
+      '2294',
+      '632',
+      '152',
+      '156',
+      'dio',
+      'tt48',
+      'tk-htk',
+      'inventory health',
+      'slow moving',
+      'dead stock',
+      'provision',
+    ],
+  },
+  {
     id: 'stock_item_detail',
     code: 'S10-DN',
     category: 'stock_assets',
@@ -342,6 +376,17 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     keywords: ['tai san', 'tscd', 'ccdc', 'cong cu dung cu', 'khau hao', 'phan bo', '211', '213', '242', 'fixed assets'],
   },
 ];
+
+export const VN_ONLY_FINANCE_REPORT_IDS: ReadonlySet<string> = new Set([
+  'vat_return',
+  'portal_invoices',
+  'form_01_tndn',
+  'fct_01_ntnn',
+  'tax_calendar',
+  'balance_sheet_b01',
+  'income_cashflow_b02_b03',
+  'month_end_close',
+]);
 
 export const FREQUENT_FINANCE_REPORT_IDS = [
   'purchase_invoices',
@@ -397,12 +442,15 @@ export function filterFinanceReports(
   query: string,
   category: FinanceReportCategory | 'all' = 'all',
   pinnedIds: readonly string[] = [],
+  options?: { readonly isGlobalPack?: boolean | undefined },
 ): FinanceReportItem[] {
+  const isGlobal = options?.isGlobalPack === true;
   const normalizedQuery = normalizeVietnameseSearch(query);
   const tokens = normalizedQuery.length > 0 ? normalizedQuery.split(' ') : [];
   const pinnedSet = new Set(pinnedIds);
 
   const matched = FINANCE_REPORTS_CATALOG.filter((item) => {
+    if (isGlobal && VN_ONLY_FINANCE_REPORT_IDS.has(item.id)) return false;
     if (category !== 'all' && item.category !== category) return false;
     if (tokens.length === 0) return true;
     const haystack = NORMALIZED_HAYSTACK.get(item.id) ?? '';
@@ -423,9 +471,13 @@ export function filterFinanceReports(
   return [...pinned, ...rest];
 }
 
-export function getFrequentFinanceReports(): FinanceReportItem[] {
+export function getFrequentFinanceReports(
+  options?: { readonly isGlobalPack?: boolean | undefined },
+): FinanceReportItem[] {
+  const isGlobal = options?.isGlobalPack === true;
   const out: FinanceReportItem[] = [];
   for (const id of FREQUENT_FINANCE_REPORT_IDS) {
+    if (isGlobal && VN_ONLY_FINANCE_REPORT_IDS.has(id)) continue;
     const item = REPORT_BY_ID.get(id);
     if (item) out.push(item);
   }

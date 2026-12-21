@@ -5,11 +5,12 @@
 // 7-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
   TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
+  isGlobalPack,
   vietnamToday,
   type FinanceMonthEndSummaryOut,
   type ManagerialPnlChannelRow,
@@ -48,7 +49,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -56,6 +57,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -65,6 +67,7 @@ import {
   isValidTaxFilingPeriodClient,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
+import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -102,6 +105,7 @@ import {
 } from '../lib/month-end-hub.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { canMarkFiled } from '../lib/vat.ts';
+import { canEnterVoucher } from '../lib/vouchers.ts';
 
 type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KIND_VALUES)[number];
 
@@ -316,6 +320,8 @@ export function TaxRiskExplanationDrawerContent({
   finding,
   month,
   legalEntityId,
+  canWrite = false,
+  orgLoaded = false,
   historyItems,
   historyLoading,
   draftResult,
@@ -340,6 +346,8 @@ export function TaxRiskExplanationDrawerContent({
   finding: TaxRiskFindingContract;
   month: string;
   legalEntityId?: string | undefined;
+  canWrite?: boolean | undefined;
+  orgLoaded?: boolean | undefined;
   historyItems: readonly TaxRiskExplanationHistoryItemContract[];
   historyLoading: boolean;
   draftResult: TaxRiskExplanationDraftOut | null;
@@ -424,138 +432,150 @@ export function TaxRiskExplanationDrawerContent({
         </div>
       )}
 
-      <div className="space-y-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-11 w-full justify-center"
-          disabled={draftPending}
-          loading={draftPending}
-          onClick={onRequestDraft}
-          data-testid="explanation-ly-draft-btn"
-        >
-          {draftPending ? te('lyLoading') : te('lyButton')}
-        </Button>
-        {draftError && <ErrorText>{draftError}</ErrorText>}
-        {draftResult && (
-          <ProposalSurface
-            as="section"
-            proposed={draftResult.ai === 'used' && !draftResult.fallback}
-            data-testid="explanation-ly-surface"
-            data-ai-mode={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'fallback'}
-          >
-            <CoworkerAttribution
-              coworker="finance"
-              title={te('lyTitle')}
-              titleAs="h3"
-              badgeLabel={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiBadge') : te('lyFallbackBadge')}
-              badgeVariant={draftResult.ai === 'used' && !draftResult.fallback ? 'proposal' : 'secondary'}
-              source={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiSource') : te('lyFallbackSource')}
-              tag={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'rule'}
-            />
-            <div className="mt-2.5 border-t border-border/70 pt-2">
-              <p className="text-xs font-medium text-muted-foreground">{te('lyChecklistTitle')}</p>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-foreground" data-testid="explanation-ly-checklist">
-                {draftResult.checklist.map((item, idx) => (
-                  <li key={`${idx}-${item}`}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          </ProposalSurface>
-        )}
-      </div>
-
-      <form onSubmit={onSubmit} className="space-y-3" data-testid="explanation-record-form">
-        <div className="space-y-1">
-          <Label htmlFor="tax-risk-disposition">{te('dispositionLabel')}</Label>
-          <NativeSelect
-            id="tax-risk-disposition"
-            value={disposition}
-            onChange={(e) => onDispositionChange(e.target.value as TaxRiskExplanationDispositionContract)}
-            className="w-full [&_select]:min-h-11"
-            data-testid="explanation-disposition-select"
-          >
-            {TAX_RISK_EXPLANATION_DISPOSITION_VALUES.map((val) => (
-              <NativeSelectOption key={val} value={val}>
-                {te(`dispositions.${val}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="tax-risk-explanation-text">{te('textareaLabel')}</Label>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {te('charCount', { count: String(explanation.length) })}
-            </span>
-          </div>
-          <Textarea
-            id="tax-risk-explanation-text"
-            value={explanation}
-            onChange={(e) => onExplanationChange(e.target.value)}
-            placeholder={te('textareaPlaceholder')}
-            maxLength={2000}
-            rows={5}
-            className="min-h-28"
-            required
-            data-testid="explanation-textarea"
-          />
-        </div>
-
-        <div className="space-y-1">
-          <Label htmlFor="tax-risk-attachment-input">{te('attachmentLabel')}</Label>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              key={attachmentInputKey}
-              id="tax-risk-attachment-input"
-              type="file"
-              accept=".pdf,.xml,.png,.jpg,.jpeg,application/pdf,application/xml,text/xml,image/*"
-              disabled={attachmentUploading}
-              onChange={(e) => onAttachmentSelect(e.target.files?.[0] ?? null)}
-              className="min-h-11 flex-1"
-              data-testid="explanation-attachment-input"
-            />
-            {attachmentName && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="min-h-11"
-                onClick={onAttachmentClear}
-                data-testid="explanation-attachment-clear"
+      {canWrite ? (
+        <>
+          <div className="space-y-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 w-full justify-center"
+              disabled={draftPending}
+              loading={draftPending}
+              onClick={onRequestDraft}
+              data-testid="explanation-ly-draft-btn"
+            >
+              {draftPending ? te('lyLoading') : te('lyButton')}
+            </Button>
+            {draftError && <ErrorText>{draftError}</ErrorText>}
+            {draftResult && (
+              <ProposalSurface
+                as="section"
+                proposed={draftResult.ai === 'used' && !draftResult.fallback}
+                data-testid="explanation-ly-surface"
+                data-ai-mode={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'fallback'}
               >
-                {te('attachmentClear')}
-              </Button>
+                <CoworkerAttribution
+                  coworker="finance"
+                  title={te('lyTitle')}
+                  titleAs="h3"
+                  badgeLabel={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiBadge') : te('lyFallbackBadge')}
+                  badgeVariant={draftResult.ai === 'used' && !draftResult.fallback ? 'proposal' : 'secondary'}
+                  source={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiSource') : te('lyFallbackSource')}
+                  tag={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'rule'}
+                />
+                <div className="mt-2.5 border-t border-border/70 pt-2">
+                  <p className="text-xs font-medium text-muted-foreground">{te('lyChecklistTitle')}</p>
+                  <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-foreground" data-testid="explanation-ly-checklist">
+                    {draftResult.checklist.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              </ProposalSurface>
             )}
           </div>
-          {attachmentUploading && <p className="text-xs text-muted-foreground">{te('attachmentUploading')}</p>}
-          {attachmentName && !attachmentUploading && (
-            <p className="text-xs text-success" data-testid="explanation-attachment-name">
-              {te('attachmentAttached', { name: attachmentName })}
-            </p>
-          )}
-          {attachmentError && <ErrorText>{attachmentError}</ErrorText>}
-        </div>
 
-        {saveError && <ErrorText>{saveError}</ErrorText>}
-        {savedVersion !== null && (
-          <p className="text-xs text-success" role="status" data-testid="explanation-save-success">
-            {te('saveSuccess', { version: String(savedVersion) })}
-          </p>
-        )}
+          <form onSubmit={onSubmit} className="space-y-3" data-testid="explanation-record-form">
+            <div className="space-y-1">
+              <Label htmlFor="tax-risk-disposition">{te('dispositionLabel')}</Label>
+              <NativeSelect
+                id="tax-risk-disposition"
+                value={disposition}
+                onChange={(e) => onDispositionChange(e.target.value as TaxRiskExplanationDispositionContract)}
+                className="w-full [&_select]:min-h-11"
+                data-testid="explanation-disposition-select"
+              >
+                {TAX_RISK_EXPLANATION_DISPOSITION_VALUES.map((val) => (
+                  <NativeSelectOption key={val} value={val}>
+                    {te(`dispositions.${val}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
 
-        <Button
-          type="submit"
-          className="min-h-11 w-full sm:w-auto"
-          disabled={savePending || attachmentUploading || explanation.trim().length === 0}
-          loading={savePending}
-          data-testid="explanation-save-btn"
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="tax-risk-explanation-text">{te('textareaLabel')}</Label>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {te('charCount', { count: String(explanation.length) })}
+                </span>
+              </div>
+              <Textarea
+                id="tax-risk-explanation-text"
+                value={explanation}
+                onChange={(e) => onExplanationChange(e.target.value)}
+                placeholder={te('textareaPlaceholder')}
+                maxLength={2000}
+                rows={5}
+                className="min-h-28"
+                required
+                data-testid="explanation-textarea"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="tax-risk-attachment-input">{te('attachmentLabel')}</Label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  key={attachmentInputKey}
+                  id="tax-risk-attachment-input"
+                  type="file"
+                  accept=".pdf,.xml,.png,.jpg,.jpeg,application/pdf,application/xml,text/xml,image/*"
+                  disabled={attachmentUploading}
+                  onChange={(e) => onAttachmentSelect(e.target.files?.[0] ?? null)}
+                  className="min-h-11 flex-1"
+                  data-testid="explanation-attachment-input"
+                />
+                {attachmentName && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11"
+                    onClick={onAttachmentClear}
+                    data-testid="explanation-attachment-clear"
+                  >
+                    {te('attachmentClear')}
+                  </Button>
+                )}
+              </div>
+              {attachmentUploading && <p className="text-xs text-muted-foreground">{te('attachmentUploading')}</p>}
+              {attachmentName && !attachmentUploading && (
+                <p className="text-xs text-success" data-testid="explanation-attachment-name">
+                  {te('attachmentAttached', { name: attachmentName })}
+                </p>
+              )}
+              {attachmentError && <ErrorText>{attachmentError}</ErrorText>}
+            </div>
+
+            {saveError && <ErrorText>{saveError}</ErrorText>}
+            {savedVersion !== null && (
+              <p className="text-xs text-success" role="status" data-testid="explanation-save-success">
+                {te('saveSuccess', { version: String(savedVersion) })}
+              </p>
+            )}
+
+            <Button
+              type="submit"
+              className="min-h-11 w-full sm:w-auto"
+              disabled={savePending || attachmentUploading || explanation.trim().length === 0}
+              loading={savePending}
+              data-testid="explanation-save-btn"
+            >
+              {savePending ? te('savingButton') : te('saveButton')}
+            </Button>
+          </form>
+        </>
+      ) : orgLoaded ? (
+        <p
+          className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
+          role="status"
+          data-testid="explanation-readonly-notice"
         >
-          {savePending ? te('savingButton') : te('saveButton')}
-        </Button>
-      </form>
+          {te('readOnlyHint')}
+        </p>
+      ) : null}
 
       <div className="border-t border-border pt-3">
         <h3 className="text-xs font-semibold text-muted-foreground">
@@ -611,11 +631,15 @@ function TaxRiskExplanationDrawer({
   finding,
   month,
   legalEntityId,
+  canWrite,
+  orgLoaded,
   onClose,
 }: {
   finding: TaxRiskFindingContract | null;
   month: string;
   legalEntityId?: string | undefined;
+  canWrite: boolean;
+  orgLoaded: boolean;
   onClose: () => void;
 }) {
   const te = useTranslations('financeMonthEndHub.crossAudit.explanation');
@@ -680,6 +704,8 @@ function TaxRiskExplanationDrawer({
       setAttachmentInputKey((k) => k + 1);
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.crossAudit.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxRiskExplanationHistory.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.tbSupportingRollForward.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
     },
   });
 
@@ -700,7 +726,7 @@ function TaxRiskExplanationDrawer({
   }, [findingKey, month, legalEntityId, resetDraftMutation, resetRecordMutation]);
 
   const handleAttachmentSelect = async (file: File | null) => {
-    if (!file) return;
+    if (!canWrite || !file) return;
     setAttachmentUploading(true);
     setAttachmentError(null);
     try {
@@ -721,7 +747,7 @@ function TaxRiskExplanationDrawer({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (!finding || explanation.trim().length === 0) return;
+    if (!canWrite || !finding || explanation.trim().length === 0) return;
     setSavedVersion(null);
     recordMutation.mutate();
   };
@@ -739,6 +765,8 @@ function TaxRiskExplanationDrawer({
               finding={finding}
               month={month}
               legalEntityId={legalEntityId}
+              canWrite={canWrite}
+              orgLoaded={orgLoaded}
               historyItems={historyQuery.data?.items ?? []}
               historyLoading={historyQuery.isLoading}
               draftResult={draftResult}
@@ -753,7 +781,10 @@ function TaxRiskExplanationDrawer({
               savePending={recordMutation.isPending}
               saveError={recordMutation.isError ? errorMessage(recordMutation.error) : null}
               savedVersion={savedVersion}
-              onRequestDraft={() => draftMutation.mutate()}
+              onRequestDraft={() => {
+                if (!canWrite) return;
+                draftMutation.mutate();
+              }}
               onDispositionChange={(next) => {
                 setDisposition(next);
                 recordMutation.reset();
@@ -860,7 +891,9 @@ function LySummaryCard({
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
-  const aiUsed = summaryData?.ai === 'used' && !summaryData.fallback;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop';
+  const effectiveSummary = aiAllowed ? summaryData : undefined;
+  const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
   const fallbackActions = useMemo(
     () => buildDeterministicMonthEndActions(audit, filingStatus),
@@ -876,9 +909,9 @@ function LySummaryCard({
         : t('fallbackSource');
 
   const summaryText = aiUsed
-    ? summaryData.summary
-    : summaryData && summaryData.summary.trim().length > 0
-      ? summaryData.summary
+    ? effectiveSummary.summary
+    : effectiveSummary && effectiveSummary.summary.trim().length > 0
+      ? effectiveSummary.summary
       : !audit || (audit.counts.high === 0 && audit.counts.medium === 0 && audit.counts.low === 0)
         ? t('fallbackSummaryClean')
         : t('fallbackSummaryIssues', {
@@ -888,8 +921,8 @@ function LySummaryCard({
           });
 
   const renderedActions: ReadonlyArray<{ actionKey: MonthEndActionKey; reason: string }> =
-    summaryData && summaryData.topActions.length > 0
-      ? summaryData.topActions
+    effectiveSummary && effectiveSummary.topActions.length > 0
+      ? effectiveSummary.topActions
       : fallbackActions.map((a) => ({
           actionKey: a.actionKey,
           reason: t(`actionLabels.${a.actionKey}`),
@@ -947,12 +980,16 @@ export function CrossAuditPanel({
   slug,
   legalEntityId,
   initialExpanded,
+  canWrite = false,
+  orgLoaded = false,
 }: {
   audit: TaxRiskAuditOut;
   month: string;
   slug: string;
   legalEntityId?: string | undefined;
   initialExpanded?: Record<string, boolean> | undefined;
+  canWrite?: boolean | undefined;
+  orgLoaded?: boolean | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub.crossAudit');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -1109,6 +1146,8 @@ export function CrossAuditPanel({
       finding={activeFinding}
       month={month}
       legalEntityId={legalEntityId}
+      canWrite={canWrite}
+      orgLoaded={orgLoaded}
       onClose={() => setActiveFindingKey(null)}
     />
     </>
@@ -1118,6 +1157,10 @@ export function CrossAuditPanel({
 function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
   const t = useTranslations('financeMonthEndHub.managerialPnl');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const pnlBaseId = useId();
+  const channelHeadingId = `${pnlBaseId}-channel-heading`;
+  const skuHeadingId = `${pnlBaseId}-sku-heading`;
+  const customerHeadingId = `${pnlBaseId}-customer-heading`;
   const [dimension, setDimension] = useState<ManagerialPnlDimension>('channel');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<ManagerialPnlSortKey>('netRevenue');
@@ -1251,10 +1294,17 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
 
         {dimension === 'channel' && (
           <div>
+            <h3 id={channelHeadingId} className="sr-only">
+              {`${t('title')} - ${t('dimensions.channel')}`}
+            </h3>
             {filteredChannels.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
-              <Table data-testid="managerial-pnl-table-channel">
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': channelHeadingId }}
+                data-testid="managerial-pnl-table-channel"
+              >
+                <TableCaption className="sr-only">{`${t('title')} - ${t('dimensions.channel')}`}</TableCaption>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('columns.name')}</TableHead>
@@ -1292,10 +1342,17 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
 
         {dimension === 'sku' && (
           <div>
+            <h3 id={skuHeadingId} className="sr-only">
+              {`${t('title')} - ${t('dimensions.sku')}`}
+            </h3>
             {filteredSkus.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
-              <Table data-testid="managerial-pnl-table-sku">
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': skuHeadingId }}
+                data-testid="managerial-pnl-table-sku"
+              >
+                <TableCaption className="sr-only">{`${t('title')} - ${t('dimensions.sku')}`}</TableCaption>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('columns.name')}</TableHead>
@@ -1338,10 +1395,17 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
 
         {dimension === 'customer' && (
           <div>
+            <h3 id={customerHeadingId} className="sr-only">
+              {`${t('title')} - ${t('dimensions.customer')}`}
+            </h3>
             {filteredCustomers.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
-              <Table data-testid="managerial-pnl-table-customer">
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': customerHeadingId }}
+                data-testid="managerial-pnl-table-customer"
+              >
+                <TableCaption className="sr-only">{`${t('title')} - ${t('dimensions.customer')}`}</TableCaption>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('columns.name')}</TableHead>
@@ -1554,6 +1618,7 @@ export function TaxFilingReceiptsPanel({
         onArchivePeriodChange(recorded.period);
       }
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxFilingReceipts.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
     },
   });
@@ -1897,22 +1962,25 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
+  const isGlobalOrg = isGlobalPack(orgQuery.data);
+  const queriesEnabled = entity.ready && !isGlobalOrg;
+
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'checklist',
-    refetchInterval: activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'checklist',
+    refetchInterval: !isGlobalOrg && activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const crossAuditQuery = useQuery({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input }),
-    enabled: entity.ready,
-    refetchInterval: activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled,
+    refetchInterval: !isGlobalOrg && activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const managerialPnlQuery = useQuery({
     ...orpc.financeMonthEnd.managerialPnl.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'managerial_pnl',
-    refetchInterval: activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'managerial_pnl',
+    refetchInterval: !isGlobalOrg && activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const receiptsQuery = useQuery({
@@ -1922,11 +1990,11 @@ export function MonthEndHubView({
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && activeTab === 'receipts',
-    refetchInterval: activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'receipts',
+    refetchInterval: !isGlobalOrg && activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
-  const shouldQuerySummary = entity.ready && (ai.status === 'ready' || ai.status === 'unknown');
+  const shouldQuerySummary = queriesEnabled && (ai.status === 'ready' || ai.status === 'unknown');
   const summaryQuery = useQuery({
     ...orpc.financeMonthEnd.summary.queryOptions({
       input: {
@@ -1941,7 +2009,7 @@ export function MonthEndHubView({
 
   const booksHealthQuery = useQuery({
     ...orpc.financeBooksHealth.summary.queryOptions({ input }),
-    enabled: entity.ready,
+    enabled: queriesEnabled,
     staleTime: 60_000,
   });
 
@@ -1955,7 +2023,7 @@ export function MonthEndHubView({
         language: locale,
       },
     }),
-    enabled: entity.ready,
+    enabled: queriesEnabled,
     staleTime: 60_000,
   });
 
@@ -1972,8 +2040,9 @@ export function MonthEndHubView({
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
+    if (isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab]);
+  }, [activeTab, isGlobalOrg]);
 
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;
@@ -1985,6 +2054,8 @@ export function MonthEndHubView({
   const checklistDone = checklist ? checklist.items.filter((i) => i.count === 0).length : 0;
   const checklistOpen = checklistTotal - checklistDone;
   const filingStatus = receipts?.filingStatus ?? null;
+  const orgLoaded = orgQuery.isSuccess && Boolean(orgQuery.data);
+  const canWriteExplanation = orgLoaded && canEnterVoucher(orgQuery.data?.role);
   const canFile = canMarkFiled(orgQuery.data?.role);
   const isOwner = orgQuery.data?.role === 'owner';
   const canResolveCarryForward = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
@@ -1993,6 +2064,10 @@ export function MonthEndHubView({
     : undefined;
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
+
+  if (isGlobalOrg) {
+    return <VnOnlyRouteNotice slug={slug} section="finance" />;
+  }
 
   return (
     <PageCanvas>
@@ -2219,7 +2294,7 @@ export function MonthEndHubView({
       <LySummaryCard
         audit={audit}
         filingStatus={filingStatus}
-        summaryData={summaryQuery.data}
+        summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}
         month={month}
         slug={slug}
@@ -2238,7 +2313,13 @@ export function MonthEndHubView({
         className="gap-4"
         value={activeTab}
         onValueChange={(next) => {
-          if (next === 'checklist' || next === 'cross_audit' || next === 'managerial_pnl' || next === 'receipts') {
+          if (
+            next === 'checklist' ||
+            next === 'cross_audit' ||
+            next === 'managerial_pnl' ||
+            next === 'receipts' ||
+            next === 'dossier'
+          ) {
             setActiveTab(next);
           }
         }}
@@ -2258,7 +2339,9 @@ export function MonthEndHubView({
                     ? 'tabs.crossAudit'
                     : tab === 'managerial_pnl'
                       ? 'tabs.managerialPnl'
-                      : 'tabs.receipts';
+                      : tab === 'receipts'
+                        ? 'tabs.receipts'
+                        : 'tabs.dossier';
               return (
                 <TabsTrigger
                   key={tab}
@@ -2377,7 +2460,16 @@ export function MonthEndHubView({
                 />
               )}
               {!audit && !crossAuditQuery.isError && <CardSkeleton />}
-              {audit && <CrossAuditPanel audit={audit} month={month} slug={slug} legalEntityId={entity.legalEntityId} />}
+              {audit && (
+                <CrossAuditPanel
+                  audit={audit}
+                  month={month}
+                  slug={slug}
+                  legalEntityId={entity.legalEntityId}
+                  canWrite={canWriteExplanation}
+                  orgLoaded={orgLoaded}
+                />
+              )}
             </>
           )}
         </TabsContent>
@@ -2432,6 +2524,22 @@ export function MonthEndHubView({
                 />
               )}
             </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-dossier"
+          value="dossier"
+          aria-labelledby="month-end-tab-dossier"
+          data-testid="month-end-tabpanel-dossier"
+        >
+          {activeTab === 'dossier' && (
+            <TbSupportingDossierPanel
+              slug={slug}
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              ready={entity.ready}
+            />
           )}
         </TabsContent>
       </Tabs>

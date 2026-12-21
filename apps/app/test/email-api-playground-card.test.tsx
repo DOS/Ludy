@@ -34,6 +34,7 @@ const client = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
+  accessToken: async () => 'test-session-token',
   auth: () => ({ mfa: { listFactors: () => Promise.reject(new Error('not fetched')) } }),
   authErrorText: (e: unknown) => String(e),
   authFailure: (e: unknown) => e,
@@ -326,6 +327,9 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
 
       // Runtime-origin snippets with zero hardcoded deployment domains and zero coworker chat UI.
       expect(html).toContain('https://selfhost.acme.example/api/v1/email/send');
+      expect(html).toContain('https://selfhost.acme.example/api/email/openapi.json');
+      expect(html).toContain('data-testid="email-api-playground-snippet-python"');
+      expect(html).toContain('data-testid="email-api-webhook-hmac-python"');
       expect(html).toContain('$LUDY_API_KEY');
       expect(html).not.toMatch(/ludy\.(vn|so)/i);
       expect(html).not.toContain('Hỏi Ly');
@@ -557,13 +561,29 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       expect(codeBox()).toContain('/api/v1/email/audiences/');
       expect(codeBox()).toContain('/api/v1/email/sequences/');
 
-      // Switch to Message Status workflow.
+      // Switch to Message Status workflow and Python language tab.
       await act(async () => {
         container
           .querySelector('[data-testid="email-api-playground-workflow-status"]')!
           .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
         await Promise.resolve();
       });
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/messages/');
+      expect(container.querySelector('[data-testid="email-api-playground-openapi-url"]')!.textContent).toBe(
+        'https://custom-mail.acme.example:9443/api/email/openapi.json',
+      );
+      expect(
+        container.querySelector('[data-testid="email-api-playground-download-openapi"]')!.getAttribute('disabled'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-testid="email-api-playground-openapi-custom-hint"]')).not.toBeNull();
+
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-snippet-python"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(codeBox()).toContain('urllib.request.Request');
       expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/messages/');
 
       // Enter invalid non-local http:// URL -> shows inline alert error and keeps last valid origin in snippet.
@@ -578,7 +598,7 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       expect(codeBox()).not.toContain('http://remote.acme.example');
       expect(codeBox()).toContain('https://custom-mail.acme.example:9443');
 
-      // Switch Webhook HMAC code tab to Web Crypto.
+      // Switch Webhook HMAC code tab to Web Crypto and Python -> both reflect active origin.
       await act(async () => {
         container
           .querySelector('[data-testid="email-api-webhook-hmac-webcrypto"]')!
@@ -587,6 +607,22 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       });
       expect(container.querySelector('[data-testid="email-api-webhook-hmac-code"]')!.textContent).toContain(
         'crypto.subtle.importKey',
+      );
+      expect(container.querySelector('[data-testid="email-api-webhook-hmac-code"]')!.textContent).toContain(
+        'https://custom-mail.acme.example:9443',
+      );
+
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-webhook-hmac-python"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="email-api-webhook-hmac-code"]')!.textContent).toContain(
+        'hmac.compare_digest',
+      );
+      expect(container.querySelector('[data-testid="email-api-webhook-hmac-code"]')!.textContent).toContain(
+        'https://custom-mail.acme.example:9443',
       );
 
       // Interactive client-side HMAC Verifier: verify dual-secret signature with zero network requests.
@@ -645,6 +681,84 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       fetchSpy.mockRestore();
       setActiveLocale('vi');
       await domHarness.teardownScopedDom();
+    }
+  });
+
+  it('downloads OpenAPI 3.1 JSON via authenticated apiFetch against the signed-in API origin (#11196)', async () => {
+    const domHarness = createScopedDomHarness();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          openapi: '3.1.0',
+          servers: [{ url: 'https://api.ludy.so', description: 'Active validated Ludy API server origin' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ludy-test-openapi');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    try {
+      client.onQuery = async (path) => {
+        const key = path.join('.');
+        if (key === 'email.templates') return { templates: [], builtins: [] };
+        if (key === 'email.domains') return { domains: [] };
+        if (key === 'email.webhooks.list') return { items: [], brokerAvailable: true };
+        return {};
+      };
+
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      setActiveLocale('en');
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+                <EmailApiPlaygroundCard orgSlug="acme" apiOrigin="https://api.ludy.so" />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+
+      const downloadBtn = container.querySelector('[data-testid="email-api-playground-download-openapi"]')!;
+      expect(downloadBtn.getAttribute('disabled')).toBeNull();
+
+      await act(async () => {
+        downloadBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [requestedUrl, requestInit] = fetchSpy.mock.calls[0]!;
+      expect(requestedUrl).toBe('/api/email/openapi.json');
+      const headers = Object.fromEntries(
+        Object.entries((requestInit?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]),
+      );
+      expect(headers['authorization']).toBe('Bearer test-session-token');
+      expect(headers['x-ludy-org']).toBe('acme');
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      fetchSpy.mockRestore();
+      setActiveLocale('vi');
+      await domHarness.teardownScopedDom();
+    }
+  });
+
+  it('displays api.ludy.so and api.ludy.vn dynamically in snippets, webhook HMAC guide, and OpenAPI URL (#11196)', () => {
+    for (const activeApiOrigin of ['https://api.ludy.so', 'https://api.ludy.vn'] as const) {
+      const html = renderWithIntl('en', <EmailApiPlaygroundCard orgSlug="acme" apiOrigin={activeApiOrigin} />);
+      expect(html).toContain(`${activeApiOrigin}/api/v1/email/send`);
+      expect(html).toContain(`${activeApiOrigin}/api/email/openapi.json`);
+      expect(html).toContain(`Verify Ludy Email API webhooks for ${activeApiOrigin}`);
     }
   });
 });

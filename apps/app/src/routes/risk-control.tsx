@@ -35,8 +35,9 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CitExpenseEvidencePanel } from '../components/finance/cit-expense-evidence-panel.tsx';
 import {
   LegalArticleDrawer,
   LegalCitationBadge,
@@ -199,7 +200,11 @@ export function RiskControlView({ slug }: { slug: string }) {
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
   const gmName = useCoworkerNames().gm;
-  const legalDrawerId = `risk-control-legal-drawer-${useId()}`;
+  const baseId = useId();
+  const legalDrawerId = `risk-control-legal-drawer-${baseId}`;
+  const duplicatesHeadingId = `${baseId}-duplicates-heading`;
+  const missingTaxCodeHeadingId = `${baseId}-missing-tax-code-heading`;
+  const staleProposalsHeadingId = `${baseId}-stale-proposals-heading`;
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [activeCitation, setActiveCitation] = useState<LegalCitationSelection | null>(null);
 
@@ -440,12 +445,23 @@ export function RiskControlView({ slug }: { slug: string }) {
           onOpenCitation={handleOpenCitation}
         />
 
+        {/* Section 0B: Wave 8A-2 Per-Invoice CIT Deductible Expense Evidence Checklist */}
+        <CitExpenseEvidencePanel
+          slug={slug}
+          month={month}
+          legalEntityId={entity.legalEntityId}
+          ready={entity.ready}
+          activeCitationKey={activeCitation?.key ?? null}
+          drawerId={legalDrawerId}
+          onOpenCitation={handleOpenCitation}
+        />
+
         {/* Section 1: Duplicate supplier invoices */}
         <Card className="p-4" data-testid="risk-control-duplicates-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">{t('sections.duplicates.title')}</h2>
+                <h2 id={duplicatesHeadingId} className="text-base font-semibold text-foreground">{t('sections.duplicates.title')}</h2>
                 {!hasSummaryError && summary ? (
                   <Badge
                     variant={
@@ -487,39 +503,41 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
               )
             ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('table.supplier')}</TableHead>
-                      <TableHead>{t('table.invoiceNumber')}</TableHead>
-                      <TableHead>{t('table.occurrences')}</TableHead>
-                      <TableHead>{t('table.latestDate')}</TableHead>
-                      <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
-                      <TableHead>{t('table.severity')}</TableHead>
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': duplicatesHeadingId }}
+                data-testid="risk-control-duplicates-table"
+              >
+                <TableCaption className="sr-only">{t('sections.duplicates.title')}</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.supplier')}</TableHead>
+                    <TableHead>{t('table.invoiceNumber')}</TableHead>
+                    <TableHead>{t('table.occurrences')}</TableHead>
+                    <TableHead>{t('table.latestDate')}</TableHead>
+                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.duplicateInvoices.map((group) => (
+                    <TableRow key={`${group.partyId}-${group.normalizedInvoiceNumber}`}>
+                      <TableCell className="font-medium">{group.partyName}</TableCell>
+                      <TableCell className="font-mono text-xs">{group.invoiceNumberDisplay}</TableCell>
+                      <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
+                      <TableCell>{group.latestInvoiceDate}</TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
+                        {group.hasMissingExchangeRate ? (
+                          <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {summary.duplicateInvoices.map((group) => (
-                      <TableRow key={`${group.partyId}-${group.normalizedInvoiceNumber}`}>
-                        <TableCell className="font-medium">{group.partyName}</TableCell>
-                        <TableCell className="font-mono text-xs">{group.invoiceNumberDisplay}</TableCell>
-                        <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
-                        <TableCell>{group.latestInvoiceDate}</TableCell>
-                        <TableCell className="text-right">
-                          <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
-                          {group.hasMissingExchangeRate ? (
-                            <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
-                          ) : null}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                  ))}
+                </TableBody>
+              </Table>
             )
           ) : null}
         </Card>
@@ -529,7 +547,7 @@ export function RiskControlView({ slug }: { slug: string }) {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">
+                <h2 id={missingTaxCodeHeadingId} className="text-base font-semibold text-foreground">
                   {t('sections.missingTaxCode.title', { threshold: formattedThreshold })}
                 </h2>
                 {!hasSummaryError && summary ? (
@@ -597,49 +615,53 @@ export function RiskControlView({ slug }: { slug: string }) {
                 />
               )
             ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('table.supplier')}</TableHead>
-                      <TableHead>{t('table.invoiceNumber')}</TableHead>
-                      <TableHead>{t('table.invoiceDate')}</TableHead>
-                      <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
-                      <TableHead>{t('table.severity')}</TableHead>
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': missingTaxCodeHeadingId }}
+                data-testid="risk-control-missing-mst-table"
+              >
+                <TableCaption className="sr-only">
+                  {t('sections.missingTaxCode.title', { threshold: formattedThreshold })}
+                </TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.supplier')}</TableHead>
+                    <TableHead>{t('table.invoiceNumber')}</TableHead>
+                    <TableHead>{t('table.invoiceDate')}</TableHead>
+                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.highValueMissingTaxCode.map((item) => (
+                    <TableRow key={item.documentId}>
+                      <TableCell className="font-medium">{item.partyName}</TableCell>
+                      <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
+                      <TableCell>{item.invoiceDate}</TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>
+                          {formatMoney(
+                            item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
+                            locale,
+                            item.currency,
+                          )}
+                        </MoneyText>
+                        {item.currency.toUpperCase() !== 'VND' ? (
+                          item.missingExchangeRate || item.totalVnd === null ? (
+                            <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
+                          ) : (
+                            <div className="text-xs text-muted-foreground">
+                              {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
+                            </div>
+                          )
+                        ) : null}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {summary.highValueMissingTaxCode.map((item) => (
-                      <TableRow key={item.documentId}>
-                        <TableCell className="font-medium">{item.partyName}</TableCell>
-                        <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
-                        <TableCell>{item.invoiceDate}</TableCell>
-                        <TableCell className="text-right">
-                          <MoneyText>
-                            {formatMoney(
-                              item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
-                              locale,
-                              item.currency,
-                            )}
-                          </MoneyText>
-                          {item.currency.toUpperCase() !== 'VND' ? (
-                            item.missingExchangeRate || item.totalVnd === null ? (
-                              <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
-                            ) : (
-                              <div className="text-xs text-muted-foreground">
-                                {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
-                              </div>
-                            )
-                          ) : null}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                  ))}
+                </TableBody>
+              </Table>
             )
           ) : null}
         </Card>
@@ -649,7 +671,7 @@ export function RiskControlView({ slug }: { slug: string }) {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">{t('sections.staleProposals.title')}</h2>
+                <h2 id={staleProposalsHeadingId} className="text-base font-semibold text-foreground">{t('sections.staleProposals.title')}</h2>
                 {!hasSummaryError && summary ? (
                   <Badge
                     variant={
@@ -697,30 +719,32 @@ export function RiskControlView({ slug }: { slug: string }) {
             summary.stalePendingProposals.length === 0 ? (
               <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
             ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('table.proposalTitle')}</TableHead>
-                      <TableHead>{t('table.command')}</TableHead>
-                      <TableHead>{t('table.age')}</TableHead>
-                      <TableHead>{t('table.severity')}</TableHead>
+              <Table
+                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': staleProposalsHeadingId }}
+                data-testid="risk-control-stale-proposals-table"
+              >
+                <TableCaption className="sr-only">{t('sections.staleProposals.title')}</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.proposalTitle')}</TableHead>
+                    <TableHead>{t('table.command')}</TableHead>
+                    <TableHead>{t('table.age')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.stalePendingProposals.map((item) => (
+                    <TableRow key={item.proposalId}>
+                      <TableCell className="font-medium">{item.title}</TableCell>
+                      <TableCell className="font-mono text-xs">{item.command}</TableCell>
+                      <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {summary.stalePendingProposals.map((item) => (
-                      <TableRow key={item.proposalId}>
-                        <TableCell className="font-medium">{item.title}</TableCell>
-                        <TableCell className="font-mono text-xs">{item.command}</TableCell>
-                        <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
-                        <TableCell>
-                          <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                  ))}
+                </TableBody>
+              </Table>
             )
           ) : null}
         </Card>

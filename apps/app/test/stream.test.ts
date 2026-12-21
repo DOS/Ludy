@@ -173,6 +173,69 @@ describe('invalidateHint', () => {
     }
   });
 
+  it('document, journal_entry, file, extraction, and proposal: invalidate financeMonthEnd.citEvidenceChecklist only, never citEvidenceSummary (#11095)', async () => {
+    const cases: ReadonlyArray<{ type: 'document' | 'journal_entry' | 'file' | 'extraction' | 'proposal'; id: string }> = [
+      { type: 'document', id: DOC },
+      { type: 'journal_entry', id: ENTRY },
+      { type: 'file', id: FILE },
+      { type: 'extraction', id: FILE },
+      { type: 'proposal', id: P1 },
+    ];
+    for (const { type, id } of cases) {
+      const qc = new QueryClient();
+      const checklistKey = orpc.financeMonthEnd.citEvidenceChecklist.queryKey({ input: { month: '2026-09' } });
+      const summaryKey = [
+        ...orpc.financeMonthEnd.citEvidenceSummary.queryKey({ input: { month: '2026-09', lang: 'vi' } }),
+        'digest-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(checklistKey);
+      seed(summaryKey);
+      seed(meKey);
+
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(checklistKey)?.isInvalidated, `${type} citEvidenceChecklist`).toBe(true);
+      expect(qc.getQueryState(summaryKey)?.isInvalidated, `${type} citEvidenceSummary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
+  it('document, journal_entry, file, extraction, and proposal: invalidate tbSupportingRollForward and taxAuditDossierPreview only, never taxAuditDossierReadiness (#11097)', async () => {
+    const cases: ReadonlyArray<{ type: 'document' | 'journal_entry' | 'file' | 'extraction' | 'proposal'; id: string }> = [
+      { type: 'document', id: DOC },
+      { type: 'journal_entry', id: ENTRY },
+      { type: 'file', id: FILE },
+      { type: 'extraction', id: FILE },
+      { type: 'proposal', id: P1 },
+    ];
+    for (const { type, id } of cases) {
+      const qc = new QueryClient();
+      const rollForwardKey = orpc.financeMonthEnd.tbSupportingRollForward.queryKey({ input: { month: '2026-10' } });
+      const previewKey = orpc.financeMonthEnd.taxAuditDossierPreview.queryKey({
+        input: { scope: 'month', period: '2026-10' },
+      });
+      const readinessKey = [
+        ...orpc.financeMonthEnd.taxAuditDossierReadiness.queryKey({
+          input: { scope: 'month', period: '2026-10', lang: 'vi' },
+        }),
+        'dossier-digest-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(rollForwardKey);
+      seed(previewKey);
+      seed(readinessKey);
+      seed(meKey);
+
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(rollForwardKey)?.isInvalidated, `${type} tbSupportingRollForward`).toBe(true);
+      expect(qc.getQueryState(previewKey)?.isInvalidated, `${type} taxAuditDossierPreview`).toBe(true);
+      expect(qc.getQueryState(readinessKey)?.isInvalidated, `${type} taxAuditDossierReadiness`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
   it('journal_entry and proposal: invalidate fixedAssets.capitalizationGuard base queries only, never includeAi: true (#11045)', async () => {
     for (const type of ['journal_entry', 'proposal'] as const) {
       const qc = new QueryClient();
@@ -197,6 +260,32 @@ describe('invalidateHint', () => {
       expect(qc.getQueryState(baseExplicitKey)?.isInvalidated, `${type} baseExplicit`).toBe(true);
       expect(qc.getQueryState(baseDefaultKey)?.isInvalidated, `${type} baseDefault`).toBe(true);
       expect(qc.getQueryState(aiKey)?.isInvalidated, `${type} includeAi:true`).toBe(false);
+    }
+  });
+
+  it('journal_entry, document, and proposal: invalidate financeInventoryHealth.workbench only, never commentary (#11098)', async () => {
+    for (const type of ['journal_entry', 'document', 'proposal'] as const) {
+      const qc = new QueryClient();
+      const workbenchKey = orpc.financeInventoryHealth.workbench.queryKey({
+        input: { period: '2026-11' },
+      });
+      const commentaryKey = [
+        ...orpc.financeInventoryHealth.commentary.queryKey({
+          input: { period: '2026-11', lang: 'vi' },
+        }),
+        'fp-inv-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      for (const key of [workbenchKey, commentaryKey, meKey]) {
+        seed(key);
+      }
+
+      const id = type === 'journal_entry' ? ENTRY : type === 'document' ? DOC : P1;
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(workbenchKey)?.isInvalidated, `${type} workbench`).toBe(true);
+      expect(qc.getQueryState(commentaryKey)?.isInvalidated, `${type} commentary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
     }
   });
 

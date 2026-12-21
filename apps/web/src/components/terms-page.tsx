@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { en } from '../content/en';
+import { getDictionary } from '../content/global-en';
 import { LEGAL_PAGES, PRIVACY_CONTACT_EMAIL } from '../content/site';
 import type { TermsBlock, TermsCopy } from '../content/terms';
 import { termsEn } from '../content/terms-en';
 import { termsVi } from '../content/terms-vi';
-import { vi } from '../content/vi';
+import type { Edition } from '../lib/edition';
 import { SiteFooter } from './landing/site-footer';
 import { SiteHeader } from './landing/site-header';
 
@@ -20,12 +20,20 @@ function Block({ block }: { block: TermsBlock }) {
   );
 }
 
-export function TermsPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { lang: 'vi' | 'en'; contactEmail?: string | null }) {
-  const dict = lang === 'vi' ? vi : en;
+export function TermsPage({
+  lang,
+  contactEmail = PRIVACY_CONTACT_EMAIL,
+  edition = 'vn',
+}: {
+  lang: 'vi' | 'en';
+  contactEmail?: string | null;
+  edition?: Edition;
+}) {
+  const dict = getDictionary(lang, edition);
   const copy: TermsCopy = lang === 'vi' ? termsVi : termsEn;
   return (
     <>
-      <SiteHeader dict={dict} linkToHome />
+      <SiteHeader dict={dict} linkToHome edition={edition} />
       <main id="main">
         <article aria-labelledby="terms-title" className="pt-10 pb-16 sm:pt-14 sm:pb-24">
           <div className="wrap">
@@ -105,7 +113,7 @@ export function TermsPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { lang
           </div>
         </article>
       </main>
-      <SiteFooter dict={dict} />
+      <SiteFooter dict={dict} edition={edition} />
     </>
   );
 }

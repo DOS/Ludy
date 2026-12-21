@@ -200,6 +200,7 @@ export function DealsPage() {
   const t = useTranslations('deals');
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
+  const baseCurrency = org.data?.baseCurrency ?? 'VND';
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
   const members = org.data?.members ?? [];
   const canManage = role === 'owner' || role === 'admin';
@@ -667,8 +668,9 @@ export function DealsPage() {
         members={members}
         stages={stages.data}
         initialStageId={createDialog.initialStageId ?? null}
+        baseCurrency={baseCurrency}
       />
-      <DealImportDialog open={importOpen} onOpenChange={setImportOpen} stages={stageList} />
+      <DealImportDialog open={importOpen} onOpenChange={setImportOpen} stages={stageList} baseCurrency={baseCurrency} />
       {canManage && (
         <PipelineStagesDialog
           open={stagesOpen}

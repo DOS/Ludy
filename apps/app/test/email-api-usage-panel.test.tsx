@@ -18,6 +18,7 @@ const client = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
+  accessToken: async () => 'test-session-token',
   auth: () => ({ mfa: { listFactors: () => Promise.reject(new Error('not fetched')) } }),
   authErrorText: (e: unknown) => String(e),
   authFailure: (e: unknown) => e,

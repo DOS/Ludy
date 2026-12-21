@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { EMAIL_LINT_CODES, EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES } from '@ludy/kernel-contract';
+import { buildEmailApiV1OpenApiSpec } from '../src/email-api-v1-openapi.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const HTTP_SRC_PATH = resolve(ROOT, 'apps/kernel/src/http.ts');
@@ -160,5 +161,52 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     expect(openApiYaml, 'OpenAPI must not embed real API keys').not.toMatch(/ludy_ak_[A-Za-z0-9_-]{20,}/);
     expect(openApiYaml, 'OpenAPI must not embed real webhook secrets').not.toMatch(/whsec_[A-Za-z0-9_-]{20,}/);
     expect(openApiYaml, 'OpenAPI must not contain em or en dashes').not.toMatch(/[\u2014\u2013]/);
+  });
+
+  it('keeps runtime buildEmailApiV1OpenApiSpec in exact parity with http.ts, webhooks, and lint codes (#11196)', () => {
+    const httpRoutes = extractHttpEmailApiRoutes(httpSource);
+    const runtimeSpec = buildEmailApiV1OpenApiSpec({ activeOrigin: 'https://mail.acme.example' });
+
+    const runtimeOps: RouteOp[] = [];
+    for (const [path, methods] of Object.entries(runtimeSpec.paths)) {
+      for (const method of Object.keys(methods)) {
+        runtimeOps.push({ method: method.toUpperCase(), path });
+      }
+    }
+    expect(runtimeOps.map(formatRouteKey).sort()).toEqual(httpRoutes.map(formatRouteKey).sort());
+    expect(Object.keys(runtimeSpec.webhooks).sort()).toEqual([...EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES].sort());
+
+    for (const eventType of EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES) {
+      const postOp = runtimeSpec.webhooks[eventType]?.['post'] as { security?: unknown } | undefined;
+      expect(postOp?.security, `webhook ${eventType} must clear bearerAuth`).toEqual([]);
+    }
+
+    const serialized = JSON.stringify(runtimeSpec);
+    for (const lintCode of EMAIL_LINT_CODES) {
+      expect(serialized, `runtime OpenAPI missing lint code ${lintCode}`).toContain(lintCode);
+    }
+
+    // Schema contract parity with docs/integrations/email-api-v1.openapi.yaml:
+    const schemas = (runtimeSpec.components['schemas'] ?? {}) as Record<string, Record<string, unknown>>;
+    expect(schemas['EmailSendRequest']?.['oneOf']).toEqual([
+      { $ref: '#/components/schemas/EmailSendTemplateRequest' },
+      { $ref: '#/components/schemas/EmailSendInlineRequest' },
+    ]);
+    expect(Array.isArray(schemas['EmailSubscriptionRequest']?.['oneOf'])).toBe(true);
+    expect(Array.isArray(schemas['EmailSequenceEnrollRequest']?.['oneOf'])).toBe(true);
+    const contactProps = (schemas['EmailContactUpsertResponse']?.['properties'] ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(contactProps['email']?.['type']).toEqual(['string', 'null']);
+    expect(contactProps['partyKind']?.['type']).toEqual(['string', 'null']);
+
+    expect(runtimeSpec.servers).toEqual([
+      { url: 'https://mail.acme.example', description: 'Active validated Ludy API server origin' },
+    ]);
+    expect(serialized).not.toMatch(/ludy\.(vn|so)\b/i);
+    expect(serialized).not.toMatch(/ludy_ak_[A-Za-z0-9_-]{20,}/);
+    expect(serialized).not.toMatch(/whsec_[A-Za-z0-9_-]{20,}/);
+    expect(serialized).not.toMatch(/[\u2014\u2013]/);
   });
 });

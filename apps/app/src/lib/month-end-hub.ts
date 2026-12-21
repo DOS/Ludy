@@ -14,7 +14,7 @@ import type {
   TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
 
-export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts'] as const;
+export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts', 'dossier'] as const;
 export type MonthEndHubTab = (typeof MONTH_END_HUB_TABS)[number];
 
 const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;

@@ -48,6 +48,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
+import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
@@ -287,8 +288,9 @@ async function voucherChecks(
     if (dupFlag) checks.push(dupFlag);
   }
   if (type !== 'cash_payment' && type !== 'bank_debit') return checks;
+  const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
   if (partyId !== null) {
-    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
+    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment', bookCurrency);
     if (flag) checks.push(flag);
   }
   // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
@@ -302,11 +304,11 @@ async function voucherChecks(
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
     if (payrollFlag) checks.push(payrollFlag);
-    if (type === 'cash_payment') {
+    if (type === 'cash_payment' && localizationPack === 'vn') {
       const lineMatches = lines.some((l) => isSupplierCashAccount(l.account));
       const atOrAboveThreshold = money(total).greaterThanOrEqualTo(money(nonCashThreshold(date).amount));
       const supplier = !lineMatches && atOrAboveThreshold && partyGroupId !== null ? await isSupplierParty(ctx, partyGroupId, legalEntityId) : false;
-      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines });
+      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines }, undefined, localizationPack);
       if (supplierCashFlag) checks.push(supplierCashFlag);
     }
   }
@@ -321,6 +323,18 @@ export async function buildVoucherProposal(
   extraChecks: readonly Check[] = [],
   options: { plainVoucher?: boolean } = {},
 ) {
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < input.lines.length; i += 1) {
+    const l = input.lines[i]!;
+    assertBookAmount(l.amount, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
+  if (input.invoiceAllocations) {
+    for (const a of input.invoiceAllocations) assertBookAmount(a.amount, bookCurrency);
+  }
+  if (input.feeSettlement) {
+    assertBookAmount(input.feeSettlement.feeAmount, bookCurrency, { account: input.feeSettlement.feeAccount });
+    assertBookAmount(input.feeSettlement.invoiceOpenAmount, bookCurrency);
+  }
   const partyId = input.partyId ?? null;
   checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines });
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
@@ -438,7 +452,7 @@ export async function buildVoucherProposal(
     });
   }
   const payload = parsed.data;
-  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload), payload: await stampBooks(ctx, payload) };
+  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
 }
 
 export const prepareVoucher = defineCommand({
@@ -459,12 +473,30 @@ export async function recordVoucherPayload(
   supplierPaymentId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < payload.lines.length; i += 1) {
+    const l = payload.lines[i]!;
+    assertBookAmount(l.amount, bookCurrency, { lineNo: i + 1, account: l.account });
+    if (l.fxSettlement) {
+      assertBookAmount(l.fxSettlement.bookVnd, bookCurrency, { lineNo: i + 1, account: l.account });
+      assertBookAmount(l.fxSettlement.paidVnd, bookCurrency, { lineNo: i + 1, account: l.account });
+      assertBookAmount(l.fxSettlement.fxDiffVnd, bookCurrency, { lineNo: i + 1, account: l.fxSettlement.fxDiffAccount ?? undefined });
+    }
+  }
+  if (payload.invoiceAllocations) {
+    for (const a of payload.invoiceAllocations) assertBookAmount(a.amount, bookCurrency);
+  }
+  if (payload.feeSettlement) {
+    assertBookAmount(payload.feeSettlement.feeAmount, bookCurrency, { account: payload.feeSettlement.feeAccount });
+    assertBookAmount(payload.feeSettlement.invoiceOpenAmount, bookCurrency);
+  }
+  assertBookAmount(payload.total, bookCurrency);
   const partyId = payload.party?.id ?? null;
   // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
   // refused here. The total is the lines' sum, never taken from the payload as is.
   checkVoucher({ type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines });
   const total = voucherTotal(payload.lines);
-  if (total !== payload.total) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
+  if (!money(total).equals(money(payload.total))) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
   // The line it settles is checked again: another voucher may have settled it since the proposal was made. The
   // database checks it once more under the line's lock when the voucher is inserted. The voucher is in the line's
   // legal entity (#1280), else in the one stored with the proposal (resolved again, so the approver must see it).

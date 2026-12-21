@@ -290,6 +290,7 @@ export const PROJECTS_SCREENS = {
     { path: '/-/portal/$token', public: true },
     { path: '/-/intake', public: true },
     { path: '/-/intake/$token', public: true },
+    { path: '/-/work-order', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;

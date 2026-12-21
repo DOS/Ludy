@@ -27,6 +27,7 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { lineStateOf } from '../lib/order-handoff.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
@@ -511,6 +512,7 @@ function OrderRow({
   acceptedQuoteEnvelope,
   reviewAsk,
   reviewLinks,
+  znsVisible,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -523,6 +525,7 @@ function OrderRow({
   acceptedQuoteEnvelope: SignEnvelopeBySourceItem | null;
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
+  znsVisible: boolean;
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
@@ -547,7 +550,7 @@ function OrderRow({
   const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
-  const showZnsPanel = activePanel === 'zns' && confirmed;
+  const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
   const showCancelPanel = activePanel === 'cancel' && confirmed && canEdit && !cancelBlocked;
   return (
     <li className="space-y-3 rounded-xl border border-border bg-card p-3.5 text-sm" data-testid="order-row">
@@ -669,17 +672,19 @@ function OrderRow({
           >
             {t('shipping.open')}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={showZnsPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('zns')}
-            aria-expanded={showZnsPanel}
-            data-testid="order-zns-open"
-          >
-            {t('zns.open')}
-          </Button>
+          {znsVisible && (
+            <Button
+              type="button"
+              size="sm"
+              variant={showZnsPanel ? 'secondary' : 'outline'}
+              className={PHONE_TARGET}
+              onClick={() => togglePanel('zns')}
+              aria-expanded={showZnsPanel}
+              data-testid="order-zns-open"
+            >
+              {t('zns.open')}
+            </Button>
+          )}
         </div>
       )}
 
@@ -738,6 +743,7 @@ export function DealOrders({
 }) {
   const t = useTranslations('quotes.orders');
   const signEnabled = useSignAppEnabled(true);
+  const znsVisible = useZaloZnsVisible();
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
@@ -828,6 +834,7 @@ export function DealOrders({
               acceptedQuoteEnvelope={o.quoteId ? (resolvedQuoteEnvelopeMap.get(o.quoteId) ?? null) : null}
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
+              znsVisible={znsVisible}
             />
           ))}
         </ul>

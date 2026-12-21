@@ -179,7 +179,7 @@ describe('Slice 3z hardening: frozen retention choices and fail-closed meetingSe
       { audioRetentionDays: 30, videoRetentionDays: '7' },
       { audioRetentionDays: 30, videoRetentionDays: 7, textRetentionDays: 15 },
       { audioRetentionDays: 30, videoRetentionDays: 7, textRetentionDays: Number.NaN },
-      { audioRetentionDays: 30, videoRetentionDays: 7, textRetentionDays: undefined },
+      { audioRetentionDays: 30, videoRetentionDays: 7, textRetentionDays: null },
     ];
 
     for (const candidate of badInputs) {
@@ -201,6 +201,9 @@ describe('Slice 3z hardening: frozen retention choices and fail-closed meetingSe
     expect(meetingSettingsProblem({ audioRetentionDays: 30, videoRetentionDays: 30 })).toBeNull();
     expect(
       meetingSettingsProblem({ audioRetentionDays: 90, videoRetentionDays: 30, textRetentionDays: 730 }),
+    ).toBeNull();
+    expect(
+      meetingSettingsProblem({ audioRetentionDays: 30, videoRetentionDays: 7, textRetentionDays: undefined }),
     ).toBeNull();
   });
 });
@@ -444,7 +447,7 @@ describe('Slice 3z hardening: strict client-side input validation with zero RPC 
     const { client, spies, expectZeroRpcs } = createSpyClient();
     const deps = { client, isOffline: false, onKernelError: () => {} };
 
-    for (const badId of ['', '123', 'not-a-uuid', ` ${VALID_UUID_1} `, null, undefined]) {
+    for (const badId of ['', '123', 'not-a-uuid', `\n${VALID_UUID_1}`, null, undefined]) {
       expect(buildOrgTemplateArchivePayload(badId)).toEqual({ ok: false, reason: 'invalid-input' });
       const resArchive = await archiveOrgTemplate(deps, { role: 'admin', templateId: badId as any });
       expect(resArchive).toEqual({ ok: false, reason: 'invalid-input' });

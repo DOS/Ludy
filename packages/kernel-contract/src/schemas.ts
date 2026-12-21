@@ -369,11 +369,20 @@ export const zPurchaseProposal = z.object({
 });
 export type PurchaseProposal = z.infer<typeof zPurchaseProposal>;
 
+// Global Mode v1 (#11155): org localization pack, ISO 3166-1 alpha-2 country code, and ISO 4217 base currency.
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export const zLocalizationPack = z.enum(LOCALIZATION_PACKS);
+export type LocalizationPack = z.infer<typeof zLocalizationPack>;
+export const zCountryCode = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 country code');
+
 export const zOrgSummary = z.object({
   orgId: zId,
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode.optional(),
+  localizationPack: zLocalizationPack.optional(),
+  baseCurrency: z.string().optional(),
   // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
   externallySynced: z.boolean().optional(),
 });
@@ -403,6 +412,9 @@ export const zOrgDetail = z.object({
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
   // The org's own tax code (MST), normalized; null until an owner or admin sets it. An e-invoice whose seller has this
   // tax code is a sale (issue #313).
   taxCode: z.string().nullable(),
@@ -799,16 +811,17 @@ export type VoucherType = z.infer<typeof zVoucherType>;
 
 export const VOUCHER_MAX_LINES = 20;
 
-// A whole number of VND above zero, at most 15 digits (the money columns hold 16 integer digits).
+// A positive book-currency amount, at most 15 integer digits and up to 4 decimals (numeric(20,4)).
+// Per-currency minor-unit scale (e.g. whole VND) is enforced in handlers via checkAmount(amt, bookCurrency).
 export const zVoucherAmount = z
   .string()
-  .regex(/^\d{1,15}$/, 'whole VND amount')
+  .regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount')
   .refine((v) => /[1-9]/.test(v), 'amount above zero');
 
-// A whole number of VND, at most 15 digits; 0 allowed.
-export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
+// A non-negative book-currency amount, at most 15 integer digits and up to 4 decimals; 0 allowed.
+export const zJournalAmount = z.string().regex(/^\d{1,15}(?:\.\d{1,4})?$/, 'book-currency amount');
 
-// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
+// ISO 4217 minor units matching ludy_kernel.currency (#963, #11155). VND, JPY and KRW have none.
 export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   VND: 0,
   JPY: 0,
@@ -819,10 +832,37 @@ export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   CNY: 2,
   SGD: 2,
   THB: 2,
+  AUD: 2,
+  CAD: 2,
   KWD: 3,
   BHD: 3,
   CLF: 4,
 };
+
+export const zBaseCurrency = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'ISO 4217 currency code')
+  .refine((code) => CURRENCY_MINOR_UNITS[code] !== undefined, 'unsupported currency');
+
+export const zOrgLocaleSetInput = z
+  .object({
+    countryCode: zCountryCode.optional(),
+    localizationPack: zLocalizationPack.optional(),
+  })
+  .refine(
+    (v) => v.countryCode !== undefined || v.localizationPack !== undefined,
+    'at least one locale field is required',
+  );
+export type OrgLocaleSetInput = z.infer<typeof zOrgLocaleSetInput>;
+
+export const zOrgLocaleSetResult = z.object({
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
+});
+export type OrgLocaleSetResult = z.infer<typeof zOrgLocaleSetResult>;
 
 // Positive foreign-currency amount, up to 4 decimals (numeric(20,4)).
 export const zForeignAmount = z
@@ -1187,7 +1227,7 @@ export const zInboxAdvanceRequestPreview = z.object({
   dueDate: zLocalDate.nullable(),
   amount: zMoney,
   total: zMoney,
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().min(1).max(500),
 });
@@ -2168,6 +2208,7 @@ const zStatementsVarianceInline = z.object({
 });
 export const zFinancialStatements = z.object({
   legalEntityId: zId.optional(),
+  currency: zBaseCurrency.optional(),
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),

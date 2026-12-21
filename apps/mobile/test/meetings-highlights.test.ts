@@ -2,6 +2,8 @@
 // Hardening unit tests for mobile transcript highlights RBAC, range bounds,
 // clipboard quote sanitization, own-highlight counting, and payload validation (issue #10684).
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { OrgRole } from '../src/screens/conversations/model.ts';
 import {
@@ -475,5 +477,42 @@ describe('highlights hardening: countOwnHighlights & payload builders (#10684)',
         highlightId: HIGHLIGHT_UUID_A,
       }),
     ).toEqual({ ok: false, reason: 'invalid-input' });
+  });
+});
+
+describe('highlights Hermes regex safety and extended Unicode scrubbing (#11191)', () => {
+  it('contains zero ES2018 Unicode property escapes, zero regex lookbehinds, and zero em dashes in highlights.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'highlights.ts'),
+      'utf8',
+    );
+    const forbiddenTokens = [`\\${'p'}{`, `\\${'P'}{`, `(?<${'='}`, `(?<${'!'}`] as const;
+    for (const token of forbiddenTokens) {
+      expect(src, `highlights.ts must not contain ${token}`).not.toContain(token);
+    }
+    expect(src).not.toContain('\u2014');
+  });
+
+  it('strips extended BMP/supplementary Cf controls, variation selectors, and invisible fillers while preserving Vietnamese NFC', () => {
+    const extendedNoise =
+      '\u00AD\u034F\u0600\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u115F\u1160\u180B\u180E' +
+      '\u200B\u200F\u202A\u202E\u2060\u206F\u2800\u3164\uFE00\uFE0F\uFEFF\uFFA0\uFFF9\uFFFB' +
+      '\u{110BD}\u{110CD}\u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\u{1D173}\u{1D17A}\u{E0000}\u{E007F}\u{E0100}\u{E01EF}';
+
+    const copied = copyHighlightText([
+      {
+        startSeconds: 30,
+        speakerLabel: `${extendedNoise}${'Nguyễn Văn An'.normalize('NFD')}`,
+        text: `${extendedNoise}${'Chốt kế hoạch quý 4'.normalize('NFD')}😀${extendedNoise}`,
+      },
+      {
+        startSeconds: 45,
+        speakerLabel: 'Lan',
+        text: extendedNoise,
+      },
+    ]);
+
+    expect(copied).toBe('[00:30] Nguyễn Văn An: Chốt kế hoạch quý 4😀');
+    expect(copied).toBe(copied.normalize('NFC'));
   });
 });

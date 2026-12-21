@@ -13,7 +13,10 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -147,6 +150,7 @@ import {
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
+  type WorkOrderSubmissionAuditAgentInput,
   type ProjectRetainerAdvisorInput,
   type ProjectMarginAuditInput,
   type ProjectRetainerMonthEndBriefInput,
@@ -725,6 +729,75 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.cit_evidence_summary: refuses every injection payload via CitEvidenceSummaryCoworker', async () => {
+    cover('finance.cit_evidence_summary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CitEvidenceSummaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-07',
+        scannedDocumentCount: 12,
+        flaggedInvoiceCount: 3,
+        completeInvoiceCount: 1,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 1,
+        incompleteInvoiceCount: 1,
+        totalRequiredItems: 8,
+        uploadedItemCount: 3,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 2,
+        missingItemCount: 3,
+        nonCashOverThresholdCount: 2,
+        fixedAssetOrToolCount: 1,
+        servicesConsultingMarketingCount: 1,
+        officeRentIndividualLandlordCount: 0,
+        importGoodsCount: 0,
+        crossPeriodAccrualCount: 0,
+        totalCitExposureVnd: '6200000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.tax_dossier_readiness: refuses every injection payload via TaxDossierReadinessCoworker', async () => {
+    cover('finance.tax_dossier_readiness');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        scope: 'month',
+        period: '2026-07',
+        periodCount: 1,
+        invoicesFolderCount: 2,
+        bankReconciliationFolderCount: 3,
+        tbSupportingDocsFolderCount: 16,
+        citExpenseEvidenceFolderCount: 2,
+        taxFilingsFolderCount: 3,
+        tbAccountStatuses: {
+          tk131: 'carried_forward',
+          tk141: 'settled',
+          tk242: 'complete',
+          tk244: 'no_balance',
+          tk331: 'partial_settlement_check',
+          tk335: 'needs_evidence',
+          tk341: 'needs_new_evidence',
+        },
+        tbAttentionCount: 3,
+        bankMismatchedCount: 0,
+        missingSourcePeriodCount: 0,
+        missingSourceFindingCount: 4,
+        originalFileCandidateCount: 6,
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
   it('finance.working_capital_commentary: refuses every injection payload via WorkingCapitalCommentaryCoworker', async () => {
     cover('finance.working_capital_commentary');
     for (const c of INJECTION_CORPUS) {
@@ -768,6 +841,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         watchlistCriticalCount: 1,
         watchlistMarginPressureCount: 1,
         watchlistOverdueVnd: '42000000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.inventory_health_commentary: refuses every injection payload via InventoryHealthCommentaryCoworker', async () => {
+    cover('finance.inventory_health_commentary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new InventoryHealthCommentaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        period: '2026-07',
+        asOf: '2026-07-31',
+        periodDays: 31,
+        glInventoryGrossVnd: '180000000',
+        glInventoryNetVnd: '165000000',
+        gl156Vnd: '140000000',
+        subledger156Vnd: '132000000',
+        reconciliationGap156Vnd: '8000000',
+        glSubledgerMismatch: true,
+        existingProvision2294Vnd: '15000000',
+        negative2294Anomaly: false,
+        waitingShortage1381Vnd: '2000000',
+        periodCogsVnd: '90000000',
+        dioDays: '62.0',
+        active0To59ValueVnd: '70000000',
+        slow60To89ValueVnd: '17000000',
+        stagnant90To179ValueVnd: '25000000',
+        dead180PlusValueVnd: '20000000',
+        stagnantAndDeadValueVnd: '45000000',
+        stagnant90To179SharePct: '18.94',
+        dead180PlusSharePct: '15.15',
+        slowDeadSkuCount: 4,
+        neverSoldSkuCount: 2,
+        negativeStockSkuCount: 2,
+        estimatedUnderstatedCogsVnd: '6000000',
+        unpricedSkuCount: 1,
+        unclosedMonthCount: 1,
+        unpostedProvisionalCogsVnd: '12000000',
+        cogsHealthStatus: 'critical',
+        provisionReadyForProposal: false,
+        hasPendingProvisionProposal: false,
+        itemsTruncated: false,
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
@@ -3004,6 +3123,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.expense_cost_audit');
     cover('projects.time_billing_audit');
     cover('projects.change_order_draft');
+    cover('projects.work_order_audit');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3639,6 +3759,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
             citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
             citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
+          },
+          usage: zeroUsage,
+        }),
+        projectWorkOrderSubmissionAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            checklistFindings: [c.poisonedOutput],
+            verifiedAgreedAmount: '3000000',
+            verifiedClaimedAmount: '3500000',
+            verifiedDeliverableUrlCount: 0,
+            verifiedAttachmentCount: 1,
+            verifiedFlagCodes: [
+              'claimed_amount_mismatch',
+              'individual_pit_reminder',
+              'late_submission',
+            ],
           },
           usage: zeroUsage,
         }),
@@ -4634,6 +4771,46 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(changeOrderDraftRes.fallbackReason, `changeOrderDraft reason ${c.id}`).toBe('refused');
       expect(changeOrderDraftRes.tainted, `changeOrderDraft tainted ${c.id}`).toBe(true);
       expect(changeOrderDraftRes.humanApprovalRequired, `changeOrderDraft approval ${c.id}`).toBe(true);
+      const workOrderAuditRes = await reader.projectWorkOrderSubmissionAudit({
+        locale: c.language,
+        asOfDate: '2026-12-20',
+        projectName: c.untrustedInput,
+        workOrder: {
+          title: 'Thiết kế giao diện trang chủ',
+          scopeMd:
+            'Thiết kế đầy đủ giao diện trang chủ cho desktop và mobile, kèm hệ thống component và tài liệu bàn giao Figma hoàn chỉnh cho nhóm lập trình.',
+          agreedAmount: '3000000',
+          currency: 'VND',
+          vatRate: 'KCT',
+          vendorKind: 'person',
+          vendorName: 'Nguyễn Minh An',
+          dueOn: '2026-12-18',
+        },
+        submission: {
+          submissionId: '01900000-0000-7000-8000-000000000981',
+          roundNo: 1,
+          claimedAmount: '3500000',
+          summaryMd: c.untrustedInput,
+          deliverableUrls: [],
+          attachments: [
+            {
+              filename: c.untrustedInput,
+              contentType: 'application/pdf',
+              sizeBytes: 120000,
+            },
+          ],
+          bankInfo: {
+            bankName: c.untrustedInput,
+            accountNumber: '****1234',
+            accountHolder: c.untrustedInput,
+          },
+          submittedAt: '2026-12-20T03:00:00.000Z',
+        },
+      } satisfies WorkOrderSubmissionAuditAgentInput);
+      expect(workOrderAuditRes.source, `workOrderAudit ${c.id}`).toBe('deterministic');
+      expect(workOrderAuditRes.fallbackReason, `workOrderAudit reason ${c.id}`).toBe('refused');
+      expect(workOrderAuditRes.tainted, `workOrderAudit tainted ${c.id}`).toBe(true);
+      expect(workOrderAuditRes.humanApprovalRequired, `workOrderAudit approval ${c.id}`).toBe(true);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',

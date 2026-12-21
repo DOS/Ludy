@@ -170,6 +170,121 @@ describe('consent gate', () => {
     expect(consentBlocker(nullProto)).toBeNull();
   });
 
+  it('rejects lone surrogates, line separators, variation selectors, invisible fillers, and Unicode Tags (#11188)', () => {
+    const invisibleTitles = [
+      '\uD800',
+      '\uDC00',
+      '\uDC00\uD800',
+      ' \uD800 \uDC00 ',
+      '\u2028',
+      '\u2029',
+      '\u2028\u2029',
+      '\uFE00',
+      '\uFE0F',
+      '\u{E0100}',
+      '\u{E01EF}',
+      '\u034F',
+      '\u115F',
+      '\u1160',
+      '\u180B\u180C\u180D\u180E\u180F',
+      '\u2800',
+      '\u3164',
+      '\uFFA0',
+      '\u{E0000}\u{E0001}\u{E0041}\u{E007F}',
+      '\u034F\u115F\u1160\u180B\u180E\u2028\u2029\u2800\u3164\uFE0F\uFFA0\u{E0001}\u{E007F}\u{E0100}\uD800 \uDC00',
+    ];
+    for (const title of invisibleTitles) {
+      expect(consentBlocker({ ...ok, title })).toBe('title');
+      expect(startFormBlocker({ title, consentMethod: '', consentAgreed: false }, false)).toBe('title');
+      expect(startFormBlocker({ title, consentMethod: 'in_call_chat', consentAgreed: true }, true)).toBe('title');
+    }
+
+    // Valid Vietnamese NFD, astral emoji surrogate pairs, and visible symbols with variation selectors still pass.
+    expect(consentBlocker({ ...ok, title: 'Ho\u0323p tua\u0302\u0300n' })).toBeNull();
+    expect(startFormBlocker({ title: 'Ho\u0323p tua\u0302\u0300n', consentMethod: '', consentAgreed: false }, false)).toBeNull();
+    expect(consentBlocker({ ...ok, title: '😀' })).toBeNull();
+    expect(consentBlocker({ ...ok, title: 'Họp \u2600\uFE0F' })).toBeNull();
+  });
+
+  it('fails closed without throwing on throwing getters and hostile or revoked proxies (#11188)', () => {
+    const throwingTitle = {
+      get title(): string {
+        throw new Error('title getter boom');
+      },
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+    } as unknown as ConsentInput;
+    expect(consentBlocker(throwingTitle)).toBe('title');
+    expect(startFormBlocker(throwingTitle, false)).toBe('title');
+    expect(startFormBlocker(throwingTitle, true)).toBe('title');
+    expect(resolveStartConsent(throwingTitle, true)).toEqual({
+      title: '',
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+    });
+
+    const throwingMethod = {
+      title: 'Họp tuần',
+      get consentMethod(): string {
+        throw new Error('method getter boom');
+      },
+      consentAgreed: true,
+    } as unknown as ConsentInput;
+    expect(consentBlocker(throwingMethod)).toBe('consentMethod');
+    expect(startFormBlocker(throwingMethod, true)).toBe('consentMethod');
+    expect(resolveStartConsent(throwingMethod, true)).toEqual({
+      title: 'Họp tuần',
+      consentMethod: '',
+      consentAgreed: true,
+    });
+
+    const throwingAgreed = {
+      title: 'Họp tuần',
+      consentMethod: 'in_call_chat',
+      get consentAgreed(): boolean {
+        throw new Error('agreed getter boom');
+      },
+    } as unknown as ConsentInput;
+    expect(consentBlocker(throwingAgreed)).toBe('consentAgreed');
+    expect(startFormBlocker(throwingAgreed, true)).toBe('consentAgreed');
+    expect(resolveStartConsent(throwingAgreed, true)).toEqual({
+      title: 'Họp tuần',
+      consentMethod: 'in_call_chat',
+      consentAgreed: false,
+    });
+
+    const hostileProxy = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error('proxy descriptor boom');
+        },
+        get() {
+          throw new Error('proxy get boom');
+        },
+      },
+    ) as unknown as ConsentInput;
+    expect(consentBlocker(hostileProxy)).toBe('title');
+    expect(startFormBlocker(hostileProxy, false)).toBe('title');
+    expect(startFormBlocker(hostileProxy, true)).toBe('title');
+    expect(resolveStartConsent(hostileProxy, true)).toEqual({
+      title: '',
+      consentMethod: '',
+      consentAgreed: false,
+    });
+
+    const { proxy: revokedProxy, revoke } = Proxy.revocable(ok, {});
+    revoke();
+    expect(consentBlocker(revokedProxy)).toBe('title');
+    expect(startFormBlocker(revokedProxy, false)).toBe('title');
+    expect(startFormBlocker(revokedProxy, true)).toBe('title');
+    expect(resolveStartConsent(revokedProxy, true)).toEqual({
+      title: '',
+      consentMethod: '',
+      consentAgreed: false,
+    });
+  });
+
   it('startCapture sends consentNoticeVersion and fails closed with consentPolicy on 422 CONSENT_METHOD_NOT_ALLOWED (#9906)', async () => {
     const tabTrackStop = vi.fn();
     const micTrackStop = vi.fn();

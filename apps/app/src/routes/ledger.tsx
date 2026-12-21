@@ -6,7 +6,7 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 're
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import type { StatementKind, StatementVarianceMap } from '@ludy/kernel-contract';
+import { isGlobalPack, type StatementKind, type StatementVarianceMap } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -997,6 +997,7 @@ export function LedgerPage() {
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const canConfirm = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
   const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
@@ -1009,7 +1010,9 @@ export function LedgerPage() {
     setSearch({ period: key === defaultKey ? undefined : key });
   };
   const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
-  const tab: LedgerTab = search.report ?? 'trialBalance';
+  const visibleLedgerTabs = isGlobalOrg ? LEDGER_TABS.filter((id) => id !== 'statements') : LEDGER_TABS;
+  const requestedTab: LedgerTab = search.report ?? 'trialBalance';
+  const tab: LedgerTab = isGlobalOrg && requestedTab === 'statements' ? 'trialBalance' : requestedTab;
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
@@ -1100,7 +1103,7 @@ export function LedgerPage() {
             room below for the active tab's underline. */}
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b">
-            {LEDGER_TABS.map((id) => (
+            {visibleLedgerTabs.map((id) => (
               <TabsTrigger key={id} value={id} className="flex-none px-3">
                 {t(`tabs.${id}`)}
               </TabsTrigger>

@@ -235,13 +235,14 @@ export const printPayload = defineQuery({
       .select(['v.voucher_type', 'v.number', 'v.voucher_date', 'v.cash_account', 'v.party_id'])
       .select(['p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['v.person_name', 'v.description', 'v.amount'])
-      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
+      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 't.base_currency as book_currency', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
       .select(['rev.id as reversed_by_id'])
       .where('v.org_id', '=', ctx.orgId)
       .where('v.id', '=', input.id)
       .executeTakeFirst();
 
     if (cv) {
+      const bookCurrency = (cv.book_currency ?? 'VND').trim().toUpperCase();
       const lines: FinanceVoucherPrintPayloadLine[] = [];
       if (cv.entry_id) {
         const jlines = await ctx.trx
@@ -252,7 +253,7 @@ export const printPayload = defineQuery({
           .orderBy('line_no')
           .execute();
         
-        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, bookCurrency));
       }
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -279,8 +280,8 @@ export const printPayload = defineQuery({
         partyAddress: cv.party_address ?? null,
         reason: cv.description,
         totalAmount: cv.amount,
-        currency: 'VND',
-        amountInWords: dongInWords(cv.amount) ?? null,
+        currency: bookCurrency,
+        amountInWords: bookCurrency === 'VND' ? (dongInWords(cv.amount) ?? null) : null,
         lines,
         signatures,
         draftWatermark: !cv.entry_id || !!cv.reversed_by_id,
@@ -313,13 +314,14 @@ export const printPayload = defineQuery({
       )
       .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
       .select(['d.total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
-      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
+      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 't.base_currency as book_currency', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
       .select(['rev.id as reversed_by_id', 'v.document_id as voided_id'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.id)
       .executeTakeFirst();
 
     if (pd) {
+      const bookCurrency = (pd.book_currency ?? 'VND').trim().toUpperCase();
       const lines: FinanceVoucherPrintPayloadLine[] = [];
       if (pd.entry_id) {
         const jlines = await ctx.trx
@@ -329,7 +331,7 @@ export const printPayload = defineQuery({
           .where('entry_id', '=', pd.entry_id)
           .orderBy('line_no')
           .execute();
-        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, bookCurrency));
       } else {
         const plines = await ctx.trx
           .selectFrom('ludy_finance.purchase_line')
@@ -347,7 +349,7 @@ export const printPayload = defineQuery({
             debitAccount: isNegative ? rawCredit : rawDebit,
             creditAccount: isNegative ? rawDebit : rawCredit,
             amount: toMoney(lineAmt.abs()),
-            currency: 'VND',
+            currency: bookCurrency,
             memo: pl.description ?? null,
             itemName: pl.description,
             unit: pl.unit,
@@ -366,7 +368,7 @@ export const printPayload = defineQuery({
             debitAccount: isNegativeVat ? rawCredit : rawDebit,
             creditAccount: isNegativeVat ? rawDebit : rawCredit,
             amount: toMoney(vatAmt.abs()),
-            currency: 'VND',
+            currency: bookCurrency,
             memo: 'Thuế GTGT',
           });
         }
@@ -393,8 +395,8 @@ export const printPayload = defineQuery({
         partyAddress: pd.party_address ?? null,
         reason: null,
         totalAmount: pd.total,
-        currency: 'VND',
-        amountInWords: dongInWords(pd.total) ?? null,
+        currency: bookCurrency,
+        amountInWords: bookCurrency === 'VND' ? (dongInWords(pd.total) ?? null) : null,
         lines,
         signatures,
         draftWatermark: !pd.entry_id || !!pd.reversed_by_id || !!pd.voided_id,
@@ -408,12 +410,13 @@ export const printPayload = defineQuery({
       .innerJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.legal_entity_id'))
       .select(['p.kind', 'p.payload', 'e.name as company_name',
         'e.is_default as is_default_entity',
-        't.address as tenant_address', 'e.tax_code as company_tax_code', 'p.status'])
+        't.address as tenant_address', 't.base_currency as book_currency', 'e.tax_code as company_tax_code', 'p.status'])
       .where('p.org_id', '=', ctx.orgId)
       .where('p.id', '=', input.id)
       .executeTakeFirst();
 
     if (prop && prop.kind === 'finance.cash_voucher' && prop.status === 'pending') {
+      const bookCurrency = (prop.book_currency ?? 'VND').trim().toUpperCase();
       const payloadSchema = z.object({
         type: z.enum(['cash_receipt', 'cash_payment', 'bank_credit', 'bank_debit']),
         date: z.string(),
@@ -452,7 +455,7 @@ export const printPayload = defineQuery({
           credit: j.credit,
           memo: j.memo || null,
         })),
-        'VND',
+        bookCurrency,
       );
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -479,8 +482,8 @@ export const printPayload = defineQuery({
         partyAddress: null,
         reason: payload.description,
         totalAmount: payload.total,
-        currency: 'VND',
-        amountInWords: dongInWords(payload.total) ?? null,
+        currency: bookCurrency,
+        amountInWords: bookCurrency === 'VND' ? (dongInWords(payload.total) ?? null) : null,
         lines,
         signatures,
         draftWatermark: true,

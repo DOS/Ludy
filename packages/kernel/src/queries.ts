@@ -115,7 +115,7 @@ export function orgDetailQuery(options: OrgDetailOptions) {
     handler: async (ctx) => {
       const tenant = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['org_id', 'slug', 'name', 'inbound_token', 'conversation_token', 'tax_code', 'vat_filing_period', 'address', 'contact_email', 'approval_preset', 'approval_policy_version'])
+        .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency', 'inbound_token', 'conversation_token', 'tax_code', 'vat_filing_period', 'address', 'contact_email', 'approval_preset', 'approval_policy_version'])
         .select([
           sql<boolean>`'*' = ANY (ludy_kernel.ctx_le_scope()::text[])`.as('whole_org_scope'),
           sql<boolean>`EXISTS (SELECT 1 FROM ludy_kernel.org_external_link l WHERE l.org_id = ludy_kernel.tenant.org_id)`.as('externally_synced'),
@@ -147,6 +147,9 @@ export function orgDetailQuery(options: OrgDetailOptions) {
         slug: tenant.slug,
         name: tenant.name,
         role: ctx.role ?? 'viewer',
+        countryCode: tenant.country_code,
+        localizationPack: tenant.localization_pack,
+        baseCurrency: tenant.base_currency,
         taxCode: tenant.tax_code,
         vatFilingPeriod: tenant.vat_filing_period,
         address: tenant.address,

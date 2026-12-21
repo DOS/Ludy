@@ -192,6 +192,10 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.projects_comms_mention');
       case 'projects.comms_reply':
         return t('text.projects_comms_reply');
+      case 'projects.work_order_submitted':
+        return t('text.projects_work_order_submitted', { round: String(Math.max(1, Number(n.detail.roundNumber) || 1)) });
+      case 'projects.portal_reminder_pending':
+        return t('text.projects_portal_reminder_pending', { count: Math.max(1, Number(n.detail.pendingCount) || 1) });
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
       case 'meetings.summary_ready':
@@ -346,6 +350,10 @@ export function useNotificationTitle() {
         return titles('projects_comms_mention');
       case 'projects.comms_reply':
         return titles('projects_comms_reply');
+      case 'projects.work_order_submitted':
+        return titles('projects_work_order_submitted');
+      case 'projects.portal_reminder_pending':
+        return titles('projects_portal_reminder_pending');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
       case 'meetings.summary_ready':
