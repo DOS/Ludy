@@ -120,8 +120,14 @@ describe('parseWhatsAppNotices', () => {
       '[Khách gửi tin nhắn đính kèm]',
       '[Khách gửi tin nhắn trống]',
     ]);
-    // A location, a contact card and a file name are never copied into the text.
-    expect(JSON.stringify(n)).not.toMatch(/10\.7|106\.7|bao-gia|formatted_name/);
+    // Audio, video and document keep their mediaRef (and document filename) as attachments (#9833); never copied into message text.
+    expect(n?.events.slice(0, 3).map((e) => e.attachments)).toEqual([
+      [{ kind: 'audio', mediaRef: '1' }],
+      [{ kind: 'video', mediaRef: '2' }],
+      [{ kind: 'file', mediaRef: '3', fileName: 'bao-gia.pdf' }],
+    ]);
+    expect(n?.events.map((e) => e.text).join('\n')).not.toMatch(/10\.7|106\.7|bao-gia|formatted_name/);
+    expect(JSON.stringify(n)).not.toMatch(/10\.7|106\.7|formatted_name/);
   });
 
   it('turns a status failed into an outbound mark with a coded error, and answers sent, delivered and read with nothing', () => {

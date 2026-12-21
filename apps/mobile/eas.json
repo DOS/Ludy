@@ -9,6 +9,8 @@
       "distribution": "internal",
       "channel": "development",
       "autoIncrement": false,
+      "node": "26.15.1",
+      "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_CUSTOM_SERVER": "1"
       }
@@ -17,15 +19,22 @@
       "distribution": "internal",
       "channel": "preview",
       "autoIncrement": false,
+      "node": "26.15.1",
+      "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
         "EXPO_PUBLIC_LUDY_APP_URL": "https://app.ludy.vn"
+      },
+      "android": {
+        "buildType": "apk"
       }
     },
     "production": {
       "distribution": "store",
       "channel": "production",
       "autoIncrement": false,
+      "node": "26.15.1",
+      "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
         "EXPO_PUBLIC_LUDY_APP_URL": "https://app.ludy.vn"

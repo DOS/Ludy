@@ -808,28 +808,35 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
         [o.orgId],
       );
 
-    it('stores a PNG and a JPEG from the mail and shows them in the thread; a PDF is a line of name, size and type with no bytes', async () => {
+    it('stores a PNG, a JPEG and a PDF from the mail and shows them in the thread; an unsupported SVG stays a note with no bytes', async () => {
       const o = await org();
-      const out = await deliver(o.address, raw({ to: o.address, messageId: '<img1@mau.test>', body: 'Ảnh hàng bị hỏng đây ạ.', files: [{ name: 'hong-1.png', bytes: PNG, type: 'image/png' }, { name: 'hong-2.jpg', bytes: JPEG, type: 'image/jpeg' }, { name: 'hoa-don.pdf', bytes: PDF, type: 'application/pdf' }] }));
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+      const out = await deliver(o.address, raw({ to: o.address, messageId: '<img1@mau.test>', body: 'Ảnh hàng bị hỏng đây ạ.', files: [{ name: 'hong-1.png', bytes: PNG, type: 'image/png' }, { name: 'hong-2.jpg', bytes: JPEG, type: 'image/jpeg' }, { name: 'hoa-don.pdf', bytes: PDF, type: 'application/pdf' }, { name: 'logo.svg', bytes: svg, type: 'image/svg+xml' }] }));
       expect(out).toMatchObject({ conversation: 'stored' });
       const [thread] = await threads(o);
       const stored = await attachmentRows(o);
-      expect(stored.map((a) => [a.state, a.content_type, a.source_url, a.kind])).toEqual([['stored', 'image/png', null, 'email'], ['stored', 'image/jpeg', null, 'email']]);
+      expect(stored.map((a) => [a.state, a.content_type, a.source_url, a.kind])).toEqual([['stored', 'image/png', null, 'email'], ['stored', 'image/jpeg', null, 'email'], ['stored', 'application/pdf', null, 'email']]);
       const shown = await detail(o, o.owner, thread?.id as string);
-      expect(shown.messages[0]?.attachments.map((a) => a.contentType)).toEqual(['image/png', 'image/jpeg']);
+      expect(shown.messages[0]?.attachments.map((a) => [a.mediaKind, a.contentType, a.fileName])).toEqual([
+        ['image', 'image/png', 'hong-1.png'],
+        ['image', 'image/jpeg', 'hong-2.jpg'],
+        ['file', 'application/pdf', 'hoa-don.pdf'],
+      ]);
       // The bytes are in the store under the keys the rows reserved, and are the customer's own.
-      for (const [i, a] of stored.entries()) expect(Buffer.from(await store.get(a.storage_key)).equals(i === 0 ? PNG : JPEG)).toBe(true);
+      const expectedBytes = [PNG, JPEG, PDF];
+      for (const [i, a] of stored.entries()) expect(Buffer.from(await store.get(a.storage_key)).equals(expectedBytes[i] as Buffer)).toBe(true);
       const [message] = await messagesOf(thread?.id as string);
-      expect(message?.body).toContain('hoa-don.pdf (PDF,');
+      expect(message?.body).toContain('logo.svg (không phải ảnh hợp lệ,');
       expect(message?.body).not.toContain('hong-1.png');
+      expect(message?.body).not.toContain('hoa-don.pdf');
       expect(message?.body).not.toContain('chưa hiển thị');
-      // A member without the direct-message permission reads neither the thread nor an image.
+      // A member without the direct-message permission reads neither the thread nor an attachment.
       const first = stored[0] as { id: string };
       await expect(query(o, o.member, 'kernel.conversation.attachment_get', { attachmentId: first.id })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
       expect(await query(o, o.owner, 'kernel.conversation.attachment_get', { attachmentId: first.id })).toMatchObject({ contentType: 'image/png' });
     });
 
-    it('does not store as an image a file whose name or type says image but whose bytes are not one, nor an oversized image, and the text still arrives', async () => {
+    it('does not store a non-media file pretending to be an image nor an oversized image, and the text still arrives', async () => {
       const o = await org();
       const huge = Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024 + 10)]);
       await deliver(o.address, raw({ to: o.address, messageId: '<img2@mau.test>', body: 'Chữ vẫn phải đến.', files: [{ name: 'gia-mao.png', bytes: Buffer.from('khong phai anh, chi la chu'), type: 'image/png' }, { name: 'lon.png', bytes: huge, type: 'image/png' }] }));

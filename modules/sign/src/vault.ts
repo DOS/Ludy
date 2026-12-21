@@ -27,7 +27,7 @@ import { isValidCalendarDate, money, toMoney } from '@ludy/l10n-vn';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { addDaysIso } from './obligations.ts';
-import { loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
+import { listActivePlaybookRuleSpecsOnTrx, loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
 import { parseSharedSummary, resolvePrimaryEnvelopeDocMap, type SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1615,7 +1615,18 @@ export const vaultPortfolioSummary = defineQuery({
       return q;
     };
 
-    const [statusRes, obligationValueRes, expiryRes, playbookRes, kycRes] = await Promise.all([
+    const activeRuleSpecs = await listActivePlaybookRuleSpecsOnTrx(ctx.trx, ctx.orgId);
+    const expectedRuleCount = activeRuleSpecs.length;
+    const expectedRulesJson = JSON.stringify(
+      activeRuleSpecs.map((r) => ({
+        rule_id: r.ruleId,
+        revision: r.revision,
+        title: r.title,
+        severity: r.severity,
+      })),
+    );
+
+    const [statusRes, obligationValueRes, expiryRes, playbookRiskRes, kycRes] = await Promise.all([
       ctx.trx
         .with('accessible_env', baseAccessibleQuery)
         .selectFrom('accessible_env')
@@ -1667,21 +1678,91 @@ export const vaultPortfolioSummary = defineQuery({
           'o.currency',
         ])
         .execute(),
-      ctx.trx
-        .with('accessible_env', baseAccessibleQuery)
-        .selectFrom('accessible_env as a')
-        .innerJoin('ludy_sign.playbook_check as pc', (join) =>
-          join.onRef('pc.org_id', '=', 'a.org_id').onRef('pc.envelope_id', '=', 'a.id'),
-        )
-        .select([
-          'pc.envelope_id',
-          'pc.source_sha256',
-          'pc.findings_json',
-          sql<string>`COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = a.org_id AND ed.envelope_id = a.id AND ed.doc_index = 1 LIMIT 1), a.source_sha256)`.as(
-            'current_sha256',
-          ),
-        ])
-        .execute(),
+      expectedRuleCount === 0
+        ? Promise.resolve({
+            rows: [] as Array<{ envelope_id: string; fail_count: string; warn_count: string }>,
+          })
+        : sql<{ envelope_id: string; fail_count: string; warn_count: string }>`
+            WITH accessible_env AS (${baseAccessibleQuery()}),
+            expected_rules AS (
+              SELECT er.rule_id, er.revision, er.title, er.severity
+              FROM pg_catalog.jsonb_to_recordset(${expectedRulesJson}::jsonb)
+                AS er(rule_id text, revision text, title text, severity text)
+            )
+            SELECT
+              pc.envelope_id,
+              agg.fail_count::text AS fail_count,
+              agg.warn_count::text AS warn_count
+            FROM accessible_env AS a
+            INNER JOIN ludy_sign.playbook_check AS pc
+              ON pc.org_id = a.org_id
+             AND pc.envelope_id = a.id
+            LEFT JOIN ludy_sign.envelope_document AS ed
+              ON ed.org_id = a.org_id
+             AND ed.envelope_id = a.id
+             AND ed.doc_index = 1
+            CROSS JOIN LATERAL (
+              SELECT
+                pg_catalog.count(*) FILTER (
+                  WHERE v.is_valid
+                ) AS valid_count,
+                pg_catalog.count(DISTINCT v.rule_id) FILTER (
+                  WHERE v.is_valid
+                ) AS distinct_rule_count,
+                pg_catalog.count(DISTINCT er.rule_id) FILTER (
+                  WHERE v.is_valid
+                    AND er.rule_id IS NOT NULL
+                    AND (
+                      (v.rule_revision IS NOT NULL AND v.rule_revision = er.revision)
+                      OR (
+                        v.rule_revision IS NULL
+                        AND v.rule_title = er.title
+                        AND v.severity = er.severity
+                      )
+                    )
+                ) AS matched_rule_count,
+                pg_catalog.count(*) FILTER (
+                  WHERE v.is_valid AND v.verdict = 'fail'
+                ) AS fail_count,
+                pg_catalog.count(*) FILTER (
+                  WHERE v.is_valid AND v.verdict = 'warn'
+                ) AS warn_count
+              FROM pg_catalog.jsonb_array_elements(
+                CASE
+                  WHEN pg_catalog.jsonb_typeof(pc.findings_json) = 'array' THEN pc.findings_json
+                  ELSE '[]'::jsonb
+                END
+              ) AS elem
+              CROSS JOIN LATERAL (
+                SELECT
+                  pg_catalog.jsonb_typeof(elem) = 'object'
+                    AND COALESCE(elem->>'ruleId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    AND pg_catalog.length(pg_catalog.btrim(COALESCE(elem->>'ruleTitle', ''))) > 0
+                    AND pg_catalog.length(pg_catalog.btrim(COALESCE(elem->>'rationale', ''))) > 0 AS is_valid,
+                  elem->>'ruleId' AS rule_id,
+                  pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(elem->>'ruleTitle', ''), '\\s+', ' ', 'g')) AS rule_title,
+                  CASE
+                    WHEN elem->>'severity' IN ('info', 'warn', 'critical') THEN elem->>'severity'
+                    ELSE 'warn'
+                  END AS severity,
+                  CASE
+                    WHEN elem->>'verdict' IN ('pass', 'warn', 'fail', 'unknown') THEN elem->>'verdict'
+                    ELSE 'unknown'
+                  END AS verdict,
+                  CASE
+                    WHEN COALESCE(elem->>'ruleRevision', '') ~ '^[0-9a-f]{64}$' THEN elem->>'ruleRevision'
+                    ELSE NULL
+                  END AS rule_revision
+              ) AS v
+              LEFT JOIN expected_rules AS er
+                ON er.rule_id = v.rule_id
+            ) AS agg
+            WHERE pc.source_sha256 = COALESCE(ed.source_sha256, a.source_sha256)
+              AND agg.valid_count = ${expectedRuleCount}
+              AND agg.distinct_rule_count = ${expectedRuleCount}
+              AND agg.matched_rule_count = ${expectedRuleCount}
+              AND (agg.fail_count > 0 OR agg.warn_count > 0)
+          `.execute(ctx.trx),
       ctx.trx
         .with('accessible_env', baseAccessibleQuery)
         .selectFrom('accessible_env as a')
@@ -1700,27 +1781,16 @@ export const vaultPortfolioSummary = defineQuery({
         .execute(),
     ]);
 
-    const freshPlaybookChecks = await loadFreshPlaybookFindingsByEnvelope(
-      ctx.trx,
-      ctx.orgId,
-      playbookRes,
-    );
     let openRiskEnvelopes = 0;
     let failFindings = 0;
     let warnFindings = 0;
-    for (const findings of freshPlaybookChecks.values()) {
-      let hasRisk = false;
-      for (const f of findings) {
-        if (f.verdict === 'fail') {
-          failFindings += 1;
-          hasRisk = true;
-        } else if (f.verdict === 'warn') {
-          warnFindings += 1;
-          hasRisk = true;
-        }
-      }
-      if (hasRisk) {
+    for (const row of playbookRiskRes.rows) {
+      const fails = Number(row.fail_count);
+      const warns = Number(row.warn_count);
+      if (fails > 0 || warns > 0) {
         openRiskEnvelopes += 1;
+        failFindings += fails;
+        warnFindings += warns;
       }
     }
 

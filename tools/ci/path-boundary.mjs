@@ -25,6 +25,10 @@ export const ALLOWED = [
   { path: '.github/workflows/deploy.yml', reason: 'pilot deploy (#56), pending the owner decision listed in #1234' },
   // Points the `release` branch (Vercel's Production Branch) at a release tag once the backend runs it (#2261); it is part of
   // the pilot pipeline, so it stays with deploy.yml until the owner decides (#1204, #1234).
+  // Builds the landing page and the app on a runner and deploys them prebuilt to Vercel (#9120, approved by the owner on
+  // 2026-12-15). It names no account: team and project ids and domains come from repository variables, and it does
+  // nothing until they are set. It sits with release-branch.yml, whose `release` branch it deploys.
+  { path: '.github/workflows/deploy-vercel-prebuilt.yml', reason: 'prebuilt Vercel deploys of apps/web and apps/app (#9120), inert until its repository variables are set, pending #1234 like deploy.yml' },
   { path: '.github/workflows/release-branch.yml', reason: 'moves the web app release branch with the pilot deploy (#2261), pending the owner decision listed in #1234 and #1204' },
 ];
 

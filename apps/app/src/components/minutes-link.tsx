@@ -7,7 +7,7 @@
 // No money and no AI part here: a person decides what to share and with whom, and the core works with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MINUTES_LINKS_MAX, MINUTES_LINK_DAYS, type MinutesLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -17,8 +17,20 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
+import {
+  MINUTES_LINK_FILTERS,
+  countMinutesLinks,
+  filterMinutesLinks,
+  filterOrgMinutesLinks,
+  formatMinutesLinkInviteMessage,
+  type MinutesLinkFilter,
+} from '../lib/meeting-share-governance-workbench.ts';
 import { copyText, minutesShareUrl } from '../lib/minutes-link.ts';
 import { toast } from '../lib/toast.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { MeetingShareCheck } from './meeting-share-check.tsx';
 import { ErrorText } from './ui.tsx';
@@ -35,6 +47,10 @@ function shouldRecoverFocus(allowInsideDialog = false): boolean {
 // The org setting (Meetings settings)
 // ---------------------------------------------------------------------------
 export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = {}) {
+  return <MinutesLinkSwitchCardInner key={slug ?? ''} slug={slug} />;
+}
+
+function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
   const t = useTranslations('meetings.minutesLinkSwitch');
   const tLink = useTranslations('meetings.minutesLink');
   const f = useFormat();
@@ -47,24 +63,45 @@ export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = 
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const confirmedRevokeIdRef = useRef<string | null>(null);
   const pendingRestoreIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const flipInFlightRef = useRef(false);
+  const revokeInFlightRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const getOrgFocusTarget = () => orgHeadingRef.current ?? toggleRef.current;
   const flip = useMutation({
     mutationFn: (next: boolean) => orpc.meetings.minutesLink.switch.set.call({ enabled: next }),
     onSuccess: async () => {
       // The panels of the meeting pages read the setting through their own list.
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() });
+      if (!mountedRef.current) return;
       toast(t('saved'), 'success');
+    },
+    onSettled: () => {
+      flipInFlightRef.current = false;
     },
   });
   const revoke = useMutation({
     mutationFn: (args: { meetingId: string; linkId: string }) => orpc.meetings.minutesLink.revoke.call(args),
     onError: () => void queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() }),
     onSuccess: async () => {
-      toast(tLink('revoked'), 'success');
+      if (mountedRef.current) toast(tLink('revoked'), 'success');
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() });
     },
+    onSettled: () => {
+      revokeInFlightRef.current = false;
+    },
   });
+  const mutationBusy = flip.isPending || revoke.isPending;
   const orgItems = orgListQuery.data?.items ?? [];
+  const [orgFilter, setOrgFilter] = useState<MinutesLinkFilter>('all');
+  const [orgSearch, setOrgSearch] = useState('');
+  const orgCounts = countMinutesLinks(orgItems);
+  const filteredOrgItems = filterOrgMinutesLinks(orgItems, orgFilter, orgSearch);
   useEffect(() => {
     const id = pendingRestoreIdRef.current;
     if (!id || revoke.isPending) return;
@@ -99,7 +136,12 @@ export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = 
                   variant="outline"
                   className="min-h-11 sm:min-h-0"
                   loading={flip.isPending}
-                  onClick={() => flip.mutate(!enabled)}
+                  disabled={mutationBusy}
+                  onClick={() => {
+                    if (flipInFlightRef.current || revokeInFlightRef.current || flip.isPending || revoke.isPending) return;
+                    flipInFlightRef.current = true;
+                    flip.mutate(!enabled);
+                  }}
                   data-testid="minutes-link-switch-toggle"
                 >
                   {enabled ? t('turnOff') : t('turnOn')}
@@ -126,87 +168,157 @@ export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = 
                 {t('orgListEmpty')}
               </p>
             ) : (
-              <ul className="divide-y rounded-lg border text-sm" data-testid="org-minutes-links-list">
-                {orgItems.map((l) => {
-                  const meetingLabel = l.canOpenMeeting && l.meetingTitle !== null ? l.meetingTitle : t('orgListPrivate');
-                  return (
-                    <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-testid="org-minutes-link-item">
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="min-w-0">
-                          {l.canOpenMeeting && l.meetingTitle !== null ? (
-                            slug ? (
-                              <Link
-                                to="/$slug/meetings/$id"
-                                params={{ slug, id: l.meetingId }}
-                                className="inline-flex min-h-11 items-center font-medium text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-0"
-                                data-testid="org-minutes-link-meeting"
-                              >
-                                <span className="min-w-0 break-words">{l.meetingTitle}</span>
-                              </Link>
-                            ) : (
-                              <span className="font-medium text-foreground break-words" data-testid="org-minutes-link-meeting">
-                                {l.meetingTitle}
-                              </span>
-                            )
-                          ) : (
-                            <span className="italic text-muted-foreground" data-testid="org-minutes-link-private">
-                              {t('orgListPrivate')}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {[
-                            l.createdByName ? t('orgListCreatedBy', { name: l.createdByName }) : null,
-                            l.views !== null ? tLink('views', { count: l.views }) : null,
-                            tLink('created', { at: f.dateTime(l.createdAt) }),
-                            tLink('expires', { at: f.dateTime(l.expiresAt) }),
-                            l.canOpenMeeting && l.views !== null
-                              ? l.firstViewedAt
-                                ? tLink('firstViewed', { at: f.dateTime(l.firstViewedAt) })
-                                : tLink('neverViewed')
-                              : null,
-                          ]
-                            .filter((part): part is string => part !== null)
-                            .join(' · ')}
-                        </p>
-                      </div>
-                      <ConfirmDialog
-                        disabled={revoke.isPending}
-                        onOpenChange={(nextOpen) => {
-                          if (nextOpen) confirmedRevokeIdRef.current = null;
-                        }}
-                        finalFocus={() => {
-                          if (confirmedRevokeIdRef.current !== l.id) return true;
-                          if (!shouldRecoverFocus(true)) return false;
-                          return getOrgFocusTarget() ?? true;
-                        }}
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="min-h-11 shrink-0"
-                            loading={revoke.isPending && revoke.variables?.linkId === l.id}
-                            disabled={revoke.isPending}
-                            aria-label={t('orgListRevokeFor', { meeting: meetingLabel, at: f.dateTime(l.createdAt) })}
-                            data-testid="org-minutes-link-revoke"
-                          />
-                        }
-                        destructive
-                        title={tLink('revokeTitle')}
-                        description={tLink('revokeConfirmManager')}
-                        confirm={tLink('revoke')}
-                        onConfirm={() => {
-                          confirmedRevokeIdRef.current = l.id;
-                          pendingRestoreIdRef.current = l.id;
-                          revoke.mutate({ meetingId: l.meetingId, linkId: l.id });
-                        }}
-                      >
-                        {tLink('revoke')}
-                      </ConfirmDialog>
-                    </li>
-                  );
-                })}
-              </ul>
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground" data-testid="org-minutes-links-counts">
+                  {tLink('countsSummary', {
+                    live: String(orgCounts.live),
+                    viewed: String(orgCounts.viewed),
+                    neverViewed: String(orgCounts.never_viewed),
+                    expiringSoon: String(orgCounts.expiring_soon),
+                    ended: String(orgCounts.ended),
+                  })}
+                </p>
+                <div className="space-y-1">
+                  <Label htmlFor="org-minutes-links-search" className="sr-only">
+                    {t('orgSearchLabel')}
+                  </Label>
+                  <Input
+                    id="org-minutes-links-search"
+                    type="search"
+                    value={orgSearch}
+                    placeholder={t('orgSearchPlaceholder')}
+                    aria-label={t('orgSearchLabel')}
+                    onChange={(e) => setOrgSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && !isImeComposing(e) && orgSearch !== '') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent?.stopPropagation?.();
+                        setOrgSearch('');
+                      }
+                    }}
+                    data-testid="org-minutes-links-search"
+                  />
+                </div>
+                <div role="group" aria-label={t('orgFilterLabel')} className="flex flex-wrap items-center gap-1" data-testid="org-minutes-links-filters">
+                  {MINUTES_LINK_FILTERS.map((key) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={orgFilter === key ? 'default' : 'outline'}
+                      aria-pressed={orgFilter === key}
+                      className={PHONE_TARGET}
+                      onClick={() => setOrgFilter(key)}
+                      data-testid={`org-minutes-links-filter-${key}`}
+                    >
+                      {`${tLink(`filter.${key}`)} (${orgCounts[key]})`}
+                    </Button>
+                  ))}
+                </div>
+                {filteredOrgItems.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" data-testid="org-minutes-links-filter-empty">
+                    <p className="text-xs text-muted-foreground">{t('orgFilterEmpty')}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => {
+                        setOrgFilter('all');
+                        setOrgSearch('');
+                      }}
+                      data-testid="org-minutes-links-filter-reset"
+                    >
+                      {t('orgFilterReset')}
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="divide-y rounded-lg border text-sm" data-testid="org-minutes-links-list">
+                    {filteredOrgItems.map((l) => {
+                      const meetingLabel = l.canOpenMeeting && l.meetingTitle !== null ? l.meetingTitle : t('orgListPrivate');
+                      return (
+                        <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-testid="org-minutes-link-item">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="min-w-0">
+                              {l.canOpenMeeting && l.meetingTitle !== null ? (
+                                slug ? (
+                                  <Link
+                                    to="/$slug/meetings/$id"
+                                    params={{ slug, id: l.meetingId }}
+                                    className="inline-flex min-h-11 items-center font-medium text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-0"
+                                    data-testid="org-minutes-link-meeting"
+                                  >
+                                    <span className="min-w-0 break-words">{l.meetingTitle}</span>
+                                  </Link>
+                                ) : (
+                                  <span className="font-medium text-foreground break-words" data-testid="org-minutes-link-meeting">
+                                    {l.meetingTitle}
+                                  </span>
+                                )
+                              ) : (
+                                <span className="italic text-muted-foreground" data-testid="org-minutes-link-private">
+                                  {t('orgListPrivate')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {[
+                                l.createdByName ? t('orgListCreatedBy', { name: l.createdByName }) : null,
+                                l.views !== null ? tLink('views', { count: l.views }) : null,
+                                tLink('created', { at: f.dateTime(l.createdAt) }),
+                                tLink('expires', { at: f.dateTime(l.expiresAt) }),
+                                l.canOpenMeeting && l.views !== null
+                                  ? l.firstViewedAt
+                                    ? tLink('firstViewed', { at: f.dateTime(l.firstViewedAt) })
+                                    : tLink('neverViewed')
+                                  : null,
+                              ]
+                                .filter((part): part is string => part !== null)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          <ConfirmDialog
+                            disabled={mutationBusy}
+                            onOpenChange={(nextOpen) => {
+                              if (nextOpen) confirmedRevokeIdRef.current = null;
+                            }}
+                            finalFocus={() => {
+                              if (confirmedRevokeIdRef.current !== l.id) return true;
+                              if (!shouldRecoverFocus(true)) return false;
+                              return getOrgFocusTarget() ?? true;
+                            }}
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11 shrink-0"
+                                loading={revoke.isPending && revoke.variables?.linkId === l.id}
+                                disabled={mutationBusy}
+                                aria-label={t('orgListRevokeFor', { meeting: meetingLabel, at: f.dateTime(l.createdAt) })}
+                                data-testid="org-minutes-link-revoke"
+                              />
+                            }
+                            destructive
+                            title={tLink('revokeTitle')}
+                            description={tLink('revokeConfirmManager')}
+                            confirm={tLink('revoke')}
+                            onConfirm={() => {
+                              if (revokeInFlightRef.current || flipInFlightRef.current || revoke.isPending || flip.isPending) return;
+                              confirmedRevokeIdRef.current = l.id;
+                              pendingRestoreIdRef.current = l.id;
+                              revokeInFlightRef.current = true;
+                              revoke.mutate({ meetingId: l.meetingId, linkId: l.id });
+                            }}
+                          >
+                            {tLink('revoke')}
+                          </ConfirmDialog>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
             {revoke.error ? <ErrorText>{errorMessage(revoke.error)}</ErrorText> : null}
           </div>
@@ -243,6 +355,81 @@ export interface MinutesLinkViewProps {
   idPrefix?: string | undefined;
 }
 
+function CreatedMinutesLinkBanner({
+  made,
+  copy,
+  urlRef,
+  idPrefix,
+  onCopy,
+  onDismiss,
+}: {
+  made: { url: string; expiresAt: string };
+  copy: CopyOutcome;
+  urlRef?: RefObject<HTMLInputElement | null> | undefined;
+  idPrefix: string;
+  onCopy: () => void;
+  onDismiss: () => void;
+}) {
+  const t = useTranslations('meetings.minutesLink');
+  const f = useFormat();
+  const inviteCopy = useCopyFeedback(copyInsightsText);
+  const expiresFormatted = f.dateTime(made.expiresAt);
+  return (
+    <div className="space-y-2 rounded-lg border border-primary/40 p-3" data-testid="minutes-link-made">
+      <h4 className="text-sm font-medium text-foreground">{t('madeTitle')}</h4>
+      <p className="text-xs font-medium text-warning" data-testid="minutes-link-once">
+        {t('madeWarn')}
+      </p>
+      <p className="text-xs text-muted-foreground">{t('madeUntil', { at: expiresFormatted })}</p>
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}minutes-link-url`}>{t('linkLabel')}</Label>
+        <div className="flex flex-wrap gap-2">
+          <Input id={`${idPrefix}minutes-link-url`} ref={urlRef} readOnly value={made.url} className="min-w-0 flex-1" autoComplete="off" spellCheck={false} onFocus={(e) => e.target.select()} data-testid="minutes-link-url" />
+          <Button type="button" size="sm" variant="outline" className={`min-h-11 sm:min-h-0 ${PHONE_TARGET}`} onClick={onCopy} data-testid="minutes-link-copy">
+            {t('copy')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={`min-h-11 sm:min-h-0 ${PHONE_TARGET}`}
+            onClick={() => {
+              const message = formatMinutesLinkInviteMessage({
+                url: made.url,
+                labels: {
+                  intro: t('inviteIntro'),
+                  expiresLine: t('inviteExpiry', { at: expiresFormatted }),
+                },
+              });
+              inviteCopy.run(message);
+            }}
+            data-testid="minutes-link-copy-invite"
+          >
+            {t('copyInvite')}
+          </Button>
+        </div>
+        {/* Always in the page, so a screen reader reads the words when they appear. */}
+        <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="minutes-link-copy-status">
+          {copy === 'copied' ? t('copied') : copy === 'failed' ? t('copyFailed') : ''}
+        </p>
+        <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="minutes-link-invite-copy-status">
+          {inviteCopy.state === 'copied' ? t('inviteCopied') : inviteCopy.state === 'failed' ? t('inviteCopyFailed') : ''}
+        </p>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="min-h-11 sm:min-h-0"
+        onClick={onDismiss}
+        data-testid="minutes-link-dismiss"
+      >
+        {t('dismiss')}
+      </Button>
+    </div>
+  );
+}
+
 export function MinutesLinkView({
   slug,
   enabled,
@@ -263,14 +450,18 @@ export function MinutesLinkView({
 }: MinutesLinkViewProps) {
   const t = useTranslations('meetings.minutesLink');
   const f = useFormat();
+  const [filter, setFilter] = useState<MinutesLinkFilter>('all');
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const createRef = useRef<HTMLButtonElement | null>(null);
   const confirmedRevokeIdRef = useRef<string | null>(null);
   const pendingRestoreIdRef = useRef<string | null>(null);
-  const pendingDismissFocusRef = useRef(false);
+  const prevMadeRef = useRef(made);
   const getPanelFocusTarget = () => (createRef.current && !createRef.current.disabled ? createRef.current : headingRef.current);
   const live = items.filter((i) => i.state === 'live').length;
   const full = live >= MINUTES_LINKS_MAX;
+  const revokeDisabled = revokingId !== null || creating;
+  const counts = countMinutesLinks(items);
+  const filteredItems = filterMinutesLinks(items, filter);
 
   useEffect(() => {
     const id = pendingRestoreIdRef.current;
@@ -285,8 +476,9 @@ export function MinutesLinkView({
   }, [items, revokingId]);
 
   useEffect(() => {
-    if (!pendingDismissFocusRef.current || made !== null) return;
-    pendingDismissFocusRef.current = false;
+    const hadMade = prevMadeRef.current !== null;
+    prevMadeRef.current = made;
+    if (!hadMade || made !== null) return;
     if (shouldRecoverFocus()) getPanelFocusTarget()?.focus();
   }, [made]);
 
@@ -333,38 +525,15 @@ export function MinutesLinkView({
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
 
       {made && (
-        <div className="space-y-2 rounded-lg border border-primary/40 p-3" data-testid="minutes-link-made">
-          <h4 className="text-sm font-medium text-foreground">{t('madeTitle')}</h4>
-          <p className="text-xs font-medium text-warning" data-testid="minutes-link-once">
-            {t('madeWarn')}
-          </p>
-          <p className="text-xs text-muted-foreground">{t('madeUntil', { at: f.dateTime(made.expiresAt) })}</p>
-          <div className="space-y-1">
-            <Label htmlFor={`${idPrefix}minutes-link-url`}>{t('linkLabel')}</Label>
-            <div className="flex flex-wrap gap-2">
-              <Input id={`${idPrefix}minutes-link-url`} ref={urlRef} readOnly value={made.url} className="min-w-0 flex-1" autoComplete="off" spellCheck={false} onFocus={(e) => e.target.select()} data-testid="minutes-link-url" />
-              <Button size="sm" variant="outline" className="min-h-11 sm:min-h-0" onClick={onCopy} data-testid="minutes-link-copy">
-                {t('copy')}
-              </Button>
-            </div>
-            {/* Always in the page, so a screen reader reads the words when they appear. */}
-            <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="minutes-link-copy-status">
-              {copy === 'copied' ? t('copied') : copy === 'failed' ? t('copyFailed') : ''}
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="min-h-11 sm:min-h-0"
-            onClick={() => {
-              pendingDismissFocusRef.current = true;
-              onDismiss();
-            }}
-            data-testid="minutes-link-dismiss"
-          >
-            {t('dismiss')}
-          </Button>
-        </div>
+        <CreatedMinutesLinkBanner
+          key={made.url}
+          made={made}
+          copy={copy}
+          urlRef={urlRef}
+          idPrefix={idPrefix}
+          onCopy={onCopy}
+          onDismiss={onDismiss}
+        />
       )}
 
       {items.length === 0 ? (
@@ -372,49 +541,102 @@ export function MinutesLinkView({
           {t('empty')}
         </p>
       ) : (
-        <div className="space-y-1">
+        <div className="space-y-2">
           <h4 className="text-xs font-medium text-muted-foreground">{t('listTitle')}</h4>
-          <ul className="divide-y rounded-lg border text-sm" data-testid="minutes-link-list">
-            {items.map((l) => (
-              <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="minutes-link-item">
-                <Badge variant={l.state === 'live' ? 'default' : 'outline'}>{t(`state.${l.state}`)}</Badge>
-                <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="block text-foreground">{t('created', { at: f.dateTime(l.createdAt) })}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {[
-                      l.state === 'revoked' && l.revokedAt ? t('revokedAt', { at: f.dateTime(l.revokedAt) }) : t('expires', { at: f.dateTime(l.expiresAt) }),
-                      t('views', { count: l.views }),
-                      l.firstViewedAt ? t('firstViewed', { at: f.dateTime(l.firstViewedAt) }) : t('neverViewed'),
-                    ].join(' · ')}
-                  </span>
-                </span>
-                {l.state === 'live' && (
-                  <ConfirmDialog
-                    onOpenChange={(nextOpen) => {
-                      if (nextOpen) confirmedRevokeIdRef.current = null;
-                    }}
-                    finalFocus={() => {
-                      if (confirmedRevokeIdRef.current !== l.id) return true;
-                      if (!shouldRecoverFocus(true)) return false;
-                      return getPanelFocusTarget() ?? true;
-                    }}
-                    render={<Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" loading={revokingId === l.id} aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })} data-testid="minutes-link-revoke" />}
-                    destructive
-                    title={t('revokeTitle')}
-                    description={canCreate ? t('revokeConfirm') : t('revokeConfirmManager')}
-                    confirm={t('revoke')}
-                    onConfirm={() => {
-                      confirmedRevokeIdRef.current = l.id;
-                      pendingRestoreIdRef.current = l.id;
-                      onRevoke(l.id);
-                    }}
-                  >
-                    {t('revoke')}
-                  </ConfirmDialog>
-                )}
-              </li>
+          <p className="text-xs text-muted-foreground" data-testid="minutes-link-counts">
+            {t('countsSummary', {
+              live: String(counts.live),
+              viewed: String(counts.viewed),
+              neverViewed: String(counts.never_viewed),
+              expiringSoon: String(counts.expiring_soon),
+              ended: String(counts.ended),
+            })}
+          </p>
+          <div role="group" aria-label={t('filterLabel')} className="flex flex-wrap items-center gap-1" data-testid="minutes-link-filters">
+            {MINUTES_LINK_FILTERS.map((key) => (
+              <Button
+                key={key}
+                type="button"
+                size="sm"
+                variant={filter === key ? 'default' : 'outline'}
+                aria-pressed={filter === key}
+                className={PHONE_TARGET}
+                onClick={() => setFilter(key)}
+                data-testid={`minutes-link-filter-${key}`}
+              >
+                {`${t(`filter.${key}`)} (${counts[key]})`}
+              </Button>
             ))}
-          </ul>
+          </div>
+          {filteredItems.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" data-testid="minutes-link-filter-empty">
+              <p className="text-xs text-muted-foreground">{t('filterEmpty')}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => setFilter('all')}
+                data-testid="minutes-link-filter-reset"
+              >
+                {t('filterReset')}
+              </Button>
+            </div>
+          ) : (
+            <ul className="divide-y rounded-lg border text-sm" data-testid="minutes-link-list">
+              {filteredItems.map((l) => (
+                <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="minutes-link-item">
+                  <Badge variant={l.state === 'live' ? 'default' : 'outline'}>{t(`state.${l.state}`)}</Badge>
+                  <span className="min-w-0 flex-1 space-y-0.5">
+                    <span className="block text-foreground">{t('created', { at: f.dateTime(l.createdAt) })}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {[
+                        l.state === 'revoked' && l.revokedAt ? t('revokedAt', { at: f.dateTime(l.revokedAt) }) : t('expires', { at: f.dateTime(l.expiresAt) }),
+                        t('views', { count: l.views }),
+                        l.firstViewedAt ? t('firstViewed', { at: f.dateTime(l.firstViewedAt) }) : t('neverViewed'),
+                      ].join(' · ')}
+                    </span>
+                  </span>
+                  {l.state === 'live' && (
+                    <ConfirmDialog
+                      disabled={revokeDisabled}
+                      onOpenChange={(nextOpen) => {
+                        if (nextOpen) confirmedRevokeIdRef.current = null;
+                      }}
+                      finalFocus={() => {
+                        if (confirmedRevokeIdRef.current !== l.id) return true;
+                        if (!shouldRecoverFocus(true)) return false;
+                        return getPanelFocusTarget() ?? true;
+                      }}
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 sm:min-h-0"
+                          loading={revokingId === l.id}
+                          disabled={revokeDisabled}
+                          aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })}
+                          data-testid="minutes-link-revoke"
+                        />
+                      }
+                      destructive
+                      title={t('revokeTitle')}
+                      description={canCreate ? t('revokeConfirm') : t('revokeConfirmManager')}
+                      confirm={t('revoke')}
+                      onConfirm={() => {
+                        if (revokeDisabled) return;
+                        confirmedRevokeIdRef.current = l.id;
+                        pendingRestoreIdRef.current = l.id;
+                        onRevoke(l.id);
+                      }}
+                    >
+                      {t('revoke')}
+                    </ConfirmDialog>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="text-xs text-muted-foreground">{t('listNote')}</p>
         </div>
       )}
@@ -435,41 +657,128 @@ export function MinutesLinkPanel({
   manager?: boolean | undefined;
   idPrefix?: string | undefined;
 }) {
+  return <MinutesLinkPanelInner key={meetingId} meetingId={meetingId} slug={slug} manager={manager} idPrefix={idPrefix} />;
+}
+
+function MinutesLinkPanelInner({
+  meetingId,
+  slug,
+  manager = false,
+  idPrefix = '',
+}: {
+  meetingId: string;
+  slug?: string | undefined;
+  manager?: boolean | undefined;
+  idPrefix?: string | undefined;
+}) {
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const isAdmin = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   // A reader who is neither recorder nor owner or admin would be refused (403): the list is not even asked for.
   const list = useQuery({ ...orpc.meetings.minutesLink.list.queryOptions({ input: { meetingId } }), enabled: !manager || isAdmin });
-  const [made, setMade] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [made, setMade] = useState<{ linkId: string; url: string; expiresAt: string } | null>(null);
   const [copy, setCopy] = useState<CopyOutcome>('idle');
   const urlRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const prevMeetingIdRef = useRef(meetingId);
+  const createInFlightRef = useRef(false);
+  const revokeInFlightRef = useRef(false);
+  const copySeqRef = useRef(0);
+  const madeRef = useRef<{ linkId: string; url: string; expiresAt: string } | null>(null);
+  const seenMadeInListRef = useRef(false);
   const t = useTranslations('meetings.minutesLink');
-  const refresh = () =>
+
+  const clearMade = useCallback(() => {
+    copySeqRef.current += 1;
+    seenMadeInListRef.current = false;
+    madeRef.current = null;
+    setMade(null);
+    setCopy('idle');
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    clearMade();
+  }, [meetingId, clearMade]);
+
+  useEffect(() => {
+    if (!made || !list.data) return;
+    if (!list.data.enabled) {
+      clearMade();
+      return;
+    }
+    const entry = list.data.items.find((item) => item.id === made.linkId);
+    if (entry) {
+      if (entry.state === 'live') {
+        seenMadeInListRef.current = true;
+      } else {
+        clearMade();
+      }
+      return;
+    }
+    if (seenMadeInListRef.current) {
+      clearMade();
+    }
+  }, [made, list.data, clearMade]);
+
+  const refresh = (targetMeetingId: string) =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.queryKey({ input: { meetingId: targetMeetingId } }) }),
       queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.orgList.key() }),
     ]);
   const create = useMutation({
     // The answer holds the one-time address: the cache keeps nothing of it once nobody observes the mutation.
     gcTime: 0,
-    mutationFn: () => orpc.meetings.minutesLink.create.call({ meetingId }),
-    onSuccess: async (r) => {
-      // The only time the address exists on this screen: built from the path the command answered, kept in this component only.
-      setMade({ url: minutesShareUrl(window.location.origin, r.path), expiresAt: r.expiresAt });
-      setCopy('idle');
-      await refresh();
+    mutationFn: ({ meetingId: targetMeetingId }: { meetingId: string }) =>
+      orpc.meetings.minutesLink.create.call({ meetingId: targetMeetingId }),
+    onSuccess: async (r, { meetingId: startedMeetingId }) => {
+      if (mountedRef.current && meetingIdRef.current === startedMeetingId) {
+        // The only time the address exists on this screen: built from the path the command answered, kept in this component only.
+        const nextMade = { linkId: r.linkId, url: minutesShareUrl(window.location.origin, r.path), expiresAt: r.expiresAt };
+        copySeqRef.current += 1;
+        seenMadeInListRef.current = false;
+        madeRef.current = nextMade;
+        setMade(nextMade);
+        setCopy('idle');
+      }
+      await refresh(startedMeetingId);
     },
     // A refusal (the switch went off, ten live links) is read again, so the panel shows how things stand now.
-    onError: () => void refresh(),
+    onError: (_err, { meetingId: startedMeetingId }) => void refresh(startedMeetingId),
+    onSettled: () => {
+      createInFlightRef.current = false;
+    },
   });
   const revoke = useMutation({
-    mutationFn: (linkId: string) => orpc.meetings.minutesLink.revoke.call({ meetingId, linkId }),
+    mutationFn: ({ meetingId: targetMeetingId, linkId }: { meetingId: string; linkId: string }) =>
+      orpc.meetings.minutesLink.revoke.call({ meetingId: targetMeetingId, linkId }),
     // A refusal (the link is gone, the org changed) is read again, so the list shows how things stand now.
-    onError: () => void refresh(),
-    onSuccess: async () => {
-      toast(t('revoked'), 'success');
-      // A refusal of an earlier create (ten live links) no longer stands once a link is ended.
-      create.reset();
-      await refresh();
+    onError: (_err, { meetingId: startedMeetingId }) => void refresh(startedMeetingId),
+    onSuccess: async (_data, { meetingId: startedMeetingId, linkId }) => {
+      if (mountedRef.current) {
+        toast(t('revoked'), 'success');
+        if (meetingIdRef.current === startedMeetingId) {
+          // A refusal of an earlier create (ten live links) no longer stands once a link is ended.
+          create.reset();
+          if (madeRef.current?.linkId === linkId) {
+            clearMade();
+          }
+        }
+      }
+      await refresh(startedMeetingId);
+    },
+    onSettled: () => {
+      revokeInFlightRef.current = false;
     },
   });
   // Where the address appears the keyboard goes with it, ready to copy.
@@ -484,37 +793,56 @@ export function MinutesLinkPanel({
   return (
     <>
       {!manager && <MeetingShareCheck meetingId={meetingId} />}
-    <MinutesLinkView
-      slug={slug}
-      enabled={list.data.enabled}
-      items={list.data.items}
-      canEnable={isAdmin}
-      canCreate={!manager}
-      made={made}
-      copy={copy}
-      creating={create.isPending}
-      revokingId={revoke.isPending ? (revoke.variables ?? null) : null}
-      error={create.error ?? revoke.error}
-      urlRef={urlRef}
-      onCreate={() => create.mutate()}
-      onRevoke={(linkId) => revoke.mutate(linkId)}
-      onCopy={() => {
-        if (!made) return;
-        void copyText(made.url, {
-          clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-          execCopy: () => {
-            urlRef.current?.select();
-            return document.execCommand('copy');
-          },
-        }).then((ok) => setCopy(ok ? 'copied' : 'failed'));
-      }}
-      onDismiss={() => {
-        create.reset();
-        setMade(null);
-        setCopy('idle');
-      }}
-      idPrefix={idPrefix}
-    />
+      <MinutesLinkView
+        slug={slug}
+        enabled={list.data.enabled}
+        items={list.data.items}
+        canEnable={isAdmin}
+        canCreate={!manager}
+        made={made}
+        copy={copy}
+        creating={create.isPending}
+        revokingId={revoke.isPending ? (revoke.variables?.linkId ?? null) : null}
+        error={create.error ?? revoke.error}
+        urlRef={urlRef}
+        onCreate={() => {
+          if (createInFlightRef.current || revokeInFlightRef.current || create.isPending || revoke.isPending) return;
+          createInFlightRef.current = true;
+          create.mutate({ meetingId });
+        }}
+        onRevoke={(linkId) => {
+          if (revokeInFlightRef.current || createInFlightRef.current || revoke.isPending || create.isPending) return;
+          revokeInFlightRef.current = true;
+          revoke.mutate({ meetingId, linkId });
+        }}
+        onCopy={() => {
+          const currentMade = madeRef.current;
+          if (!currentMade) return;
+          const seq = ++copySeqRef.current;
+          const startedMeetingId = meetingIdRef.current;
+          const isCurrentCopy = () =>
+            mountedRef.current &&
+            copySeqRef.current === seq &&
+            meetingIdRef.current === startedMeetingId &&
+            madeRef.current?.linkId === currentMade.linkId;
+          void copyText(currentMade.url, {
+            clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+            execCopy: () => {
+              if (!isCurrentCopy()) return false;
+              urlRef.current?.select();
+              return document.execCommand('copy');
+            },
+          }).then((ok) => {
+            if (!isCurrentCopy()) return;
+            setCopy(ok ? 'copied' : 'failed');
+          });
+        }}
+        onDismiss={() => {
+          create.reset();
+          clearMade();
+        }}
+        idPrefix={idPrefix}
+      />
     </>
   );
 }

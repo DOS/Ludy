@@ -223,6 +223,8 @@ export const zHrEmployeeAdd = z.strictObject({
   workPermitExpiresOn: zLocalDate.optional(),
   legalEntityId: zId.optional(),
   departmentId: zId.optional(),
+  homeLocationId: zId.optional(),
+  allowCrossBranchShifts: z.boolean().optional(),
   jobTitle: zHrJobTitle.optional(),
   employment: zHrEmployeeInitialEmployment,
 });
@@ -247,6 +249,8 @@ export const zHrEmployeeEdit = z
     workPermitNumber: zHrWorkPermitNumber.nullable().optional(),
     workPermitExpiresOn: zLocalDate.nullable().optional(),
     departmentId: zId.nullable().optional(),
+    homeLocationId: zId.nullable().optional(),
+    allowCrossBranchShifts: z.boolean().optional(),
     jobTitle: zHrJobTitle.nullable().optional(),
   })
   .refine(
@@ -266,6 +270,8 @@ export const zHrEmployeeEdit = z
       v.workPermitNumber !== undefined ||
       v.workPermitExpiresOn !== undefined ||
       v.departmentId !== undefined ||
+      v.homeLocationId !== undefined ||
+      v.allowCrossBranchShifts !== undefined ||
       v.jobTitle !== undefined,
     'at least one field',
   );
@@ -363,6 +369,10 @@ export const zHrEmployeeSummary = z.object({
   displayName: z.string(),
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  homeLocationId: zId.nullable().optional(),
+  homeLocationCode: z.string().nullable().optional(),
+  homeLocationName: z.string().nullable().optional(),
+  allowCrossBranchShifts: z.boolean().optional(),
   jobTitle: z.string().nullable(),
   linkedUserId: zId.nullable(),
   linkedMemberName: z.string().nullable(),

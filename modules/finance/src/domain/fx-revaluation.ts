@@ -6,7 +6,7 @@
 import type { FxNotRevalued, FxRevaluation, FxRevaluationRow } from '@ludy/kernel-contract';
 import { FX_NOT_REVALUED } from '@ludy/kernel-contract';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
-import { toDong } from './foreign-currency.ts';
+import { BOOK_CURRENCY, toBookAmount } from './foreign-currency.ts';
 import { canonical } from './money.ts';
 
 // Which side of the balance sheet an account is on: 1xx and 2xx are assets, 3xx liabilities; anything else is not revalued by this worksheet.
@@ -30,10 +30,16 @@ export interface Revalued {
   outcome: FxRevaluationRow['outcome'];
 }
 
-// One balance at one rate: revalued = foreign balance times rate, rounded half up to the dong; an asset gains when it is above the book value, a liability when it is below it.
-export function revalue(side: 'asset' | 'liability', foreignBalance: string, bookVnd: string, rate: string | null): Revalued {
+// One balance at one rate: revalued = foreign balance times rate, rounded half up to book currency minor units; an asset gains when it is above the book value, a liability when it is below it.
+export function revalue(
+  side: 'asset' | 'liability',
+  foreignBalance: string,
+  bookVnd: string,
+  rate: string | null,
+  bookCurrency: string = BOOK_CURRENCY,
+): Revalued {
   if (rate === null) return { rate: null, revaluedVnd: null, difference: null, outcome: 'needs_rate' };
-  const revalued = toDong(foreignBalance, money(rate));
+  const revalued = toBookAmount(foreignBalance, money(rate), bookCurrency);
   const book = money(bookVnd);
   const difference = side === 'asset' ? revalued.minus(book) : book.minus(revalued);
   return { rate, revaluedVnd: canonical(revalued), difference: canonical(difference), outcome: difference.isZero() ? 'none' : difference.greaterThan(0) ? 'gain' : 'loss' };
@@ -71,11 +77,13 @@ export interface FxInputs {
   invoices: readonly InvoiceItem[];
   typed: readonly TypedItem[];
   truncated: boolean;
+  bookCurrency?: string | undefined;
 }
 
 const sum = (values: readonly DecimalValue[]): DecimalValue => values.reduce((acc, v) => acc.plus(v), money(0));
 
 export function buildFxRevaluation(input: FxInputs): FxRevaluation {
+  const bookCurrency = input.bookCurrency ?? BOOK_CURRENCY;
   const rows: FxRevaluationRow[] = [
     ...input.invoices.map((i): FxRevaluationRow => {
       const side = i.direction === 'sale' ? 'asset' : 'liability';
@@ -90,7 +98,7 @@ export function buildFxRevaluation(input: FxInputs): FxRevaluation {
         foreignBalance: i.remainingForeign,
         bookVnd: i.remainingBookVnd,
         bookSource: 'invoice',
-        ...revalue(side, i.remainingForeign, i.remainingBookVnd, input.rates.get(i.currency) ?? null),
+        ...revalue(side, i.remainingForeign, i.remainingBookVnd, input.rates.get(i.currency) ?? null, bookCurrency),
         excluded: input.excluded.has(i.documentId),
       };
     }),
@@ -107,7 +115,7 @@ export function buildFxRevaluation(input: FxInputs): FxRevaluation {
         foreignBalance: t.foreignBalance,
         bookVnd: t.bookVnd,
         bookSource: t.bookSource,
-        ...revalue(side, t.foreignBalance, t.bookVnd, input.rates.get(t.currency) ?? null),
+        ...revalue(side, t.foreignBalance, t.bookVnd, input.rates.get(t.currency) ?? null, bookCurrency),
         excluded: false,
       };
     }),

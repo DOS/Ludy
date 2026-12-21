@@ -9,6 +9,7 @@
 // - A shortage goes to 632 within the norm the count names (a percentage of the book quantity) and to 1381 (goods waiting to be resolved) beyond it; both credit the stock account. A
 //   surplus debits the stock account and credits 3381 (surplus waiting to be resolved). The accounts are the plan's defaults, for the accountant to confirm (#2520).
 import { money } from '@ludy/l10n-vn';
+import { minorUnitStep, minorUnits } from './money.ts';
 
 export const SHORTAGE_NORM_ACCOUNT = '632';
 export const SHORTAGE_OTHER_ACCOUNT = '1381';
@@ -70,7 +71,10 @@ const plain = (value: { toFixed(): string }): string => {
 };
 
 // `normPercent` is a percentage of the book quantity, 0 to 100.
-export function countDifferences(items: readonly CountItem[], normPercent: string): CountResult {
+export function countDifferences(items: readonly CountItem[], normPercent: string, bookCurrency = 'VND'): CountResult {
+  const currency = bookCurrency.trim().toUpperCase();
+  const scale = minorUnits(currency);
+  const minStep = money(minorUnitStep(currency));
   const norm = money(normPercent);
   const lines: CountLine[] = [];
   const unpriced: CountResult['unpriced'] = [];
@@ -91,14 +95,14 @@ export function countDifferences(items: readonly CountItem[], normPercent: strin
       lines.push({ ...base, difference: plain(difference), unitCost: null, value: '0', withinNorm: '0' });
       continue;
     }
-    // A difference is worth at least one dong, so a trace of an item never holds a count back.
-    const rounded = magnitude.times(cost).toDecimalPlaces(0);
-    const worth = rounded.isZero() ? money(1) : rounded;
+    // A difference is worth at least one minor unit of the book currency, so a trace of an item never holds a count back.
+    const rounded = magnitude.times(cost).toDecimalPlaces(scale);
+    const worth = rounded.isZero() ? minStep : rounded;
     let within = money(0);
     if (difference.lessThan(0)) {
       const allowed = money(item.bookQuantity).greaterThan(0) ? money(item.bookQuantity).times(norm).dividedBy(100) : money(0);
       const withinQuantity = magnitude.lessThan(allowed) ? magnitude : allowed;
-      within = withinQuantity.times(cost).toDecimalPlaces(0);
+      within = withinQuantity.times(cost).toDecimalPlaces(scale);
       if (within.greaterThan(worth)) within = worth;
     }
     lines.push({ ...base, difference: plain(difference), unitCost: plain(cost), value: plain(difference.lessThan(0) ? worth.negated() : worth), withinNorm: plain(within) });

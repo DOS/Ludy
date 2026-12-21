@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and Node-safe DOM tests for Ludy Messenger Phase 2B (#9639, Refs #9274):
+// channel partitioning, unread aggregation, @Vy inline composer gating (Vy-only DESIGN.md 1.1),
+// 1-click inline Approval Card authorization & read-only state, object-linked record paths,
+// and WCAG 2.2 AA mobile touch targets + polite live region.
+import { readFileSync } from 'node:fs';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { MessengerApprovalCardView, MessengerChannelView, MessengerMessageView } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import {
+  buildOptimisticMessage,
+  detectVyMentionClient,
+  groupMessagesByDate,
+  insertVyMention,
+  isOptimisticMessageId,
+  objectRecordPath,
+  partitionChannels,
+  resolveMessengerVyStatus,
+  totalMessengerUnread,
+} from '../src/lib/messenger.ts';
+import { MessengerApprovalCard } from '../src/components/messenger/approval-card.tsx';
+import { MessengerChannelSidebar } from '../src/components/messenger/channel-sidebar.tsx';
+import { MessengerComposer } from '../src/components/messenger/message-composer.tsx';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'acme',
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) => {
+    const { activeOptions: _a, activeProps: _ap, preload: _p, params: _pr, search: _s, ...anchor } = rest;
+    return createElement('a', { href: typeof to === 'string' ? to : '#', ...anchor }, children);
+  },
+  useParams: () => ({ slug: 'acme' }),
+  useLocation: () => ({ pathname: '/acme/messenger', searchStr: '' }),
+  useNavigate: () => vi.fn(),
+  useSearch: () => ({}),
+}));
+
+function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const CHANNEL_GENERAL: MessengerChannelView = {
+  id: '01950000-0000-7000-8000-000000000001',
+  kind: 'public',
+  slug: 'general',
+  name: 'general',
+  description: 'Company-wide updates',
+  objectType: null,
+  objectId: null,
+  isDefault: true,
+  createdBy: null,
+  lastMessageAt: '2026-12-17T09:00:00.000Z',
+  messageCount: 12,
+  archivedAt: null,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-17T09:00:00.000Z',
+  isMember: true,
+  memberRole: 'owner',
+  unreadCount: 3,
+};
+
+const CHANNEL_DM: MessengerChannelView = {
+  ...CHANNEL_GENERAL,
+  id: '01950000-0000-7000-8000-000000000002',
+  kind: 'dm',
+  slug: null,
+  name: 'Lan Nguyen',
+  description: '',
+  isDefault: false,
+  unreadCount: 2,
+};
+
+const CHANNEL_OBJECT: MessengerChannelView = {
+  ...CHANNEL_GENERAL,
+  id: '01950000-0000-7000-8000-000000000003',
+  kind: 'private',
+  slug: 'invoice-42',
+  name: 'HD-0042',
+  description: 'Invoice review',
+  objectType: 'invoice',
+  objectId: '01950000-0000-7000-8000-000000000099',
+  isDefault: false,
+  unreadCount: 1,
+};
+
+const PENDING_CARD: MessengerApprovalCardView = {
+  id: '01950000-0000-7000-8000-000000000050',
+  kind: 'finance.purchase.record',
+  title: 'Purchase invoice #INV-2026-12',
+  status: 'pending',
+  revision: 1,
+};
+
+describe('messenger pure helpers (#9639)', () => {
+  it('detects @Vy mentions and inserts @Vy cleanly without duplicating', () => {
+    expect(detectVyMentionClient('@Vy summarize today')).toBe(true);
+    expect(detectVyMentionClient('Can @vy check this?')).toBe(true);
+    expect(detectVyMentionClient('email@vy.example.com')).toBe(false);
+    expect(detectVyMentionClient('Hello team')).toBe(false);
+
+    expect(insertVyMention('')).toBe('@Vy ');
+    expect(insertVyMention('check cashflow')).toBe('@Vy check cashflow');
+    expect(insertVyMention('@Vy already here')).toBe('@Vy already here');
+  });
+
+  it('resolves @Vy availability from real permission and AI meter states', () => {
+    expect(resolveMessengerVyStatus({ canUseVy: true, permissionsLoaded: true, aiStatus: 'ready' })).toBe('ready');
+    expect(resolveMessengerVyStatus({ canUseVy: false, permissionsLoaded: true, aiStatus: 'ready' })).toBe('noPermission');
+    expect(resolveMessengerVyStatus({ canUseVy: true, permissionsLoaded: true, aiStatus: 'off' })).toBe('aiOff');
+    expect(resolveMessengerVyStatus({ canUseVy: true, permissionsLoaded: true, aiStatus: 'budgetStop' })).toBe('budgetStop');
+  });
+
+  it('partitions channels into team channels, DMs, and object threads and aggregates unread', () => {
+    const all = [CHANNEL_DM, CHANNEL_OBJECT, CHANNEL_GENERAL];
+    expect(totalMessengerUnread(all)).toBe(6);
+
+    const archived: MessengerChannelView = { ...CHANNEL_DM, archivedAt: '2026-12-17T10:00:00.000Z', unreadCount: 10 };
+    expect(totalMessengerUnread([...all, archived])).toBe(6);
+
+    const parts = partitionChannels(all);
+    expect(parts.channels.map((c) => c.id)).toEqual([CHANNEL_GENERAL.id]);
+    expect(parts.dms.map((c) => c.id)).toEqual([CHANNEL_DM.id]);
+    expect(parts.objectThreads.map((c) => c.id)).toEqual([CHANNEL_OBJECT.id]);
+
+    const filtered = partitionChannels(all, 'lan');
+    expect(filtered.channels).toHaveLength(0);
+    expect(filtered.dms.map((c) => c.id)).toEqual([CHANNEL_DM.id]);
+  });
+
+  it('builds optimistic messages and groups chronologically by date', () => {
+    const opt = buildOptimisticMessage({
+      tempId: 'optimistic-1',
+      channelId: CHANNEL_GENERAL.id,
+      body: '@Vy check this invoice',
+      authorUserId: '01950000-0000-7000-8000-000000000010',
+    });
+    expect(isOptimisticMessageId(opt.id)).toBe(true);
+    expect(opt.mentionsVy).toBe(true);
+
+    const m1: MessengerMessageView = { ...opt, id: 'm1', createdAt: '2026-12-16T08:00:00.000Z' };
+    const m2: MessengerMessageView = { ...opt, id: 'm2', createdAt: '2026-12-17T08:00:00.000Z' };
+    const groups = groupMessagesByDate([m2, m1]);
+    expect(groups.map((g) => g.dateKey)).toEqual(['2026-12-16', '2026-12-17']);
+  });
+
+  it('resolves deep links for every supported MessengerObjectType', () => {
+    expect(objectRecordPath('acme', 'proposal', 'abc')).toBe('/acme/inbox/abc');
+    expect(objectRecordPath('acme', 'task', 'abc')).toBe('/acme/tasks/abc');
+    expect(objectRecordPath('acme', 'project', 'abc')).toBe('/acme/projects/abc');
+    expect(objectRecordPath('acme', 'contract', 'abc')).toBe('/acme/sign/envelopes/abc');
+    expect(objectRecordPath('acme', 'deal', 'abc')).toBe('/acme/deals');
+    expect(objectRecordPath('acme', 'invoice', 'abc')).toBe('/acme/documents');
+    expect(objectRecordPath('acme', 'voucher', 'abc')).toBe('/acme/vouchers');
+  });
+});
+
+describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', () => {
+  it('renders ChannelSidebar with unread badges, object threads, and 44px mobile touch targets', () => {
+    const html = renderWithIntl(
+      createElement(MessengerChannelSidebar, {
+        channels: [CHANNEL_GENERAL, CHANNEL_DM, CHANNEL_OBJECT],
+        selectedChannelId: CHANNEL_GENERAL.id,
+        searchQuery: '',
+        onSearchChange: () => {},
+        onSelectChannel: () => {},
+        onOpenCreateChannel: () => {},
+        onOpenStartDm: () => {},
+        canCreateChannel: true,
+      }),
+    );
+    expect(html).toContain('general');
+    expect(html).toContain('Lan Nguyen');
+    expect(html).toContain('HD-0042');
+    expect(html).toContain(`data-testid="messenger-unread-${CHANNEL_GENERAL.id}"`);
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('motion-reduce:transition-none');
+  });
+
+  it('renders 1-click Approval Card with Approve/Reject for authorized users and read-only for viewers', () => {
+    const authorizedHtml = renderWithIntl(
+      createElement(MessengerApprovalCard, {
+        slug: 'acme',
+        card: PENDING_CARD,
+        canApprove: true,
+      }),
+      'en',
+    );
+    expect(authorizedHtml).toContain(`data-testid="messenger-approval-approve-${PENDING_CARD.id}"`);
+    expect(authorizedHtml).toContain(`data-testid="messenger-approval-reject-${PENDING_CARD.id}"`);
+    expect(authorizedHtml).not.toContain(`data-testid="messenger-approval-readonly-${PENDING_CARD.id}"`);
+
+    const viewerHtml = renderWithIntl(
+      createElement(MessengerApprovalCard, {
+        slug: 'acme',
+        card: PENDING_CARD,
+        canApprove: false,
+      }),
+      'en',
+    );
+    expect(viewerHtml).not.toContain(`data-testid="messenger-approval-approve-${PENDING_CARD.id}"`);
+    expect(viewerHtml).not.toContain(`data-testid="messenger-approval-reject-${PENDING_CARD.id}"`);
+    expect(viewerHtml).toContain(`data-testid="messenger-approval-readonly-${PENDING_CARD.id}"`);
+
+    const executedHtml = renderWithIntl(
+      createElement(MessengerApprovalCard, {
+        slug: 'acme',
+        card: { ...PENDING_CARD, status: 'executed' },
+        canApprove: true,
+      }),
+      'en',
+    );
+    expect(executedHtml).not.toContain(`data-testid="messenger-approval-approve-${PENDING_CARD.id}"`);
+  });
+
+  it('gates @Vy composer button on real permissions and AI availability while keeping core messaging active', () => {
+    const readyHtml = renderWithIntl(
+      createElement(MessengerComposer, {
+        channelName: 'general',
+        gmName: 'Vy',
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiStatus: 'ready',
+        onSend: () => {},
+      }),
+      'vi',
+    );
+    expect(readyHtml).toContain('@Vy');
+    expect(readyHtml).not.toContain('data-testid="messenger-composer-vy-status"');
+
+    const aiOffHtml = renderWithIntl(
+      createElement(MessengerComposer, {
+        channelName: 'general',
+        gmName: 'Vy',
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiStatus: 'off',
+        onSend: () => {},
+      }),
+      'vi',
+    );
+    expect(aiOffHtml).toContain('AI đang tắt');
+    expect(aiOffHtml).toContain('disabled=""');
+
+    const noPermHtml = renderWithIntl(
+      createElement(MessengerComposer, {
+        channelName: 'general',
+        gmName: 'Vy',
+        canUseVy: false,
+        permissionsLoaded: true,
+        aiStatus: 'ready',
+        onSend: () => {},
+      }),
+      'en',
+    );
+    expect(noPermHtml).toContain('does not have permission');
+  });
+
+  it('enforces DESIGN.md 1.1 Vy-only invariant and real permission/meter wiring in Messenger route', () => {
+    const routeSrc = readFileSync(new URL('../src/routes/messenger.tsx', import.meta.url), 'utf8');
+    const composerSrc = readFileSync(new URL('../src/components/messenger/message-composer.tsx', import.meta.url), 'utf8');
+    for (const src of [routeSrc, composerSrc]) {
+      expect(src).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+      expect(src).not.toContain('canUseVy={true}');
+      expect(src).not.toContain('aiMeter={undefined}');
+    }
+    expect(routeSrc).toContain('useOrgPermissions');
+    expect(routeSrc).toContain("useAiAvailability('messenger')");
+    expect(routeSrc).toContain('aria-live="polite"');
+    expect(routeSrc).toContain('messenger-mobile-back-channels');
+  });
+});

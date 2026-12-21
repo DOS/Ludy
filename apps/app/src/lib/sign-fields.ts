@@ -6,6 +6,7 @@ import {
   zSignPricingTableConfig,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignFieldValidation,
   type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
 
@@ -43,6 +44,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 
@@ -74,6 +76,13 @@ export function autoFieldKeyFromLabel(
 
 export const SIGN_CHOICE_MAX_OPTIONS = 50;
 export const SIGN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const SIGN_FIELD_PREFILL_MAX_CHARS = 500;
+
+export function normalizeFieldPrefillValue(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/\p{Cc}+/gu, ' ').trim().slice(0, SIGN_FIELD_PREFILL_MAX_CHARS);
+  return cleaned.length > 0 ? cleaned : null;
+}
 
 export const MIN_FIELD_W = 0.02;
 export const MIN_FIELD_H = 0.015;
@@ -100,6 +109,8 @@ export interface DraftFieldPlacement extends NormalizedBox {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
+  prefillValue?: string | null | undefined;
 }
 
 export interface SignDetectedTag extends NormalizedBox {
@@ -125,6 +136,7 @@ export const DEFAULT_FIELD_SIZE: Record<SignFieldType, { readonly wNorm: number;
   radio: { wNorm: 0.04, hNorm: 0.032 },
   attachment: { wNorm: 0.26, hNorm: 0.06 },
   pricing_table: { wNorm: 0.42, hNorm: 0.14 },
+  image: { wNorm: 0.22, hNorm: 0.14 },
 };
 
 export function isChoiceFieldType(fieldType: SignFieldType): fieldType is 'dropdown' | 'radio' {

@@ -192,6 +192,10 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.projects_comms_mention');
       case 'projects.comms_reply':
         return t('text.projects_comms_reply');
+      case 'projects.work_order_submitted':
+        return t('text.projects_work_order_submitted', { round: String(Math.max(1, Number(n.detail.roundNumber) || 1)) });
+      case 'projects.portal_reminder_pending':
+        return t('text.projects_portal_reminder_pending', { count: Math.max(1, Number(n.detail.pendingCount) || 1) });
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
       case 'meetings.summary_ready':
@@ -228,6 +232,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
         return t('text.email_guard_paused');
+      case 'email.api_guard_paused':
+        return t('text.email_api_guard_paused');
       case 'crm.zns_cap_reached':
         return t('text.crm_zns_cap_reached', {
           month: n.detail.monthKey ?? '',
@@ -249,6 +255,16 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t(`text.sign_scheduled_send_failed_${signScheduledSendFailedReason(n.detail.code)}`, {
           time: n.detail.scheduledFor ? f.dateTime(n.detail.scheduledFor) : '',
         });
+      case 'hr.approval_waiting':
+        return t('text.hr_approval_waiting');
+      case 'hr.attendance_reminder':
+        return t('text.hr_attendance_reminder');
+      case 'hr.timesheet_published':
+        return t('text.hr_timesheet_published');
+      case 'hr.shift_published':
+        return t('text.hr_shift_published');
+      case 'hr.payslip_published':
+        return t('text.hr_payslip_published');
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -302,6 +318,8 @@ export function useNotificationTitle() {
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':
         return titles('email_guard_paused');
+      case 'email.api_guard_paused':
+        return titles('email_api_guard_paused');
       case 'crm.zns_cap_reached':
         return titles('crm_zns_cap_reached');
       case 'email.domain_failing':
@@ -332,6 +350,10 @@ export function useNotificationTitle() {
         return titles('projects_comms_mention');
       case 'projects.comms_reply':
         return titles('projects_comms_reply');
+      case 'projects.work_order_submitted':
+        return titles('projects_work_order_submitted');
+      case 'projects.portal_reminder_pending':
+        return titles('projects_portal_reminder_pending');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
       case 'meetings.summary_ready':
@@ -350,6 +372,16 @@ export function useNotificationTitle() {
         return titles('sign_approval_changes_requested');
       case 'sign.scheduled_send_failed':
         return titles('sign_scheduled_send_failed');
+      case 'hr.approval_waiting':
+        return titles('hr_approval_waiting');
+      case 'hr.attendance_reminder':
+        return titles('hr_attendance_reminder');
+      case 'hr.timesheet_published':
+        return titles('hr_timesheet_published');
+      case 'hr.shift_published':
+        return titles('hr_shift_published');
+      case 'hr.payslip_published':
+        return titles('hr_payslip_published');
       default:
         return t('text.other');
     }
@@ -548,6 +580,46 @@ export function NotificationTargetLink({
     case 'signEnvelopes':
       return (
         <Link to="/$slug/sign/envelopes" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrApprovals':
+      return (
+        <Link to="/$slug/hr/attendance" params={{ slug }} search={{ tab: 'approvals' } as never} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrCheckin':
+      return (
+        <Link to="/$slug/hr/my" params={{ slug }} search={{ tab: 'checkin' }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrTimesheet':
+      return (
+        <Link
+          to="/$slug/hr/my"
+          params={{ slug }}
+          search={{ tab: 'timesheet', ...(target.timesheetPeriodId ? { timesheetPeriodId: target.timesheetPeriodId } : {}) }}
+          {...shared}
+        >
+          {children}
+        </Link>
+      );
+    case 'hrShifts':
+      return (
+        <Link to="/$slug/hr/my" params={{ slug }} search={{ tab: 'shifts' }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrPayslips':
+      return (
+        <Link
+          to="/$slug/hr/my"
+          params={{ slug }}
+          search={{ tab: 'payslips', ...(target.runId ? { runId: target.runId } : {}) }}
+          {...shared}
+        >
           {children}
         </Link>
       );

@@ -5,7 +5,7 @@ import { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { EmailSequenceList, EmailTopic } from '@ludy/kernel-contract';
+import type { EmailSequenceFunnel, EmailSequenceList, EmailTopic } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
@@ -43,6 +43,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { EmailSequencesPanel, buildSandboxedStepPreviewHtml } = await import('../src/components/email-sequences-panel.tsx');
+const { EmailSequenceFunnelPanel } = await import('../src/components/email-sequence-funnel-panel.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -145,5 +146,155 @@ describe('EmailSequencesPanel UI (#8770)', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('https://ludy.vn/offer');
     expect(html).toContain('[QC]');
+  });
+
+  it('renders EmailSequenceFunnelPanel KPIs, step progressbars, Uy deterministic findings, and zero coworker chat controls in VI and EN (#10762)', () => {
+    const seqId = '00000000-0000-7000-8000-000000000010';
+    const makeFunnel = (language: 'vi' | 'en'): EmailSequenceFunnel => ({
+      sequence: {
+        id: seqId,
+        name: 'Chào mừng khách mới',
+        status: 'active',
+        topicName: 'Bản tin tuần',
+        stepCount: 2,
+        stopOnReply: true,
+        stopOnUnsubscribe: true,
+      },
+      filters: {
+        dateRange: '30d',
+        statusFilter: 'all',
+        language,
+      },
+      truncated: false,
+      trackingCapabilities: {
+        openTrackingSupported: false,
+        clickTrackingSupported: false,
+      },
+      kpis: {
+        enrolled: 20,
+        active: 3,
+        completed: 12,
+        completionRatePct: 60,
+        totalSent: 35,
+        delivered: 33,
+        deliveryRatePct: 94.3,
+        bounced: 2,
+        hardBounced: 1,
+        softBounced: 1,
+        bounceRatePct: 5.7,
+        complained: 0,
+        replied: 3,
+        replyRatePct: 15,
+        unsubscribed: 1,
+        suppressed: 1,
+        manualStopped: 0,
+        negativeExits: 2,
+        negativeExitRatePct: 10,
+        paused: 0,
+        preStep1Stopped: 0,
+      },
+      steps: [
+        {
+          stepId: '00000000-0000-7000-8000-000000000101',
+          stepOrder: 1,
+          delayHours: 0,
+          subject: 'Chào mừng bạn mới',
+          reached: 20,
+          waiting: 0,
+          progressedToNext: 13,
+          sent: 20,
+          delivered: 19,
+          bounced: 1,
+          hardBounced: 1,
+          softBounced: 0,
+          complained: 0,
+          queued: 0,
+          failed: 0,
+          replied: 3,
+          unsubscribed: 0,
+          suppressed: 0,
+          manualStopped: 0,
+          negativeExits: 0,
+          deliveryRatePct: 95,
+          bounceRatePct: 5,
+          replyRatePct: 15,
+          unsubscribeRatePct: 0,
+          negativeExitRatePct: 0,
+          conversionFromPrevPct: null,
+          dropoffFromPrevPct: null,
+          reachSharePct: 100,
+        },
+        {
+          stepId: '00000000-0000-7000-8000-000000000102',
+          stepOrder: 2,
+          delayHours: 72,
+          subject: 'Hướng dẫn nhanh',
+          reached: 13,
+          waiting: 3,
+          progressedToNext: 0,
+          sent: 15,
+          delivered: 14,
+          bounced: 1,
+          hardBounced: 0,
+          softBounced: 1,
+          complained: 0,
+          queued: 0,
+          failed: 0,
+          replied: 0,
+          unsubscribed: 1,
+          suppressed: 1,
+          manualStopped: 0,
+          negativeExits: 2,
+          deliveryRatePct: 93.3,
+          bounceRatePct: 6.7,
+          replyRatePct: 0,
+          unsubscribeRatePct: 7.7,
+          negativeExitRatePct: 15.4,
+          conversionFromPrevPct: 65,
+          dropoffFromPrevPct: 35,
+          reachSharePct: 65,
+        },
+      ],
+      uyFindings: [
+        {
+          code: 'steep_dropoff_step',
+          severity: 'warning',
+          stepOrder: 2,
+          title: language === 'vi' ? 'Giảm mạnh từ bước 1 sang bước 2 (35%)' : 'Steep drop-off from step 1 to step 2 (35%)',
+          detail: language === 'vi' ? 'Chỉ 13/20 liên hệ đi tiếp.' : 'Only 13/20 contacts progressed.',
+          recommendation: language === 'vi' ? 'Kiểm tra lại độ trễ giữa hai bước.' : 'Review the delay between steps.',
+        },
+      ],
+    });
+
+    client.current.setQueryData(
+      ['email', 'sequenceFunnel', { sequenceId: seqId, dateRange: '30d', statusFilter: 'all', language: 'vi' }],
+      makeFunnel('vi'),
+    );
+    const htmlVi = renderWithIntl('vi', <EmailSequenceFunnelPanel sequenceId={seqId} />);
+    expect(htmlVi).toContain('Phễu chuyển đổi theo bước');
+    expect(htmlVi).toContain('role="progressbar"');
+    expect(htmlVi).toContain('aria-valuenow="100"');
+    expect(htmlVi).toContain('aria-valuenow="65"');
+    expect(htmlVi).toContain('Đi tiếp: 65%');
+    expect(htmlVi).toContain('Giảm: 35%');
+    expect(htmlVi).toContain('Giảm mạnh từ bước 1 sang bước 2 (35%)');
+    expect(htmlVi).toContain('sequence-funnel-ai-summary-button');
+    // Strict Vy-only compliance: zero "Hỏi Uy" or coworker chat controls.
+    expect(htmlVi).not.toContain('Hỏi Uy');
+    expect(htmlVi).not.toContain('Ask Uy');
+    expect(htmlVi).not.toMatch(/[\u2014\u2013]/);
+
+    client.current.setQueryData(
+      ['email', 'sequenceFunnel', { sequenceId: seqId, dateRange: '30d', statusFilter: 'all', language: 'en' }],
+      makeFunnel('en'),
+    );
+    const htmlEn = renderWithIntl('en', <EmailSequenceFunnelPanel sequenceId={seqId} />);
+    expect(htmlEn).toContain('Step-level funnel analytics');
+    expect(htmlEn).toContain('Next: 65%');
+    expect(htmlEn).toContain('Drop-off: 35%');
+    expect(htmlEn).toContain('Steep drop-off from step 1 to step 2 (35%)');
+    expect(htmlEn).not.toContain('Ask Uy');
+    expect(htmlEn).not.toMatch(/[\u2014\u2013]/);
   });
 });

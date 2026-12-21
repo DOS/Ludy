@@ -86,6 +86,10 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
+// #9888 (Wave 5B-1): finance.balance_confirmation.create and finance.balance_confirmation.link_rotate graduated to active list below.
+// #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
+// #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): notes.notebook_share_link.create graduated to active list below.
+// #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
@@ -115,15 +119,26 @@ function noIdempotencyListProblems(
 
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
+    'finance.balance_confirmation.create',
+    'finance.balance_confirmation.link_rotate',
     'finance.bank_feed.hook_set',
+    'finance.document_request.create',
+    'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
+    'hr.kiosk.device.pair',
+    'hr.kiosk.device.rotateToken',
     'hr.preboarding.invite.create',
     'hr.recruiting.interview_booking.create',
     'meetings.bot.start',
     'meetings.minutes_link.create',
+    'notes.notebook_share_link.create',
     'notes.share_link.create',
+    'projects.calendar_feed.rotate',
+    'projects.calendar_feed.upsert',
     'projects.intake_form.create',
+    'projects.work_order.create',
+    'projects.work_order.rotate_link',
     'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',

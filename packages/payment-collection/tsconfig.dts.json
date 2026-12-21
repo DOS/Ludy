@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.dts.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "tsBuildInfoFile": ".tsbuild/tsconfig.dts.tsbuildinfo"
+  },
+  "include": ["src"]
+}

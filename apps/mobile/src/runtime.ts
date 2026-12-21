@@ -9,6 +9,7 @@ import { createVault } from './auth/vault.ts';
 import { serverAllowed, serverPolicy } from './config.ts';
 import { revokeCurrentSession } from './auth/revoke.ts';
 import { createTranslator, deviceLocale } from './i18n.ts';
+import { createMeetingAudioPlayerPort, type MeetingAudioPlayerPort } from './platform/audio-player.ts';
 import { deviceAudioFilePort, deviceAudioRecorder } from './platform/audio-recorder.ts';
 import { systemBrowser } from './platform/browser.ts';
 import { deviceCrypto } from './platform/crypto.ts';
@@ -36,6 +37,34 @@ import {
   createMeetingRecordingController,
   type MeetingRecordingController,
 } from './screens/meetings/recording-uploader.ts';
+import { createTeamworkBriefCache, type TeamworkBriefCache } from './screens/teamwork/brief-cache.ts';
+import { createTeamworkCache, type TeamworkCache } from './screens/teamwork/cache.ts';
+import { createTeamworkEodCache, type TeamworkEodCache } from './screens/teamwork/eod-cache.ts';
+import { createTeamworkCaptureQueue, type TeamworkCaptureQueue } from './screens/teamwork/offline-queue.ts';
+import {
+  createTeamworkManagerApprovalsCache,
+  type TeamworkManagerApprovalsCache,
+} from './screens/teamwork/manager-approvals-cache.ts';
+import {
+  createTeamworkProjectsCache,
+  type TeamworkProjectsCache,
+} from './screens/teamwork/projects-cache.ts';
+import {
+  createTeamworkSopCache,
+  type TeamworkSopCache,
+} from './screens/teamwork/sop-cache.ts';
+import {
+  createTeamworkPhotoQueue,
+  type TeamworkPhotoQueue,
+} from './screens/teamwork/photo-queue.ts';
+import {
+  createTaskPhotoUploadController,
+  type TaskPhotoUploadController,
+} from './screens/teamwork/task-photo-uploader.ts';
+import {
+  createTeamworkTimeQueue,
+  type TeamworkTimeQueue,
+} from './screens/teamwork/time-queue.ts';
 
 export const locale = deviceLocale();
 export const t = createTranslator(locale);
@@ -43,13 +72,49 @@ export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValu
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
+export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
+export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
+export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
+export const teamworkManagerApprovalsCache: TeamworkManagerApprovalsCache =
+  createTeamworkManagerApprovalsCache(secureKeyValue);
+export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
+export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
+export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
+export const deviceAudioPlayer: MeetingAudioPlayerPort = createMeetingAudioPlayerPort({
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  isOffline: () => {
+    const cur = session.state();
+    return cur.status !== 'active' || Boolean(cur.readOnly);
+  },
+  isRecordingActive: () => activeRecordingStore.get() !== null,
+  isActive: (scope) => {
+    const cur = session.state();
+    return (
+      cur.status === 'active' &&
+      cur.serverUrl === scope.serverUrl &&
+      cur.orgSlug === scope.orgSlug
+    );
+  },
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+});
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 // An uploaded entry the queue drops to make room takes its audio file with it, unless an entry of any account still names that file or the queue cannot be read to tell.
 const droppedFiles = createDroppedFileCleaner({
   snapshot: () => meetingRecordingQueueStore.snapshot(),
   deleteFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
+  // Read only when a drop is reported, after the module has finished loading.
+  heldUris: () => {
+    const uri = heldRecordingStore.get()?.asset.uri;
+    return uri ? [uri] : [];
+  },
+  isBusy: () => activeRecordingStore.get() !== null || meetingRecordingController.isBusy(),
 });
 export const meetingRecordingQueueStore: MeetingRecordingQueueStore = createMeetingRecordingQueueStore(secureKeyValue, {
   onDropped: (items) => droppedFiles(items),
@@ -111,6 +176,31 @@ export const meetingRecordingController: MeetingRecordingController = createMeet
   blobPort: deviceReceiptBlobPort,
   deleteLocalFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
   streamLocalFileInFormData: true,
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  now: () => Date.now(),
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+  isScopeActive: (scope) => {
+    const cur = session.state();
+    if (cur.status !== 'active' || cur.serverUrl !== scope.serverUrl || cur.orgSlug !== scope.orgSlug) {
+      return false;
+    }
+    const bound = session.boundUserId();
+    return bound === null || bound === scope.userId;
+  },
+});
+
+export const teamworkPhotoController: TaskPhotoUploadController = createTaskPhotoUploadController({
+  store: teamworkPhotoQueue,
+  crypto: deviceCrypto,
+  createClient: (serverUrl, orgSlug, accessToken) =>
+    createLudyClient({
+      origin: serverUrl,
+      headers: () => requestHeaders(accessToken, orgSlug),
+    }),
+  blobPort: deviceReceiptBlobPort,
   fetchFn: (input, init) => fetch(input, init),
   getAccessToken: () => session.accessToken(),
   now: () => Date.now(),

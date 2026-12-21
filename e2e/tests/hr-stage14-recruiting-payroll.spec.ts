@@ -350,7 +350,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
       await signInNewUser(memberPage, memberEmail);
       await memberPage.goto(inviteLink);
       await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
 
       await memberPage.goto(`/${slug}/settings/security`);
       await enrollTotp(memberPage);

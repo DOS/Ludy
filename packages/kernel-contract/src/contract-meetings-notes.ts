@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zNoteFromMessengerThreadCall,
+  zNoteFromMessengerThreadResult,
+} from './projects-messenger.ts';
+import {
   zMeetingBriefDraftListInput,
   zMeetingBriefDraftListOutput,
   zMeetingBriefDraftPutToNotesInput,
@@ -30,6 +34,10 @@ import {
   zMeetingsHrLinksInput,
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
+import {
+  zNoteWikiSopAuditInput,
+  zNoteWikiSopAuditResult,
+} from './notes-wiki-sop-audit.ts';
 import { z } from 'zod';
 import { zBotConfirmNotice, zBotNoticeConfirmed, zBotStatus, zBotStop, zBotStopped } from './meeting-bot.ts';
 import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
@@ -71,7 +79,7 @@ import {
   zNoteCommentResolved,
   zNoteCommentUpdate,
   zNoteCommentUpdated,
-  zNoteCreate,
+  zNoteCreateCall,
   zNoteEmbedsResolveInput,
   zNoteEmbedsResolveOutput,
   zNoteFromMeetingSummary,
@@ -109,7 +117,11 @@ import {
   zNoteSummarizeResult,
   zTodoPlanInput,
   zTodoPlanResult,
+  zWeeklyFocusPlanInput,
+  zWeeklyFocusPlanResult,
   zNoteSummary,
+  zNoteInstallSopPack,
+  zNoteInstallSopPackResult,
   zNoteStarterTemplatesInput,
   zNoteStarterTemplatesResult,
   zNoteTemplate,
@@ -132,17 +144,21 @@ import {
   zNotesExport,
   zMyWork,
   zMyWorkInput,
+  zMyWorkWeekCapacityInput,
+  zMyWorkWeekCapacityResult,
   zTodo,
-  zTodoAcceptSuggestions,
+  zTodoAcceptSuggestionsCall,
   zTodoAcceptSuggestionsResult,
   zTodoComplete,
   zTodoCompleteResult,
   zTodoCount,
-  zTodoCreate,
+  zTodoCreateCall,
   zTodoFeedCreate,
   zTodoFeedCreated,
   zNoteStandardizeSopInput,
   zNoteStandardizeSopResult,
+  zNoteTranscriptProposeInput,
+  zNoteTranscriptProposeResult,
   zNoteWikiAuditInput,
   zNoteWikiAuditResult,
   zTodoFeedIncludeTitlesUpdated,
@@ -176,6 +192,8 @@ import {
   zTodoRescheduled,
   zTodoSummary,
   zTodoTimeblock,
+  zTodoTimeblockBatch,
+  zTodoTimeblockBatchResult,
   zTodoTimeblocked,
   zTodoUntimeblock,
   zTodoUntimeblocked,
@@ -494,6 +512,29 @@ import {
   zNoteShareLinkRevokeInput,
   zNoteShareLinkRevoked,
 } from './notes-share.ts';
+import {
+  zNotebookShareLinkCreate,
+  zNotebookShareLinkCreated,
+  zNotebookShareLinkItem,
+  zNotebookShareLinkListInput,
+  zNotebookShareLinkRevokeInput,
+  zNotebookShareLinkRevoked,
+} from './notes-wiki.ts';
+import {
+  zSopOnboardingMyPendingResult,
+  zSopOnboardingPackAssign,
+  zSopOnboardingPackAssigned,
+  zSopOnboardingPackCreate,
+  zSopOnboardingPackDeleted,
+  zSopOnboardingPackListInput,
+  zSopOnboardingPackProgress,
+  zSopOnboardingPackRef,
+  zSopOnboardingPackSummary,
+  zSopOnboardingPackUnassign,
+  zSopOnboardingPackUnassigned,
+  zSopOnboardingPackUpdate,
+  zSopOnboardingPackWritten,
+} from './notes-onboarding-packs.ts';
 
   // Members' notes (#1671, ADR-0037), when the deployment runs the notes module: private to their author or shared with
   // the org; the database's row policies decide what each caller reads. Viewers read none.
@@ -505,8 +546,9 @@ export const notesContract = {
   outgoingLinks: oc.input(zNoteOutgoingLinksInput).output(z.array(zNoteSummary)),
   search: oc.input(zNoteSearch).output(z.array(zNoteSummary)),
   panel: oc.input(zNoteLinkTarget).output(zNoteRecordPanelView),
-  create: oc.input(zNoteCreate).output(zNoteWritten),
+  create: oc.input(zNoteCreateCall).output(zNoteWritten),
   clip: oc.input(zNoteClip).output(zNoteWritten),
+  fromMessengerThread: oc.input(zNoteFromMessengerThreadCall).output(zNoteFromMessengerThreadResult),
   fromMeetingSummary: oc.input(zNoteFromMeetingSummary).output(zNoteWritten),
   refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),
   meetingHandoffState: oc.input(zNoteMeetingHandoffStateInput).output(zNoteMeetingHandoffState),
@@ -529,6 +571,23 @@ export const notesContract = {
     list: oc.input(zNoteShareLinkListInput).output(z.array(zNoteShareLinkItem)),
     create: oc.input(zNoteShareLinkCreate).output(zNoteShareLinkCreated),
     revoke: oc.input(zNoteShareLinkRevokeInput).output(zNoteShareLinkRevoked),
+  },
+  // Public read-only multi-page Wiki capability links for shared org notebooks (#10619, Wave 34D Slice 1).
+  wikiLinks: {
+    list: oc.input(zNotebookShareLinkListInput).output(z.array(zNotebookShareLinkItem)),
+    create: oc.input(zNotebookShareLinkCreate).output(zNotebookShareLinkCreated),
+    revoke: oc.input(zNotebookShareLinkRevokeInput).output(zNotebookShareLinkRevoked),
+  },
+  // Role-based Onboarding SOP Packs with live read-receipt progress (#10619, Wave 34D Slice 1).
+  onboardingPacks: {
+    list: oc.input(zSopOnboardingPackListInput).output(z.array(zSopOnboardingPackSummary)),
+    progress: oc.input(zSopOnboardingPackRef).output(zSopOnboardingPackProgress),
+    myPending: oc.input(z.strictObject({})).output(zSopOnboardingMyPendingResult),
+    create: oc.input(zSopOnboardingPackCreate).output(zSopOnboardingPackWritten),
+    update: oc.input(zSopOnboardingPackUpdate).output(zSopOnboardingPackWritten),
+    delete: oc.input(zSopOnboardingPackRef).output(zSopOnboardingPackDeleted),
+    assign: oc.input(zSopOnboardingPackAssign).output(zSopOnboardingPackAssigned),
+    unassign: oc.input(zSopOnboardingPackUnassign).output(zSopOnboardingPackUnassigned),
   },
   // Document review comments with @mentions on shared org notes (#8778, Wave 19B Slice 2).
   comments: {
@@ -554,8 +613,9 @@ export const notesContract = {
   // Rolling 20-snapshot version history and custom templates (#3562, Notes v2 E3).
   versions: oc.input(zNoteRef).output(z.array(zNoteVersion)),
   restoreVersion: oc.input(zNoteRestoreVersion).output(zNoteWritten),
-  // Built-in read-only SME SOP starter templates (#8533, Wave 18A Slice 2).
+  // Built-in read-only SME SOP starter templates (#8533, Wave 18A Slice 2) and 1-click SME SOP Hub pack installer (#9587, Wave 26 Slice 1).
   starterTemplates: oc.input(zNoteStarterTemplatesInput).output(zNoteStarterTemplatesResult),
+  installSopPack: oc.input(zNoteInstallSopPack).output(zNoteInstallSopPackResult),
   templates: {
     list: oc.input(z.strictObject({})).output(z.array(zNoteTemplate)),
     create: oc.input(zNoteTemplateCreate).output(zNoteTemplateWritten),
@@ -568,6 +628,8 @@ export const notesContract = {
   exportMine: oc.input(z.strictObject({})).output(zNotesExport),
   // Member-scoped Vy for Notes (N8, #1677, ADR-0049): status, interactive summary & to-do suggestion, latest private results, author summary acceptance.
   vyStatus: oc.input(z.strictObject({})).output(zNoteVyStatus),
+  proposeFromTranscriptStatus: oc.input(z.strictObject({})).output(zNoteVyStatus),
+  proposeFromTranscript: oc.input(zNoteTranscriptProposeInput).output(zNoteTranscriptProposeResult),
   summarize: oc.input(zNoteSummarizeInput).output(zNoteSummarizeResult),
   suggestTodos: oc.input(zNoteSuggestTodosInput).output(zNoteSuggestTodosResult),
   // Notes v2 (T4b & E5b, #3563, ADR-0049): member-scoped Vy daily focus planner and unfiled inbox organizer.
@@ -581,17 +643,21 @@ export const notesContract = {
   standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
   // Wave 19B Slice 5 (#8782, Epic #8774, ADR-0037, ADR-0049): member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor.
   auditWiki: oc.input(zNoteWikiAuditInput).output(zNoteWikiAuditResult),
+  // Wave 34D Slice 3 (Refs #10721, ADR-0037): metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter over shared ('org') pages & Onboarding SOP Packs.
+  wikiSopAudit: oc.input(zNoteWikiSopAuditInput).output(zNoteWikiSopAuditResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
+  // Wave 29A Slice 3 (#9784, Epic #9780, ADR-0037, ADR-0049): metered @Vy weekly focus planner with deterministic AI-off fallback.
+  weeklyFocusPlan: oc.input(zWeeklyFocusPlanInput).output(zWeeklyFocusPlanResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
   acceptSummary: oc.input(zNoteAcceptSummary).output(zNoteWritten),
   // The caller's own to-dos (#1673), which nobody else reads: not another member, an owner or an admin.
   todos: {
     list: oc.input(zTodoList).output(z.array(zTodoSummary)),
     get: oc.input(zTodoRef).output(zTodo),
-    create: oc.input(zTodoCreate).output(zTodoWritten),
+    create: oc.input(zTodoCreateCall).output(zTodoWritten),
     quickCapture: oc.input(zTodoQuickCapture).output(zTodoWritten),
-    acceptSuggestions: oc.input(zTodoAcceptSuggestions).output(zTodoAcceptSuggestionsResult),
+    acceptSuggestions: oc.input(zTodoAcceptSuggestionsCall).output(zTodoAcceptSuggestionsResult),
     fromMeetingActionItem: oc.input(zTodoFromMeetingActionItems).output(zTodoFromMeetingActionItemsResult),
     update: oc.input(zTodoUpdate).output(zTodoWritten),
     complete: oc.input(zTodoComplete).output(zTodoCompleteResult),
@@ -599,7 +665,9 @@ export const notesContract = {
     reorder: oc.input(zTodoReorder).output(zTodoWritten),
     reschedule: oc.input(zTodoReschedule).output(zTodoRescheduled),
     timeblock: oc.input(zTodoTimeblock).output(zTodoTimeblocked),
+    timeblockBatch: oc.input(zTodoTimeblockBatch).output(zTodoTimeblockBatchResult),
     untimeblock: oc.input(zTodoUntimeblock).output(zTodoUntimeblocked),
+    weekCapacity: oc.input(zMyWorkWeekCapacityInput).output(zMyWorkWeekCapacityResult),
     delete: oc.input(zTodoRef).output(zTodoWritten),
     restore: oc.input(zTodoRef).output(zTodoWritten),
     linkAdd: oc.input(zTodoLinkAdd).output(zTodoLinkWritten),

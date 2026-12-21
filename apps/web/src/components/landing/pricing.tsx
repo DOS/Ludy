@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Check } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
-import { DOCS_URL, SIGN_UP_URL } from '../../content/site';
+import { DOCS_URL } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { CopyCommand } from './copy-command';
 import { ButtonLink, Section, SectionHead } from './ui';
 
 // Cloud-first Pricing (Free trial, no price listed yet) beside Self-host Free Forever (AGPL-3.0) with inline docker compose command.
-export function Pricing({ dict }: { dict: Dictionary }) {
+export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   const { pricing } = dict;
   const { cloud, selfHost } = pricing;
+  const { signUpUrl } = appUrlsForEdition(edition);
   return (
     <Section id="bang-gia" labelledBy="pricing-title" tinted>
       <SectionHead id="pricing-title" title={pricing.title} lead={pricing.lead} />
@@ -29,7 +31,7 @@ export function Pricing({ dict }: { dict: Dictionary }) {
             ))}
           </ul>
           <div className="mt-8 pt-2 md:mt-auto">
-            <ButtonLink href={SIGN_UP_URL} className="min-h-11 w-full sm:w-auto">
+            <ButtonLink href={signUpUrl} className="min-h-11 w-full sm:w-auto">
               {cloud.cta}
             </ButtonLink>
           </div>

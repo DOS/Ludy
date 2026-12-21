@@ -384,7 +384,10 @@ suite('cash and bank vouchers (#327)', () => {
     // Another org's party is not found either.
     expect(await refused(payment('1000', { partyId: otherParty }))).toMatchObject({ code: 'PARTY_NOT_FOUND' });
     expect((await ask(member, payment('0'))).status).toBe(400);
-    expect((await ask(member, payment('1.5'))).status).toBe(400);
+    // VND books still reject fractional dong at the handler's book-currency scale guard (AMOUNT_SCALE),
+    // while amounts past 4 decimal places fail schema validation directly.
+    expect(await ask(member, payment('1.5'))).toMatchObject({ status: 422, body: { code: 'AMOUNT_SCALE' } });
+    expect((await ask(member, payment('1.12345'))).status).toBe(400);
     // A viewer may not enter a voucher.
     expect(await ask(viewer, payment('1000'))).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
 

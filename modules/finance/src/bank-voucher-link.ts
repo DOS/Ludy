@@ -20,10 +20,13 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { bankLineStates, bankVoucherType, findBankLine, lockBankLine, type StoredBankLine } from './bank-match.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const LINKABLE_VOUCHERS_LIMIT = 20;
@@ -44,8 +47,9 @@ interface LinkableVoucherRow {
 // Already-posted, unreversed, unlinked bank vouchers matching a bank line's entity, account, direction, exact amount,
 // and +-7 day date window (#8168). Bounded to LINKABLE_VOUCHERS_LIMIT rows.
 export async function findLinkableVouchersForLine(ctx: QueryContext, line: StoredBankLine): Promise<BankLinkableVoucher[]> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const absAmount = new Decimal(line.amount).abs();
-  if (absAmount.isZero() || !absAmount.isInteger()) return [];
+  if (absAmount.isZero() || absAmount.decimalPlaces() > minorUnits(bookCurrency)) return [];
   const voucherType = bankVoucherType(line.amount);
   const { rows } = await sql<LinkableVoucherRow>`
     SELECT v.id::text AS id,
@@ -71,7 +75,7 @@ export async function findLinkableVouchersForLine(ctx: QueryContext, line: Store
       AND v.legal_entity_id = ${line.legalEntityId}
       AND v.voucher_type = ${voucherType}
       AND v.cash_account = ${line.bankAccount}
-      AND v.amount = ${absAmount.toFixed(0)}::numeric
+      AND v.amount = ${canonical(absAmount)}::numeric
       AND v.bank_line_id IS NULL
       AND v.counter_bank_line_id IS NULL
       AND v.voucher_date BETWEEN (${line.date}::date - ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
@@ -105,17 +109,19 @@ export async function findLinkableVouchersForLine(ctx: QueryContext, line: Store
 export async function linesWithLinkableVouchers(ctx: QueryContext, lines: readonly StoredBankLine[]): Promise<Set<string>> {
   const matched = new Set<string>();
   if (lines.length === 0) return matched;
+  const bookCurrency = await orgBookCurrency(ctx);
+  const scale = minorUnits(bookCurrency);
   const byEntity = new Map<string, StoredBankLine[]>();
   for (const line of lines) {
     const abs = new Decimal(line.amount).abs();
-    if (abs.isZero() || !abs.isInteger()) continue;
+    if (abs.isZero() || abs.decimalPlaces() > scale) continue;
     const list = byEntity.get(line.legalEntityId);
     if (list) list.push(line);
     else byEntity.set(line.legalEntityId, [line]);
   }
   for (const [legalEntityId, entityLines] of byEntity) {
     const tuples = entityLines.map((l) =>
-      sql`(${l.id}::uuid, ${l.bankAccount}::text, ${bankVoucherType(l.amount)}::text, ${new Decimal(l.amount).abs().toFixed(0)}::numeric, ${l.date}::date)`,
+      sql`(${l.id}::uuid, ${l.bankAccount}::text, ${bankVoucherType(l.amount)}::text, ${canonical(new Decimal(l.amount).abs())}::numeric, ${l.date}::date)`,
     );
     const { rows } = await sql<{ line_id: string }>`
       SELECT DISTINCT t.line_id::text AS line_id
@@ -373,6 +379,7 @@ export const bankLinkVoucher = defineCommand({
       voucher_id: voucher.id,
       code,
     });
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [line.id]);
     return { linkId: inserted.id, bankLineId: line.id, voucherId: voucher.id, code };
   },
 });

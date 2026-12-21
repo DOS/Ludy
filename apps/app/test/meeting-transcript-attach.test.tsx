@@ -34,6 +34,8 @@ vi.mock('../src/lib/api.ts', async () => {
           };
         }
         if (prop === 'key') return () => path;
+        // TranscriptAttach subscribes to the cached org.get answer (#10932); it never fetches it.
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
         return node([...path, prop]);
       },
     });

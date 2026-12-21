@@ -140,14 +140,6 @@ const signFolderList = defineQuery({
   access: FOLDER_READ_ROLES,
   handler: async (ctx): Promise<SignFolderListResult> => {
     assertNonAgentReader(ctx);
-    const folders = await ctx.trx
-      .selectFrom('ludy_sign.folder')
-      .select(['id', 'name', 'color', 'created_at', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .orderBy(sql`pg_catalog.lower(name)`, 'asc')
-      .orderBy('id', 'asc')
-      .execute();
-
     const visibleEnvelopesCte = () =>
       applyMeetingMinutesVisibilityFilter(
         applyEnvelopeVisibilityFilter(
@@ -157,41 +149,66 @@ const signFolderList = defineQuery({
         ctx,
       );
 
-    const folderCountRows = await ctx.trx
-      .with('visible_env', visibleEnvelopesCte)
-      .selectFrom('ludy_sign.envelope_folder as ef')
-      .innerJoin('visible_env as ve', 've.id', 'ef.envelope_id')
-      .select(['ef.folder_id', sql<string>`pg_catalog.count(*)::text`.as('cnt')])
-      .where('ef.org_id', '=', ctx.orgId)
-      .groupBy('ef.folder_id')
-      .execute();
+    const starredUnion =
+      ctx.actor.type === 'user'
+        ? sql`
+            UNION ALL
+            SELECT
+              'starred'::text AS bucket,
+              NULL::text AS folder_id,
+              pg_catalog.count(*)::text AS cnt
+            FROM ludy_sign.envelope_star AS es
+            INNER JOIN visible_env AS ve
+              ON ve.id = es.envelope_id
+            WHERE es.org_id = ${ctx.orgId}::uuid
+              AND es.user_id = ${ctx.actor.userId}::uuid
+          `
+        : sql``;
+
+    const [folders, countResult] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.folder')
+        .select(['id', 'name', 'color', 'created_at', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy(sql`pg_catalog.lower(name)`, 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      sql<{ bucket: 'folder' | 'unfiled' | 'starred'; folder_id: string | null; cnt: string }>`
+        WITH visible_env AS (${visibleEnvelopesCte()})
+        SELECT
+          'folder'::text AS bucket,
+          ef.folder_id::text AS folder_id,
+          pg_catalog.count(*)::text AS cnt
+        FROM ludy_sign.envelope_folder AS ef
+        INNER JOIN visible_env AS ve
+          ON ve.id = ef.envelope_id
+        WHERE ef.org_id = ${ctx.orgId}::uuid
+        GROUP BY ef.folder_id
+        UNION ALL
+        SELECT
+          'unfiled'::text AS bucket,
+          NULL::text AS folder_id,
+          pg_catalog.count(*)::text AS cnt
+        FROM visible_env AS ve
+        LEFT JOIN ludy_sign.envelope_folder AS ef
+          ON ef.envelope_id = ve.id
+         AND ef.org_id = ${ctx.orgId}::uuid
+        WHERE ef.envelope_id IS NULL
+        ${starredUnion}
+      `.execute(ctx.trx),
+    ]);
 
     const countByFolder = new Map<string, number>();
-    for (const row of folderCountRows) {
-      countByFolder.set(row.folder_id, Number(row.cnt));
-    }
-
-    const unfiledRow = await ctx.trx
-      .with('visible_env', visibleEnvelopesCte)
-      .selectFrom('visible_env as ve')
-      .leftJoin('ludy_sign.envelope_folder as ef', (join) =>
-        join.onRef('ef.envelope_id', '=', 've.id').on('ef.org_id', '=', ctx.orgId),
-      )
-      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-      .where('ef.envelope_id', 'is', null)
-      .executeTakeFirst();
-
+    let unfiledCount = 0;
     let starredCount = 0;
-    if (ctx.actor.type === 'user') {
-      const starredRow = await ctx.trx
-        .with('visible_env', visibleEnvelopesCte)
-        .selectFrom('ludy_sign.envelope_star as es')
-        .innerJoin('visible_env as ve', 've.id', 'es.envelope_id')
-        .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-        .where('es.org_id', '=', ctx.orgId)
-        .where('es.user_id', '=', ctx.actor.userId)
-        .executeTakeFirst();
-      starredCount = Number(starredRow?.cnt ?? 0);
+    for (const row of countResult.rows) {
+      if (row.bucket === 'folder' && row.folder_id !== null) {
+        countByFolder.set(row.folder_id, Number(row.cnt));
+      } else if (row.bucket === 'unfiled') {
+        unfiledCount = Number(row.cnt);
+      } else if (row.bucket === 'starred') {
+        starredCount = Number(row.cnt);
+      }
     }
 
     return {
@@ -203,7 +220,7 @@ const signFolderList = defineQuery({
         createdAt: toIso(f.created_at),
         updatedAt: toIso(f.updated_at),
       })),
-      unfiledCount: Number(unfiledRow?.cnt ?? 0),
+      unfiledCount,
       starredCount,
     };
   },

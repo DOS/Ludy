@@ -57,7 +57,7 @@ test('a page shared to the installed app lands in a new draft, and the shared va
   await page.goBack();
   // The composer may ask again if it still holds the draft; answer it the same way.
   if (await leave.isVisible()) await leave.getByRole('button', { name: 'Rời trang' }).click();
-  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
 });
 
 test('the bookmarklet from the Social settings opens a draft with the page link, title and selection', async ({ page, context }) => {

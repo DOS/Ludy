@@ -31,6 +31,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -144,7 +145,10 @@ export const openingInvoiceReplace = defineCommand({
   handler: async (ctx, input: OpeningInvoiceReplace): Promise<OpeningInvoiceReplaceResult> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
     const userId = ctx.actor.userId;
-    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [entity, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
     const opening = await openingEntryInForce(ctx, entity);
     if (!opening) throw noOpeningEntry();
     const side = sideOfAccount(input.accountCode);
@@ -173,7 +177,8 @@ export const openingInvoiceReplace = defineCommand({
         throw new DomainError('OPENING_INVOICE_DUPLICATE_NUMBER', 422, `Số hóa đơn ${invoiceNumber} bị nhập hai lần cho đối tượng này`, { invoiceNumber });
       }
       seen.add(key);
-      const amount = new Decimal(invoice.amount);
+      const checkedAmount = assertBookAmount(invoice.amount, bookCurrency, { account: input.accountCode });
+      const amount = new Decimal(checkedAmount);
       if (!amount.greaterThan(0)) {
         throw new DomainError('OPENING_INVOICE_AMOUNT_INVALID', 422, `Số tiền của hóa đơn ${invoiceNumber} phải lớn hơn 0`, { invoiceNumber });
       }

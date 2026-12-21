@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { SERIES_ITEMS_MAX } from '@ludy/kernel-contract';
-import { openItemsOf, openItemsOfBatch, seriesCardItemsOf } from '../src/series.ts';
+import { SERIES_ITEMS_MAX, SERIES_TASK_STATUSES } from '@ludy/kernel-contract';
+import { DomainError } from '@ludy/kernel-runtime';
+import { openItemsOf, openItemsOfBatch, seriesCardItemsOf, seriesOpenItems, seriesSet } from '../src/series.ts';
 
 interface FakeRow {
   meeting_id: string;
@@ -22,6 +23,10 @@ interface FakeRow {
 function makeFakeTrx(rows: FakeRow[]) {
   let executeCalls = 0;
   let orderBys = 0;
+  const whereClauses: unknown[] = [];
+  const eb = Object.assign((col: string, op: string, val: unknown) => ({ col, op, val }), {
+    or: (exprs: unknown[]) => ({ or: exprs }),
+  });
   const builder = {
     leftJoin() {
       return builder;
@@ -29,7 +34,12 @@ function makeFakeTrx(rows: FakeRow[]) {
     select() {
       return builder;
     },
-    where() {
+    where(...args: unknown[]) {
+      if (args.length === 1 && typeof args[0] === 'function') {
+        whereClauses.push((args[0] as (expr: typeof eb) => unknown)(eb));
+      } else {
+        whereClauses.push(args);
+      }
       return builder;
     },
     orderBy() {
@@ -50,6 +60,7 @@ function makeFakeTrx(rows: FakeRow[]) {
     trx,
     getExecuteCalls: () => executeCalls,
     getOrderBys: () => orderBys,
+    getWhereClauses: () => whereClauses,
   };
 }
 
@@ -183,5 +194,191 @@ describe('openItemsOfBatch (#6546)', () => {
     expect(fake.getExecuteCalls()).toBe(1);
     expect(items).toHaveLength(1);
     expect(items[0]?.id).toBe('i-1');
+  });
+
+  it('pushes open task-status filtering into SQL while preserving null status for unaccepted and RLS-hidden items (#10145)', async () => {
+    const m1 = '00000000-0000-4000-8000-000000000006';
+    const fake = makeFakeTrx([]);
+    await openItemsOfBatch(fake.trx, 'org-1', [m1]);
+    expect(fake.getWhereClauses()).toContainEqual({
+      or: [
+        { col: 't.status', op: 'is', val: null },
+        { col: 't.status', op: 'in', val: [...SERIES_TASK_STATUSES] },
+      ],
+    });
+  });
+});
+
+interface RecordedQuery {
+  kind: 'select' | 'update';
+  table: string;
+  wheres: unknown[][];
+  orderBys: unknown[][];
+  forUpdate: boolean;
+  setValues?: Record<string, unknown>;
+}
+
+function makeSeriesTrx(plan: { takeFirst?: unknown[]; execute?: unknown[][] }) {
+  const calls: RecordedQuery[] = [];
+  const takeFirstQueue = [...(plan.takeFirst ?? [])];
+  const executeQueue = [...(plan.execute ?? [])];
+
+  const makeBuilder = (kind: 'select' | 'update', table: string) => {
+    const entry: RecordedQuery = { kind, table, wheres: [], orderBys: [], forUpdate: false };
+    calls.push(entry);
+    const builder = {
+      leftJoin() {
+        return builder;
+      },
+      select() {
+        return builder;
+      },
+      set(values: Record<string, unknown>) {
+        entry.setValues = values;
+        return builder;
+      },
+      where(...args: unknown[]) {
+        entry.wheres.push(args);
+        return builder;
+      },
+      orderBy(...args: unknown[]) {
+        entry.orderBys.push(args);
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      forUpdate() {
+        entry.forUpdate = true;
+        return builder;
+      },
+      async executeTakeFirst() {
+        return takeFirstQueue.shift();
+      },
+      async execute() {
+        return executeQueue.shift() ?? [];
+      },
+    };
+    return builder;
+  };
+
+  const trx = {
+    selectFrom(table: string) {
+      return makeBuilder('select', table);
+    },
+    updateTable(table: string) {
+      return makeBuilder('update', table);
+    },
+  } as unknown as Parameters<typeof openItemsOfBatch>[0];
+
+  return { trx, calls };
+}
+
+describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
+  const orgId = '00000000-0000-4000-8000-000000000099';
+  const recorderId = '00000000-0000-4000-8000-000000000088';
+  const mLow = '00000000-0000-4000-8000-000000000010';
+  const mHigh = '00000000-0000-4000-8000-000000000020';
+  const existingSeries = '00000000-0000-4000-8000-000000000077';
+
+  const makeQueryCtx = (trx: Parameters<typeof openItemsOfBatch>[0]): Parameters<typeof seriesOpenItems.handler>[0] =>
+    ({ trx, orgId, actor: { type: 'user', userId: recorderId } }) as unknown as Parameters<typeof seriesOpenItems.handler>[0];
+
+  const makeCmdCtx = (trx: Parameters<typeof openItemsOfBatch>[0], audits: unknown[] = []): Parameters<typeof seriesSet.handler>[0] =>
+    ({
+      trx,
+      orgId,
+      actor: { type: 'user', userId: recorderId },
+      audit: (detail: unknown) => {
+        audits.push(detail);
+      },
+    }) as unknown as Parameters<typeof seriesSet.handler>[0];
+
+  it('throws typed 404 MEETING_NOT_FOUND instead of 500 NoResultError when current meeting vanishes in seriesOpenItems', async () => {
+    const { trx } = makeSeriesTrx({
+      takeFirst: [
+        { id: mHigh, recorder_user_id: recorderId, text_day: null },
+        undefined,
+      ],
+    });
+    const err = await seriesOpenItems.handler(makeQueryCtx(trx), { meetingId: mHigh }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+  });
+
+  it('normalizes string timestamps in seriesOpenItems without throwing on .toISOString()', async () => {
+    const { trx } = makeSeriesTrx({
+      takeFirst: [
+        { id: mHigh, recorder_user_id: recorderId, text_day: null },
+        { series_id: existingSeries, at: '2026-12-08T08:00:00Z' },
+        { id: mLow, title: 'Họp tuần trước', at: '2026-12-01T08:00:00Z' },
+      ],
+      execute: [[]],
+    });
+    const result = await seriesOpenItems.handler(makeQueryCtx(trx), { meetingId: mHigh });
+    expect(result).toEqual({
+      meetingId: mHigh,
+      inSeries: true,
+      previous: { meetingId: mLow, title: 'Họp tuần trước', startedAt: '2026-12-01T08:00:00.000Z' },
+      items: [],
+    });
+  });
+
+  it('locks both meetings in ascending id order FOR UPDATE, normalizes string timestamps, and only updates rows whose series_id changed', async () => {
+    const audits: unknown[] = [];
+    const { trx, calls } = makeSeriesTrx({
+      takeFirst: [
+        { id: mHigh, recorder_user_id: recorderId, text_day: null },
+        { id: mLow, recorder_user_id: recorderId, text_day: null },
+      ],
+      execute: [
+        [
+          { id: mLow, series_id: existingSeries, at: '2026-12-01T08:00:00Z' },
+          { id: mHigh, series_id: null, at: '2026-12-08T08:00:00Z' },
+        ],
+        [],
+      ],
+    });
+
+    // Pass reversed id order (mHigh -> mLow) to confirm sortedIds reorders the lock query to [mLow, mHigh].
+    const res = await seriesSet.handler(makeCmdCtx(trx, audits), { meetingId: mHigh, previousMeetingId: mLow });
+    expect(res).toEqual({ meetingId: mHigh, inSeries: true });
+    const lockCall = calls.find((c) => c.kind === 'select' && c.forUpdate);
+    expect(lockCall).toBeDefined();
+    expect(lockCall?.wheres).toContainEqual(['id', 'in', [mLow, mHigh]]);
+    expect(lockCall?.orderBys).toContainEqual(['id', 'asc']);
+
+    const updates = calls.filter((c) => c.kind === 'update');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.setValues).toEqual({ series_id: existingSeries });
+    expect(updates[0]?.wheres).toContainEqual(['id', '=', mHigh]);
+    expect(audits).toEqual([{ meetingId: mHigh, previousMeetingId: mLow, inSeries: true }]);
+  });
+
+  it('throws typed 404 MEETING_NOT_FOUND instead of false 422 SERIES_ORDER when a meeting disappears before the lock', async () => {
+    const { trx } = makeSeriesTrx({
+      takeFirst: [
+        { id: mHigh, recorder_user_id: recorderId, text_day: null },
+        { id: mLow, recorder_user_id: recorderId, text_day: null },
+      ],
+      execute: [[{ id: mHigh, series_id: null, at: '2026-12-08T08:00:00Z' }]],
+    });
+    const err = await seriesSet.handler(makeCmdCtx(trx), { meetingId: mHigh, previousMeetingId: mLow }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+  });
+
+  it('locks input.meetingId FOR UPDATE when leaving a series and throws 404 if missing', async () => {
+    const { trx, calls } = makeSeriesTrx({
+      takeFirst: [
+        { id: mHigh, recorder_user_id: recorderId, text_day: null },
+        undefined,
+      ],
+    });
+    const err = await seriesSet.handler(makeCmdCtx(trx), { meetingId: mHigh, previousMeetingId: null }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    expect(calls.some((c) => c.kind === 'select' && c.forUpdate)).toBe(true);
+    expect(calls.some((c) => c.kind === 'update')).toBe(false);
   });
 });

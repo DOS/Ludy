@@ -860,7 +860,9 @@ describe('SmoothDisclosure and Pre-Meeting Prep smooth disclosure in TodayAgenda
     const briefToggle = container.querySelector('[data-testid="meeting-agenda-brief-toggle"]');
     const briefPanel = container.querySelector('[data-testid="meeting-agenda-brief-panel"]');
     expect(briefToggle?.getAttribute('aria-expanded')).toBe('true');
-    expect(briefToggle?.getAttribute('aria-describedby')).toBe('agenda-event-a1');
+    const describedId = briefToggle?.getAttribute('aria-describedby') ?? '';
+    expect(describedId).toBeTruthy();
+    expect(container.querySelector(`[id="${describedId}"]`)?.textContent).toBe('Họp với khách A');
     expect(container.querySelector('[data-testid="brief-fact"]')).not.toBeNull();
 
     await act(async () => {

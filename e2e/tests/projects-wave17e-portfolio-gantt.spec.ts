@@ -35,6 +35,14 @@ async function checkHorizontalOverflow(page: Page, label: string): Promise<strin
 
 async function runAxeAudit(page: Page, label: string, includeStructure: boolean): Promise<string[]> {
   const problems: string[] = [];
+  await page.evaluate(() =>
+    Promise.all(
+      document.getAnimations().map((a) => {
+        const timing = a.effect?.getComputedTiming();
+        if (timing?.iterations !== Infinity) return a.finished.catch(() => {});
+      })
+    )
+  );
   const wcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   for (const v of wcag.violations.filter((item) => item.impact === 'serious' || item.impact === 'critical')) {
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
@@ -189,6 +197,9 @@ test('Wave 17E Portfolio Table + Roadmap Gantt + @Vy Monday Executive Brief + 36
     const textarea = dialog.getByTestId('portfolio-brief-markdown-textarea');
     await expect(textarea).toHaveValue(/- .+\n- .+\n- .+\n- .+\n- .+/, { timeout: 15_000 });
     await expect(dialog.getByTestId('portfolio-brief-kpi-projects')).toContainText('2');
+
+    // Toasts from earlier health updates might be fading out, which fails color contrast.
+    await expect(page.locator('[data-toast]')).toHaveCount(0, { timeout: 10_000 }).catch(() => {});
 
     // Desktop light Axe audit on Brief dialog
     expect(await runAxeAudit(page, 'desktop-light-brief-dialog', false)).toEqual([]);

@@ -7,14 +7,25 @@ import type { MemberRole } from '@ludy/db';
 import {
   DEFAULT_TIME_ZONE,
   DEFAULT_WORKING_HOURS,
+  MY_WORK_WEEK_CAPACITY_MAX_DAYS,
   NOTE_BODY_MAX,
   NOTE_KNOWLEDGE_QA_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX,
+  NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_PACKS_MAX,
+  NOTE_WIKI_SOP_AUDIT_PAGES_MAX,
   PROJECT_TASK_MAP_LIMIT,
+  SOP_ONBOARDING_PACK_ITEMS_MAX,
+  TODO_DURATION_MAX,
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
   addTodoLocalDays,
+  isSopReviewOverdue,
+  todoLocalTime,
+  vietnamHolidays,
   weekdayOf,
   zId,
+  zMyWorkWeekCapacityInput,
   zNoteAcceptSummary,
   zNoteKnowledgeSearchInput,
   zTimeZone,
@@ -22,7 +33,12 @@ import {
   zonedDate,
   zonedInstant,
   type Interval,
+  type MyWorkDayCapacity,
+  type MyWorkDayCapacityStatus,
+  type MyWorkWeekCapacityResult,
+  type NoteDocKind,
   type NoteKnowledgeCitation,
+  type NoteSopStatus,
   type NoteVyStatus,
   type NoteWritten,
   type ProjectTaskProjectEntry,
@@ -31,8 +47,16 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { canOpen, insertRecordLink } from './links.ts';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
-import { assertAuthor, assertNotInTrash, clearsSopVerification, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
+import {
+  assertAuthor,
+  assertNotInTrash,
+  clearsSopVerification,
+  hasWholeOrgScope,
+  loadForChange,
+  recordNoteVersionSnapshot,
+} from './notes.ts';
 import { TODO_SUMMARY_COLUMNS, detailsOf, due, lockTodoSortOrder, placeFrontBatch, remindAt, todoSummaryRow } from './todos.ts';
 
 const MODULE = 'notes';
@@ -340,6 +364,10 @@ export const todoAcceptSuggestions = defineCommand({
     // Verify note readability and baseline revision under caller RLS before acquiring any lock so probing an
     // unreadable note returns 404 immediately without lock-wait timing leakage.
     let note = await assertSourceNoteCurrent();
+    // Verify caller access to optional link target before acquiring locks or rebalancing sort keys.
+    if (input.link && !(await canOpen(ctx, input.link.targetType, input.link.targetId))) {
+      throw new DomainError('NOTE_LINK_TARGET_NOT_FOUND', 404, 'Không tìm thấy bản ghi để gắn liên kết');
+    }
     // Hold shared notes.erase before reading committed note revision / acquiring todo_accept_run / todo_sort_order /
     // notes.note so personalDataErase shared-note redactions cannot commit or race past stale MVCC revision reads.
     await lockNotesEraseShared(ctx);
@@ -421,19 +449,29 @@ export const todoAcceptSuggestions = defineCommand({
     }
 
     const todoIds = createdReversed.reverse();
+    if (input.link) {
+      for (const todoId of todoIds) {
+        await insertRecordLink(ctx, { kind: 'todo', id: todoId }, userId, input.link.targetType, input.link.targetId);
+      }
+    }
     ctx.audit({
       noteId: input.noteId,
       noteRevision: note.revision,
       created: todoIds.length,
       todoIds,
       ...(input.runId !== undefined ? { vyRunId: input.runId } : {}),
+      ...(input.link ? { target: 'private' as const } : {}),
     });
     return { noteId: input.noteId, created: todoIds.length, todoIds };
   },
 });
 
 const MINUTE_MS = 60_000;
+const CALENDAR_EVENT_MAX_MS = 31 * 86_400_000;
+const WEEK_CAPACITY_QUERY_LIMIT = 1000;
 const FREE_WINDOWS_MAX = 48;
+const WEEK_PLAN_TODOS_CAP = 80;
+const WEEK_PLAN_TASKS_CAP = 40;
 
 function formatMinuteOfDay(minute: number): string {
   const clamped = Math.max(0, Math.min(1440, Math.round(minute)));
@@ -442,19 +480,137 @@ function formatMinuteOfDay(minute: number): string {
   return `${hh}:${mm}`;
 }
 
-function mergeMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
-  if (ranges.length === 0) return [];
-  const sorted = [...ranges].filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const out: Array<[number, number]> = [];
-  for (const [start, end] of sorted) {
+function localMinuteOfInstant(ms: number, timeZone: string): number {
+  const hhmm = todoLocalTime(new Date(ms), timeZone);
+  const [h, m] = hhmm.split(':').map(Number) as [number, number];
+  return h * 60 + m;
+}
+
+function mergeIntervals(intervals: readonly Interval[]): Interval[] {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].filter((r) => r.end > r.start).sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: Interval[] = [];
+  for (const item of sorted) {
     const prev = out.at(-1);
-    if (!prev || start > prev[1]) {
-      out.push([start, end]);
-    } else if (end > prev[1]) {
-      prev[1] = end;
+    if (!prev || item.start > prev.end) {
+      out.push({ start: item.start, end: item.end });
+    } else if (item.end > prev.end) {
+      prev.end = item.end;
     }
   }
   return out;
+}
+
+function sumIntervalMinutes(intervals: readonly Interval[]): number {
+  let totalMs = 0;
+  for (const item of intervals) {
+    if (item.end > item.start) totalMs += item.end - item.start;
+  }
+  return Math.round(totalMs / MINUTE_MS);
+}
+
+function overlapIntervalMinutes(a: readonly Interval[], b: readonly Interval[]): number {
+  let totalMs = 0;
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ai = a[i]!;
+    const bj = b[j]!;
+    const lo = Math.max(ai.start, bj.start);
+    const hi = Math.min(ai.end, bj.end);
+    if (hi > lo) totalMs += hi - lo;
+    if (ai.end <= bj.end) i += 1;
+    else j += 1;
+  }
+  return Math.round(totalMs / MINUTE_MS);
+}
+
+function workIntervalsForDay(
+  dayStartMs: number,
+  dayEndMs: number,
+  effectiveHours: WorkingHours,
+): Interval[] {
+  if (dayEndMs <= dayStartMs) return [];
+  const zoneStartDate = zonedDate(effectiveHours.timeZone, dayStartMs);
+  const zoneEndDate = zonedDate(effectiveHours.timeZone, dayEndMs - 1);
+  const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
+
+  const workRanges: Interval[] = [];
+  for (const d of candidateDates) {
+    const wd = weekdayOf(d);
+    for (const w of effectiveHours.windows) {
+      if (w.weekday !== wd) continue;
+      const start = Math.max(dayStartMs, zonedInstant(effectiveHours.timeZone, d, w.start));
+      const end = Math.min(dayEndMs, zonedInstant(effectiveHours.timeZone, d, w.end));
+      if (end > start) workRanges.push({ start, end });
+    }
+  }
+  return mergeIntervals(workRanges);
+}
+
+function clipIntervalsToDay(
+  dayStartMs: number,
+  dayEndMs: number,
+  intervals: readonly Interval[],
+): Interval[] {
+  const ranges: Interval[] = [];
+  for (const b of intervals) {
+    const start = Math.max(dayStartMs, b.start);
+    const end = Math.min(dayEndMs, b.end);
+    if (end > start) ranges.push({ start, end });
+  }
+  return mergeIntervals(ranges);
+}
+
+function toFreeWindow(
+  startMs: number,
+  endMs: number,
+  dayEndMs: number,
+  timeZone: string,
+  minMinutes: number,
+): TodoPlanFreeWindow | null {
+  const minutes = Math.floor((endMs - startMs) / MINUTE_MS);
+  if (minutes < minMinutes) return null;
+  const startMinute = Math.max(0, Math.min(1439, localMinuteOfInstant(startMs, timeZone)));
+  const rawEndMinute = endMs >= dayEndMs ? 1440 : localMinuteOfInstant(endMs, timeZone);
+  // Guard rare DST fall-back repeated-hour boundaries where local wall-clock end wraps <= start.
+  const endMinute = Math.min(1440, Math.max(startMinute + 1, rawEndMinute === 0 ? 1440 : rawEndMinute));
+  return {
+    startMinute,
+    endMinute,
+    startTime: formatMinuteOfDay(startMinute),
+    endTime: formatMinuteOfDay(endMinute),
+    minutes: Math.min(1440, minutes),
+  };
+}
+
+function subtractBusyFromWork(
+  mergedWork: readonly Interval[],
+  mergedBusy: readonly Interval[],
+  dayEndMs: number,
+  timeZone: string,
+  minMinutes: number,
+): TodoPlanFreeWindow[] {
+  const free: TodoPlanFreeWindow[] = [];
+  for (const w of mergedWork) {
+    let cursor = w.start;
+    for (const b of mergedBusy) {
+      if (b.end <= cursor) continue;
+      if (b.start >= w.end) break;
+      if (b.start > cursor) {
+        const win = toFreeWindow(cursor, b.start, dayEndMs, timeZone, minMinutes);
+        if (win) free.push(win);
+      }
+      if (b.end > cursor) cursor = Math.min(w.end, b.end);
+      if (cursor >= w.end) break;
+    }
+    if (cursor < w.end) {
+      const win = toFreeWindow(cursor, w.end, dayEndMs, timeZone, minMinutes);
+      if (win) free.push(win);
+    }
+    if (free.length >= FREE_WINDOWS_MAX) break;
+  }
+  return free.slice(0, FREE_WINDOWS_MAX);
 }
 
 /** Computes bounded free working-hour windows on `date` (`YYYY-MM-DD`) in `timeZone`, subtracting `busy` intervals. */
@@ -475,75 +631,226 @@ export function computeFreeWindowsForDay(params: {
     ? params.hours
     : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
 
-  const zoneStartDate = zonedDate(effectiveHours.timeZone, dayStartMs);
-  const zoneEndDate = zonedDate(effectiveHours.timeZone, dayEndMs - 1);
-  const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
-
-  const workRanges: Array<[number, number]> = [];
-  for (const d of candidateDates) {
-    const wd = weekdayOf(d);
-    for (const w of effectiveHours.windows) {
-      if (w.weekday !== wd) continue;
-      const startMs = Math.max(dayStartMs, zonedInstant(effectiveHours.timeZone, d, w.start));
-      const endMs = Math.min(dayEndMs, zonedInstant(effectiveHours.timeZone, d, w.end));
-      if (endMs <= startMs) continue;
-      const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
-      const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
-      if (endMinute > startMinute) workRanges.push([startMinute, endMinute]);
-    }
-  }
-
-  const busyRanges: Array<[number, number]> = [];
-  for (const b of params.busy) {
-    const startMs = Math.max(dayStartMs, b.start);
-    const endMs = Math.min(dayEndMs, b.end);
-    if (endMs <= startMs) continue;
-    const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
-    const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
-    if (endMinute > startMinute) busyRanges.push([startMinute, endMinute]);
-  }
-
-  const mergedWork = mergeMinuteRanges(workRanges);
-  const mergedBusy = mergeMinuteRanges(busyRanges);
-  const free: TodoPlanFreeWindow[] = [];
-
-  for (const [wStart, wEnd] of mergedWork) {
-    let cursor = wStart;
-    for (const [bStart, bEnd] of mergedBusy) {
-      if (bEnd <= cursor) continue;
-      if (bStart >= wEnd) break;
-      if (bStart > cursor) {
-        const minutes = bStart - cursor;
-        if (minutes >= minMinutes) {
-          free.push({
-            startMinute: cursor,
-            endMinute: bStart,
-            startTime: formatMinuteOfDay(cursor),
-            endTime: formatMinuteOfDay(bStart),
-            minutes,
-          });
-        }
-      }
-      if (bEnd > cursor) cursor = Math.min(wEnd, bEnd);
-      if (cursor >= wEnd) break;
-    }
-    if (cursor < wEnd) {
-      const minutes = wEnd - cursor;
-      if (minutes >= minMinutes) {
-        free.push({
-          startMinute: cursor,
-          endMinute: wEnd,
-          startTime: formatMinuteOfDay(cursor),
-          endTime: formatMinuteOfDay(wEnd),
-          minutes,
-        });
-      }
-    }
-    if (free.length >= FREE_WINDOWS_MAX) break;
-  }
-
-  return free.slice(0, FREE_WINDOWS_MAX);
+  const mergedWork = workIntervalsForDay(dayStartMs, dayEndMs, effectiveHours);
+  const mergedBusy = clipIntervalsToDay(dayStartMs, dayEndMs, params.busy);
+  return subtractBusyFromWork(mergedWork, mergedBusy, dayEndMs, params.timeZone, minMinutes);
 }
+
+/**
+ * Deterministic multi-day focus capacity and free-window model (#9782, Epic #9780):
+ * computes per-day working capacity, in-hours external busy subtraction, gross planned to-do
+ * timeblock load (preserving overlapping/after-hours overbooking for overload detection),
+ * remaining focus capacity, overload status, and bounded free windows across 1..7 days.
+ */
+export function computeWeekCapacityAndWindows(params: {
+  fromDay: string;
+  days: number;
+  timeZone: string;
+  hours: WorkingHours;
+  saved: boolean;
+  allBusy: readonly Interval[];
+  externalBusy: readonly Interval[];
+  plannedTodoIntervals: readonly Interval[];
+  skipVietnamHolidays: boolean;
+  minWindowMinutes?: number;
+}): MyWorkWeekCapacityResult {
+  const dayCount = Math.max(1, Math.min(MY_WORK_WEEK_CAPACITY_MAX_DAYS, Math.trunc(params.days)));
+  const minWindowMinutes = params.minWindowMinutes ?? TODO_DURATION_MIN;
+  const effectiveHours: WorkingHours = params.saved
+    ? params.hours
+    : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
+
+  const dayList: string[] = [];
+  const years = new Set<number>();
+  for (let i = 0; i < dayCount; i += 1) {
+    const day = addTodoLocalDays(params.fromDay, i);
+    dayList.push(day);
+    years.add(Number(day.slice(0, 4)));
+  }
+
+  const holidayByDate = new Map<string, string>();
+  for (const year of years) {
+    for (const holiday of vietnamHolidays(year)) {
+      holidayByDate.set(holiday.date, holiday.name);
+    }
+  }
+
+  const dayCapacities: MyWorkDayCapacity[] = [];
+  let totalWorkingMinutes = 0;
+  let totalExternalBusyMinutes = 0;
+  let totalPlannedTodoMinutes = 0;
+  let totalAvailableFocusMinutes = 0;
+  let overloadedDays = 0;
+
+  for (const day of dayList) {
+    const dayStartMs = zonedInstant(params.timeZone, day, 0);
+    const dayEndMs = zonedInstant(params.timeZone, addTodoLocalDays(day, 1), 0);
+    const holidayName = holidayByDate.get(day) ?? null;
+    const isHolidayOff = params.skipVietnamHolidays && holidayName !== null;
+
+    const mergedWork = isHolidayOff ? [] : workIntervalsForDay(dayStartMs, dayEndMs, effectiveHours);
+    const workingMinutes = sumIntervalMinutes(mergedWork);
+
+    const mergedExternalBusy = mergedWork.length > 0 ? clipIntervalsToDay(dayStartMs, dayEndMs, params.externalBusy) : [];
+    const externalBusyMinutes = mergedWork.length > 0 ? overlapIntervalMinutes(mergedWork, mergedExternalBusy) : 0;
+
+    // Gross sum of active timeblocked to-do minutes on this day (unmerged so double-booked or after-hours
+    // timeblocks surface accurately as overload against workingMinutes - externalBusyMinutes).
+    let plannedTodoMinutes = 0;
+    for (const todoInterval of params.plannedTodoIntervals) {
+      const startMs = Math.max(dayStartMs, todoInterval.start);
+      const endMs = Math.min(dayEndMs, todoInterval.end);
+      if (endMs > startMs) {
+        plannedTodoMinutes += Math.round((endMs - startMs) / MINUTE_MS);
+      }
+    }
+
+    const freeWindows =
+      mergedWork.length > 0
+        ? subtractBusyFromWork(
+            mergedWork,
+            clipIntervalsToDay(dayStartMs, dayEndMs, params.allBusy),
+            dayEndMs,
+            params.timeZone,
+            minWindowMinutes,
+          )
+        : [];
+
+    let availableFocusMinutes = 0;
+    let utilizationPct = 0;
+    let status: MyWorkDayCapacityStatus = 'off_day';
+    if (workingMinutes > 0) {
+      const totalLoad = externalBusyMinutes + plannedTodoMinutes;
+      availableFocusMinutes = Math.max(0, workingMinutes - totalLoad);
+      const overloaded = totalLoad > workingMinutes;
+      const roundedPct = Math.round((totalLoad / workingMinutes) * 100);
+      utilizationPct = overloaded ? Math.max(101, roundedPct) : roundedPct;
+      status = overloaded
+        ? 'overloaded'
+        : utilizationPct >= 80
+          ? 'tight'
+          : utilizationPct >= 40
+            ? 'balanced'
+            : 'free';
+    }
+
+    totalWorkingMinutes += workingMinutes;
+    totalExternalBusyMinutes += externalBusyMinutes;
+    totalPlannedTodoMinutes += plannedTodoMinutes;
+    totalAvailableFocusMinutes += availableFocusMinutes;
+    if (status === 'overloaded') overloadedDays += 1;
+
+    dayCapacities.push({
+      day,
+      holidayName,
+      workingMinutes,
+      externalBusyMinutes,
+      plannedTodoMinutes,
+      availableFocusMinutes,
+      utilizationPct,
+      status,
+      freeWindows,
+    });
+  }
+
+  return {
+    fromDay: params.fromDay,
+    toDay: dayList[dayList.length - 1] ?? params.fromDay,
+    timeZone: params.timeZone,
+    workingHoursSaved: params.saved,
+    days: dayCapacities,
+    totals: {
+      workingMinutes: totalWorkingMinutes,
+      externalBusyMinutes: totalExternalBusyMinutes,
+      plannedTodoMinutes: totalPlannedTodoMinutes,
+      availableFocusMinutes: totalAvailableFocusMinutes,
+      overloadedDays,
+    },
+  };
+}
+
+async function loadWeekCapacity(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  userId: string,
+  params: { fromDay: string; days: number; timeZone: string; skipVietnamHolidays: boolean },
+): Promise<MyWorkWeekCapacityResult> {
+  const rangeStart = new Date(zonedInstant(params.timeZone, params.fromDay, 0));
+  const rangeEnd = new Date(zonedInstant(params.timeZone, addTodoLocalDays(params.fromDay, params.days), 0));
+
+  const [working, allBusy, externalRows, plannedTodoRows] = await Promise.all([
+    workingHoursOf(ctx, userId),
+    busyOf(ctx, userId, rangeStart, rangeEnd),
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['starts_at', 'ends_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('status', '=', 'active')
+      .where('kind', '<>', 'todo')
+      .where('starts_at', '<', rangeEnd)
+      .where('starts_at', '>', new Date(rangeStart.getTime() - CALENDAR_EVENT_MAX_MS))
+      .where('ends_at', '>', rangeStart)
+      .limit(WEEK_CAPACITY_QUERY_LIMIT)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_notes.todo as t')
+      .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+        join
+          .onRef('e.org_id', '=', 't.org_id')
+          .onRef('e.id', '=', 't.calendar_event_id')
+          .on('e.user_id', '=', userId)
+          .on('e.kind', '=', 'todo')
+          .on('e.status', '=', 'active'),
+      )
+      .select(['e.starts_at', 'e.ends_at'])
+      .where('t.org_id', '=', ctx.orgId)
+      .where('t.owner_user_id', '=', userId)
+      .where('t.status', '=', 'open')
+      .where('t.deleted_at', 'is', null)
+      .where('t.calendar_event_id', 'is not', null)
+      .where('e.starts_at', '<', rangeEnd)
+      .where('e.starts_at', '>=', new Date(rangeStart.getTime() - TODO_DURATION_MAX * MINUTE_MS))
+      .where('e.ends_at', '>', rangeStart)
+      .limit(WEEK_CAPACITY_QUERY_LIMIT)
+      .execute(),
+  ]);
+
+  const externalBusy: Interval[] = externalRows.map((r) => ({
+    start: new Date(r.starts_at).getTime(),
+    end: new Date(r.ends_at).getTime(),
+  }));
+
+  const plannedTodoIntervals: Interval[] = plannedTodoRows
+    .map((row) => ({
+      start: new Date(row.starts_at).getTime(),
+      end: new Date(row.ends_at).getTime(),
+    }))
+    .filter((iv) => iv.end > rangeStart.getTime() && iv.start < rangeEnd.getTime());
+
+  return computeWeekCapacityAndWindows({
+    fromDay: params.fromDay,
+    days: params.days,
+    timeZone: params.timeZone,
+    hours: working.hours,
+    saved: working.saved,
+    allBusy,
+    externalBusy,
+    plannedTodoIntervals,
+    skipVietnamHolidays: params.skipVietnamHolidays,
+  });
+}
+
+// Multi-day personal focus capacity and free calendar windows for My Work (#9782, Epic #9780):
+// readable by all org members for their own calendar and private to-dos only (RLS).
+export const todoWeekCapacity = defineQuery({
+  name: 'notes.todo.week_capacity',
+  input: zMyWorkWeekCapacityInput,
+  access: ALL_MEMBERS,
+  handler: async (ctx, input): Promise<MyWorkWeekCapacityResult> => {
+    const userId = userOf(ctx.actor);
+    return loadWeekCapacity(ctx, userId, input);
+  },
+});
 
 // Member-scoped open personal to-dos and today's free calendar windows for Vy daily planner (Notes v2 T4b #3563, Wave 14A #6751):
 // writers only, bounded batch read under caller RLS.
@@ -755,8 +1062,10 @@ function buildKnowledgeExcerpt(body: string, title: string, keywords: readonly s
   return `…${slice}${suffix}`.slice(0, NOTE_KNOWLEDGE_QA_EXCERPT_MAX);
 }
 
-// Member-scoped caller RLS-filtered knowledge base search for @Vy Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049):
-// searches ONLY the caller's own private notes + shared org notes (never trashed notes, never another member's private notes).
+// Member-scoped caller RLS-filtered knowledge base search for @Vy Q&A (Wave 17A Slice 3, #8345; Wave 26 Slice 3, #9589; ADR-0037, ADR-0049):
+// searches ONLY the caller's own private notes + shared org notes (never trashed notes, never another member's private notes),
+// excludes archived notes/SOPs by default unless `includeArchived === true`, applies caller-scoped filters (`scope`, `notebookId`),
+// hydrates notebook & SOP governance metadata, and deterministically boosts active verified SOPs above rough notes.
 export const notesVyKnowledgeSearch = defineQuery({
   name: 'notes.vy.knowledge_search',
   input: zNoteKnowledgeSearchInput,
@@ -768,35 +1077,103 @@ export const notesVyKnowledgeSearch = defineQuery({
     const rankQuery = keywords.length > 0 ? keywords.join(' ') : questionSlice;
     const candidateLimit = Math.min(40, Math.max(input.limit * 4, 24));
     const ilikeFallback = `%${escapeIlikePattern(questionSlice.slice(0, 64))}%`;
+    const scope = input.scope ?? 'all';
+    const includeArchived = input.includeArchived === true;
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_notes.note')
-      .select(['id', 'title', 'body', 'tags', 'visibility', 'editable_by_org', 'revision', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('deleted_at', 'is', null)
+    let query = ctx.trx
+      .selectFrom('ludy_notes.note as n')
+      .leftJoin('ludy_notes.notebook as nb', (join) =>
+        join
+          .onRef('nb.id', '=', 'n.notebook_id')
+          .on('nb.org_id', '=', ctx.orgId)
+          .on((eb) => eb.or([eb('nb.author_user_id', '=', userId), eb('nb.visibility', '=', 'org')])),
+      )
+      .select([
+        'n.id',
+        'n.title',
+        'n.body',
+        'n.tags',
+        'n.visibility',
+        'n.editable_by_org',
+        'n.revision',
+        'n.updated_at',
+        'n.doc_kind',
+        'n.sop_status',
+        'n.review_due_on',
+        'n.verified_at',
+        'n.archived_at',
+        'n.tainted',
+        'nb.name as notebook_name',
+      ])
+      .where('n.org_id', '=', ctx.orgId)
+      .where('n.deleted_at', 'is', null)
       // Defense-in-depth on top of PG SELECT RLS: caller sees only own private notes + shared org notes.
-      .where((eb) => eb.or([eb('author_user_id', '=', userId), eb('visibility', '=', 'org')]))
+      .where((eb) => eb.or([eb('n.author_user_id', '=', userId), eb('n.visibility', '=', 'org')]));
+
+    if (!includeArchived) {
+      query = query
+        .where('n.archived_at', 'is', null)
+        .where((eb) => eb.or([eb('n.sop_status', 'is', null), eb('n.sop_status', '<>', 'archived')]));
+    }
+
+    if (scope === 'active_sop') {
+      query = query.where('n.doc_kind', '=', 'sop').where('n.sop_status', '=', 'active');
+    } else if (scope === 'org') {
+      query = query.where('n.visibility', '=', 'org');
+    } else if (scope === 'private') {
+      query = query.where('n.visibility', '=', 'private').where('n.author_user_id', '=', userId);
+    }
+
+    if (input.notebookId !== undefined) {
+      // Require joined notebook row to be caller-readable (RLS + author/org check) so foreign private notebookIds yield 0 rows.
+      query = query.where('n.notebook_id', '=', input.notebookId).where('nb.id', 'is not', null);
+    }
+
+    const rows = await query
       .where((eb) => {
-        const predicates: Expression<SqlBool>[] = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
+        const predicates: Expression<SqlBool>[] = [sql<boolean>`n.search @@ ludy_kernel.search_query(${questionSlice})`];
         if (rankQuery !== questionSlice) {
-          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${rankQuery})`);
+          predicates.push(sql<boolean>`n.search @@ ludy_kernel.search_query(${rankQuery})`);
         }
         for (const kw of keywords) {
-          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${kw})`);
+          predicates.push(sql<boolean>`n.search @@ ludy_kernel.search_query(${kw})`);
         }
         if (keywords.length === 0) {
-          predicates.push(eb('title', 'ilike', ilikeFallback));
-          predicates.push(eb('body', 'ilike', ilikeFallback));
+          predicates.push(eb('n.title', 'ilike', ilikeFallback));
+          predicates.push(eb('n.body', 'ilike', ilikeFallback));
         }
         return eb.or(predicates);
       })
-      .orderBy(sql`COALESCE(pg_catalog.ts_rank(note.search, ludy_kernel.search_query(${rankQuery})), 0)`, 'desc')
-      .orderBy('updated_at', 'desc')
-      .orderBy('id', 'asc')
+      .orderBy(
+        sql`COALESCE(pg_catalog.ts_rank(n.search, ludy_kernel.search_query(${rankQuery})), 0)
+          + CASE
+              WHEN n.archived_at IS NULL AND n.doc_kind = 'sop' AND n.sop_status = 'active' AND n.verified_at IS NOT NULL THEN 0.35
+              WHEN n.archived_at IS NULL AND n.doc_kind = 'sop' AND n.sop_status = 'active' THEN 0.15
+              ELSE 0
+            END`,
+        'desc',
+      )
+      .orderBy('n.updated_at', 'desc')
+      .orderBy('n.id', 'asc')
       .limit(candidateLimit)
       .execute();
 
     const scored = rows.map((row) => {
+      const docKind: NoteDocKind = row.doc_kind === 'sop' ? 'sop' : 'note';
+      const sopStatus: NoteSopStatus | null =
+        docKind === 'sop'
+          ? row.sop_status === 'active' || row.sop_status === 'archived' || row.sop_status === 'draft'
+            ? row.sop_status
+            : 'draft'
+          : null;
+      const reviewDueOn = docKind === 'sop' ? (row.review_due_on ?? null) : null;
+      const verifiedAt = docKind === 'sop' && row.verified_at !== null ? new Date(row.verified_at).toISOString() : null;
+      const reviewOverdue = isSopReviewOverdue(docKind, sopStatus, reviewDueOn, todayIso);
+      const archivedAt = row.archived_at !== null ? new Date(row.archived_at).toISOString() : null;
+      const isActiveVerifiedSop =
+        docKind === 'sop' && sopStatus === 'active' && verifiedAt !== null && archivedAt === null && !reviewOverdue;
+
       const foldedTitle = foldKnowledgeText(row.title);
       const foldedTags = foldKnowledgeText(Array.isArray(row.tags) ? row.tags.join(' ') : '');
       const foldedBody = foldKnowledgeText(row.body);
@@ -814,20 +1191,53 @@ export const notesVyKnowledgeSearch = defineQuery({
       if (keywords.length > 0 && matchedKeywords === keywords.length) {
         score += 6;
       }
+      // Deterministic ranking boost: prioritize active verified SOPs above rough notes and drafts; demote archived records when included.
+      if (archivedAt !== null || sopStatus === 'archived') {
+        score -= 3;
+      } else if (isActiveVerifiedSop) {
+        score += reviewOverdue ? 2 : 5;
+      } else if (docKind === 'sop' && sopStatus === 'active') {
+        score += reviewOverdue ? 1 : 2;
+      }
       const updatedMs = new Date(row.updated_at).getTime();
-      return { row, score, updatedMs };
+      return {
+        row,
+        docKind,
+        sopStatus,
+        reviewDueOn,
+        reviewOverdue,
+        verifiedAt,
+        archivedAt,
+        isActiveVerifiedSop,
+        score,
+        updatedMs,
+      };
     });
 
-    scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs || a.row.id.localeCompare(b.row.id));
+    scored.sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(b.isActiveVerifiedSop) - Number(a.isActiveVerifiedSop) ||
+        b.updatedMs - a.updatedMs ||
+        a.row.id.localeCompare(b.row.id),
+    );
 
-    return scored.slice(0, input.limit).map(({ row }) => ({
-      noteId: row.id,
-      title: row.title,
-      visibility: row.visibility as 'private' | 'org',
-      editableByOrg: Boolean(row.editable_by_org),
-      revision: row.revision,
-      updatedAt: new Date(row.updated_at).toISOString(),
-      excerpt: buildKnowledgeExcerpt(row.body, row.title, keywords),
+    return scored.slice(0, input.limit).map((item) => ({
+      noteId: item.row.id,
+      title: item.row.title,
+      visibility: item.row.visibility as 'private' | 'org',
+      editableByOrg: Boolean(item.row.editable_by_org),
+      revision: item.row.revision,
+      updatedAt: new Date(item.row.updated_at).toISOString(),
+      excerpt: buildKnowledgeExcerpt(item.row.body, item.row.title, keywords),
+      docKind: item.docKind,
+      sopStatus: item.sopStatus,
+      reviewDueOn: item.reviewDueOn,
+      reviewOverdue: item.reviewOverdue,
+      verifiedAt: item.verifiedAt,
+      archivedAt: item.archivedAt,
+      notebookName: item.row.notebook_name ?? null,
+      tainted: Boolean(item.row.tainted),
     }));
   },
 });
@@ -1105,5 +1515,582 @@ export const notesVyDailyReviewInputs = defineQuery({
   },
 });
 
+// Internal member-scoped weekly focus planner inputs for @Vy (Wave 29A Slice 1, #9782, Epic #9780):
+// writers only; bounded to at most 80 open personal to-dos and 40 assigned open team tasks,
+// attaching project metadata dynamically via ctx.installed('projects') without importing @ludy/mod-projects.
+export const notesVyWeekPlanInputs = defineQuery({
+  name: 'notes.vy.week_plan_inputs',
+  input: z.strictObject({
+    fromDay: z.iso.date().optional(),
+    days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+    timeZone: zTimeZone.optional(),
+    skipVietnamHolidays: z.boolean().default(true),
+  }),
+  access: WRITERS,
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    const now = new Date();
+    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const today = zonedDate(timeZone, now.getTime());
+    const fromDay = input.fromDay ?? today;
+
+    const [capacity, todoRows, listRows, openTasksResult] = await Promise.all([
+      loadWeekCapacity(ctx, userId, {
+        fromDay,
+        days: input.days,
+        timeZone,
+        skipVietnamHolidays: input.skipVietnamHolidays,
+      }),
+      ctx.trx
+        .selectFrom('ludy_notes.todo')
+        .select([...TODO_SUMMARY_COLUMNS, 'details'])
+        .where('org_id', '=', ctx.orgId)
+        .where('owner_user_id', '=', userId)
+        .where('status', '=', 'open')
+        .where('deleted_at', 'is', null)
+        .orderBy('due_on')
+        .orderBy('priority')
+        .orderBy('updated_at', 'desc')
+        .orderBy('id')
+        .limit(WEEK_PLAN_TODOS_CAP)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_notes.todo_list')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('owner_user_id', '=', userId)
+        .where('deleted_at', 'is', null)
+        .limit(TODO_LISTS_MAX)
+        .execute(),
+      ctx.query<{ tasks: KernelTaskItem[] }>('kernel.task.list', {
+        mine: true,
+        status: [...DAILY_REVIEW_OPEN_TASK_STATUSES],
+      }),
+    ]);
+
+    const openTasks = openTasksResult.status === 'ok' ? openTasksResult.value.tasks : [];
+    const sortedTasks = [...openTasks]
+      .sort((a, b) => {
+        if (a.due === b.due) return a.id.localeCompare(b.id);
+        if (a.due === null) return 1;
+        if (b.due === null) return -1;
+        return a.due.localeCompare(b.due);
+      })
+      .slice(0, WEEK_PLAN_TASKS_CAP);
+
+    const taskIds = sortedTasks.map((t) => t.id).slice(0, PROJECT_TASK_MAP_LIMIT);
+    const projectsInstalled = ctx.installed('projects');
+    const [projectLookup, focusTodoTaskRows] = await Promise.all([
+      // Always probe projects.task_projects when installed (even with taskIds = []) so per-org apps_off /
+      // entitlements (ADR-0053) set projectsAvailable accurately, matching notes.my_work.
+      projectsInstalled
+        ? ctx.query<ProjectTaskProjectEntry[]>('projects.task_projects', { taskIds })
+        : Promise.resolve(null),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_notes.todo')
+            .select('task_id')
+            .distinct()
+            .where('org_id', '=', ctx.orgId)
+            .where('owner_user_id', '=', userId)
+            .where('status', '=', 'open')
+            .where('deleted_at', 'is', null)
+            .where('calendar_event_id', 'is not', null)
+            .where('task_id', 'in', taskIds)
+            .execute()
+        : Promise.resolve([]),
+    ]);
+
+    const projectByTask = new Map(
+      projectLookup && projectLookup.status === 'ok'
+        ? projectLookup.value.flatMap((entry) => (entry.project ? [[entry.taskId, entry.project] as const] : []))
+        : [],
+    );
+    const focusTaskIds = new Set(focusTodoTaskRows.map((r) => r.task_id).filter((id): id is string => id !== null));
+    const listNames = new Map(listRows.map((l) => [l.id, l.name]));
+
+    return {
+      today,
+      fromDay,
+      toDay: capacity.toDay,
+      timeZone,
+      projectsAvailable: projectLookup?.status === 'ok',
+      capacity,
+      todos: todoRows.map((row) => {
+        const s = todoSummaryRow(row, now);
+        const overdue = s.overdue || (s.dueOn !== null && s.dueOn < today);
+        return {
+          id: s.id,
+          title: s.title,
+          details: (row.details ?? '').trim().slice(0, 240) || null,
+          priority: s.priority,
+          tags: s.tags,
+          dueOn: s.dueOn,
+          dueTime: s.dueTime,
+          deadlineDate: s.deadlineDate,
+          durationMinutes: s.durationMinutes,
+          calendarEventId: s.calendarEventId,
+          taskId: s.taskId,
+          overdue,
+          listName: s.listId ? (listNames.get(s.listId) ?? null) : null,
+          revision: s.revision,
+        };
+      }),
+      tasks: sortedTasks.map((task) => {
+        const dueOn = task.due === null ? null : zonedDate(timeZone, new Date(task.due).getTime());
+        const project = projectByTask.get(task.id) ?? null;
+        return {
+          id: task.id,
+          title: task.title,
+          status: task.status,
+          due: task.due,
+          dueOn,
+          overdue: dueOn !== null && dueOn < today,
+          projectId: project?.id ?? null,
+          projectName: project?.name ?? null,
+          hasFocusBlock: focusTaskIds.has(task.id),
+        };
+      }),
+    };
+  },
+});
+
+export interface NotesWikiSopAuditPageInput {
+  id: string;
+  title: string;
+  excerpt: string;
+  docKind: NoteDocKind;
+  sopStatus: NoteSopStatus | null;
+  reviewDueOn: string | null;
+  reviewOverdue: boolean;
+  verifiedAt: string | null;
+  parentNoteId: string | null;
+  childCount: number;
+  inboundLinkCount: number;
+  tags: string[];
+  updatedAt: string;
+  daysSinceUpdate: number;
+}
+
+export interface NotesWikiSopAuditPackInput {
+  id: string;
+  title: string;
+  roleLabel: string | null;
+  itemCount: number;
+  requiredItemCount: number;
+  assigneeCount: number;
+  completedAssignees: number;
+  pendingAckCount: number;
+  outdatedAckCount: number;
+  overdueAssignees: number;
+  itemNoteIds: string[];
+}
+
+export interface NotesWikiSopAuditInputs {
+  asOfDate: string;
+  notebookId: string | null;
+  notebookName: string | null;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  pages: NotesWikiSopAuditPageInput[];
+  packs: NotesWikiSopAuditPackInput[];
+  truncated: boolean;
+}
+
+function isoDateOnly(value: Date | string | null): string | null {
+  if (value === null) return null;
+  if (typeof value === 'string') return value.slice(0, 10);
+  return value.toISOString().slice(0, 10);
+}
+
+// Wave 34D Slice 3 (Refs #10721, ADR-0037): read-only input builder for metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter.
+// Structurally excludes private notes (`visibility = 'org'` only), requires whole-org writer scope (`viewer` -> 403),
+// caps scanned shared pages at 40 with bounded excerpts, and aggregates Onboarding SOP Pack completion with zero member PII.
+export const notesVyWikiSopAuditInputs = defineQuery({
+  name: 'notes.vy.wiki_sop_audit_inputs',
+  input: z.strictObject({
+    notebookId: zId.optional(),
+  }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<NotesWikiSopAuditInputs> => {
+    userOf(ctx.actor);
+    if (!(await hasWholeOrgScope(ctx.trx))) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên phạm vi toàn tổ chức mới kiểm tra được Wiki & SOP dùng chung');
+    }
+
+    let notebookId: string | null = null;
+    let notebookName: string | null = null;
+    if (input.notebookId !== undefined) {
+      const nb = await ctx.trx
+        .selectFrom('ludy_notes.notebook')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.notebookId)
+        .where('visibility', '=', 'org')
+        .executeTakeFirst();
+      if (!nb) {
+        throw new DomainError('NOTEBOOK_NOT_FOUND', 404, 'Không tìm thấy sổ ghi chú dùng chung này');
+      }
+      notebookId = nb.id;
+      notebookName = nb.name;
+    }
+
+    // Evaluate org/module AI gate aligned 1:1 with RuntimeMeter's org + 'notes' module accounting
+    // (kernel.ai.budget.reserve_member / record_member use agent_id = null for shared-org @Vy advisors).
+    let aiAllowed = false;
+    let aiStopped = false;
+    let aiBudgetSpent = false;
+    if (ctx.installed(MODULE)) {
+      const { rows } = await sql<{
+        vy_allowed: boolean;
+        ai_stopped: boolean;
+        budget_spent: boolean;
+      }>`
+        SELECT
+          ludy_kernel.ctx_vy_use() AS vy_allowed,
+          (
+            ludy_kernel.global_kill_switch_on('ai')
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.kill_switch k
+               WHERE k.org_id = ${ctx.orgId}::uuid
+                 AND k.released_at IS NULL
+                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = ${MODULE}))
+            )
+          ) AS ai_stopped,
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${MODULE}, NULL::uuid) AS budget_spent`
+        .execute(ctx.trx);
+      const gate = rows[0];
+      if (gate?.vy_allowed === true) {
+        aiAllowed = true;
+        aiStopped = gate.ai_stopped === true;
+        aiBudgetSpent = gate.budget_spent === true;
+      }
+    }
+
+    const now = new Date();
+    const asOfDate = zonedDate(DEFAULT_TIME_ZONE, now.getTime());
+
+    let notesQ = ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select([
+        'id',
+        'title',
+        'body',
+        'doc_kind',
+        'sop_status',
+        'review_due_on',
+        'verified_at',
+        'parent_note_id',
+        'tags',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('visibility', '=', 'org')
+      .where('deleted_at', 'is', null)
+      .where('archived_at', 'is', null)
+      .where((eb) => eb.or([eb('sop_status', 'is', null), eb('sop_status', '!=', 'archived')]));
+
+    if (notebookId !== null) {
+      notesQ = notesQ.where('notebook_id', '=', notebookId);
+    }
+
+    let packsQ = ctx.trx
+      .selectFrom('ludy_notes.sop_onboarding_pack as p')
+      .select(['p.id', 'p.title', 'p.role_label'])
+      .where('p.org_id', '=', ctx.orgId)
+      .where('p.active', '=', true);
+
+    if (notebookId !== null) {
+      packsQ = packsQ.where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('ludy_notes.sop_onboarding_pack_item as pi')
+            .innerJoin('ludy_notes.note as pn', (join) =>
+              join.onRef('pn.org_id', '=', 'pi.org_id').onRef('pn.id', '=', 'pi.note_id'),
+            )
+            .select(sql`1`.as('one'))
+            .whereRef('pi.org_id', '=', 'p.org_id')
+            .whereRef('pi.pack_id', '=', 'p.id')
+            .where('pn.notebook_id', '=', notebookId)
+            .where('pn.visibility', '=', 'org')
+            .where('pn.doc_kind', '=', 'sop')
+            .where('pn.sop_status', '=', 'active')
+            .where('pn.deleted_at', 'is', null),
+        ),
+      );
+    }
+
+    const [noteRowsRaw, packRowsRaw] = await Promise.all([
+      notesQ
+        .orderBy('updated_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(NOTE_WIKI_SOP_AUDIT_PAGES_MAX + 1)
+        .execute(),
+      packsQ
+        .orderBy('p.created_at', 'desc')
+        .orderBy('p.id', 'desc')
+        .limit(NOTE_WIKI_SOP_AUDIT_PACKS_MAX + 1)
+        .execute(),
+    ]);
+
+    const pagesTruncated = noteRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PAGES_MAX;
+    const noteRows = pagesTruncated ? noteRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PAGES_MAX) : noteRowsRaw;
+    const packsTruncated = packRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PACKS_MAX;
+    const packRows = packsTruncated ? packRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PACKS_MAX) : packRowsRaw;
+    let assignmentsTruncated = false;
+    let acksTruncated = false;
+
+    const childCountById = new Map<string, number>();
+    const inboundLinkCountById = new Map<string, number>();
+    const scannedIds = noteRows.map((r) => r.id);
+
+    if (scannedIds.length > 0) {
+      const [childRows, inboundRes] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_notes.note')
+          .select(['parent_note_id', sql<number>`count(*)::int`.as('cnt')])
+          .where('org_id', '=', ctx.orgId)
+          .where('visibility', '=', 'org')
+          .where('deleted_at', 'is', null)
+          .where('archived_at', 'is', null)
+          .where('parent_note_id', 'in', scannedIds)
+          .groupBy('parent_note_id')
+          .execute(),
+        sql<{ target_id: string; cnt: number }>`
+          SELECT t.target_id::text AS target_id, count(DISTINCT n.id)::int AS cnt
+            FROM ludy_notes.note n
+            CROSS JOIN LATERAL pg_catalog.unnest(n.linked_note_ids) AS t(target_id)
+           WHERE n.org_id = ${ctx.orgId}::uuid
+             AND n.visibility = 'org'
+             AND n.deleted_at IS NULL
+             AND n.archived_at IS NULL
+             AND n.linked_note_ids && ${scannedIds}::uuid[]
+             AND t.target_id = ANY(${scannedIds}::uuid[])
+             AND t.target_id <> n.id
+           GROUP BY t.target_id
+        `.execute(ctx.trx),
+      ]);
+
+      for (const row of childRows) {
+        if (row.parent_note_id) {
+          childCountById.set(row.parent_note_id, Number(row.cnt) || 0);
+        }
+      }
+      for (const row of inboundRes.rows) {
+        inboundLinkCountById.set(row.target_id, Number(row.cnt) || 0);
+      }
+    }
+
+    const msPerDay = 86_400_000;
+    const pages: NotesWikiSopAuditPageInput[] = noteRows.map((row) => {
+      const updatedDate = row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at);
+      const diffMs = Math.max(0, now.getTime() - updatedDate.getTime());
+      const daysSinceUpdate = Math.floor(diffMs / msPerDay);
+      const docKind = (row.doc_kind === 'sop' ? 'sop' : 'note') as NoteDocKind;
+      const sopStatus = (row.sop_status ?? null) as NoteSopStatus | null;
+      const reviewDueOn = isoDateOnly(row.review_due_on);
+      const verifiedAt = row.verified_at ? new Date(row.verified_at).toISOString() : null;
+      const excerpt = stripMarkdownForExcerpt(row.body).slice(0, NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX);
+      return {
+        id: row.id,
+        title: row.title,
+        excerpt,
+        docKind,
+        sopStatus,
+        reviewDueOn,
+        reviewOverdue: isSopReviewOverdue(docKind, sopStatus, reviewDueOn, asOfDate),
+        verifiedAt,
+        parentNoteId: row.parent_note_id,
+        childCount: childCountById.get(row.id) ?? 0,
+        inboundLinkCount: inboundLinkCountById.get(row.id) ?? 0,
+        tags: Array.isArray(row.tags) ? row.tags : [],
+        updatedAt: updatedDate.toISOString(),
+        daysSinceUpdate,
+      };
+    });
+
+    const packs: NotesWikiSopAuditPackInput[] = [];
+    if (packRows.length > 0) {
+      const packIds = packRows.map((p) => p.id);
+      const [itemRows, assignmentRowsRaw] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_notes.sop_onboarding_pack_item as i')
+          .innerJoin('ludy_notes.note as n', (join) =>
+            join.onRef('n.org_id', '=', 'i.org_id').onRef('n.id', '=', 'i.note_id'),
+          )
+          .select([
+            'i.pack_id',
+            'i.note_id',
+            'i.required',
+            'n.revision',
+            'n.notebook_id',
+          ])
+          .where('i.org_id', '=', ctx.orgId)
+          .where('i.pack_id', 'in', packIds)
+          .where('n.visibility', '=', 'org')
+          .where('n.doc_kind', '=', 'sop')
+          .where('n.sop_status', '=', 'active')
+          .where('n.deleted_at', 'is', null)
+          .orderBy('i.position', 'asc')
+          .orderBy('i.id', 'asc')
+          .limit(NOTE_WIKI_SOP_AUDIT_PACKS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_notes.sop_onboarding_assignment')
+          .select(['pack_id', 'assignee_user_id', 'due_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('pack_id', 'in', packIds)
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .limit(NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX + 1)
+          .execute(),
+      ]);
+
+      assignmentsTruncated = assignmentRowsRaw.length > NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX;
+      const assignmentRows = assignmentsTruncated
+        ? assignmentRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX)
+        : assignmentRowsRaw;
+
+      const itemsByPack = new Map<
+        string,
+        Array<{ noteId: string; required: boolean; revision: number; notebookId: string | null }>
+      >();
+      const allPackNoteIds = new Set<string>();
+      for (const item of itemRows) {
+        const list = itemsByPack.get(item.pack_id) ?? [];
+        list.push({
+          noteId: item.note_id,
+          required: Boolean(item.required),
+          revision: item.revision,
+          notebookId: item.notebook_id,
+        });
+        itemsByPack.set(item.pack_id, list);
+        allPackNoteIds.add(item.note_id);
+      }
+
+      const assignmentsByPack = new Map<string, Array<{ assigneeUserId: string; dueOn: string | null }>>();
+      const allAssigneeIds = new Set<string>();
+      for (const assignment of assignmentRows) {
+        const list = assignmentsByPack.get(assignment.pack_id) ?? [];
+        list.push({
+          assigneeUserId: assignment.assignee_user_id,
+          dueOn: isoDateOnly(assignment.due_on),
+        });
+        assignmentsByPack.set(assignment.pack_id, list);
+        allAssigneeIds.add(assignment.assignee_user_id);
+      }
+
+      const ackLimit = NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX;
+      const ackRowsRaw =
+        allPackNoteIds.size > 0 && allAssigneeIds.size > 0
+          ? await ctx.trx
+              .selectFrom('ludy_notes.note_read_ack as a')
+              .innerJoin('ludy_notes.sop_onboarding_assignment as s', (join) =>
+                join
+                  .onRef('s.org_id', '=', 'a.org_id')
+                  .onRef('s.assignee_user_id', '=', 'a.user_id'),
+              )
+              .innerJoin('ludy_notes.sop_onboarding_pack_item as i', (join) =>
+                join
+                  .onRef('i.org_id', '=', 's.org_id')
+                  .onRef('i.pack_id', '=', 's.pack_id')
+                  .onRef('i.note_id', '=', 'a.note_id'),
+              )
+              .select(['a.user_id', 'a.note_id', 'a.acknowledged_revision'])
+              .distinct()
+              .where('a.org_id', '=', ctx.orgId)
+              .where('s.pack_id', 'in', packIds)
+              .where('a.user_id', 'in', [...allAssigneeIds])
+              .where('a.note_id', 'in', [...allPackNoteIds])
+              .limit(ackLimit + 1)
+              .execute()
+          : [];
+
+      acksTruncated = ackRowsRaw.length > ackLimit;
+      const ackRows = acksTruncated ? ackRowsRaw.slice(0, ackLimit) : ackRowsRaw;
+
+      const ackByUserNote = new Map<string, number>();
+      for (const ack of ackRows) {
+        ackByUserNote.set(`${ack.user_id}:${ack.note_id}`, ack.acknowledged_revision);
+      }
+
+      for (const pack of packRows) {
+        const packItems = itemsByPack.get(pack.id) ?? [];
+        if (notebookId !== null && !packItems.some((item) => item.notebookId === notebookId)) {
+          continue;
+        }
+        const packAssignments = assignmentsByPack.get(pack.id) ?? [];
+        // RLS sop_onboarding_assignment_read returns only caller's own assignments for non-managers;
+        // omit unassigned packs for members so the audit never reports misleading org-wide zero overdue counts.
+        if (ctx.role !== 'owner' && ctx.role !== 'admin' && packAssignments.length === 0) {
+          continue;
+        }
+        const requiredItems = packItems.filter((i) => i.required);
+        let completedAssignees = 0;
+        let pendingAckCount = 0;
+        let outdatedAckCount = 0;
+        let overdueAssignees = 0;
+
+        for (const assignment of packAssignments) {
+          let allRequiredDone = true;
+          for (const item of packItems) {
+            const ackRev = ackByUserNote.get(`${assignment.assigneeUserId}:${item.noteId}`);
+            if (ackRev === undefined) {
+              pendingAckCount += 1;
+              if (item.required) allRequiredDone = false;
+            } else if (ackRev < item.revision) {
+              outdatedAckCount += 1;
+              if (item.required) allRequiredDone = false;
+            }
+          }
+          // Match computeItemsProgress() in onboarding-packs.ts (completed when all required items are acknowledged).
+          const completed = allRequiredDone;
+          if (completed) {
+            completedAssignees += 1;
+          } else if (assignment.dueOn !== null && assignment.dueOn < asOfDate) {
+            overdueAssignees += 1;
+          }
+        }
+
+        packs.push({
+          id: pack.id,
+          title: pack.title,
+          roleLabel: pack.role_label,
+          itemCount: packItems.length,
+          requiredItemCount: requiredItems.length,
+          assigneeCount: packAssignments.length,
+          completedAssignees,
+          pendingAckCount,
+          outdatedAckCount,
+          overdueAssignees,
+          itemNoteIds: packItems.map((i) => i.noteId),
+        });
+      }
+    }
+
+    return {
+      asOfDate,
+      notebookId,
+      notebookName,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      pages,
+      packs,
+      truncated: pagesTruncated || packsTruncated || assignmentsTruncated || acksTruncated,
+    };
+  },
+});
+
 export const vyCommands = [noteAcceptSummary, todoAcceptSuggestions];
-export const vyQueries = [notesVyStatus, notesVyAccepted, notesVyPlanInputs, notesVyOrganizeInputs, notesVyKnowledgeSearch, notesVyDailyReviewInputs];
+export const vyQueries = [
+  notesVyStatus,
+  notesVyAccepted,
+  notesVyPlanInputs,
+  notesVyOrganizeInputs,
+  notesVyKnowledgeSearch,
+  notesVyDailyReviewInputs,
+  todoWeekCapacity,
+  notesVyWeekPlanInputs,
+  notesVyWikiSopAuditInputs,
+];

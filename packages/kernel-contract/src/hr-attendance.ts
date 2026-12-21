@@ -10,8 +10,11 @@ import { zHrMonth } from './hr-payroll.ts';
 import { HR_TIMESHEET_PERIOD_STATUSES } from './hr-stage19.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
-export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
+export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual', 'kiosk_pin'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
+
+export const HR_ATTENDANCE_QR_MODES = ['static', 'rotating'] as const;
+export type HrAttendanceQrMode = (typeof HR_ATTENDANCE_QR_MODES)[number];
 
 export const HR_ATTENDANCE_SELF_CHECKIN_METHODS = ['web', 'qr'] as const;
 export type HrAttendanceSelfCheckinMethod = (typeof HR_ATTENDANCE_SELF_CHECKIN_METHODS)[number];
@@ -69,6 +72,7 @@ export type HrSelfAttendanceCheckIn = z.input<typeof zHrSelfAttendanceCheckIn>;
 export const zHrSelfAttendanceCheckOut = z
   .strictObject({
     workDate: zLocalDate.optional(),
+    qrToken: z.string().trim().min(1).max(HR_ATTENDANCE_QR_TOKEN_MAX).optional(),
     note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).optional(),
     latitude: z.number().finite().min(-90).max(90).optional(),
     longitude: z.number().finite().min(-180).max(180).optional(),
@@ -113,6 +117,10 @@ export const zHrAttendanceLogView = z.object({
   checkoutWifiVerified: z.boolean().nullable().optional(),
   exceptionStatus: z.enum(HR_ATTENDANCE_EXCEPTION_STATUSES).nullable().optional(),
   exceptionDecidedAt: z.string().nullable().optional(),
+  workLocationId: zId.nullable().optional(),
+  kioskDeviceId: zId.nullable().optional(),
+  offlineQueued: z.boolean().optional(),
+  qrMode: z.enum(HR_ATTENDANCE_QR_MODES).nullable().optional(),
   updatedAt: z.string(),
 });
 export type HrAttendanceLogView = z.infer<typeof zHrAttendanceLogView>;
@@ -169,6 +177,7 @@ export type HrSelfAttendanceListResult = z.infer<typeof zHrSelfAttendanceListRes
 export const zHrWorkplaceGeofenceView = z.object({
   id: zId,
   legalEntityId: zId,
+  workLocationId: zId.nullable().optional(),
   name: z.string(),
   latitude: z.string().nullable(),
   longitude: z.string().nullable(),
@@ -196,6 +205,7 @@ export type HrWorkplaceGeofenceListResult = z.infer<typeof zHrWorkplaceGeofenceL
 export const zHrWorkplaceGeofenceCreate = z
   .strictObject({
     legalEntityId: zId.optional(),
+    workLocationId: zId.nullable().optional(),
     name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
     latitude: z.number().finite().min(-90).max(90).nullable().optional(),
     longitude: z.number().finite().min(-180).max(180).nullable().optional(),
@@ -215,6 +225,7 @@ export type HrWorkplaceGeofenceCreate = z.input<typeof zHrWorkplaceGeofenceCreat
 export const zHrWorkplaceGeofenceUpdate = z
   .strictObject({
     geofenceId: zId,
+    workLocationId: zId.nullable().optional(),
     name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
     latitude: z.number().finite().min(-90).max(90).nullable().optional(),
     longitude: z.number().finite().min(-180).max(180).nullable().optional(),
@@ -400,6 +411,28 @@ export const zHrAttendanceCompensatoryOverlap = z.object({
 });
 export type HrAttendanceCompensatoryOverlap = z.infer<typeof zHrAttendanceCompensatoryOverlap>;
 
+export const HR_KIOSK_ANOMALY_KINDS = [
+  'kiosk_burst_punch',
+  'kiosk_off_shift',
+  'kiosk_pin_failed_burst',
+  'kiosk_offline_skew',
+] as const;
+export type HrKioskAnomalyKind = (typeof HR_KIOSK_ANOMALY_KINDS)[number];
+
+export const zHrKioskAnomalyItem = z.object({
+  kind: z.enum(HR_KIOSK_ANOMALY_KINDS),
+  severity: z.enum(['high', 'medium']),
+  employeeId: zId.nullable(),
+  employeeName: z.string().nullable(),
+  deviceId: zId.nullable(),
+  deviceName: z.string().nullable(),
+  workDate: zLocalDate.nullable(),
+  count: z.number().int().positive(),
+  clockSkewSeconds: z.number().int().nullable(),
+  detail: z.string().max(240),
+});
+export type HrKioskAnomalyItem = z.infer<typeof zHrKioskAnomalyItem>;
+
 export const zHrAttendanceAnomaliesSnapshot = z.object({
   month: zHrMonth,
   today: zLocalDate,
@@ -424,6 +457,7 @@ export const zHrAttendanceAnomaliesSnapshot = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
   compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
+  kioskAnomalies: z.array(zHrKioskAnomalyItem).optional(),
 });
 export type HrAttendanceAnomaliesSnapshot = z.infer<typeof zHrAttendanceAnomaliesSnapshot>;
 
@@ -450,6 +484,7 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
   compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
+  kioskAnomalies: z.array(zHrKioskAnomalyItem).optional(),
   summary: z.string().nullable(),
   highlights: z.array(z.string()),
   ai: z.object({

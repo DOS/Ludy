@@ -27,6 +27,7 @@ import { AdsBooksStrip } from '../components/ads-books-strip.tsx';
 import { AdsConnectDialog, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok, ConnectX } from '../components/ads-connect-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
+import { AdsStyleProfileCard } from '../components/ads-style-profile.tsx';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { AdsCommittedStrip } from '../components/ads-committed.tsx';
 import { AdsFlagsCard } from '../components/ads-flags.tsx';
@@ -1064,8 +1065,9 @@ export function AdsPage() {
               />
             </TabsContent>
 
-            <TabsContent value="running">
+            <TabsContent value="running" className="space-y-6">
               <AdsWriteCard role={role} accounts={list} slug={slug} offer={writeOffer} />
+              <AdsStyleProfileCard role={role} />
             </TabsContent>
 
             <TabsContent value="alerts">

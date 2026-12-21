@@ -363,6 +363,9 @@ export interface CommandDef<I = unknown, O = unknown> {
   // MCP_WRITE_SCOPES on an R1 command that has no side effect beyond its transaction, runs for owners and admins by a role list, and is no extension, agent, member-mode,
   // bootstrap, sensitive or permission command; the database lets the sealed write context write only what its guard names.
   mcp?: McpWriteAccess;
+  // Declarative read-only MCP queries executed in `mcp_company` read context strictly before entering a sealed MCP write transaction (`def.mcp`),
+  // gated by `SET TRANSACTION READ ONLY`, `enter_mcp_company_context`, `authorizeQuery`, `authorizeMcp`, and `refuseIfAppOff`.
+  mcpPrefetch?: (input: I) => ReadonlyArray<{ query: string; input: unknown }>;
   // Org-less commands (creating an org) start without an org. `bootstrap` calls a definer that creates the
   // org with the actor as a member, or returns the org an earlier request with the same idempotency key
   // created. executeOrgless() then enters that org as the actor, so membership is checked as on every other
@@ -651,6 +654,8 @@ export interface CommandContext extends QueryContext {
   tryRun<O>(name: string, input: unknown, options: TryRunOptions): Promise<TryRunResult<O>>;
   // Gapless numbering (ADR-0021 section 2, #1401), on this command's transaction.
   numbering: Numbering;
+  // Returns a pre-fetched `mcp_company` read result declared on `CommandDef.mcpPrefetch`, or `undefined` when not pre-fetched.
+  prefetchedQuery?: <O>(name: string, input: unknown) => Lookup<O> | undefined;
 }
 
 // Thin wrappers over the numbering definers (migration 20261103030000): the database checks the context, the legal
@@ -1379,6 +1384,8 @@ interface NestedRun {
   proposalId: string | null;
 }
 
+type PrefetchedEntry = Lookup<unknown> | { status: 'error'; error: DomainError };
+
 // Everything the audit row of a refusal ctx.tryRun caught is written from, taken when it was caught.
 interface CaughtRefusal {
   command: string;
@@ -2082,6 +2089,11 @@ export class Runtime {
           ) {
             throw new Error(`command ${c.name}: an MCP grant runs only an R1 command with no side effect, whose access is owner and admin and that is no extension, agent, member-mode, bootstrap, sensitive, permission or sealed-input command (ADR-0051 decision 2)`);
           }
+        }
+      }
+      if (c.mcpPrefetch !== undefined) {
+        if (typeof c.mcpPrefetch !== 'function' || c.mcp === undefined || (c.mcp.mode ?? 'run') !== 'run') {
+          throw new Error(`command ${c.name}: mcpPrefetch must be a function and is declared only on a non-proposal MCP command (def.mcp)`);
         }
       }
       if (c.extension !== undefined && (!Array.isArray(c.access) || c.risk === 'R3' || c.agent !== undefined || c.bootstrap !== undefined)) {
@@ -2965,6 +2977,8 @@ export class Runtime {
       permissionEntities: readonly string[] | null;
       // The sealed values of the commands this one runs under (#2666), which its own input must not carry.
       sealed?: ReadonlySet<string>;
+      // Read-only `mcp_company` query results prefetched before entering the write transaction (`CommandDef.mcpPrefetch`).
+      prefetched?: ReadonlyMap<string, PrefetchedEntry>;
     },
   ): Promise<O> {
     const commandId = uuidv7();
@@ -3144,6 +3158,19 @@ export class Runtime {
       parentCommand: base.parentCommand ?? null,
       now: new Date(),
       build: this.build,
+      ...(base.prefetched
+        ? {
+            prefetchedQuery: <Q>(qName: string, qInput: unknown): Lookup<Q> | undefined => {
+              refuseClosed('ctx.prefetchedQuery');
+              const qDef = this.#queries.get(qName);
+              const normalized = qDef ? parseInput(qDef.input, qInput) : qInput;
+              const entry = base.prefetched?.get(`${qName}\0${stableStringify(normalized)}`);
+              if (!entry) return undefined;
+              if (entry.status === 'error') throw entry.error;
+              return entry as Lookup<Q>;
+            },
+          }
+        : {}),
       emit: (type, payload) =>
         pending(async () => {
           refuseClosed('ctx.emit');
@@ -3404,8 +3431,10 @@ export class Runtime {
       this.requireStepUp(nested.def, base.actor);
       // An R3 command already confirmed the session live for this execution.
       if (def.risk !== 'R3') await this.requireLiveSession(nested.def, base.actor);
+      const nestedBase = { ...base };
+      delete nestedBase.prefetched;
       return this.runInTx<R>(trx, nested.def, nested.input, {
-        ...base,
+        ...nestedBase,
         proposalId,
         parentCommand: def.name,
         // The nested command's own gate, never its caller's.
@@ -3511,7 +3540,7 @@ export class Runtime {
       }
       return this.executeIn<O>(MCP_PROPOSE_COMMAND, proposer, { command: name, payload: envelope.payload }, options.actor, options.idempotencyKey, () => this.#cells.resolveTenant(orgId), async () => orgId, def);
     }
-    return this.executeIn<O>(name, def, input, options.actor, options.idempotencyKey, () => this.#cells.resolveTenant(orgId), async () => orgId);
+    return this.executeIn<O>(name, def, input, options.actor, options.idempotencyKey, () => this.#cells.resolveTenant(orgId), async () => orgId, undefined, orgId);
   }
 
   // Runs an org-less command (see CommandDef.bootstrap). Only users run them; the org comes from the definer.
@@ -3532,6 +3561,98 @@ export class Runtime {
     });
   }
 
+  private async prefetchMcpQueries(
+    db: Db,
+    def: CommandDef<unknown, unknown>,
+    input: unknown,
+    actor: Actor,
+    orgId: string,
+  ): Promise<ReadonlyMap<string, PrefetchedEntry> | undefined> {
+    if (
+      def.mcpPrefetch === undefined ||
+      def.mcp === undefined ||
+      (def.mcp.mode ?? 'run') !== 'run' ||
+      actor.type !== 'user' ||
+      actor.mcp === undefined ||
+      actor.mcp.kind === 'member' ||
+      this.#mcpEntry === 'worker' ||
+      !actor.mcp.scopes.includes(def.mcp.scope) ||
+      !UUID_RE.test(orgId)
+    ) {
+      return undefined;
+    }
+    const specs = def.mcpPrefetch(input);
+    if (specs.length === 0) return undefined;
+    try {
+      return await db.transaction().execute(async (readTrx) => {
+        await this.checkSession(readTrx, actor, orgId);
+        await sql`SET TRANSACTION READ ONLY`.execute(readTrx);
+        const readEntered = await this.enterContext(readTrx, actor, orgId);
+        await this.refuseIfMcpSwitched(readTrx, orgId, actor, { ...readEntered, mcpSwitchModule: moduleOf(def.name) });
+        await this.refuseIfAppOff(readTrx, orgId, readEntered, actor, def);
+
+        const results = new Map<string, PrefetchedEntry>();
+        for (const spec of specs) {
+          const qDef = this.#queries.get(spec.query);
+          let key = `${spec.query}\0${stableStringify(spec.input)}`;
+          if (!qDef) {
+            if (results.has(key)) continue;
+            const mod = moduleOf(spec.query);
+            const absent = this.#absentModules ? this.#absentModules.has(mod) : true;
+            results.set(
+              key,
+              absent && !this.#installedModules.has(mod)
+                ? { status: 'not_installed', module: mod }
+                : { status: 'error', error: new DomainError('QUERY_NOT_FOUND', 404, `Không có truy vấn ${spec.query}`) },
+            );
+            continue;
+          }
+          try {
+            const qInput = parseInput(qDef.input, spec.input);
+            key = `${spec.query}\0${stableStringify(qInput)}`;
+            if (results.has(key)) continue;
+            if (qDef.sensitive) {
+              throw new DomainError('FORBIDDEN', 403, 'Truy vấn nhạy cảm không được đọc trước', { rule: 'sensitive_only' });
+            }
+            refuseStreamed(qDef);
+            if (await this.appIsOff(readTrx, orgId, readEntered, actor, qDef)) {
+              results.set(key, { status: 'not_installed', module: moduleOf(spec.query) });
+              continue;
+            }
+            this.authorizeQuery(qDef, actor, readEntered);
+            this.requireQueryStepUp(qDef, actor);
+            await sql`SAVEPOINT ludy_mcp_prefetch`.execute(readTrx);
+            try {
+              const value = await qDef.handler(
+                this.queryContext(readTrx.withPlugin(refuseTransactionControl(spec.query)), orgId, actor, readEntered, false),
+                qInput,
+              );
+              await sql`RELEASE SAVEPOINT ludy_mcp_prefetch`.execute(readTrx);
+              results.set(key, { status: 'ok', value });
+            } catch (qErr) {
+              await sql`ROLLBACK TO SAVEPOINT ludy_mcp_prefetch`.execute(readTrx).catch(() => undefined);
+              throw qErr;
+            }
+          } catch (qErr) {
+            const dom = toDomainError(qErr);
+            if (dom.code === 'MODULE_OFF') {
+              results.set(key, { status: 'not_installed', module: moduleOf(spec.query) });
+            } else {
+              results.set(key, { status: 'error', error: dom });
+            }
+          }
+        }
+        return results;
+      });
+    } catch (gateErr) {
+      const dom = toDomainError(gateErr);
+      if (dom.code === 'MODULE_OFF' || dom.code === 'KILL_SWITCH_ON' || dom.status === 403) {
+        return undefined;
+      }
+      throw gateErr;
+    }
+  }
+
   private async executeIn<O>(
     name: string,
     def: CommandDef<unknown, unknown>,
@@ -3542,6 +3663,7 @@ export class Runtime {
     resolveOrg: (trx: Transaction<Database>) => Promise<string>,
     // The command an MCP call to a proposal-mode command is for: `def` is then the proposer, and the scope, the mode and the audit name are the target's.
     mcpTarget?: CommandDef<unknown, unknown>,
+    prefetchOrgId?: string,
   ): Promise<O> {
     const canonical = stableStringify(maskSealed(input, def.sealedInput));
     let orgId = '';
@@ -3552,6 +3674,8 @@ export class Runtime {
     let orgIsNew = false;
     try {
       const db = await cell();
+      if (prefetchOrgId) orgId = prefetchOrgId;
+      const prefetched = mcpTarget || !prefetchOrgId ? undefined : await this.prefetchMcpQueries(db, def, input, actor, prefetchOrgId);
       return await db.transaction().execute(async (trx) => {
         orgId = await resolveOrg(trx);
         context = await this.enter(trx, actor, orgId, (mcpTarget ?? def).mcp?.scope, (mcpTarget ?? def).mcp?.mode, moduleOf((mcpTarget ?? def).name));
@@ -3600,7 +3724,7 @@ export class Runtime {
             if (stored !== null && typeof stored === 'object' && 'value' in stored) return stored.value as O;
             throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
           }
-          const output = await this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities });
+          const output = await this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}) });
           await trx
             .updateTable('ludy_kernel.idempotency_key')
             .set({ response: JSON.stringify({ value: output ?? null }) })
@@ -3610,7 +3734,7 @@ export class Runtime {
             .execute();
           return output;
         }
-        return this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities });
+        return this.runInTx<O>(trx, def, input, { orgId, actor, entered: context, proposalId: null, permissionEntities, ...(prefetched ? { prefetched } : {}) });
       });
     } catch (error) {
       const domain = toDomainError(error);

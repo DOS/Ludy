@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -20,6 +20,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.subject_key': "the org's wrapped subject keys (ADR-0017): key material, useless outside the deployment",
   'ludy_kernel.agent_grant': 'the access grants of AI clients: credential-bearing, readable only through definer functions, ended when the org closes',
   'ludy_kernel.agent_grant_wake': 'the wake-up webhooks of those grants, with their sealed secrets: credential-bearing, definer-only',
+  'ludy_kernel.api_key': 'scoped unified org REST API key hashes (key_sha256): definer-only credentials (#10368)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
   'ludy_kernel.notification': "private to its member: a member's own notifications are readable by that member alone",
   'ludy_kernel.notification_mute': "private to its member: a member's own mutes are readable by that member alone",
@@ -29,10 +30,16 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.today_mail': "private to its member: a member's own daily mail setting is readable by that member alone",
   'ludy_kernel.member_home_layout': "private to its member: a member's own Global Home layout preference is readable by that member alone",
   'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
+  'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
+  'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.message': 'private channel and DM message bodies carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.message_reaction': 'reactions on private channels and DMs carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.read_cursor': "private to its member: a member's own Messenger read cursors are readable by that member alone (#9580)",
   'ludy_kernel.calendar_connection': "private to its member: a member's own connected calendar account is readable by that member alone",
   'ludy_kernel.meeting_platform_connection': "private to its member: a member's own connected meeting platform account is readable by that member alone",
   'ludy_crm.booking_feed': "a member's calendar feed token (hash): a credential",
   'ludy_notes.todo_feed': "a member's personal to-do ICS feed token (hash): a credential, private to its member",
+  'ludy_projects.project_calendar_feed': "a member's project ICS calendar feed token (hash): a credential, private to its member (#9409)",
   'ludy_crm.party_attention_seen': "private to its member: a member's own seen marks on contact attention items (#4993)",
   'ludy_finance.bank_feed_hook': "a bank feed connection's webhook hook key (hash): a credential, definer-only",
   'ludy_finance.marketplace_hook': "a marketplace connection's push hook key (hash): a credential, definer-only",
@@ -40,11 +47,16 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',
+  'ludy_email.api_daily_usage': 'per-org UTC daily transactional API send counter (#10368): definer-only rate-limit machinery',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
   'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',
+  'ludy_email.webhook_delivery': 'an outbound External Email API webhook delivery queue and PII-minimal log row: runtime machinery (#10370)',
+  'ludy_email.webhook_endpoint': 'outbound External Email API webhook endpoints with broker-sealed HMAC secrets (secret_envelope): definer-only credentials (#10370)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
+  'ludy_social.listening_source_secret': 'the sealed webhook signing secret of a BYO social listening source: a credential, definer-only (#9894)',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
   'ludy_meetings.media_key': "the wrapped keys of a meeting's recording: key material",
   'ludy_meetings.bot_session': 'a meeting bot session: the SHA-256 of a one-time capture grant, runtime machinery (#6080)',
@@ -59,12 +71,15 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_projects.roadmap_otp': 'public roadmap email OTP challenges and session claims: ephemeral credentials, definer-only',
   'ludy_projects.portal_otp': 'client portal email OTP challenges and attempt counters: ephemeral credentials, definer-only',
   'ludy_notes.note_share_otp': 'public note share link email OTP challenges and attempt counters: ephemeral credentials, definer-only',
+  'ludy_notes.notebook_share_otp': 'public multi-page wiki notebook share link email OTP challenges and attempt counters: ephemeral credentials, definer-only',
   'ludy_projects.roadmap_subscriber': 'sealed public roadmap voter emails and unsubscribe token hashes: definer-only privacy boundary',
   'ludy_projects.github_webhook_hook': 'per-connection PAT GitHub webhook SHA-256 secret hashes and refusal counters: definer-only credential metadata',
   'ludy_projects.github_webhook_notice': 'transient raw GitHub webhook buffers deleted on worker claim and 10-minute sweep: definer-only machinery',
   'ludy_projects.github_sync_delivery': 'idempotent inbound/outbound GitHub sync delivery metadata ledger: definer-only operational machinery',
   'ludy_projects.task_attachment_blob_cleanup': 'async BlobStore deletion sweep queue for deleted project task attachments (#6340): definer-only machinery',
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
+  'ludy_hr.branch_qr_secret': 'per-branch 256-bit HMAC keys for rotating attendance QR tokens (#10094 Stage 38B): definer-only credential machinery',
+  'ludy_hr.employee_kiosk_pin': 'salted scrypt hashes and salts for employee kiosk attendance PINs (#10094 Stage 38B): definer-only credential machinery, wiped on employee erasure',
   'ludy_hr.chat_channel_target': 'sealed Telegram Bot token / Slack webhook envelopes for HR chat notifications: credentials, definer-only',
   'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
   'ludy_hr.preboarding_invite': '1-time public pre-boarding token hashes and staged employee onboarding PII before payroll_employee approval: credentials and transient staging',

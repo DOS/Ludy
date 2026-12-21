@@ -14,6 +14,7 @@ const NON_ORG_ROOTS = new Set([
   'channels',
   'calendar',
   'connect',
+  'kiosk',
 ]);
 
 function decodeLower(raw: string): string {

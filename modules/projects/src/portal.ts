@@ -19,7 +19,9 @@ import {
   zId,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackListInput,
+  zProjectPortalFeedbackReopenInput,
   zProjectPortalFeedbackReplyInput,
+  zProjectPortalFeedbackResolveInput,
   zProjectPortalFeedbackShareToCommsInput,
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkListInput,
@@ -33,10 +35,15 @@ import {
   zProjectPortalUpdateDeleteInput,
   zProjectPortalUpdatePublishInput,
   zProjectPortalUpdateSaveDraftInput,
+  type ProjectBudgetStatus,
+  type ProjectPortalApprovalSummary,
+  type ProjectPortalBrand,
   type ProjectPortalFeedbackConvertToTaskResult,
   type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackListResult,
   type ProjectPortalFeedbackReplyResult,
+  type ProjectPortalFeedbackResolutionResult,
+  type ProjectPortalFeedbackResolutionStatus,
   type ProjectPortalFeedbackShareToCommsResult,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalLinkItem,
@@ -58,6 +65,15 @@ import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { ensureDefaultChannel, upsertReadCursor } from './comms.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
+import {
+  projectPortalDocRequestCommands,
+  projectPortalDocRequestQueries,
+} from './portal-doc-requests.ts';
+import {
+  projectPortalCsatCommands,
+  projectPortalCsatQueries,
+} from './portal-csat.ts';
+import { projectPortalDocReminderQueries } from './portal-doc-reminder.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import { sealEphemeralOtpCode } from './roadmap-mail.ts';
 
@@ -69,6 +85,7 @@ import {
   canWriteProject,
   descriptionOf,
   loadProject,
+  loadProjectBudgetSummary,
   memberProfilesMap,
   taskNotFound,
   userOf,
@@ -152,6 +169,15 @@ interface PortalLinkRow {
   id: string;
   project_id: string;
   label: string;
+  brand_name: string | null;
+  brand_accent: string | null;
+  brand_logo: string | null;
+  hide_brand_footer: boolean;
+  wiki_notebook_id: string | null;
+  show_payment_strip: boolean;
+  payment_bank_account_id: string | null;
+  show_retainer_statement: boolean;
+  allow_handover_csat: boolean;
   allowed_emails: string[] | null;
   allow_client_feedback: boolean;
   show_due_date: boolean;
@@ -160,6 +186,191 @@ interface PortalLinkRow {
   created_by: string;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+const PORTAL_LINK_SELECT = [
+  'id',
+  'project_id',
+  'label',
+  'brand_name',
+  'brand_accent',
+  'brand_logo',
+  'hide_brand_footer',
+  'wiki_notebook_id',
+  'show_payment_strip',
+  'payment_bank_account_id',
+  'show_retainer_statement',
+  'allow_handover_csat',
+  'allowed_emails',
+  'allow_client_feedback',
+  'show_due_date',
+  'expires_at',
+  'revoked_at',
+  'created_by',
+  'created_at',
+  'updated_at',
+] as const;
+
+async function assertPortalWikiNotebookValid(
+  ctx: Pick<CommandContext, 'actor' | 'role' | 'trx' | 'query'>,
+  notebookId: string,
+): Promise<void> {
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới đính kèm được sổ tay Wiki vào cổng khách hàng');
+  }
+  const res = await ctx.query('notes.notebook.list', {});
+  if (res.status === 'not_installed') {
+    throw new DomainError(
+      'PORTAL_WIKI_NOTES_UNAVAILABLE',
+      422,
+      'Ứng dụng Ghi chú chưa được bật cho tổ chức này',
+    );
+  }
+  const notebooks =
+    (res.value as { notebooks?: ReadonlyArray<{ id?: string; visibility?: string; authorUserId?: string }> } | null)
+      ?.notebooks ?? [];
+  const matched = notebooks.find((nb) => nb.id === notebookId && nb.visibility === 'org');
+  if (!matched) {
+    throw new DomainError(
+      'PORTAL_WIKI_NOTEBOOK_INVALID',
+      422,
+      'Chỉ có thể đính kèm sổ tay dùng chung với tổ chức làm tài liệu hướng dẫn trên cổng khách hàng',
+    );
+  }
+  const { rows: scopeRows } = await sql<{ whole: boolean }>`
+    SELECT ('*' = ANY ((ludy_kernel.ctx_le_scope())::text[])) AS whole`.execute(ctx.trx);
+  const wholeOrg = scopeRows[0]?.whole === true;
+  const isAuthor = matched.authorUserId === ctx.actor.userId;
+  const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+  if (!wholeOrg || (!isAuthor && !isManager)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ tác giả sổ tay hoặc quản trị viên toàn tổ chức mới đính kèm sổ tay Wiki vào cổng khách hàng',
+    );
+  }
+}
+
+async function assertPortalPaymentBankValid(
+  ctx: Pick<CommandContext, 'actor' | 'role' | 'orgId' | 'trx' | 'query'>,
+  bankAccountId: string,
+  linkCreatorUserId?: string,
+): Promise<void> {
+  if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới được bật thanh toán và chọn tài khoản ngân hàng trên cổng khách hàng',
+    );
+  }
+  const res = await ctx.query('finance.bank_account_number.list', {});
+  if (res.status === 'not_installed') {
+    throw new DomainError(
+      'PORTAL_PAYMENT_FINANCE_UNAVAILABLE',
+      422,
+      'Ứng dụng Tài chính chưa được bật cho tổ chức này',
+    );
+  }
+  const banks = Array.isArray(res.value)
+    ? (res.value as ReadonlyArray<{ id?: unknown; legalEntityId?: unknown }>)
+    : [];
+  const matched = banks.find((b) => b.id === bankAccountId);
+  if (!matched) {
+    throw new DomainError(
+      'PORTAL_PAYMENT_BANK_INVALID',
+      422,
+      'Tài khoản ngân hàng đã chọn không tồn tại hoặc nằm ngoài phạm vi pháp nhân của bạn',
+    );
+  }
+  if (
+    linkCreatorUserId &&
+    linkCreatorUserId !== ctx.actor.userId &&
+    typeof matched.legalEntityId === 'string'
+  ) {
+    const { rows } = await sql<{ allowed: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member tm
+          WHERE tm.org_id = ${ctx.orgId}::uuid
+            AND tm.user_id = ${linkCreatorUserId}::uuid
+            AND tm.role IN ('owner', 'admin')
+        )
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+            AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = ${matched.legalEntityId}::uuid)
+        )
+      ) AS allowed`.execute(ctx.trx);
+    if (rows[0]?.allowed !== true) {
+      throw new DomainError(
+        'PORTAL_PAYMENT_BANK_INVALID',
+        422,
+        'Tài khoản ngân hàng nằm ngoài phạm vi pháp nhân của người tạo liên kết cổng khách hàng',
+      );
+    }
+  }
+}
+
+function projectPortalBrand(
+  row: Pick<PortalLinkRow, 'brand_name' | 'brand_accent' | 'brand_logo' | 'hide_brand_footer'>,
+): ProjectPortalBrand | null {
+  if (
+    row.brand_name === null &&
+    row.brand_logo === null &&
+    row.brand_accent === null &&
+    row.hide_brand_footer !== true
+  ) {
+    return null;
+  }
+  return {
+    name: row.brand_name,
+    logo: row.brand_logo,
+    accent: row.brand_accent,
+    hideCrove: Boolean(row.hide_brand_footer),
+  };
+}
+
+function computePortalApprovalSummary(
+  tasks: readonly ProjectPortalTaskItem[],
+  feedback: readonly ProjectPortalFeedbackItem[],
+): ProjectPortalApprovalSummary {
+  // Feedback is ordered newest-first (created_at DESC, id DESC), so the first decision verdict per task is the latest.
+  const latestDecisionByTask = new Map<string, ProjectPortalFeedbackItem>();
+  for (const fb of feedback) {
+    if (fb.portalTaskId === null) continue;
+    if (fb.verdict !== 'approved' && fb.verdict !== 'changes_requested') continue;
+    if (!latestDecisionByTask.has(fb.portalTaskId)) {
+      latestDecisionByTask.set(fb.portalTaskId, fb);
+    }
+  }
+  let total = 0;
+  let approved = 0;
+  let changesRequested = 0;
+  let pending = 0;
+  for (const task of tasks) {
+    if (!task.approvalRequired) continue;
+    total += 1;
+    const latest = latestDecisionByTask.get(task.id);
+    if (!latest) {
+      pending += 1;
+    } else if (latest.verdict === 'approved') {
+      approved += 1;
+    } else if (latest.resolutionStatus === 'resolved') {
+      pending += 1;
+    } else {
+      changesRequested += 1;
+    }
+  }
+  return { total, approved, changesRequested, pending };
 }
 
 // Whether the meeting a draft was made from is still there to the caller (#7203, #7286): through the Meetings module's own query, as the caller, so a deleted meeting, an expired one, one of another organization and a private
@@ -177,19 +388,7 @@ async function sourceMeetingThere(ctx: Pick<CommandContext, 'query'>, meetingId:
 async function loadPortalLink(trx: Trx, orgId: string, portalLinkId: string, lock = false): Promise<PortalLinkRow> {
   let q = trx
     .selectFrom('ludy_projects.portal_link')
-    .select([
-      'id',
-      'project_id',
-      'label',
-      'allowed_emails',
-      'allow_client_feedback',
-      'show_due_date',
-      'expires_at',
-      'revoked_at',
-      'created_by',
-      'created_at',
-      'updated_at',
-    ])
+    .select(PORTAL_LINK_SELECT)
     .where('org_id', '=', orgId)
     .where('id', '=', portalLinkId);
   if (lock) q = q.forUpdate();
@@ -213,6 +412,7 @@ async function loadPortalTasksForLinks(
     task_id: string;
     client_title: string | null;
     client_summary: string | null;
+    approval_required: boolean;
     sort_order: number;
     added_by: string | null;
     created_at: Date | string;
@@ -229,6 +429,7 @@ async function loadPortalTasksForLinks(
       pt.task_id,
       pt.client_title,
       pt.client_summary,
+      pt.approval_required,
       pt.sort_order,
       pt.added_by,
       pt.created_at,
@@ -254,6 +455,7 @@ async function loadPortalTasksForLinks(
       taskId: r.task_id,
       clientTitle: r.client_title,
       clientSummary: r.client_summary,
+      approvalRequired: Boolean(r.approval_required),
       sortOrder: r.sort_order,
       addedBy: r.added_by,
       taskTitle: r.task_title,
@@ -268,6 +470,64 @@ async function loadPortalTasksForLinks(
   return byLink;
 }
 
+interface PortalFeedbackJoinedRow {
+  id: string;
+  portal_link_id: string;
+  project_id: string;
+  portal_task_id: string | null;
+  verdict: ProjectPortalFeedbackVerdict;
+  author_name: string;
+  body: string | null;
+  tainted: boolean;
+  reply_body: string | null;
+  replied_by: string | null;
+  replied_at: Date | string | null;
+  reply_count: number;
+  reply_updated_at: Date | string | null;
+  resolution_status: ProjectPortalFeedbackResolutionStatus;
+  resolved_by: string | null;
+  resolved_at: Date | string | null;
+  resolution_note: string | null;
+  linked_task_id: string | null;
+  linked_task_number: number | null;
+  visible_linked_task_id: string | null;
+  task_key_prefix: string | null;
+  created_at: Date | string;
+}
+
+function mapPortalFeedbackRow(
+  r: PortalFeedbackJoinedRow,
+  profiles: ReadonlyMap<string, { displayName: string | null; email: string | null }>,
+): ProjectPortalFeedbackItem {
+  const replierProf = r.replied_by ? profiles.get(r.replied_by) : undefined;
+  const resolverProf = r.resolved_by ? profiles.get(r.resolved_by) : undefined;
+  return {
+    id: r.id,
+    portalLinkId: r.portal_link_id,
+    projectId: r.project_id,
+    portalTaskId: r.portal_task_id,
+    verdict: r.verdict,
+    authorName: r.author_name,
+    body: r.body,
+    tainted: Boolean(r.tainted),
+    replyBody: r.reply_body,
+    repliedBy: r.replied_by,
+    repliedByName: replierProf?.displayName ?? replierProf?.email ?? null,
+    repliedAt: r.replied_at ? toIso(r.replied_at) : null,
+    replyCount: Number(r.reply_count ?? 0),
+    replyUpdatedAt: r.reply_updated_at ? toIso(r.reply_updated_at) : null,
+    resolutionStatus: r.resolution_status,
+    resolvedBy: r.resolved_by,
+    resolvedByName: resolverProf?.displayName ?? resolverProf?.email ?? null,
+    resolvedAt: r.resolved_at ? toIso(r.resolved_at) : null,
+    resolutionNote: r.resolution_note,
+    linkedTaskId: r.visible_linked_task_id,
+    linkedTaskKey:
+      r.visible_linked_task_id !== null ? formatProjectTaskKey(r.task_key_prefix, r.linked_task_number) : null,
+    createdAt: toIso(r.created_at),
+  };
+}
+
 async function loadPortalFeedbackForLinks(
   trx: Trx,
   orgId: string,
@@ -276,62 +536,110 @@ async function loadPortalFeedbackForLinks(
   const byLink = new Map<string, ProjectPortalFeedbackItem[]>();
   if (portalLinkIds.length === 0) return byLink;
 
-  const { rows } = await sql<{
-    id: string;
-    portal_link_id: string;
-    project_id: string;
-    portal_task_id: string | null;
-    verdict: ProjectPortalFeedbackVerdict;
-    author_name: string;
-    body: string | null;
-    tainted: boolean;
-    reply_body: string | null;
-    replied_by: string | null;
-    replied_at: Date | string | null;
-    created_at: Date | string;
-  }>`
+  const { rows } = await sql<PortalFeedbackJoinedRow>`
     SELECT
-      id,
-      portal_link_id,
-      project_id,
-      portal_task_id,
-      verdict,
-      author_name,
-      body,
-      tainted,
-      reply_body,
-      replied_by,
-      replied_at,
-      created_at
-    FROM ludy_projects.portal_feedback
-    WHERE org_id = ${orgId}::uuid
-      AND portal_link_id = ANY(${portalLinkIds}::uuid[])
-    ORDER BY created_at DESC, id DESC`.execute(trx);
+      pf.id,
+      pf.portal_link_id,
+      pf.project_id,
+      pf.portal_task_id,
+      pf.verdict,
+      pf.author_name,
+      pf.body,
+      pf.tainted,
+      pf.reply_body,
+      pf.replied_by,
+      pf.replied_at,
+      pf.reply_count,
+      pf.reply_updated_at,
+      pf.resolution_status,
+      pf.resolved_by,
+      pf.resolved_at,
+      pf.resolution_note,
+      pf.linked_task_id,
+      lpt.task_number AS linked_task_number,
+      lt.id AS visible_linked_task_id,
+      gpb.task_key_prefix,
+      pf.created_at
+    FROM ludy_projects.portal_feedback pf
+    LEFT JOIN ludy_projects.project_task lpt
+      ON lpt.org_id = pf.org_id
+     AND lpt.project_id = pf.project_id
+     AND lpt.task_id = pf.linked_task_id
+    LEFT JOIN ludy_kernel.task lt
+      ON lt.org_id = pf.org_id
+     AND lt.id = pf.linked_task_id
+    LEFT JOIN ludy_projects.github_project_binding gpb
+      ON gpb.org_id = pf.org_id
+     AND gpb.project_id = pf.project_id
+     AND gpb.github_enabled = true
+    WHERE pf.org_id = ${orgId}::uuid
+      AND pf.portal_link_id = ANY(${portalLinkIds}::uuid[])
+    ORDER BY pf.created_at DESC, pf.id DESC`.execute(trx);
 
-  const replierIds = [...new Set(rows.map((r) => r.replied_by).filter((id): id is string => id !== null))];
-  const profiles = await memberProfilesMap(trx, replierIds);
+  const memberIds = [
+    ...new Set(
+      rows.flatMap((r) => [r.replied_by, r.resolved_by]).filter((id): id is string => id !== null),
+    ),
+  ];
+  const profiles = await memberProfilesMap(trx, memberIds);
 
   for (const r of rows) {
-    const prof = r.replied_by ? profiles.get(r.replied_by) : undefined;
     const list = byLink.get(r.portal_link_id) ?? [];
-    list.push({
-      id: r.id,
-      portalLinkId: r.portal_link_id,
-      projectId: r.project_id,
-      portalTaskId: r.portal_task_id,
-      verdict: r.verdict,
-      authorName: r.author_name,
-      body: r.body,
-      tainted: Boolean(r.tainted),
-      replyBody: r.reply_body,
-      repliedBy: r.replied_by,
-      repliedByName: prof?.displayName ?? prof?.email ?? null,
-      repliedAt: r.replied_at ? toIso(r.replied_at) : null,
-      createdAt: toIso(r.created_at),
-    });
+    list.push(mapPortalFeedbackRow(r, profiles));
     byLink.set(r.portal_link_id, list);
   }
   return byLink;
+}
+
+async function loadPortalFeedbackById(
+  trx: Trx,
+  orgId: string,
+  feedbackId: string,
+): Promise<ProjectPortalFeedbackItem> {
+  const { rows } = await sql<PortalFeedbackJoinedRow>`
+    SELECT
+      pf.id,
+      pf.portal_link_id,
+      pf.project_id,
+      pf.portal_task_id,
+      pf.verdict,
+      pf.author_name,
+      pf.body,
+      pf.tainted,
+      pf.reply_body,
+      pf.replied_by,
+      pf.replied_at,
+      pf.reply_count,
+      pf.reply_updated_at,
+      pf.resolution_status,
+      pf.resolved_by,
+      pf.resolved_at,
+      pf.resolution_note,
+      pf.linked_task_id,
+      lpt.task_number AS linked_task_number,
+      lt.id AS visible_linked_task_id,
+      gpb.task_key_prefix,
+      pf.created_at
+    FROM ludy_projects.portal_feedback pf
+    LEFT JOIN ludy_projects.project_task lpt
+      ON lpt.org_id = pf.org_id
+     AND lpt.project_id = pf.project_id
+     AND lpt.task_id = pf.linked_task_id
+    LEFT JOIN ludy_kernel.task lt
+      ON lt.org_id = pf.org_id
+     AND lt.id = pf.linked_task_id
+    LEFT JOIN ludy_projects.github_project_binding gpb
+      ON gpb.org_id = pf.org_id
+     AND gpb.project_id = pf.project_id
+     AND gpb.github_enabled = true
+    WHERE pf.org_id = ${orgId}::uuid
+      AND pf.id = ${feedbackId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) throw portalFeedbackNotFound();
+  const memberIds = [row.replied_by, row.resolved_by].filter((id): id is string => id !== null);
+  const profiles = await memberProfilesMap(trx, memberIds);
+  return mapPortalFeedbackRow(row, profiles);
 }
 
 async function loadPortalUpdatesForLinks(
@@ -413,6 +721,12 @@ function mapPortalLink(
     id: row.id,
     projectId: row.project_id,
     label: row.label,
+    brand: projectPortalBrand(row),
+    wikiNotebookId: row.wiki_notebook_id,
+    showPaymentStrip: Boolean(row.show_payment_strip),
+    paymentBankAccountId: row.payment_bank_account_id,
+    showRetainerStatement: Boolean(row.show_retainer_statement),
+    allowHandoverCsat: Boolean(row.allow_handover_csat),
     allowedEmails: row.allowed_emails,
     allowClientFeedback: row.allow_client_feedback,
     showDueDate: row.show_due_date,
@@ -422,6 +736,7 @@ function mapPortalLink(
     createdBy: row.created_by,
     createdByName,
     canManage,
+    approvalSummary: computePortalApprovalSummary(tasks, feedback),
     tasks,
     feedback,
     updates,
@@ -493,19 +808,7 @@ export const projectPortalLinkList = defineQuery({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
     const rows = await ctx.trx
       .selectFrom('ludy_projects.portal_link')
-      .select([
-        'id',
-        'project_id',
-        'label',
-        'allowed_emails',
-        'allow_client_feedback',
-        'show_due_date',
-        'expires_at',
-        'revoked_at',
-        'created_by',
-        'created_at',
-        'updated_at',
-      ])
+      .select(PORTAL_LINK_SELECT)
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .orderBy(sql`revoked_at IS NULL`, 'desc')
@@ -600,6 +903,15 @@ export const projectPortalLinkCreate = defineCommand({
       'created_by',
       'created_at',
       'updated_at',
+      'brand_name',
+      'brand_accent',
+      'brand_logo',
+      'hide_brand_footer',
+      'wiki_notebook_id',
+      'show_payment_strip',
+      'payment_bank_account_id',
+      'show_retainer_statement',
+      'allow_handover_csat',
     ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
@@ -626,6 +938,38 @@ export const projectPortalLinkCreate = defineCommand({
     const allowedEmails = normalizeAllowedEmails(input.allowedEmails);
     const expiresAt = new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000);
     const label = input.label.trim();
+    const brandName = input.brandName ? input.brandName.trim() : null;
+    const brandAccent = input.brandAccent ? input.brandAccent.trim() : null;
+    const brandLogo = input.brandLogo ?? null;
+    const hideBrandFooter = Boolean(input.hideBrandFooter);
+    const wikiNotebookId = input.wikiNotebookId ?? null;
+    if (wikiNotebookId !== null) {
+      await assertPortalWikiNotebookValid(ctx, wikiNotebookId);
+    }
+    const showPaymentStrip = Boolean(input.showPaymentStrip);
+    const paymentBankAccountId = input.paymentBankAccountId ?? null;
+    const showRetainerStatement = Boolean(input.showRetainerStatement);
+    const allowHandoverCsat = Boolean(input.allowHandoverCsat);
+
+    if (showPaymentStrip || paymentBankAccountId !== null) {
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới được bật thanh toán và chọn tài khoản ngân hàng trên cổng khách hàng',
+        );
+      }
+      if (paymentBankAccountId !== null) {
+        await assertPortalPaymentBankValid(ctx, paymentBankAccountId);
+      }
+    }
+    if ((showRetainerStatement || allowHandoverCsat) && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+      );
+    }
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.portal_link')
@@ -641,20 +985,17 @@ export const projectPortalLinkCreate = defineCommand({
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
+        brand_name: brandName,
+        brand_accent: brandAccent,
+        brand_logo: brandLogo,
+        hide_brand_footer: hideBrandFooter,
+        wiki_notebook_id: wikiNotebookId,
+        show_payment_strip: showPaymentStrip,
+        payment_bank_account_id: paymentBankAccountId,
+        show_retainer_statement: showRetainerStatement,
+        allow_handover_csat: allowHandoverCsat,
       })
-      .returning([
-        'id',
-        'project_id',
-        'label',
-        'allowed_emails',
-        'allow_client_feedback',
-        'show_due_date',
-        'expires_at',
-        'revoked_at',
-        'created_by',
-        'created_at',
-        'updated_at',
-      ])
+      .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
 
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
@@ -665,6 +1006,15 @@ export const projectPortalLinkCreate = defineCommand({
       projectId: project.id,
       portalLinkId: inserted.id,
       label: auditValue(PORTAL_LINK_COLS, 'label', inserted.label),
+      brandName: auditValue(PORTAL_LINK_COLS, 'brand_name', inserted.brand_name),
+      brandAccent: inserted.brand_accent,
+      hasBrandLogo: inserted.brand_logo !== null,
+      hideBrandFooter: inserted.hide_brand_footer,
+      hasWikiGuide: inserted.wiki_notebook_id !== null,
+      showPaymentStrip: inserted.show_payment_strip,
+      hasPaymentBankAccount: inserted.payment_bank_account_id !== null,
+      showRetainerStatement: inserted.show_retainer_statement,
+      allowHandoverCsat: inserted.allow_handover_csat,
       showDueDate: inserted.show_due_date,
       allowClientFeedback: inserted.allow_client_feedback,
       allowedEmailsCount: allowedEmails?.length ?? 0,
@@ -718,6 +1068,15 @@ export const projectPortalLinkUpdate = defineCommand({
       'show_due_date',
       'expires_at',
       'updated_at',
+      'brand_name',
+      'brand_accent',
+      'brand_logo',
+      'hide_brand_footer',
+      'wiki_notebook_id',
+      'show_payment_strip',
+      'payment_bank_account_id',
+      'show_retainer_statement',
+      'allow_handover_csat',
     ]),
   ],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
@@ -741,6 +1100,71 @@ export const projectPortalLinkUpdate = defineCommand({
       input.expiresInDays !== undefined
         ? new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000)
         : existing.expires_at;
+    const nextBrandName =
+      input.brandName === undefined
+        ? existing.brand_name
+        : input.brandName === null
+          ? null
+          : input.brandName.trim();
+    const nextBrandAccent =
+      input.brandAccent === undefined
+        ? existing.brand_accent
+        : input.brandAccent === null
+          ? null
+          : input.brandAccent.trim();
+    const nextBrandLogo = input.brandLogo === undefined ? existing.brand_logo : input.brandLogo;
+    const nextHideBrandFooter =
+      input.hideBrandFooter !== undefined ? input.hideBrandFooter : existing.hide_brand_footer;
+    const nextWikiNotebookId =
+      input.wikiNotebookId === undefined ? existing.wiki_notebook_id : input.wikiNotebookId;
+    if (input.wikiNotebookId !== undefined && nextWikiNotebookId !== null) {
+      await assertPortalWikiNotebookValid(ctx, nextWikiNotebookId);
+    }
+
+    const nextShowPaymentStrip =
+      input.showPaymentStrip !== undefined ? input.showPaymentStrip : existing.show_payment_strip;
+    const nextPaymentBankAccountId =
+      input.paymentBankAccountId === undefined ? existing.payment_bank_account_id : input.paymentBankAccountId;
+    const nextShowRetainerStatement =
+      input.showRetainerStatement !== undefined
+        ? input.showRetainerStatement
+        : existing.show_retainer_statement;
+    const nextAllowHandoverCsat =
+      input.allowHandoverCsat !== undefined ? input.allowHandoverCsat : existing.allow_handover_csat;
+
+    const changingPaymentConfig =
+      nextShowPaymentStrip !== existing.show_payment_strip ||
+      nextPaymentBankAccountId !== existing.payment_bank_account_id;
+    const changingAccessOnPaymentLink =
+      (existing.show_payment_strip || nextShowPaymentStrip) &&
+      (input.allowedEmails !== undefined || input.expiresInDays !== undefined);
+    if (changingPaymentConfig || changingAccessOnPaymentLink) {
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới được cấu hình thanh toán hoặc phạm vi truy cập trên liên kết có hiển thị thanh toán',
+        );
+      }
+    }
+    if (
+      nextPaymentBankAccountId !== null &&
+      (nextPaymentBankAccountId !== existing.payment_bank_account_id ||
+        (!existing.show_payment_strip && nextShowPaymentStrip))
+    ) {
+      await assertPortalPaymentBankValid(ctx, nextPaymentBankAccountId, existing.created_by);
+    }
+
+    const changingRetainerOrCsat =
+      nextShowRetainerStatement !== existing.show_retainer_statement ||
+      nextAllowHandoverCsat !== existing.allow_handover_csat;
+    if (changingRetainerOrCsat && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+      );
+    }
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_link')
@@ -750,29 +1174,35 @@ export const projectPortalLinkUpdate = defineCommand({
         allow_client_feedback: nextAllowClientFeedback,
         show_due_date: nextShowDueDate,
         expires_at: nextExpiresAt,
+        brand_name: nextBrandName,
+        brand_accent: nextBrandAccent,
+        brand_logo: nextBrandLogo,
+        hide_brand_footer: nextHideBrandFooter,
+        wiki_notebook_id: nextWikiNotebookId,
+        show_payment_strip: nextShowPaymentStrip,
+        payment_bank_account_id: nextPaymentBankAccountId,
+        show_retainer_statement: nextShowRetainerStatement,
+        allow_handover_csat: nextAllowHandoverCsat,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .returning([
-        'id',
-        'project_id',
-        'label',
-        'allowed_emails',
-        'allow_client_feedback',
-        'show_due_date',
-        'expires_at',
-        'revoked_at',
-        'created_by',
-        'created_at',
-        'updated_at',
-      ])
+      .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
 
     ctx.audit({
       projectId: updated.project_id,
       portalLinkId: updated.id,
       label: auditValue(PORTAL_LINK_COLS, 'label', updated.label),
+      brandName: auditValue(PORTAL_LINK_COLS, 'brand_name', updated.brand_name),
+      brandAccent: updated.brand_accent,
+      hasBrandLogo: updated.brand_logo !== null,
+      hideBrandFooter: updated.hide_brand_footer,
+      hasWikiGuide: updated.wiki_notebook_id !== null,
+      showPaymentStrip: updated.show_payment_strip,
+      hasPaymentBankAccount: updated.payment_bank_account_id !== null,
+      showRetainerStatement: updated.show_retainer_statement,
+      allowHandoverCsat: updated.allow_handover_csat,
       showDueDate: updated.show_due_date,
       allowClientFeedback: updated.allow_client_feedback,
       allowedEmailsCount: updated.allowed_emails?.length ?? 0,
@@ -801,6 +1231,13 @@ export const projectPortalLinkRotate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
     await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'xoay vòng mã liên kết');
+    if (existing.show_payment_strip && (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin'))) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên mới được xoay vòng mã của liên kết đang bật thông tin thanh toán',
+      );
+    }
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -829,19 +1266,7 @@ export const projectPortalLinkRotate = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .returning([
-        'id',
-        'project_id',
-        'label',
-        'allowed_emails',
-        'allow_client_feedback',
-        'show_due_date',
-        'expires_at',
-        'revoked_at',
-        'created_by',
-        'created_at',
-        'updated_at',
-      ])
+      .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
 
     ctx.audit({
@@ -885,19 +1310,7 @@ export const projectPortalLinkRevoke = defineCommand({
             })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', existing.id)
-            .returning([
-              'id',
-              'project_id',
-              'label',
-              'allowed_emails',
-              'allow_client_feedback',
-              'show_due_date',
-              'expires_at',
-              'revoked_at',
-              'created_by',
-              'created_at',
-              'updated_at',
-            ])
+            .returning(PORTAL_LINK_SELECT)
             .executeTakeFirstOrThrow();
 
     ctx.audit({
@@ -930,6 +1343,7 @@ export const projectPortalTaskAdd = defineCommand({
       'task_id',
       'client_title',
       'client_summary',
+      'approval_required',
       'sort_order',
       'added_by',
       'created_at',
@@ -1005,6 +1419,7 @@ export const projectPortalTaskAdd = defineCommand({
         task_id: taskRow.id,
         client_title: clientTitle,
         client_summary: clientSummary,
+        approval_required: input.approvalRequired,
         sort_order: maxOrder + 1,
         added_by: userId,
         created_at: ctx.now,
@@ -1017,6 +1432,7 @@ export const projectPortalTaskAdd = defineCommand({
         'task_id',
         'client_title',
         'client_summary',
+        'approval_required',
         'sort_order',
         'added_by',
         'created_at',
@@ -1031,6 +1447,7 @@ export const projectPortalTaskAdd = defineCommand({
       taskId: taskRow.id,
       clientTitle: auditValue(PORTAL_TASK_COLS, 'client_title', inserted.client_title),
       clientSummary: auditValue(PORTAL_TASK_COLS, 'client_summary', inserted.client_summary),
+      approvalRequired: inserted.approval_required,
     });
 
     return {
@@ -1041,6 +1458,7 @@ export const projectPortalTaskAdd = defineCommand({
         taskId: inserted.task_id,
         clientTitle: inserted.client_title,
         clientSummary: inserted.client_summary,
+        approvalRequired: Boolean(inserted.approval_required),
         sortOrder: inserted.sort_order,
         addedBy: inserted.added_by,
         taskTitle: taskRow.title,
@@ -1060,7 +1478,14 @@ export const projectPortalTaskUpdate = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', ['client_title', 'client_summary', 'updated_at'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'portal_task', [
+      'client_title',
+      'client_summary',
+      'approval_required',
+      'updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.portal_task', id: input.portalTaskId }),
   handler: async (ctx, input): Promise<ProjectPortalTaskMutateResult> => {
     const userId = userOf(ctx.actor);
@@ -1090,7 +1515,19 @@ export const projectPortalTaskUpdate = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
-      .select(['id', 'portal_link_id', 'project_id', 'task_id', 'client_title', 'client_summary', 'sort_order', 'added_by', 'created_at', 'updated_at'])
+      .select([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'task_id',
+        'client_title',
+        'client_summary',
+        'approval_required',
+        'sort_order',
+        'added_by',
+        'created_at',
+        'updated_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.portalTaskId)
       .forUpdate()
@@ -1114,12 +1551,15 @@ export const projectPortalTaskUpdate = defineCommand({
     if ((nextClientTitle === null || nextClientTitle === '') && (await needsClientTitle(ctx.trx, ctx.orgId, taskRow.source_ref))) throw clientTitleRequired();
     const nextClientSummary =
       input.clientSummary === undefined ? existing.client_summary : descriptionOf(input.clientSummary);
+    const nextApprovalRequired =
+      input.approvalRequired !== undefined ? input.approvalRequired : existing.approval_required;
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_task')
       .set({
         client_title: nextClientTitle,
         client_summary: nextClientSummary,
+        approval_required: nextApprovalRequired,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1131,6 +1571,7 @@ export const projectPortalTaskUpdate = defineCommand({
         'task_id',
         'client_title',
         'client_summary',
+        'approval_required',
         'sort_order',
         'added_by',
         'created_at',
@@ -1145,6 +1586,7 @@ export const projectPortalTaskUpdate = defineCommand({
       taskId: updated.task_id,
       clientTitle: auditValue(PORTAL_TASK_COLS, 'client_title', updated.client_title),
       clientSummary: auditValue(PORTAL_TASK_COLS, 'client_summary', updated.client_summary),
+      approvalRequired: updated.approval_required,
     });
 
     return {
@@ -1155,6 +1597,7 @@ export const projectPortalTaskUpdate = defineCommand({
         taskId: updated.task_id,
         clientTitle: updated.client_title,
         clientSummary: updated.client_summary,
+        approvalRequired: Boolean(updated.approval_required),
         sortOrder: updated.sort_order,
         addedBy: updated.added_by,
         taskTitle: taskRow.title,
@@ -1296,12 +1739,21 @@ export const projectPortalTaskReorder = defineCommand({
   },
 });
 
+export interface ProjectPortalStatusDraftBudgetHealth {
+  burnPct: string | null;
+  hoursBurnPct: string | null;
+  budgetHours: string | null;
+  hoursUsed: string;
+  status: ProjectBudgetStatus;
+}
+
 export interface ProjectPortalStatusDraftSource {
   portalLabel: string;
   projectName: string;
   todayVn: string;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+  budgetHealth?: ProjectPortalStatusDraftBudgetHealth;
   tasks: Array<{
     id: string;
     title: string;
@@ -1344,6 +1796,42 @@ export interface ProjectPortalFeedbackDigestSource {
   feedback: ProjectPortalFeedbackDigestSourceItem[];
 }
 
+export interface ProjectPortalReplyDraftSource {
+  projectId: string;
+  portalLinkId: string;
+  projectName: string;
+  portalLabel: string;
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  feedback: {
+    id: string;
+    verdict: ProjectPortalFeedbackVerdict;
+    authorName: string;
+    body: string | null;
+    tainted: true;
+    resolutionStatus: ProjectPortalFeedbackResolutionStatus;
+  };
+  portalTask: {
+    title: string | null;
+    summary: string | null;
+    status: PortalTaskStatus;
+    dueDay: string | null;
+  } | null;
+  linkedRevisionTaskStatus: PortalTaskStatus | null;
+  milestones: Array<{
+    name: string;
+    status: 'open' | 'completed' | 'archived';
+    targetDate: string | null;
+    totalTasks: number;
+    doneTasks: number;
+    progressPct: number;
+  }>;
+  deliverableFilenames: string[];
+  budgetHealth?: ProjectPortalStatusDraftBudgetHealth;
+}
+
 export const projectPortalFeedbackList = defineQuery({
   name: 'projects.portal.feedback.list',
   input: zProjectPortalFeedbackListInput,
@@ -1366,33 +1854,40 @@ export const projectPortalFeedbackReply = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'portal_feedback', ['reply_body', 'replied_by', 'replied_at'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'portal_feedback', [
+      'reply_body',
+      'replied_by',
+      'replied_at',
+      'reply_count',
+      'reply_updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackReplyResult> => {
     const userId = userOf(ctx.actor);
-    const existing = await ctx.trx
+    const preview = await ctx.trx
       .selectFrom('ludy_projects.portal_feedback')
-      .select([
-        'id',
-        'portal_link_id',
-        'project_id',
-        'portal_task_id',
-        'verdict',
-        'author_name',
-        'body',
-        'tainted',
-        'created_at',
-      ])
+      .select(['id', 'portal_link_id', 'project_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, link.created_by, 'trả lời phản hồi khách hàng');
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id', 'replied_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', preview.id)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalFeedbackNotFound();
-
-    const link = await loadPortalLink(ctx.trx, ctx.orgId, existing.portal_link_id, true);
-    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
-    assertNotArchived(project);
-    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, link.created_by, 'trả lời phản hồi khách hàng');
 
     const replyBody = input.replyBody.trim();
     const updated = await ctx.trx
@@ -1400,7 +1895,99 @@ export const projectPortalFeedbackReply = defineCommand({
       .set({
         reply_body: replyBody,
         replied_by: userId,
-        replied_at: ctx.now,
+        replied_at: existing.replied_at ?? ctx.now,
+        reply_count: sql<number>`reply_count + 1`,
+        reply_updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(['id', 'portal_link_id', 'project_id', 'reply_body', 'reply_count'])
+      .executeTakeFirstOrThrow();
+
+    const hydrated = await loadPortalFeedbackById(ctx.trx, ctx.orgId, updated.id);
+
+    ctx.audit({
+      projectId: updated.project_id,
+      portalLinkId: updated.portal_link_id,
+      feedbackId: updated.id,
+      replyBody: auditValue(PORTAL_FEEDBACK_COLS, 'reply_body', updated.reply_body),
+      replyCount: updated.reply_count,
+    });
+
+    return {
+      feedback: hydrated,
+    };
+  },
+});
+
+export const projectPortalFeedbackResolve = defineCommand({
+  name: 'projects.portal.feedback.resolve',
+  input: zProjectPortalFeedbackResolveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'portal_feedback', [
+      'resolution_status',
+      'resolved_by',
+      'resolved_at',
+      'resolution_note',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
+  handler: async (ctx, input): Promise<ProjectPortalFeedbackResolutionResult> => {
+    const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
+    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền đánh dấu đã xử lý phản hồi này');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'portal_task_id',
+        'resolution_status',
+        'resolution_note',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', preview.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw portalFeedbackNotFound();
+
+    const nextResolutionNote =
+      input.resolutionNote === undefined
+        ? existing.resolution_status === 'resolved'
+          ? existing.resolution_note
+          : null
+        : input.resolutionNote === null
+          ? null
+          : input.resolutionNote.trim().length > 0
+            ? input.resolutionNote.trim()
+            : null;
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.portal_feedback')
+      .set({
+        resolution_status: 'resolved',
+        resolved_by: userId,
+        resolved_at: ctx.now,
+        resolution_note: nextResolutionNote,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
@@ -1409,44 +1996,138 @@ export const projectPortalFeedbackReply = defineCommand({
         'portal_link_id',
         'project_id',
         'portal_task_id',
-        'verdict',
-        'author_name',
-        'body',
-        'tainted',
-        'reply_body',
-        'replied_by',
-        'replied_at',
-        'created_at',
+        'resolution_status',
+        'resolved_by',
+        'resolved_at',
+        'resolution_note',
       ])
       .executeTakeFirstOrThrow();
-
-    const profiles = await memberProfilesMap(ctx.trx, [userId]);
-    const prof = profiles.get(userId);
-    const repliedByName = prof?.displayName ?? prof?.email ?? null;
 
     ctx.audit({
       projectId: updated.project_id,
       portalLinkId: updated.portal_link_id,
       feedbackId: updated.id,
-      replyBody: auditValue(PORTAL_FEEDBACK_COLS, 'reply_body', updated.reply_body),
+      resolutionStatus: updated.resolution_status,
+      resolutionNote: auditValue(PORTAL_FEEDBACK_COLS, 'resolution_note', updated.resolution_note),
+      wasAlreadyResolved: existing.resolution_status === 'resolved',
     });
 
-    return {
-      feedback: {
-        id: updated.id,
-        portalLinkId: updated.portal_link_id,
+    if (existing.resolution_status !== 'resolved') {
+      await ctx.emit('projects.portal.feedback.resolved', {
         projectId: updated.project_id,
+        portalLinkId: updated.portal_link_id,
+        feedbackId: updated.id,
         portalTaskId: updated.portal_task_id,
-        verdict: updated.verdict as ProjectPortalFeedbackVerdict,
-        authorName: updated.author_name,
-        body: updated.body,
-        tainted: Boolean(updated.tainted),
-        replyBody: updated.reply_body,
-        repliedBy: updated.replied_by,
-        repliedByName,
-        repliedAt: updated.replied_at ? toIso(updated.replied_at) : null,
-        createdAt: toIso(updated.created_at),
-      },
+        resolvedBy: userId,
+      });
+    }
+
+    return {
+      feedbackId: updated.id,
+      portalLinkId: updated.portal_link_id,
+      projectId: updated.project_id,
+      resolutionStatus: updated.resolution_status,
+      resolvedBy: updated.resolved_by,
+      resolvedAt: updated.resolved_at ? toIso(updated.resolved_at) : null,
+    };
+  },
+});
+
+export const projectPortalFeedbackReopen = defineCommand({
+  name: 'projects.portal.feedback.reopen',
+  input: zProjectPortalFeedbackReopenInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'portal_feedback', [
+      'resolution_status',
+      'resolved_by',
+      'resolved_at',
+      'resolution_note',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
+  handler: async (ctx, input): Promise<ProjectPortalFeedbackResolutionResult> => {
+    const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
+    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền mở lại phản hồi này');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'portal_task_id',
+        'resolution_status',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', preview.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw portalFeedbackNotFound();
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.portal_feedback')
+      .set({
+        resolution_status: 'open',
+        resolved_by: null,
+        resolved_at: null,
+        resolution_note: null,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'portal_task_id',
+        'resolution_status',
+        'resolved_by',
+        'resolved_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: updated.project_id,
+      portalLinkId: updated.portal_link_id,
+      feedbackId: updated.id,
+      resolutionStatus: updated.resolution_status,
+      wasAlreadyOpen: existing.resolution_status === 'open',
+    });
+
+    if (existing.resolution_status !== 'open') {
+      await ctx.emit('projects.portal.feedback.reopened', {
+        projectId: updated.project_id,
+        portalLinkId: updated.portal_link_id,
+        feedbackId: updated.id,
+        portalTaskId: updated.portal_task_id,
+        reopenedBy: userId,
+      });
+    }
+
+    return {
+      feedbackId: updated.id,
+      portalLinkId: updated.portal_link_id,
+      projectId: updated.project_id,
+      resolutionStatus: updated.resolution_status,
+      resolvedBy: updated.resolved_by,
+      resolvedAt: updated.resolved_at ? toIso(updated.resolved_at) : null,
     };
   },
 });
@@ -1814,7 +2495,7 @@ export const projectPortalStatusDraftSource = defineQuery({
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
-    const [meta, taskRowsRes, feedbackRowsRes] = await Promise.all([
+    const [meta, taskRowsRes, feedbackRowsRes, budgetSummary] = await Promise.all([
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
       sql<{
         id: string;
@@ -1897,7 +2578,19 @@ export const projectPortalStatusDraftSource = defineQuery({
           AND pf.project_id = ${link.project_id}::uuid
         ORDER BY pf.created_at DESC, pf.id DESC
         LIMIT 20`.execute(ctx.trx),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
     ]);
+
+    // Client-safe budget progress only (% and hours when hasBudget): never load or expose internal cost/margin fields.
+    const budgetHealth: ProjectPortalStatusDraftBudgetHealth | undefined = budgetSummary.hasBudget
+      ? {
+          burnPct: budgetSummary.burnPct,
+          hoursBurnPct: budgetSummary.hoursBurnPct,
+          budgetHours: budgetSummary.budgetHours,
+          hoursUsed: budgetSummary.hoursUsed,
+          status: budgetSummary.status,
+        }
+      : undefined;
 
     return {
       portalLabel: link.label,
@@ -1905,6 +2598,7 @@ export const projectPortalStatusDraftSource = defineQuery({
       todayVn: meta.todayVn,
       aiStopped: meta.aiStopped,
       aiBudgetSpent: meta.aiBudgetSpent,
+      ...(budgetHealth ? { budgetHealth } : {}),
       tasks: taskRowsRes.rows.flatMap((r) => {
         if (!r.title || !r.title.trim()) return [];
         const refObj =
@@ -2056,6 +2750,7 @@ async function loadScopedPortalFeedbackWithDeliverable(
   orgId: string,
   projectId: string,
   feedbackId: string,
+  lock = false,
 ): Promise<{
   id: string;
   portalLinkId: string;
@@ -2066,14 +2761,25 @@ async function loadScopedPortalFeedbackWithDeliverable(
   body: string | null;
   deliverableTitle: string | null;
   linkedTaskId: string | null;
+  existingLinkedTaskId: string | null;
 }> {
-  const feedback = await trx
+  let q = trx
     .selectFrom('ludy_projects.portal_feedback')
-    .select(['id', 'portal_link_id', 'project_id', 'portal_task_id', 'verdict', 'author_name', 'body'])
+    .select([
+      'id',
+      'portal_link_id',
+      'project_id',
+      'portal_task_id',
+      'verdict',
+      'author_name',
+      'body',
+      'linked_task_id',
+    ])
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId)
-    .where('id', '=', feedbackId)
-    .executeTakeFirst();
+    .where('id', '=', feedbackId);
+  if (lock) q = q.forUpdate();
+  const feedback = await q.executeTakeFirst();
   if (!feedback) throw portalFeedbackNotFound();
 
   let deliverableTitle: string | null = null;
@@ -2118,6 +2824,7 @@ async function loadScopedPortalFeedbackWithDeliverable(
     body: feedback.body,
     deliverableTitle,
     linkedTaskId,
+    existingLinkedTaskId: feedback.linked_task_id,
   };
 }
 
@@ -2398,10 +3105,58 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackConvertToTaskResult> => {
     const userId = userOf(ctx.actor);
+    // Lock parent project (FOR UPDATE) before child portal_feedback (FOR UPDATE), matching projectTaskRemove.
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
-    const feedback = await loadScopedPortalFeedbackWithDeliverable(ctx.trx, ctx.orgId, project.id, input.feedbackId);
+    const feedback = await loadScopedPortalFeedbackWithDeliverable(
+      ctx.trx,
+      ctx.orgId,
+      project.id,
+      input.feedbackId,
+      true,
+    );
+
+    if (feedback.existingLinkedTaskId !== null) {
+      const existingPt = await ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .leftJoin('ludy_kernel.task as lt', (join) =>
+          join.onRef('lt.org_id', '=', 'pt.org_id').onRef('lt.id', '=', 'pt.task_id'),
+        )
+        .select(['pt.id', 'pt.task_id', 'pt.task_number', 'lt.id as visible_task_id'])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('pt.task_id', '=', feedback.existingLinkedTaskId)
+        .executeTakeFirst();
+      if (existingPt) {
+        let existingTaskKey: string | null = null;
+        if (existingPt.visible_task_id !== null && existingPt.task_number !== null) {
+          const binding = await ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select('task_key_prefix')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('github_enabled', '=', true)
+            .executeTakeFirst();
+          existingTaskKey = formatProjectTaskKey(binding?.task_key_prefix, existingPt.task_number);
+        }
+        ctx.audit({
+          projectId: project.id,
+          portalLinkId: feedback.portalLinkId,
+          feedbackId: feedback.id,
+          taskId: existingPt.task_id,
+          projectTaskId: existingPt.id,
+          alreadyLinked: true,
+          origin: input.fromDigest ? 'portal_feedback_digest' : 'portal_feedback',
+        });
+        return {
+          taskId: existingPt.task_id,
+          projectTaskId: existingPt.id,
+          taskKey: existingTaskKey,
+        };
+      }
+    }
+
     const taskTitle = buildPortalFeedbackTaskTitle({
       verdict: feedback.verdict,
       deliverableTitle: feedback.deliverableTitle,
@@ -2414,6 +3169,7 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
       deliverableTitle: feedback.deliverableTitle,
       authorName: feedback.authorName,
       body: feedback.body,
+      note: input.digestSummary,
       maxLength: PORTAL_FEEDBACK_TASK_DESCRIPTION_MAX,
     });
     const priority: ProjectTaskPriority =
@@ -2459,6 +3215,14 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    await ctx.trx
+      .updateTable('ludy_projects.portal_feedback')
+      .set({ linked_task_id: taskId })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', feedback.id)
+      .execute();
+
     ctx.audit({
       projectId: project.id,
       portalLinkId: feedback.portalLinkId,
@@ -2467,6 +3231,7 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
       projectTaskId: insertedPt.id,
       priority,
       tainted: true,
+      origin: input.fromDigest ? 'portal_feedback_digest' : 'portal_feedback',
     });
 
     return {
@@ -2487,12 +3252,16 @@ export const projectPortalCommands = [
   projectPortalTaskRemove,
   projectPortalTaskReorder,
   projectPortalFeedbackReply,
+  projectPortalFeedbackResolve,
+  projectPortalFeedbackReopen,
   projectPortalFeedbackShareToComms,
   projectPortalFeedbackConvertToTask,
   projectPortalUpdateSaveDraft,
   projectPortalUpdatePublish,
   projectPortalUpdateDelete,
   portalOtpMailData,
+  ...projectPortalDocRequestCommands,
+  ...projectPortalCsatCommands,
 ] as const;
 
 export const projectPortalFeedbackDigestSource = defineQuery({
@@ -2598,9 +3367,285 @@ export const projectPortalFeedbackDigestSource = defineQuery({
   },
 });
 
+export const projectPortalFeedbackReplyDraftSource = defineQuery({
+  name: 'projects.portal.feedback.reply_draft_source',
+  input: z.strictObject({
+    projectId: zId,
+    feedbackId: zId,
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortalReplyDraftSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
+
+    const feedbackRow = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'portal_task_id',
+        'verdict',
+        'author_name',
+        'body',
+        'resolution_status',
+        'linked_task_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!feedbackRow) throw portalFeedbackNotFound();
+
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, feedbackRow.portal_link_id);
+    if (link.project_id !== project.id) throw portalLinkNotFound();
+
+    // Hard Negative Boundary (#9788): reads ONLY allowlisted public-safe portal tables + non-monetary budget summary.
+    // NEVER reads project_expense, project_cost_rate, project_comms_message, task_comment, ludy_notes, or unshared tasks.
+    const [meta, budgetSummary, portalTaskRes, linkedRevisionRes, milestonesRes, deliverablesRes] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
+      feedbackRow.portal_task_id
+        ? sql<{
+            title: string | null;
+            summary: string | null;
+            status: PortalTaskStatus;
+            due_day: string | null;
+          }>`
+            SELECT
+              CASE
+                WHEN m.from_meeting THEN pt.client_title
+                ELSE COALESCE(pt.client_title, t.title)
+              END AS title,
+              pt.client_summary AS summary,
+              t.status,
+              CASE
+                WHEN ${link.show_due_date}::boolean AND t.due IS NOT NULL
+                  THEN pg_catalog.to_char(t.due AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+                ELSE NULL
+              END AS due_day
+            FROM ludy_projects.portal_task pt
+            JOIN ludy_projects.project_task pjt
+              ON pjt.org_id = pt.org_id
+             AND pjt.project_id = pt.project_id
+             AND pjt.task_id = pt.task_id
+            JOIN ludy_kernel.task t
+              ON t.org_id = pt.org_id
+             AND t.id = pt.task_id
+            CROSS JOIN LATERAL (
+              SELECT COALESCE((
+                pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+                AND (
+                  pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+                  OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+                  OR (
+                    t.source_ref ->> 'type' = 'projects.roadmap_item'
+                    AND EXISTS (
+                      SELECT 1
+                      FROM ludy_projects.roadmap_signal rs
+                      WHERE rs.org_id = t.org_id
+                        AND rs.roadmap_item_id = CASE
+                          WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                        END
+                        AND rs.source_type = 'meetings.meeting'
+                    )
+                  )
+                )
+              ), false) AS from_meeting
+            ) m
+            WHERE pt.org_id = ${ctx.orgId}::uuid
+              AND pt.portal_link_id = ${link.id}::uuid
+              AND pt.project_id = ${project.id}::uuid
+              AND pt.id = ${feedbackRow.portal_task_id}::uuid
+              AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+            LIMIT 1`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ title: string | null; summary: string | null; status: PortalTaskStatus; due_day: string | null }> }),
+      feedbackRow.linked_task_id
+        ? sql<{ status: PortalTaskStatus }>`
+            SELECT lt.status
+            FROM ludy_projects.project_task pjt
+            JOIN ludy_kernel.task lt
+              ON lt.org_id = pjt.org_id
+             AND lt.id = pjt.task_id
+            WHERE pjt.org_id = ${ctx.orgId}::uuid
+              AND pjt.project_id = ${project.id}::uuid
+              AND pjt.task_id = ${feedbackRow.linked_task_id}::uuid
+            LIMIT 1`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ status: PortalTaskStatus }> }),
+      sql<{
+        name: string;
+        status: 'open' | 'completed' | 'archived';
+        target_date: string | null;
+        total_tasks: number;
+        done_tasks: number;
+        progress_pct: number;
+      }>`
+        SELECT
+          pm.name,
+          pm.status,
+          CASE
+            WHEN ${link.show_due_date}::boolean AND pm.target_on IS NOT NULL
+              THEN pg_catalog.to_char(pm.target_on, 'YYYY-MM-DD')
+            ELSE NULL
+          END AS target_date,
+          pg_catalog.count(*)::int AS total_tasks,
+          pg_catalog.count(*) FILTER (WHERE t.status = 'done')::int AS done_tasks,
+          CASE
+            WHEN pg_catalog.count(*) > 0
+              THEN pg_catalog.round((pg_catalog.count(*) FILTER (WHERE t.status = 'done')::numeric * 100) / pg_catalog.count(*)::numeric)::int
+            ELSE 0
+          END AS progress_pct
+        FROM ludy_projects.portal_task pt
+        JOIN ludy_projects.project_task pjt
+          ON pjt.org_id = pt.org_id
+         AND pjt.project_id = pt.project_id
+         AND pjt.task_id = pt.task_id
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        JOIN ludy_projects.project_milestone pm
+          ON pm.org_id = pjt.org_id
+         AND pm.project_id = pjt.project_id
+         AND pm.id = pjt.milestone_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE((
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        ) m
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.portal_link_id = ${link.id}::uuid
+          AND pt.project_id = ${project.id}::uuid
+          AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+        GROUP BY pm.id, pm.name, pm.status, pm.target_on, pm.sort_key, pm.created_at
+        ORDER BY pm.sort_key ASC, pm.created_at ASC, pm.id ASC
+        LIMIT 10`.execute(ctx.trx),
+      sql<{ filename: string }>`
+        SELECT ta.filename
+        FROM ludy_projects.task_attachment ta
+        JOIN ludy_projects.portal_task pt
+          ON pt.org_id = ta.org_id
+         AND pt.portal_link_id = ${link.id}::uuid
+         AND pt.project_id = ta.project_id
+         AND pt.task_id = ta.task_id
+        JOIN ludy_projects.project_task pjt
+          ON pjt.org_id = ta.org_id
+         AND pjt.project_id = ta.project_id
+         AND pjt.id = ta.project_task_id
+         AND pjt.task_id = ta.task_id
+        JOIN ludy_kernel.task t
+          ON t.org_id = ta.org_id
+         AND t.id = ta.task_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE((
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        ) m
+        WHERE ta.org_id = ${ctx.orgId}::uuid
+          AND ta.project_id = ${project.id}::uuid
+          AND ta.portal_curated = true
+          AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+        ORDER BY
+          ${feedbackRow.portal_task_id ? sql`(pt.id = ${feedbackRow.portal_task_id}::uuid) DESC,` : sql``}
+          pt.sort_order ASC,
+          ta.created_at ASC,
+          ta.id ASC
+        LIMIT 12`.execute(ctx.trx),
+    ]);
+
+    // Strictly non-monetary client-safe budget health (zero internal cost/margin/expense/runway keys).
+    const budgetHealth: ProjectPortalStatusDraftBudgetHealth | undefined = budgetSummary.hasBudget
+      ? {
+          burnPct: budgetSummary.burnPct,
+          hoursBurnPct: budgetSummary.hoursBurnPct,
+          budgetHours: budgetSummary.budgetHours,
+          hoursUsed: budgetSummary.hoursUsed,
+          status: budgetSummary.status,
+        }
+      : undefined;
+
+    const taskRow = portalTaskRes.rows[0];
+    const portalTask = taskRow
+      ? {
+          title: taskRow.title && taskRow.title.trim().length > 0 ? taskRow.title : null,
+          summary: taskRow.summary,
+          status: taskRow.status,
+          dueDay: taskRow.due_day,
+        }
+      : null;
+
+    return {
+      projectId: project.id,
+      portalLinkId: link.id,
+      projectName: project.name,
+      portalLabel: link.label,
+      todayVn: meta.todayVn,
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+      feedback: {
+        id: feedbackRow.id,
+        verdict: feedbackRow.verdict as ProjectPortalFeedbackVerdict,
+        authorName: feedbackRow.author_name,
+        body: feedbackRow.body,
+        tainted: true as const,
+        resolutionStatus: feedbackRow.resolution_status as ProjectPortalFeedbackResolutionStatus,
+      },
+      portalTask,
+      linkedRevisionTaskStatus: linkedRevisionRes.rows[0]?.status ?? null,
+      milestones: milestonesRes.rows.map((r) => ({
+        name: r.name,
+        status: r.status,
+        targetDate: r.target_date,
+        totalTasks: Number(r.total_tasks ?? 0),
+        doneTasks: Number(r.done_tasks ?? 0),
+        progressPct: Number(r.progress_pct ?? 0),
+      })),
+      deliverableFilenames: deliverablesRes.rows.map((r) => r.filename),
+      ...(budgetHealth ? { budgetHealth } : {}),
+    };
+  },
+});
+
 export const projectPortalQueries = [
   projectPortalLinkList,
   projectPortalFeedbackList,
   projectPortalStatusDraftSource,
   projectPortalFeedbackDigestSource,
+  projectPortalFeedbackReplyDraftSource,
+  ...projectPortalDocRequestQueries,
+  ...projectPortalDocReminderQueries,
+  ...projectPortalCsatQueries,
 ] as const;

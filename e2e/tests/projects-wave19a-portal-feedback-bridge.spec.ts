@@ -121,10 +121,10 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   await expect(page.getByTestId('portal-feedback-list')).toContainText('Chị Lan');
   await expect(page.getByTestId('portal-feedback-list')).toContainText('Cần đổi màu nút đăng ký');
 
-  // Click "Đưa vào Thảo luận" -> verify toast & jump straight to Comms thread
+  // Click "Đưa vào Bình luận" -> verify toast & jump straight to Comms thread
   const shareBtn = page.locator('[data-testid^="portal-feedback-share-comms-"]').first();
   await expect(shareBtn).toBeVisible();
-  await expect(shareBtn).toContainText('Đưa vào Thảo luận');
+  await expect(shareBtn).toContainText('Đưa vào Bình luận');
   await shareBtn.click();
 
   const openThreadAction = page.locator('[data-toast] button', { hasText: 'Mở chủ đề' });

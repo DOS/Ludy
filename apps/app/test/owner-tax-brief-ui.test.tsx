@@ -153,6 +153,8 @@ const SAMPLE_CARRY_FORWARD: CarryForwardListOut = {
       resolvedByName: null,
     },
   ],
+  truncated: false,
+  nextCursor: null,
 };
 
 async function renderWithRouter(node: React.ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<string> {

@@ -14,6 +14,7 @@ import {
   SIGN_SHARED_KEY_TERMS_MAX,
   SIGN_SHARED_SUMMARY_MAX_CHARS,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  buildDefaultSignPricingTableSelection,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
   tableWrite,
@@ -24,12 +25,14 @@ import {
   zSignFieldFormula,
   zSignFieldOptions,
   zSignFieldOptionsValue,
+  zSignFieldValidation,
   zSignPricingTableConfig,
   zSignSharedSummary,
   type SignDetectedTag,
   type SignFieldCondition,
   type SignFieldFormula,
   type SignFieldOptionsValue,
+  type SignFieldValidation,
   type SignSharedKeyTerm,
   type SignSharedSummary,
 } from '@ludy/kernel-contract';
@@ -307,13 +310,9 @@ function extractVndPricingTableValue(valueText: string | null, rawOptions: unkno
     return parsePositiveVndDecimal(computed.grandTotal);
   }
   if (!cfg.success || cfg.data.packages.length === 0) return null;
-  const defaultPkg = cfg.data.packages.find((p) => p.defaultSelected) ?? cfg.data.packages[0];
-  if (!defaultPkg) return null;
-  const evaluated = evaluateSignPricingTable(
-    cfg.data,
-    { packageId: defaultPkg.id, addons: {} },
-    Decimal,
-  );
+  const fallbackSelection = buildDefaultSignPricingTableSelection(cfg.data, { fallbackToFirstPackage: true });
+  if (!fallbackSelection) return null;
+  const evaluated = evaluateSignPricingTable(cfg.data, fallbackSelection, Decimal);
   if (!evaluated.ok) return null;
   return parsePositiveVndDecimal(evaluated.result.grandTotal);
 }
@@ -1152,6 +1151,42 @@ export function serializeFieldFormula(
     throw new DomainError('SIGN_INVALID_FIELD', 422, parsed.error.issues[0]?.message ?? 'Invalid field formula');
   }
   return JSON.stringify(parsed.data);
+}
+
+export function parseFieldValidation(raw: unknown): SignFieldValidation | null {
+  let candidate: unknown = raw;
+  if (candidate === null || candidate === undefined) return null;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  const parsed = zSignFieldValidation.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+export function serializeFieldValidation(
+  fieldType: string,
+  validation: SignFieldValidation | null | undefined,
+): string | null {
+  if (validation === undefined || validation === null) return null;
+  if (fieldType !== 'text') {
+    throw new DomainError('SIGN_INVALID_FIELD', 422, 'Text validation is only allowed on text fields');
+  }
+  const parsed = zSignFieldValidation.safeParse(validation);
+  if (!parsed.success) {
+    throw new DomainError('SIGN_INVALID_FIELD', 422, parsed.error.issues[0]?.message ?? 'Invalid text field validation');
+  }
+  const cleanedHint = parsed.data.hint ? parsed.data.hint.trim() : null;
+  const normalized: SignFieldValidation = {
+    preset: parsed.data.preset,
+    ...(parsed.data.minLength !== undefined && parsed.data.minLength !== null ? { minLength: parsed.data.minLength } : {}),
+    ...(parsed.data.maxLength !== undefined && parsed.data.maxLength !== null ? { maxLength: parsed.data.maxLength } : {}),
+    ...(cleanedHint ? { hint: cleanedHint } : {}),
+  };
+  return JSON.stringify(normalized);
 }
 
 export async function sendDraftEnvelope(

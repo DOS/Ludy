@@ -142,18 +142,18 @@ async function assertMinTargetSize(locator: Locator, label: string, minPx = 44):
 }
 
 async function measureSidebarChromeY(page: Page): Promise<{ switcherY: number; settingsY: number }> {
-  const sidebar = page.getByTestId('desktop-sidebar');
-  const switcher = sidebar.getByTestId('app-switcher-trigger');
-  const settings = sidebar.getByTestId('rail-settings-link');
-  await expect(switcher).toBeVisible();
+
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  const settings = page.getByTestId('rail-settings-link');
+  await expect(appRail).toBeVisible();
   await expect(settings).toBeVisible();
-  const switcherBox = await switcher.boundingBox();
+  const railBox = await appRail.boundingBox();
   const settingsBox = await settings.boundingBox();
   const result = {
-    switcherY: Math.round(switcherBox?.y ?? -1),
+    switcherY: Math.round(railBox?.y ?? -1),
     settingsY: Math.round(settingsBox?.y ?? -1),
   };
-  expect(result.switcherY, 'app-switcher-trigger y').toBeGreaterThanOrEqual(0);
+  expect(result.switcherY, 'app rail y').toBeGreaterThanOrEqual(0);
   expect(result.settingsY, 'rail-settings-link y').toBeGreaterThanOrEqual(0);
   return result;
 }
@@ -173,7 +173,7 @@ async function assertDesktopTopBarStability(
   const quickCreateBtn = topBar.getByTestId('shell-quick-capture-btn');
   const bellLink = topBar.getByTestId('topbar-notifications-link');
   const accountBtn = topBar.getByTestId('account-menu-trigger');
-  const railSettingsLink = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
+  const railSettingsLink = page.getByTestId('rail-settings-link');
 
   await expect(topBar.getByTestId('topbar-settings-link'), `${label} settings gear absent from top bar`).toHaveCount(0);
   for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, accountBtn, railSettingsLink]) {
@@ -358,8 +358,12 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             ).toBeLessThanOrEqual(1);
           }
           const desktopSidebar = page.getByTestId('desktop-sidebar');
-          const sidebarBox = await desktopSidebar.boundingBox();
-          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(240);
+          if (route.hasSecondaryNav) {
+            const sidebarBox = await desktopSidebar.boundingBox();
+            expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(192);
+          } else {
+            await expect(desktopSidebar, `${viewport.width}x${viewport.height} ${route.name} hides duplicate desktop sidebar`).toHaveCount(0);
+          }
 
           if (viewport.width === 768 && route.name === 'notifications') {
             // Shell switches to desktop top bar at md (768px), while Notifications stays single-column until lg (1024px).
@@ -382,7 +386,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(240);
+              .toBe(192);
             expect(await measureSidebarChromeY(page), '1280x800 ledger re-expanded sidebar 0px shift').toEqual(baselineChromeY);
           }
         }
@@ -614,7 +618,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('5b. invited member excludes finance_approvals and produces zero >=400 RPCs on /overview', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link').click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
@@ -642,9 +646,9 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
       await gotoChecked(memberPage, inviteLink, memberCsp, 'member onboarding');
       await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
-      await expect(memberPage.getByTestId('home-customize-btn')).toBeEnabled();
-      await expect(memberPage.getByTestId('overview-modular-blocks')).toBeVisible();
+      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
+      await expect(memberPage.getByTestId('vy-workspace-page')).toBeVisible();
+      await expect(memberPage.getByTestId('vy-today-brief-card')).toBeVisible();
       await memberPage.waitForLoadState('networkidle');
 
       // Attach listener after invite acceptance settles so InvitePage's invalidated invites.peek (409 INVITE_USED)

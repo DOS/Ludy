@@ -2,7 +2,7 @@
 // Built-in starter note templates and deterministic line-diff helper for version history (#3562, Notes v2 E3).
 // Pure TypeScript with no React imports, so it can be unit tested directly.
 
-export type StarterTemplateId = 'meeting-notes' | 'client-note' | 'process-sop' | 'weekly-work-log';
+export type StarterTemplateId = 'meeting-notes' | 'client-note' | 'weekly-work-log';
 
 export interface StarterNoteTemplate {
   id: StarterTemplateId;
@@ -56,26 +56,6 @@ const STARTER_VI: readonly StarterNoteTemplate[] = [
       '- [ ] ',
     ].join('\n'),
     tags: ['khach-hang'],
-  },
-  {
-    id: 'process-sop',
-    name: 'SOP quy trình',
-    description: 'Mục đích, khi nào áp dụng, các bước thực hiện và điểm kiểm tra chất lượng',
-    title: 'Quy trình thực hiện (SOP)',
-    body: [
-      '## Mục đích & phạm vi',
-      '- Khi nào dùng: ',
-      '- Người phụ trách: ',
-      '',
-      '## Các bước thực hiện',
-      '- [ ] Bước 1: ',
-      '- [ ] Bước 2: ',
-      '- [ ] Bước 3: ',
-      '',
-      '## Lưu ý & kiểm tra trước khi hoàn tất',
-      '- ',
-    ].join('\n'),
-    tags: ['sop', 'quy-trinh'],
   },
   {
     id: 'weekly-work-log',
@@ -143,26 +123,6 @@ const STARTER_EN: readonly StarterNoteTemplate[] = [
       '- [ ] ',
     ].join('\n'),
     tags: ['client'],
-  },
-  {
-    id: 'process-sop',
-    name: 'Process SOP',
-    description: 'Purpose, trigger, step-by-step checklist and quality checks',
-    title: 'Standard operating procedure (SOP)',
-    body: [
-      '## Purpose & scope',
-      '- When to use: ',
-      '- Owner: ',
-      '',
-      '## Steps',
-      '- [ ] Step 1: ',
-      '- [ ] Step 2: ',
-      '- [ ] Step 3: ',
-      '',
-      '## Checks before completion',
-      '- ',
-    ].join('\n'),
-    tags: ['sop', 'process'],
   },
   {
     id: 'weekly-work-log',
@@ -316,4 +276,31 @@ export function computeNoteVersionDiff(
     removedLines,
     lines,
   };
+}
+
+export interface NoteVersionLineDelta {
+  addedLines: number;
+  removedLines: number;
+}
+
+/**
+ * Computes per-version line deltas (+N / -M) for a newest-first snapshot list by diffing each
+ * snapshot against its immediate older predecessor (or an empty document for the oldest retained snapshot).
+ */
+export function computeVersionLineDeltas(
+  versions: ReadonlyArray<{ id: string; title: string; body: string; tags: readonly string[] }>,
+): ReadonlyMap<string, NoteVersionLineDelta> {
+  const deltas = new Map<string, NoteVersionLineDelta>();
+  const emptySnapshot = { title: '', body: '', tags: [] as readonly string[] };
+  for (let i = 0; i < versions.length; i += 1) {
+    const version = versions[i];
+    if (!version) continue;
+    const predecessor = versions[i + 1] ?? emptySnapshot;
+    const diff = computeNoteVersionDiff(predecessor, version);
+    deltas.set(version.id, {
+      addedLines: diff.addedLines,
+      removedLines: diff.removedLines,
+    });
+  }
+  return deltas;
 }
