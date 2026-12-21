@@ -41,25 +41,25 @@ describe('labelledFactOf: the counts a brief fact labels', () => {
 
 describe('sentenceCountsOf: the label a sentence gives a count', () => {
   it('reads the wordings of the allow-list, after the figure or before it, and a fraction as signed over total', () => {
-    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', classes: ['overdue'] }]);
-    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', classes: ['open_docs'] }]);
+    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', classes: ['overdue'], subjects: ['invoices'] }]);
+    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', classes: ['open_docs'], subjects: ['invoices'] }]);
     expect(sentenceCountsOf('1 trên 2 người đã ký')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
     expect(sentenceCountsOf('Đã ký: 1 trên 2')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
     expect(sentenceCountsOf('Ký được 1 trên tổng số 2 người')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
-    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'] }]);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'], subjects: [] }]);
   });
 
   it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
-    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'] }]);
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [] }]);
     expect(sentenceCountsOf('Hóa đơn trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
   });
 });
@@ -186,7 +186,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION])).toBe(true);
     expect(briefFiguresPaired('Còn 2 nghĩa vụ chờ xử lý.', [OBLIGATION])).toBe(true);
     expect(briefFiguresPaired('Còn 2 nghĩa vụ.', [OBLIGATION])).toBe(true);
-    expect(sentenceCountsOf('Còn 1 nghĩa vụ quá hạn')).toEqual([{ value: '1', classes: ['overdue'] }]);
+    expect(sentenceCountsOf('Còn 1 nghĩa vụ quá hạn')).toEqual([{ value: '1', classes: ['overdue'], subjects: ['obligations'] }]);
   });
 
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
@@ -202,6 +202,6 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Hợp đồng có tổng 2 người.', [SIGN])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có tổng 2 bên.', [SIGN])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng bơ mới có 1 trên tổng 2 người đã ký.', [SIGN])).toBe(true);
-    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'] }]);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'], subjects: [] }]);
   });
 });

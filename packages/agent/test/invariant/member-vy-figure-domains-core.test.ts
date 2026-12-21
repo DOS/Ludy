@@ -11,11 +11,28 @@ const SIGN_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cun
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+const OBLIGATION_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 1 pending obligation (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
+const RECEIVABLE_3_2 = 'Customer receivable for Tiệm Bánh Nắng Mai: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
+const PAYABLE_3 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
+
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // an obligation noun with its qualifier is that qualifier's count, not the pending total
   ['Còn 2 nghĩa vụ quá hạn.', [OBLIGATION]],
   ['Còn 1 nghĩa vụ chờ xử lý.', [OBLIGATION]],
   ['Còn 2 nghĩa vụ quá hạn, 1 nghĩa vụ đang chờ.', [OBLIGATION]],
+  // a head noun counts its own kind of fact: "nghĩa vụ" is no invoice and "hóa đơn" no obligation, whichever qualifier stands beside it (two facts of one party, one fact with the wrong subject)
+  ['Còn 2 nghĩa vụ quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Tiệm Bánh Nắng Mai còn 2 nghĩa vụ quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 3 nghĩa vụ mở.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 3 nghĩa vụ chưa trả.', [OBLIGATION_1, PAYABLE_3]],
+  ['Có 1 nghĩa vụ quá hạn.', [RECEIVABLE]],
+  ['Có 2 nghĩa vụ mở.', [RECEIVABLE]],
+  ['Có 2 nghĩa vụ chưa trả.', [RECEIVABLE]],
+  ['Có 2 nghĩa vụ chưa trả.', [PAYABLE_3]],
+  ['Hợp đồng có 1 nghĩa vụ đã ký.', [SIGN]],
+  ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
+  ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
+  ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],
   // a clause of the same kind of fact still labels the count before it
   ['Khách sạn Biển Xanh có 2 hóa đơn mở, quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có 2 hóa đơn mở nhưng quá hạn.', [RECEIVABLE]],

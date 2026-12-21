@@ -337,7 +337,7 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): 
     if (clauseDays.length === 0 && clauseFigures.length === 0) {
       if (previous !== null) {
         const classes = keepSameDomain(previous.count.classes, orphanClassesOf(clauseNoDays));
-        if (classes.length > 0 && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes }], h.labelled as LabelledFact))) return false;
+        if (classes.length > 0 && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes, subjects: previous!.count.subjects }], h.labelled as LabelledFact))) return false;
       }
       continue;
     }
