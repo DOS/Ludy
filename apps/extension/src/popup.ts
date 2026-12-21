@@ -269,7 +269,6 @@ let agendaRead: { key: string; promise: Promise<AgendaNext | null> } | null = nu
 let agendaPrepRead: { key: string; promise: Promise<AgendaPrep | null> } | null = null;
 let agendaRefreshing = false;
 let agendaRefreshSeq = 0;
-let prepCopyOpSeq = 0;
 let activeAgendaScopeKey = '';
 const collapsedPrepIds = new Set<string>();
 let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
@@ -278,13 +277,58 @@ let serverModules: { apiAddress: string; promise: Promise<readonly string[] | nu
 // this org until org switch or sign-out.
 let strictOrg = false;
 const CONFIG_DISCOVERY_TIMEOUT_MS = 3_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const TITLE_MAX_CODE_POINTS = 200;
-const CONTROL_OR_BIDI_GLOBAL_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029]+/gu;
+// Strips control, bidi override/isolate, lone-surrogate, and invisible spoofing characters (including \p{Cf} ZWJ/ZWNJ)
+// before untrusted strings reach DOM text or aria-label attributes.
+const UNTRUSTED_INVISIBLE_OR_CONTROL_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u2800\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)/u;
+
+function isLineBreakOrTab(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0b ||
+    cp === 0x0c ||
+    cp === 0x0d ||
+    cp === 0x85 ||
+    cp === 0x2028 ||
+    cp === 0x2029
+  );
+}
+
+function sanitizeDisplayTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (isLineBreakOrTab(cp)) {
+      out += ' ';
+      continue;
+    }
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    if (UNTRUSTED_INVISIBLE_OR_CONTROL_RE.test(ch)) continue;
+    out += ch;
+  }
+  return out.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
 
 function sanitizeFillTitle(raw: string): string {
-  const cleaned = raw.toWellFormed().replace(CONTROL_OR_BIDI_GLOBAL_RE, '');
+  let cleaned = '';
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) continue;
+    if (cp === 0x2028 || cp === 0x2029 || UNTRUSTED_INVISIBLE_OR_CONTROL_RE.test(ch)) continue;
+    cleaned += ch;
+  }
   const codePoints = Array.from(cleaned);
   return codePoints.length <= TITLE_MAX_CODE_POINTS ? cleaned : codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('');
+}
+
+function formatSafeClock(elapsedMs: number): string {
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return '00:00';
+  return formatClock(elapsedMs);
 }
 const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, T.recordingIdle]);
 // Cache definitive non-owned checks per popup open so secondary re-renders never re-query the same meetingId (#4725, #10009).
@@ -326,7 +370,6 @@ function resetAgendaState(): void {
   agendaPrepRead = null;
   collapsedPrepIds.clear();
   activeAgendaScopeKey = '';
-  prepCopyOpSeq += 1;
   agendaRefreshing = false;
   agendaRefreshSeq += 1;
 }
@@ -506,15 +549,19 @@ function recordingBanner(
 ): Node[] {
   const isPaused = recording.paused === true;
   const elapsedMsNow = (): number => recordingElapsedMs(recording, Date.now());
-  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor(elapsedMsNow() / 1000)));
+  const elapsedSecondsNow = (): number => {
+    const ms = elapsedMsNow();
+    return Number.isFinite(ms) && ms > 0 ? Math.min(86_400, Math.floor(ms / 1000)) : 0;
+  };
   const clock = h('span', { class: isPaused ? 'rec rec-paused' : 'rec' });
   let bookmarkBtn: HTMLButtonElement | null = null;
   let syncComposerTimestamp: (() => void) | null = null;
   const updateClock = () => {
     const elapsedMs = elapsedMsNow();
-    clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatClock(elapsedMs)}`;
+    const safeElapsedMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+    clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatSafeClock(safeElapsedMs)}`;
     if (bookmarkBtn) {
-      bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
+      bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(safeElapsedMs / 1000)));
     }
     syncComposerTimestamp?.();
   };
@@ -814,7 +861,12 @@ function recordingBanner(
     }, 1000);
     ticker = id;
   });
-  const label = scopeMatch === 'same' ? recording.title : scopeMatch === 'unverified' ? T.recordingVerifying : T.recordingOtherOrg;
+  const label =
+    scopeMatch === 'same'
+      ? sanitizeDisplayTitle(recording.title) || T.agendaUntitled
+      : scopeMatch === 'unverified'
+        ? T.recordingVerifying
+        : T.recordingOtherOrg;
   const hasActiveVideo = recording.keepVideo && recording.videoMissing !== true;
   const captureModePills: Node[] =
     scopeMatch === 'same'
@@ -1338,7 +1390,7 @@ async function signedInView(
         }
       }
       const current = await loadState(area);
-      const currentAccount = current.accounts[account.orgId];
+      const currentAccount = Object.hasOwn(current.accounts, account.orgId) ? current.accounts[account.orgId] : undefined;
       if (current.apiAddress === state.apiAddress && currentAccount?.token === account.token) {
         const nextTokenId = me.tokenId && currentAccount.tokenId !== me.tokenId ? me.tokenId : currentAccount.tokenId;
         const nextSavedOrgName = nextOrgName && currentAccount.orgName !== nextOrgName ? nextOrgName : currentAccount.orgName;
@@ -2484,6 +2536,16 @@ async function meetingsView(
 }
 
 function formatRecentRecordedAt(recordedAtMs: number): string {
+  if (
+    typeof recordedAtMs !== 'number' ||
+    !Number.isFinite(recordedAtMs) ||
+    recordedAtMs <= 0 ||
+    recordedAtMs > MAX_DATE_MS
+  ) {
+    return '';
+  }
+  const date = new Date(recordedAtMs);
+  if (Number.isNaN(date.getTime())) return '';
   try {
     return new Intl.DateTimeFormat(popupLang() === 'en' ? 'en-GB' : 'vi-VN', {
       day: '2-digit',
@@ -2491,7 +2553,7 @@ function formatRecentRecordedAt(recordedAtMs: number): string {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).format(new Date(recordedAtMs));
+    }).format(date);
   } catch {
     return '';
   }
@@ -2652,8 +2714,13 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
 
   const buildRecentItem = (item: RecentMeetingEntry): HTMLElement => {
     const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
+    const safeTitle = sanitizeDisplayTitle(item.title) || T.agendaUntitled;
     const timeText = formatRecentRecordedAt(item.recordedAtMs);
-    const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
+    const durationMs =
+      typeof item.lengthSeconds === 'number' && Number.isFinite(item.lengthSeconds) && item.lengthSeconds > 0
+        ? item.lengthSeconds * 1000
+        : Number.NaN;
+    const durationText = Number.isFinite(durationMs) && durationMs > 0 ? formatClock(durationMs) : '';
     const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
     return h(
       'li',
@@ -2661,7 +2728,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
       h(
         'div',
         { class: 'recent-main' },
-        h('span', { class: 'recent-title', title: item.title }, item.title),
+        h('span', { class: 'recent-title', title: safeTitle }, safeTitle),
         h(
           'div',
           { class: 'recent-meta' },
@@ -2678,7 +2745,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
               {
                 type: 'button',
                 class: 'btn-outline btn-xs recent-copy-link',
-                'aria-label': `${T.recentCopyLink}: ${item.title}`,
+                'aria-label': `${T.recentCopyLink}: ${safeTitle}`,
                 onclick: () => void copyRecentLink(openUrl),
               },
               T.recentCopyLink,
@@ -2688,7 +2755,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
               {
                 type: 'button',
                 class: 'btn-secondary btn-sm recent-open',
-                'aria-label': `${T.recentOpen}: ${item.title}`,
+                'aria-label': `${T.recentOpen}: ${safeTitle}`,
                 onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
               },
               T.recentOpen,
@@ -2835,19 +2902,42 @@ function renderAgendaPrepCard(
   initialOpen: boolean,
 ): Node {
   const prevDate = formatPrepShortDate(item.previousMeetingDate);
-  const fromLine = T.agendaPrepFrom.replace('{title}', () => (prevDate ? `${item.previousMeetingTitle} (${prevDate})` : item.previousMeetingTitle));
-  const countSummary = formatAgendaPrepCounts(item, {
-    actionOne: T.agendaPrepCountActionOne,
-    actionMany: T.agendaPrepCountActionMany,
-    decisionOne: T.agendaPrepCountDecisionOne,
-    decisionMany: T.agendaPrepCountDecisionMany,
-  });
+  const safePrevTitle = sanitizeDisplayTitle(item.previousMeetingTitle);
+  const prepAriaTitle = safePrevTitle || T.agendaUntitled;
+  const fromTarget = safePrevTitle
+    ? prevDate
+      ? `${safePrevTitle} (${prevDate})`
+      : safePrevTitle
+    : prevDate || T.agendaUntitled;
+  const fromLine = T.agendaPrepFrom.replace('{title}', () => fromTarget);
+  const visibleActions = item.openActions
+    .slice(0, 3)
+    .map((action) => ({
+      title: sanitizeDisplayTitle(action.title),
+      dueDate: action.dueDate?.trim() || null,
+    }))
+    .filter((action) => action.title !== '');
+  const visibleDecisions = item.decisions
+    .slice(0, 3)
+    .map((decision) => sanitizeDisplayTitle(decision))
+    .filter((decision) => decision !== '');
+  const countSummary = formatAgendaPrepCounts(
+    { openActions: visibleActions, decisions: visibleDecisions },
+    {
+      actionOne: T.agendaPrepCountActionOne,
+      actionMany: T.agendaPrepCountActionMany,
+      decisionOne: T.agendaPrepCountDecisionOne,
+      decisionMany: T.agendaPrepCountDecisionMany,
+    },
+  );
   const copyStatusEl = h('p', {
     class: 'note agenda-prep-copy-status',
     role: 'status',
     'aria-live': 'polite',
     hidden: true,
   });
+  let cardCopyOpSeq = 0;
+  const cardAgendaEpoch = agendaRefreshSeq;
   const copyPrepBrief = async (): Promise<void> => {
     const payload = formatAgendaPrepForCopy(
       item,
@@ -2862,7 +2952,7 @@ function renderAgendaPrepCard(
       { todayIso },
     );
     if (!payload) return;
-    const opSeq = ++prepCopyOpSeq;
+    const opSeq = ++cardCopyOpSeq;
     let copied = false;
     try {
       await navigator.clipboard.writeText(payload);
@@ -2870,7 +2960,14 @@ function renderAgendaPrepCard(
     } catch {
       copied = false;
     }
-    if (opSeq !== prepCopyOpSeq || activeAgendaScopeKey !== agendaScopeKey || !copyStatusEl.isConnected) return;
+    if (
+      opSeq !== cardCopyOpSeq ||
+      cardAgendaEpoch !== agendaRefreshSeq ||
+      activeAgendaScopeKey !== agendaScopeKey ||
+      !copyStatusEl.isConnected
+    ) {
+      return;
+    }
     copyStatusEl.textContent = copied ? T.agendaPrepCopied : T.agendaPrepCopyFailed;
     copyStatusEl.className = copied ? 'note agenda-prep-copy-status' : 'note agenda-prep-copy-status is-error';
     copyStatusEl.hidden = false;
@@ -2901,7 +2998,7 @@ function renderAgendaPrepCard(
     h(
       'div',
       { class: 'agenda-prep-body' },
-      item.openActions.length > 0
+      visibleActions.length > 0
         ? h(
             'div',
             { class: 'agenda-prep-section' },
@@ -2909,14 +3006,13 @@ function renderAgendaPrepCard(
             h(
               'ul',
               { class: 'agenda-prep-list' },
-              ...item.openActions.slice(0, 3).map((action) => {
-                const dueDate = action.dueDate?.trim() || null;
-                const overdue = isPrepActionOverdue(dueDate, todayIso);
+              ...visibleActions.map((action) => {
+                const overdue = isPrepActionOverdue(action.dueDate, todayIso);
                 return h(
                   'li',
                   { class: overdue ? 'agenda-prep-row is-overdue' : 'agenda-prep-row' },
                   h('span', { class: 'agenda-prep-text' }, action.title),
-                  dueDate
+                  action.dueDate
                     ? h(
                         'span',
                         { class: 'agenda-prep-due-group' },
@@ -2924,7 +3020,7 @@ function renderAgendaPrepCard(
                         h(
                           'span',
                           { class: overdue ? 'agenda-prep-due is-overdue' : 'agenda-prep-due' },
-                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(dueDate)),
+                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(action.dueDate!)),
                         ),
                       )
                     : null,
@@ -2933,7 +3029,7 @@ function renderAgendaPrepCard(
             ),
           )
         : null,
-      item.decisions.length > 0
+      visibleDecisions.length > 0
         ? h(
             'div',
             { class: 'agenda-prep-section' },
@@ -2941,7 +3037,7 @@ function renderAgendaPrepCard(
             h(
               'ul',
               { class: 'agenda-prep-list' },
-              ...item.decisions.slice(0, 3).map((decision) => h('li', { class: 'agenda-prep-row' }, h('span', { class: 'agenda-prep-text' }, decision))),
+              ...visibleDecisions.map((decision) => h('li', { class: 'agenda-prep-row' }, h('span', { class: 'agenda-prep-text' }, decision))),
             ),
           )
         : null,
@@ -2953,7 +3049,7 @@ function renderAgendaPrepCard(
           {
             type: 'button',
             class: 'btn-secondary btn-sm agenda-prep-copy',
-            'aria-label': `${T.agendaPrepCopy}: ${item.previousMeetingTitle}`,
+            'aria-label': `${T.agendaPrepCopy}: ${prepAriaTitle}`,
             onclick: () => void copyPrepBrief(),
           },
           T.agendaPrepCopy,
@@ -2964,7 +3060,7 @@ function renderAgendaPrepCard(
               {
                 type: 'button',
                 class: 'btn-secondary btn-sm agenda-prep-open',
-                'aria-label': `${T.agendaPrepOpen}: ${item.previousMeetingTitle}`,
+                'aria-label': `${T.agendaPrepOpen}: ${prepAriaTitle}`,
                 onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
               },
               T.agendaPrepOpen,
@@ -2990,22 +3086,19 @@ function setAgendaRefreshButtonState(refreshing: boolean): void {
   else btn.removeAttribute?.('aria-busy');
 }
 
-async function refreshAgenda(expectedToken: string, expectedScopeKey: string): Promise<void> {
+async function refreshAgenda(expectedScope: ActiveAccountScope, expectedScopeKey: string): Promise<void> {
   if (agendaRefreshing) return;
   const seq = ++agendaRefreshSeq;
   agendaRefreshing = true;
   setAgendaRefreshButtonState(true);
   agendaRead = null;
   agendaPrepRead = null;
-  prepCopyOpSeq += 1;
   try {
-    const current = await loadState(area).catch(() => null);
-    const currentAccount = current ? activeAccount(current) : null;
+    const currentScope = await readActiveAccountScope();
     if (
       seq !== agendaRefreshSeq ||
       activeAgendaScopeKey !== expectedScopeKey ||
-      !currentAccount ||
-      currentAccount.token !== expectedToken
+      !isSameSignedInScope(expectedScope, currentScope)
     ) {
       return;
     }
@@ -3051,7 +3144,13 @@ async function agendaView(
     };
   }
   if (me.features.agenda !== true) return { beforeCard: [], afterCard: [] };
-  const agendaScopeKey = `${state.apiAddress}\0${me.orgId}\0${token}`;
+  const agendaScopeKey = `${state.apiAddress}\0${me.orgId}\0${me.tokenId}`;
+  const refreshExpectedScope: ActiveAccountScope = {
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
+    orgId: me.orgId,
+    tokenId: me.tokenId || null,
+  };
   const sameScope = activeAgendaScopeKey === agendaScopeKey;
   // Read once for each scope while this popup is open: a redraw (a language toggle, a copied notice, a filled title) does not ask the server again, and each read is an audit row there.
   if (agendaRead?.key !== agendaScopeKey) {
@@ -3126,6 +3225,7 @@ async function agendaView(
           const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
           const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
           const countdown = formatAgendaCountdown(event.startsAt, event.endsAt, nowMs, T.agendaCountdown);
+          const safeEventTitle = sanitizeDisplayTitle(event.title) || T.agendaUntitled;
           return h(
             'li',
             { class: 'agenda-item' },
@@ -3135,13 +3235,23 @@ async function agendaView(
               h(
                 'span',
                 { class: 'agenda-event-main' },
-                agendaLine(T.agendaLine, T.agendaUntitled, event),
+                agendaLine(T.agendaLine, T.agendaUntitled, { ...event, title: sanitizeDisplayTitle(event.title) }),
                 countdown ? ' ' : null,
                 countdown
                   ? h('span', { class: 'agenda-countdown', 'data-tone': countdown.tone }, countdown.label)
                   : null,
               ),
-              h('button', { class: 'agenda-record btn-secondary btn-sm', disabled: starting, onclick: () => void fillTitle(event.title) }, T.agendaRecord),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'agenda-record btn-secondary btn-sm',
+                  'aria-label': `${T.agendaRecord}: ${safeEventTitle}`,
+                  disabled: starting,
+                  onclick: () => void fillTitle(event.title),
+                },
+                T.agendaRecord,
+              ),
             ),
             prepItem ? renderAgendaPrepCard(prepItem, openUrl, todayIso, agendaScopeKey, !(sameScope && collapsedPrepIds.has(prepItem.agendaId))) : null,
           );
@@ -3184,7 +3294,7 @@ async function agendaView(
                 id: 'agenda-refresh',
                 'aria-label': `${T.agendaRefresh}: ${T.agendaTitle}`,
                 ...(agendaRefreshing ? { disabled: true, 'aria-busy': 'true' } : {}),
-                onclick: () => void refreshAgenda(token, agendaScopeKey),
+                onclick: () => void refreshAgenda(refreshExpectedScope, agendaScopeKey),
               },
               agendaRefreshing ? T.agendaRefreshing : T.agendaRefresh,
             ),
@@ -3214,13 +3324,28 @@ async function fillTitle(title: string): Promise<void> {
   if (!starting) document.getElementById('title')?.focus();
 }
 
+function formatLostTime(atMs: number): string {
+  if (typeof atMs !== 'number' || !Number.isFinite(atMs) || atMs <= 0 || atMs > MAX_DATE_MS) {
+    return '';
+  }
+  const date = new Date(atMs);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
-  const time = new Date(lost.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = formatLostTime(lost.at);
+  const safeLostTitle = sanitizeDisplayTitle(lost.title) || T.agendaUntitled;
+  const heading = time ? T.lostLine.replace('{time}', () => time) : T.lostTitle;
   const isUnscopedLegacy = !lost.orgId && !lost.tokenId;
   const details =
     scopeMatch === 'same'
       ? [
-          h('p', {}, `${lost.title}: ${T.lostReasons[lost.reason]}`),
+          h('p', {}, `${safeLostTitle}: ${T.lostReasons[lost.reason]}`),
           h('p', { class: 'note' }, lost.uploaded ? T.lostUploaded : T.lostKept),
           h(
             'button',
@@ -3256,7 +3381,7 @@ function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
     h(
       'div',
       { class: 'lost', id: 'lost', role: 'alert' },
-      h('strong', {}, T.lostLine.replace('{time}', time)),
+      h('strong', {}, heading),
       ...details,
     ),
   ];
@@ -3653,16 +3778,16 @@ async function startRecording(): Promise<void> {
       notice = Object.hasOwn(T.blockers, reply.reason) ? T.blockers[reply.reason] : T.blockers.setup;
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
       if (reply.reason === 'captureRunning') {
-        const since = reply.held ? new Date(reply.held.since) : null;
+        const sinceTime = reply.held ? formatLostTime(Date.parse(reply.held.since)) : '';
         const kindLabel =
           reply.held && Object.hasOwn(T.captureKinds, reply.held.kind)
             ? T.captureKinds[reply.held.kind]
             : undefined;
         notice =
-          reply.held && kindLabel && since && !Number.isNaN(since.getTime())
+          reply.held && kindLabel && sinceTime
             ? (reply.held.own === true ? T.blockers.captureRunningOwn : T.blockers.captureRunning)
                 .replace('{kind}', kindLabel)
-                .replace('{time}', since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+                .replace('{time}', () => sinceTime)
             : T.blockers.captureRunningUnknown;
       }
       if (reply.reason === 'consentPolicy') {
@@ -3834,7 +3959,8 @@ async function stopRecording(): Promise<void> {
     stopping = false;
   }
   const afterScope = await readActiveAccountScope();
-  if (sameActiveAccountScope(beforeScope, afterScope)) {
+  const sameScope = sameActiveAccountScope(beforeScope, afterScope);
+  if (sameScope) {
     notice =
       !reply || (!reply.ok && reply.reason === 'error')
         ? T.stopFailed
@@ -3843,18 +3969,18 @@ async function stopRecording(): Promise<void> {
           : reply.uploaded
             ? T.uploaded
             : T.uploadFailed;
+    if (reply?.ok || (reply && !reply.ok && reply.reason === 'idle')) {
+      resetLiveNoteState();
+      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
+    }
+    if (reply?.ok && typeof reply.meetingId === 'string' && reply.meetingId.trim().length > 0) {
+      const staleRec = (await area.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+      if (staleRec?.meetingId === reply.meetingId) {
+        await area.remove(RECORDING_KEY).catch(() => undefined);
+      }
+    }
   } else if (notice === T.uploading) {
     notice = '';
-  }
-  if (reply?.ok || (reply && !reply.ok && reply.reason === 'idle')) {
-    resetLiveNoteState();
-    await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
-  }
-  if (reply?.ok) {
-    const staleRec = (await area.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-    if (staleRec?.meetingId === reply.meetingId) {
-      await area.remove(RECORDING_KEY).catch(() => undefined);
-    }
   }
   // Reflect stop result (or retained Stop on error) immediately without waiting for slow/hung /me (#4725).
   await mountShellAfterStorageRead();
@@ -3953,10 +4079,18 @@ async function confirmDiscardRecording(
 ): Promise<void> {
   if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
   const opSeq = discardOpSeq;
+  const expectedScope: ActiveAccountScope = {
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
+    orgId: me.orgId,
+    tokenId: me.tokenId || null,
+  };
   inFlightDiscardIds.add(meta.id);
   try {
     await render();
     if (opSeq !== discardOpSeq) return;
+    const afterRenderScope = await readActiveAccountScope();
+    if (opSeq !== discardOpSeq || !sameActiveAccountScope(expectedScope, afterRenderScope)) return;
     await reportEnded(client, meta);
     await store.remove(meta.id);
     await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
@@ -3966,7 +4100,10 @@ async function confirmDiscardRecording(
     if (opSeq === discardOpSeq) {
       inFlightDiscardIds.delete(meta.id);
       const latestState = await loadState(area).catch(() => null);
-      const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
+      const currentAcc =
+        latestState !== null && Object.hasOwn(latestState.accounts, me.orgId)
+          ? latestState.accounts[me.orgId]
+          : undefined;
       const sameActiveOrg =
         latestState !== null &&
         currentAcc !== undefined &&
@@ -4008,7 +4145,10 @@ async function retryPendingRecording(
     uploadedOk = false;
   } finally {
     const latestState = await loadState(area).catch(() => null);
-    const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
+    const currentAcc =
+      latestState !== null && Object.hasOwn(latestState.accounts, me.orgId)
+        ? latestState.accounts[me.orgId]
+        : undefined;
     const stillSignedIn =
       latestState !== null &&
       currentAcc !== undefined &&
@@ -4025,9 +4165,12 @@ async function retryPendingRecording(
       if (recentKey) {
         await recordRecentMeeting(area, recentKey, {
           meetingId: meta.meetingId,
-          title: meta.title,
+          title: sanitizeDisplayTitle(meta.title) || T.agendaUntitled,
           recordedAtMs: Date.now(),
-          lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
+          lengthSeconds:
+            typeof meta.elapsedMs === 'number' && Number.isFinite(meta.elapsedMs) && meta.elapsedMs > 0
+              ? Math.max(0, Math.round(meta.elapsedMs / 1000))
+              : 0,
           status: 'uploaded',
         }).catch(() => undefined);
       }
@@ -4079,7 +4222,11 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
     }
   }
   if (unscoped.length > 0) void verifyLegacyPending(unscoped, state, me, token);
-  idle.sort((a, b) => a.startedAt - b.startedAt);
+  idle.sort((a, b) => {
+    const aStarted = typeof a.startedAt === 'number' && Number.isFinite(a.startedAt) ? a.startedAt : Number.MAX_SAFE_INTEGER;
+    const bStarted = typeof b.startedAt === 'number' && Number.isFinite(b.startedAt) ? b.startedAt : Number.MAX_SAFE_INTEGER;
+    return aStarted - bStarted;
+  });
   if (idle.length === 0) return [];
   return [
     h(
@@ -4087,6 +4234,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       { class: 'card' },
       h('h2', {}, T.pending),
       ...idle.map((meta) => {
+        const safeMetaTitle = sanitizeDisplayTitle(meta.title) || T.agendaUntitled;
         const isConfirming = confirmDiscardId === meta.id;
         const isBusy = inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
         const actions = isConfirming
@@ -4101,7 +4249,9 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                 h(
                   'button',
                   {
+                    type: 'button',
                     class: 'btn-danger btn-sm',
+                    'aria-label': `${T.discardConfirmAction}: ${safeMetaTitle}`,
                     disabled: isBusy,
                     'aria-busy': isBusy ? 'true' : undefined,
                     onclick: () => void confirmDiscardRecording(state, me, client, meta),
@@ -4111,8 +4261,10 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                 h(
                   'button',
                   {
+                    type: 'button',
                     class: 'btn-secondary btn-sm',
                     id: `pending-confirm-cancel-${meta.id}`,
+                    'aria-label': `${T.discardCancel}: ${safeMetaTitle}`,
                     disabled: isBusy,
                     onclick: () => {
                       if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
@@ -4130,8 +4282,10 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
               h(
                 'button',
                 {
+                  type: 'button',
                   class: 'btn-secondary btn-sm',
                   id: `pending-retry-${meta.id}`,
+                  'aria-label': `${T.retry}: ${safeMetaTitle}`,
                   disabled: isBusy || retryBusyId !== null,
                   onclick: () => void retryPendingRecording(state, me, client, meta),
                 },
@@ -4140,8 +4294,10 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
               h(
                 'button',
                 {
+                  type: 'button',
                   class: 'btn-outline btn-sm',
                   id: `pending-discard-${meta.id}`,
+                  'aria-label': `${T.discard}: ${safeMetaTitle}`,
                   disabled: isBusy,
                   'aria-busy': isBusy ? 'true' : undefined,
                   onclick: () => {
@@ -4156,7 +4312,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
         return h(
           'div',
           { class: 'pending-row' },
-          h('span', {}, `${meta.title} (${formatClock(meta.elapsedMs)})`),
+          h('span', {}, `${safeMetaTitle} (${formatSafeClock(meta.elapsedMs)})`),
           actions,
         );
       }),
