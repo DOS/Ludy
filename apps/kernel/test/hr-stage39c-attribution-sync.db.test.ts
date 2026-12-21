@@ -650,7 +650,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       [o.orgId, scopedMember, o.entityId, o.owner],
     );
     await expect(
-      o.query(scopedMember, 'finance.sales_order.settlement', { orderIds: [order1.orderId] }),
+      o.query(scopedMember, 'finance.sales_order.settlement', { orderIds: [orderPaid.orderId] }),
     ).rejects.toMatchObject({ status: 403, code: SIGNAL_PARTIAL_VIEW_CODE });
     await expect(
       o.query(scopedMember, 'finance.sales_order.period_activity', {
@@ -1372,8 +1372,11 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     });
     const janLineA = janSheet.lines.find((l) => l.employeeId === o.empAId)!;
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: janLineA.lineId,
-      inputs: { kpiCommission: '999000' },
+      lineId: janLineA.id,
+      inputs: {
+        ...janLineA.inputs,
+        kpiCommission: '999000',
+      },
     });
 
     await expect(

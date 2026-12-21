@@ -3516,13 +3516,24 @@ export const commissionClawbackScan = defineQuery({
         financeLookup.available &&
         line.settlement_state === 'paid' &&
         finFact !== undefined &&
-        finFact.state !== 'paid'
+        (finFact.state !== 'paid' ||
+          (crmFact !== undefined && !isOrderFullyCollected131(crmFact, finFact)))
       ) {
         reason = 'settlement_reversed';
         const billedDec = money(finFact.orderBilledTotal ?? finFact.issuedTotal);
         const openDec = money(finFact.orderOpenAmount ?? finFact.openAmount);
-        if (billedDec.greaterThan(ZERO) && openDec.greaterThan(ZERO) && openDec.lessThan(billedDec)) {
-          const ratio = openDec.mul(HUNDRED).div(billedDec).toDecimalPlaces(3);
+        const collectedDec = billedDec.minus(openDec).greaterThan(ZERO)
+          ? billedDec.minus(openDec)
+          : ZERO;
+        const orderTotalDec = crmFact !== undefined ? money(crmFact.total) : ZERO;
+        const baselineDec = orderTotalDec.greaterThan(billedDec) ? orderTotalDec : billedDec;
+        const shortfallDec = baselineDec.minus(collectedDec);
+        if (
+          baselineDec.greaterThan(ZERO) &&
+          shortfallDec.greaterThan(ZERO) &&
+          shortfallDec.lessThan(baselineDec)
+        ) {
+          const ratio = shortfallDec.mul(HUNDRED).div(baselineDec).toDecimalPlaces(3);
           suggestedRefundRatioPct = ratio.greaterThan(HUNDRED)
             ? '100.000'
             : ratio.lessThanOrEqualTo(ZERO)
@@ -3539,6 +3550,17 @@ export const commissionClawbackScan = defineQuery({
         refundRatioPct: suggestedRefundRatioPct,
       });
 
+      const currentSettlementState =
+        finFact === undefined
+          ? null
+          : finFact.state === 'paid' &&
+              crmFact !== undefined &&
+              !isOrderFullyCollected131(crmFact, finFact)
+            ? money(finFact.orderBilledTotal ?? finFact.issuedTotal).greaterThan(ZERO)
+              ? 'partly_paid'
+              : 'not_invoiced'
+            : finFact.state;
+
       candidates.push({
         sourceLineId: line.id,
         originalPeriodMonth: line.period_month,
@@ -3550,7 +3572,7 @@ export const commissionClawbackScan = defineQuery({
         originalCommissionAmountVnd: line.commission_amount_vnd,
         reason,
         currentOrderStatus: crmFact?.status ?? null,
-        currentSettlementState: finFact?.state ?? null,
+        currentSettlementState,
         suggestedRefundRatioPct: cb.refundRatioPct,
         suggestedClawbackAmountVnd: cb.clawbackAmountVnd,
         hasExistingClawback: existingClawbackSourceIds.has(line.id),
