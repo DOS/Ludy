@@ -18,9 +18,89 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
+import { clockNow, stripUnsafeUnicode } from './transcript.ts';
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const cut = (value: string, max: number): string => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
+const MAX_HELPER_BATCH_IDS = 200;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+/** Canonicalizes a UUID string (trim + lowercase) for consistent SQL, lock ordering, and map/set keys. */
+export function canonicalUuid(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+/** Canonicalizes, deduplicates (preserving first-seen order), and caps a UUID list to `max` unique non-empty entries. */
+export function canonicalizeUuidList(ids: readonly string[], max = MAX_HELPER_BATCH_IDS): string[] {
+  const limit = Math.max(0, Math.trunc(max));
+  if (limit === 0) return [];
+  const seen = new Set<string>();
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const id = canonicalUuid(raw);
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    if (seen.size >= limit) break;
+  }
+  return [...seen];
+}
+
+/** Parses a Date or timestamp string into a valid in-range Date (`0001-01-01`..`9999-12-31T16:59:59.999Z`), or `null` when invalid. */
+export function parseValidDate(value: unknown): Date | null {
+  let d: Date;
+  if (value instanceof Date) {
+    d = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    d = new Date(trimmed);
+  } else {
+    return null;
+  }
+  const ms = d.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? d : null;
+}
+
+/** Converts a Date or timestamp string to a canonical ISO 8601 UTC string, or `null` without throwing on invalid input. */
+export function toSafeIsoTimestamp(value: unknown): string | null {
+  const parsed = parseValidDate(value);
+  return parsed ? parsed.toISOString() : null;
+}
+
+/** Strips lone UTF-16 surrogates, C0/C1 controls, BiDi overrides, and invisible format characters, normalizes NFC, and collapses whitespace. */
+export function sanitizeBundleText(value: string): string {
+  if (typeof value !== 'string') return '';
+  return stripUnsafeUnicode(value).replace(/\s+/gu, ' ').trim();
+}
+
+/** Sanitizes bundle prose and truncates safely by Unicode code points without splitting surrogate pairs. */
+export function cut(value: string, max: number): string {
+  if (max <= 0) return '';
+  const cleaned = sanitizeBundleText(value);
+  if (cleaned === '') return '';
+  return Array.from(cleaned).slice(0, max).join('').trim();
+}
+
+function sanitizeOutwardList(raw: unknown, maxTextLen: number, maxItems: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = sanitizeBundleText(entry);
+    if (cleaned === '') continue;
+    const truncated = Array.from(cleaned).slice(0, maxTextLen).join('').trim();
+    if (truncated === '') continue;
+    // Check sanitized full text first (closes zero-width/BiDi obfuscation and truncation-split bypasses),
+    // plus truncated output and raw input (closes control-byte token-gluing edge cases).
+    if (holdsContactDetail(cleaned) || (truncated !== cleaned && holdsContactDetail(truncated)) || holdsContactDetail(entry)) {
+      continue;
+    }
+    out.push(truncated);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
 
 export const dyBundleMeetingSourceQuery = defineQuery({
   name: 'meetings.dy_bundle.source',
@@ -28,23 +108,24 @@ export const dyBundleMeetingSourceQuery = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<DyBundleMeetingSource | null> => {
     if (ctx.actor.type !== 'system') return null;
-    const now = new Date();
+    const now = clockNow(ctx);
     let meetingId: string;
     let publishedAt: string;
     if ('eventId' in input) {
+      const eventId = canonicalUuid(input.eventId);
       const ev = await ctx.trx
         .selectFrom('ludy_kernel.outbox_event')
         .select(['type', 'payload'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.eventId)
+        .where('id', '=', eventId)
         .executeTakeFirst();
       if (!ev || ev.type !== MINUTES_PUBLISHED_EVENT) return null;
       const parsed = zMinutesPublishedEvent.safeParse(ev.payload);
       if (!parsed.success) return null;
-      meetingId = parsed.data.meetingId;
-      publishedAt = parsed.data.publishedAt;
+      meetingId = canonicalUuid(parsed.data.meetingId);
+      publishedAt = toSafeIsoTimestamp(parsed.data.publishedAt) ?? now.toISOString();
     } else {
-      meetingId = input.meetingId;
+      meetingId = canonicalUuid(input.meetingId);
       publishedAt = now.toISOString();
     }
 
@@ -78,40 +159,32 @@ export const dyBundleMeetingSourceQuery = defineQuery({
     const row = rows[0]?.minutes;
     if (!row || typeof row !== 'object') return null;
     const rawDealIds = Array.isArray(row.dealIds) ? row.dealIds : [];
-    const dealIds = [...new Set(rawDealIds.filter((id): id is string => typeof id === 'string'))];
+    const dealIds = canonicalizeUuidList(
+      rawDealIds.filter((id): id is string => typeof id === 'string'),
+      MAX_HELPER_BATCH_IDS,
+    );
     if (dealIds.length === 0) return null;
 
-    const decisions = Array.isArray(row.decisions)
-      ? row.decisions
-          .filter((d): d is string => typeof d === 'string')
-          .map((d) => cut(d, 200))
-          .filter((d) => d !== '' && !holdsContactDetail(d))
-          .slice(0, 5)
-      : [];
-
-    const rawTitles = Array.isArray(row.actionItemTitles) ? row.actionItemTitles : [];
-    const actionItems = rawTitles
-      .filter((t): t is string => typeof t === 'string')
-      .map((t) => cut(t, 200))
-      .filter((t) => t !== '' && !holdsContactDetail(t))
-      .slice(0, 5);
+    const decisions = sanitizeOutwardList(row.decisions, 200, 5);
+    const actionItems = sanitizeOutwardList(row.actionItemTitles, 200, 5);
 
     const publishedActionItems = Array.isArray(row.publishedActionKeys)
       ? row.publishedActionKeys
           .filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
-          .map(([id, itemTitle]) => ({ id, title: itemTitle }))
+          .map(([id, itemTitle]) => ({ id: canonicalUuid(id), title: itemTitle }))
       : [];
 
-    const heldDate = new Date(row.startedAt ?? row.createdAt);
-    const title = cut(row.title, 160);
+    const canonicalMeetingId = typeof row.meetingId === 'string' && canonicalUuid(row.meetingId) !== '' ? canonicalUuid(row.meetingId) : meetingId;
+    const heldDate = parseValidDate(row.startedAt) ?? parseValidDate(row.createdAt) ?? now;
+    const title = cut(typeof row.title === 'string' ? row.title : '', 160);
     const heldOn = vnDay(heldDate);
-    const summary = cut(row.summary, 600);
+    const summary = cut(typeof row.summary === 'string' ? row.summary : '', 600);
     const stampObj = row.snapshotStamp && typeof row.snapshotStamp === 'object' ? (row.snapshotStamp as { meetingUpdatedAt?: unknown }) : null;
     const minutesVersion = computeMeetingMinutesVersion({
-      meetingId: row.meetingId,
+      meetingId: canonicalMeetingId,
       meetingTitle: typeof row.title === 'string' ? row.title : '',
       meetingUpdatedAt: typeof stampObj?.meetingUpdatedAt === 'string' ? stampObj.meetingUpdatedAt : '',
-      resultId: typeof row.resultId === 'string' ? row.resultId : '',
+      resultId: typeof row.resultId === 'string' ? canonicalUuid(row.resultId) : '',
       resultUpdatedAt: typeof row.resultUpdatedAt === 'string' ? row.resultUpdatedAt : '',
       publishedActionItems,
     });
@@ -119,7 +192,7 @@ export const dyBundleMeetingSourceQuery = defineQuery({
       .update(
         JSON.stringify({
           minutesVersion,
-          meetingId: row.meetingId,
+          meetingId: canonicalMeetingId,
           title,
           heldOn,
           summary,
@@ -131,7 +204,7 @@ export const dyBundleMeetingSourceQuery = defineQuery({
       )
       .digest('hex');
     return {
-      meetingId: row.meetingId,
+      meetingId: canonicalMeetingId,
       title,
       heldOn,
       publishedAt,
@@ -152,21 +225,23 @@ export interface PublishedMeetingSnapshot {
   minutesVersion: string;
 }
 
-/** Reads atomic published minutes snapshots (title, publishedAt, minutesVersion) for visible meetings (#9313). */
+/** Reads atomic published minutes snapshots (title, publishedAt, minutesVersion) for up to 200 unique visible unexpired meetings (#9313). */
 export async function readPublishedMeetingSnapshots(
   trx: QueryContext['trx'],
   orgId: string,
   meetingIds: readonly string[],
+  now?: Date,
 ): Promise<Map<string, PublishedMeetingSnapshot>> {
-  const uniqueIds = [...new Set(meetingIds)].sort();
+  const uniqueIds = canonicalizeUuidList(meetingIds, MAX_HELPER_BATCH_IDS).sort();
   if (uniqueIds.length === 0) return new Map();
+  const todayVn = vnDay(clockNow({ trx, orgId, now }));
   const { rows } = await sql<{
     meeting_id: string;
     meeting_title: string;
     meeting_updated_at: string;
     result_id: string;
     result_updated_at: string;
-    published_at: Date;
+    published_at: Date | string | null;
     action_items: unknown;
   }>`
     SELECT m.id AS meeting_id,
@@ -187,21 +262,24 @@ export async function readPublishedMeetingSnapshots(
     JOIN ludy_meetings.meeting_result r
       ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
     WHERE m.org_id = ${orgId}::uuid
-      AND m.id = ANY(${uniqueIds}::uuid[])`.execute(trx);
+      AND m.id = ANY(${uniqueIds}::uuid[])
+      AND (m.text_retention_date IS NULL OR m.text_retention_date > ${todayVn}::date)`.execute(trx);
   const snapshots = new Map<string, PublishedMeetingSnapshot>();
   for (const r of rows) {
+    const meetingId = canonicalUuid(r.meeting_id);
     const minutesVersion = computeMeetingMinutesVersion({
-      meetingId: r.meeting_id,
+      meetingId,
       meetingTitle: r.meeting_title,
       meetingUpdatedAt: r.meeting_updated_at,
-      resultId: r.result_id,
+      resultId: canonicalUuid(r.result_id),
       resultUpdatedAt: r.result_updated_at,
       publishedActionItems: parseMeetingActionPairs(r.action_items),
     });
-    snapshots.set(r.meeting_id, {
-      id: r.meeting_id,
+    const publishedAt = toSafeIsoTimestamp(r.published_at) ?? toSafeIsoTimestamp(r.result_updated_at) ?? '';
+    snapshots.set(meetingId, {
+      id: meetingId,
       title: r.meeting_title,
-      publishedAt: new Date(r.published_at).toISOString(),
+      publishedAt,
       minutesVersion,
     });
   }
@@ -223,10 +301,16 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới kiểm tra quyền xem cuộc họp');
     }
     if (input.checks.length === 0) return { visibleKeys: [], restrictedKeys: [], versionsByKey: {} };
-    const meetingIds = [...new Set(input.checks.map((c) => c.meetingId))];
-    const sortedMeetingIds = [...meetingIds].sort();
-    const dealIds = [...new Set(input.checks.map((c) => c.dealId))];
-    const todayVn = vnDay(new Date());
+    const normalizedChecks = input.checks
+      .map((c) => ({
+        meetingId: canonicalUuid(c.meetingId),
+        dealId: canonicalUuid(c.dealId),
+        requireDealLink: c.requireDealLink,
+      }))
+      .filter((c) => c.meetingId !== '' && c.dealId !== '');
+    if (normalizedChecks.length === 0) return { visibleKeys: [], restrictedKeys: [], versionsByKey: {} };
+    const sortedMeetingIds = [...new Set(normalizedChecks.map((c) => c.meetingId))].sort();
+    const todayVn = vnDay(clockNow(ctx));
 
     let useLockShare = false;
     if (input.lockShare === true) {
@@ -244,8 +328,9 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
           AND m.id = ANY(${sortedMeetingIds}::uuid[])
           AND (m.text_retention_date IS NULL OR m.text_retention_date > ${todayVn}::date)
         ORDER BY m.id`.execute(ctx.trx);
-      for (const rm of readableMeetings) {
-        await lockDyBundleMeeting(ctx.trx, ctx.orgId, rm.id, 'read');
+      const readableIds = [...new Set(readableMeetings.map((rm) => canonicalUuid(rm.id)))].sort();
+      for (const id of readableIds) {
+        await lockDyBundleMeeting(ctx.trx, ctx.orgId, id, 'read');
       }
     }
 
@@ -280,38 +365,42 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
         AND (m.text_retention_date IS NULL OR m.text_retention_date > ${todayVn}::date)
       ORDER BY m.id`.execute(ctx.trx);
 
-    const visibilityByMeeting = new Map(rows.map((r) => [r.meeting_id, r.visibility]));
+    const visibilityByMeeting = new Map<string, string>();
     const versionByMeeting = new Map<string, string>();
     for (const r of rows) {
+      const meetingId = canonicalUuid(r.meeting_id);
+      visibilityByMeeting.set(meetingId, r.visibility);
       versionByMeeting.set(
-        r.meeting_id,
+        meetingId,
         computeMeetingMinutesVersion({
-          meetingId: r.meeting_id,
+          meetingId,
           meetingTitle: r.meeting_title,
           meetingUpdatedAt: r.meeting_updated_at,
-          resultId: r.result_id,
+          resultId: canonicalUuid(r.result_id),
           resultUpdatedAt: r.result_updated_at,
           publishedActionItems: parseMeetingActionPairs(r.action_items),
         }),
       );
     }
 
-    const needsLink = input.checks.filter((c) => c.requireDealLink !== false && visibilityByMeeting.has(c.meetingId));
+    const needsLink = normalizedChecks.filter((c) => c.requireDealLink !== false && visibilityByMeeting.has(c.meetingId));
     const linkedSet = new Set<string>();
     if (needsLink.length > 0) {
+      const linkMeetingIds = [...new Set(needsLink.map((c) => c.meetingId))].sort();
+      const linkDealIds = [...new Set(needsLink.map((c) => c.dealId))].sort();
       const linkRows = await sql<{ meeting_id: string; deal_id: string }>`
         SELECT ml.meeting_id, ml.deal_id
         FROM ludy_meetings.meeting_link ml
         WHERE ml.org_id = ${ctx.orgId}::uuid
-          AND ml.meeting_id = ANY(${[...new Set(needsLink.map((c) => c.meetingId))]}::uuid[])
-          AND ml.deal_id = ANY(${dealIds}::uuid[])`.execute(ctx.trx);
-      for (const r of linkRows.rows) linkedSet.add(`${r.meeting_id}:${r.deal_id}`);
+          AND ml.meeting_id = ANY(${linkMeetingIds}::uuid[])
+          AND ml.deal_id = ANY(${linkDealIds}::uuid[])`.execute(ctx.trx);
+      for (const r of linkRows.rows) linkedSet.add(`${canonicalUuid(r.meeting_id)}:${canonicalUuid(r.deal_id)}`);
     }
 
     const visibleKeys: string[] = [];
     const restrictedKeys: string[] = [];
     const versionsByKey: Record<string, string> = {};
-    for (const check of input.checks) {
+    for (const check of normalizedChecks) {
       const vis = visibilityByMeeting.get(check.meetingId);
       if (!vis) continue;
       const key = `${check.meetingId}:${check.dealId}`;
@@ -329,20 +418,20 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
   },
 });
 
-/** Returns published, org-visible, in-retention meeting IDs from `meetingIds`, preserving order (#4493, #9313). */
+/** Returns published, org-visible, in-retention meeting IDs from up to 200 unique `meetingIds`, preserving order (#4493, #9313). */
 export async function filterOrgPublishedMeetingIds(
   trx: QueryContext['trx'],
   orgId: string,
   meetingIds: readonly string[],
 ): Promise<string[]> {
-  if (meetingIds.length === 0) return [];
-  const uniqueIds = [...new Set(meetingIds)];
+  const uniqueIds = canonicalizeUuidList(meetingIds, MAX_HELPER_BATCH_IDS);
+  if (uniqueIds.length === 0) return [];
   const { rows } = await sql<{ id: string }>`
     SELECT u.id
     FROM pg_catalog.unnest(${uniqueIds}::uuid[]) WITH ORDINALITY AS u(id, ord)
     WHERE ludy_meetings.is_org_minutes_meeting(${orgId}::uuid, u.id)
     ORDER BY u.ord`.execute(trx);
-  return rows.map((r) => r.id);
+  return rows.map((r) => canonicalUuid(r.id));
 }
 
 /** Reads canonical zero-text minutesVersion SHA-256 hex for one org-visible published meeting in company-MCP contexts (#9313). */
@@ -351,8 +440,10 @@ export async function readOrgPublishedMinutesVersionHash(
   orgId: string,
   meetingId: string,
 ): Promise<string | null> {
+  const normalizedId = canonicalUuid(meetingId);
+  if (normalizedId === '') return null;
   const { rows } = await sql<{ version_bytes: Uint8Array | null }>`
-    SELECT ludy_meetings.org_minutes_version_sha256(${orgId}::uuid, ${meetingId}::uuid) AS version_bytes`.execute(trx);
+    SELECT ludy_meetings.org_minutes_version_sha256(${orgId}::uuid, ${normalizedId}::uuid) AS version_bytes`.execute(trx);
   const bytes = rows[0]?.version_bytes;
   return bytes ? Buffer.from(bytes).toString('hex') : null;
 }

@@ -33,6 +33,7 @@ import {
   zSignPublicDelegateInput,
   zSignPublicOtpRequestInput,
   zSignPublicOtpVerifyInput,
+  zSignPublicPageEngagementInput,
   zSignPublicPasscodeVerifyInput,
   zSignPublicPdfInput,
   zSignPublicSubmitInput,
@@ -111,6 +112,8 @@ export const SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE = 10;
 export const SIGN_DEPOSIT_NOTICE_UPLOADS_MAX = 4;
 export const SIGN_COMMENTS_PER_MINUTE = 15;
 export const SIGN_TOKEN_COMMENTS_PER_MINUTE = 10;
+export const SIGN_ENGAGEMENT_PER_MINUTE = 120;
+export const SIGN_TOKEN_ENGAGEMENT_PER_MINUTE = 60;
 
 const SIGN_ATTACHMENT_MAX_IMAGE_DIMENSION = 20_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2711,6 +2714,46 @@ export async function runSignComment(
     status: 'ok',
     result: { comment: res.comment },
   };
+}
+
+export async function runSignPageEngagement(
+  runtime: Runtime,
+  billing: SignBilling,
+  body: unknown,
+  limitToken?: SignTokenLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'ok' }
+> {
+  const parsed = zSignPublicPageEngagementInput.safeParse(body);
+  if (!parsed.success) {
+    return { status: 'not_found' };
+  }
+  const tokenHash = tokenHashOf(parsed.data.token);
+  const decision = limitToken?.(tokenHash);
+  if (decision && !decision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+  }
+
+  const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
+  if (!resolved) return { status: 'not_found' };
+  if (resolved.passcodeRequired) return { status: 'not_found' };
+  if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) return { status: 'not_found' };
+
+  const recorded = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ recorded: boolean | null }>`
+      SELECT ludy_sign.public_record_page_engagement(
+        ${tokenHash}::text,
+        ${parsed.data.pageNumber}::integer,
+        ${parsed.data.dwellMs}::integer
+      ) AS recorded
+    `.execute(db);
+    return rows[0]?.recorded === true;
+  });
+
+  if (!recorded) return { status: 'not_found' };
+  return { status: 'ok' };
 }
 
 const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

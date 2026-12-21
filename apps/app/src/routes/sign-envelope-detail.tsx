@@ -208,6 +208,9 @@ const SignExtendExpiryDialog = lazy(() =>
 const SignSmartRemindDialog = lazy(() =>
   import('../components/sign/sign-smart-remind-dialog.tsx').then((m) => ({ default: m.SignSmartRemindDialog })),
 );
+const EnvelopeEngagementCard = lazy(() =>
+  import('../components/sign/envelope-engagement-card.tsx').then((m) => ({ default: m.EnvelopeEngagementCard })),
+);
 const SignCounterQrDialog = lazy(() =>
   import('../components/sign/sign-counter-qr-dialog.tsx').then((m) => ({ default: m.SignCounterQrDialog })),
 );
@@ -4714,6 +4717,24 @@ export function SignEnvelopeDetailPage() {
               }}
             />
           </DetailSidebarSection>
+
+          {!isDraft ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-engagement`}
+              title={t('engagement.heading')}
+              defaultOpen
+            >
+              <Suspense fallback={null}>
+                <EnvelopeEngagementCard
+                  envelopeId={envelope.id}
+                  docTitle={envelope.title}
+                  envelopeStatus={envelope.status}
+                  canDraft={hasWriterRole}
+                  confidentialBlocked={vyConfidentialBlocked}
+                />
+              </Suspense>
+            </DetailSidebarSection>
+          ) : null}
 
           {!isDraft ? (
             <DetailSidebarSection
