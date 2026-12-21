@@ -24062,6 +24062,7 @@ export const en = {
       openApiDownloadingButton: 'Downloading...',
       openApiDownloadedToast: 'Downloaded host-aware OpenAPI 3.1 JSON.',
       openApiDownloadFailedToast: 'Could not download OpenAPI 3.1 JSON.',
+      openApiCustomOriginHint: 'Download only fetches from the signed-in API server ({origin}); copy the URL for custom hosts.',
       verifierTitle: 'Interactive HMAC verifier (client-side)',
       verifierSubtitle: 'Computes HMAC-SHA256 locally via Web Crypto with zero network requests. Your secret never leaves this browser.',
       verifierPayloadLabel: 'Raw JSON payload',

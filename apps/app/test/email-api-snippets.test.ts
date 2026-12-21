@@ -134,6 +134,8 @@ describe('expanded Email API v1.2 snippet builders (#10874)', () => {
     expect(buildEmailApiOpenApiUrl(origin)).toBe(`${origin}/api/email/openapi.json`);
     expect(snippets[2]).toContain('urllib.request.Request');
     expect(snippets[2]).toContain("os.environ['LUDY_API_KEY']");
+    expect(snippets[2]).toContain('ensure_ascii=False');
+    expect(snippets[11]).toContain('ensure_ascii=False');
     expect(snippets[3]).toContain('/api/v1/email/messages/<message_id>');
     expect(snippets[4]).toContain('/api/v1/email/messages/');
     expect(snippets[5]).toContain('/api/v1/email/messages/');
@@ -164,6 +166,8 @@ describe('expanded Email API v1.2 snippet builders (#10874)', () => {
     expect(webCryptoHmac).not.toContain('whsec_');
     expect(pythonHmac).toContain(origin);
     expect(pythonHmac).toContain('hmac.compare_digest');
+    expect(pythonHmac).toContain('timestamp.isascii()');
+    expect(pythonHmac).toContain('len(candidate) != 64');
     expect(pythonHmac).toContain('LUDY_EMAIL_WEBHOOK_SECRET');
     expect(pythonHmac).not.toContain('whsec_');
   });

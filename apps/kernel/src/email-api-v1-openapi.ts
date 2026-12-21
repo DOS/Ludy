@@ -160,22 +160,20 @@ function buildWebhookOperations(): Record<EmailWebhookDeliveryEventType, Record<
   return entries as Record<EmailWebhookDeliveryEventType, Record<string, unknown>>;
 }
 
-export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): EmailApiOpenApiDocument {
-  return {
-    openapi: '3.1.0',
-    info: {
-      title: 'Ludy External Email API',
-      version: '1.2.0',
-      summary: 'Scoped transactional Email REST API and signed outbound delivery webhooks',
-      description:
-        'External Email API v1.2 for transactional email sending, delivery status lookup, published template and sender domain discovery, CRM contact upsert, consent subscriptions, static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.',
-      license: {
-        name: 'AGPL-3.0-only',
-        identifier: 'AGPL-3.0-only',
-      },
+const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
+  openapi: '3.1.0',
+  info: {
+    title: 'Ludy External Email API',
+    version: '1.2.0',
+    summary: 'Scoped transactional Email REST API and signed outbound delivery webhooks',
+    description:
+      'External Email API v1.2 for transactional email sending, delivery status lookup, published template and sender domain discovery, CRM contact upsert, consent subscriptions, static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.',
+    license: {
+      name: 'AGPL-3.0-only',
+      identifier: 'AGPL-3.0-only',
     },
-    servers: buildServers(options.activeOrigin, options.allowedOrigins),
-    security: [{ bearerAuth: [] }],
+  },
+  security: [{ bearerAuth: [] }],
     tags: [
       { name: 'Transactional', description: 'Send transactional emails and inspect delivery state' },
       { name: 'Discovery', description: 'Read published API templates and verified sender domains' },
@@ -682,27 +680,63 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
           },
         },
         EmailSendRequest: {
+          oneOf: [
+            { $ref: '#/components/schemas/EmailSendTemplateRequest' },
+            { $ref: '#/components/schemas/EmailSendInlineRequest' },
+          ],
+        },
+        EmailSendTemplateRequest: {
           type: 'object',
+          additionalProperties: false,
           required: ['to'],
-          description:
-            'Either template mode (`templateSlug` or `templateId` + optional `variables`) or inline mode (`subject` + `text` or `blocks`). Raw `html` is forbidden.',
+          oneOf: [
+            { required: ['templateSlug'], not: { required: ['templateId'] } },
+            { required: ['templateId'], not: { required: ['templateSlug'] } },
+          ],
           properties: {
-            to: { type: 'string', format: 'email' },
+            to: { type: 'string', format: 'email', maxLength: 320 },
+            fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
+            fromName: { type: 'string', minLength: 1, maxLength: 120 },
+            replyTo: { type: 'string', format: 'email', maxLength: 320 },
             templateSlug: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{1,63}$' },
             templateId: { type: 'string', format: 'uuid' },
-            variables: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] } },
+            variables: {
+              type: 'object',
+              maxProperties: 50,
+              propertyNames: { pattern: '^[a-zA-Z0-9_]{1,40}$' },
+              additionalProperties: {
+                oneOf: [
+                  { type: 'string', maxLength: 4000 },
+                  { type: 'number' },
+                  { type: 'boolean' },
+                ],
+              },
+            },
+          },
+        },
+        EmailSendInlineRequest: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['to', 'subject'],
+          oneOf: [
+            { required: ['text'], not: { required: ['blocks'] } },
+            { required: ['blocks'], not: { required: ['text'] } },
+          ],
+          properties: {
+            to: { type: 'string', format: 'email', maxLength: 320 },
+            fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
+            fromName: { type: 'string', minLength: 1, maxLength: 120 },
+            replyTo: { type: 'string', format: 'email', maxLength: 320 },
             subject: { type: 'string', minLength: 1, maxLength: 240 },
             preheader: { type: 'string', maxLength: 240 },
             locale: { $ref: '#/components/schemas/EmailTemplateLocale' },
             text: { type: 'string', minLength: 1, maxLength: 20000 },
             blocks: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object' } },
-            fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
-            fromName: { type: 'string', minLength: 1, maxLength: 120 },
-            replyTo: { type: 'string', format: 'email' },
           },
         },
         EmailSendResponse: {
           type: 'object',
+          additionalProperties: false,
           required: ['messageId', 'status', 'suppressed', 'queuedAt'],
           properties: {
             messageId: { type: 'string', format: 'uuid' },
@@ -746,9 +780,10 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
         },
         EmailContactUpsertRequest: {
           type: 'object',
+          additionalProperties: false,
           required: ['email'],
           properties: {
-            email: { type: 'string', format: 'email' },
+            email: { type: 'string', format: 'email', maxLength: 254 },
             name: { type: 'string', minLength: 1, maxLength: 200 },
             partyKind: { type: 'string', enum: ['person', 'organization'] },
             phone: { type: 'string', minLength: 6, maxLength: 40 },
@@ -756,13 +791,14 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
         },
         EmailContactUpsertResponse: {
           type: 'object',
-          required: ['partyId', 'contactPointId', 'email', 'created', 'contactPointCreated'],
+          additionalProperties: false,
+          required: ['partyId', 'contactPointId', 'email', 'name', 'partyKind', 'phone', 'created', 'contactPointCreated'],
           properties: {
             partyId: { type: 'string', format: 'uuid' },
             contactPointId: { type: 'string', format: 'uuid' },
-            email: { type: 'string', format: 'email' },
+            email: { type: ['string', 'null'] },
             name: { type: ['string', 'null'] },
-            partyKind: { type: 'string', enum: ['person', 'organization'] },
+            partyKind: { type: ['string', 'null'], enum: ['person', 'organization', null] },
             phone: { type: ['string', 'null'] },
             created: { type: 'boolean' },
             contactPointCreated: { type: 'boolean' },
@@ -770,10 +806,15 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
         },
         EmailSubscriptionRequest: {
           type: 'object',
+          additionalProperties: false,
           required: ['action'],
+          oneOf: [
+            { required: ['contactPointId'], not: { required: ['email'] } },
+            { required: ['email'], not: { required: ['contactPointId'] } },
+          ],
           properties: {
             contactPointId: { type: 'string', format: 'uuid' },
-            email: { type: 'string', format: 'email' },
+            email: { type: 'string', format: 'email', maxLength: 254 },
             topicId: { type: 'string', format: 'uuid' },
             action: { type: 'string', enum: ['opt_in', 'opt_out'] },
             basis: { type: 'string', enum: ['api', 'double_opt_in'] },
@@ -792,6 +833,7 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
         },
         EmailAudienceMembersRequest: {
           type: 'object',
+          additionalProperties: false,
           required: ['contactPointIds'],
           properties: {
             contactPointIds: {
@@ -804,31 +846,59 @@ export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): Ema
         },
         EmailAudienceMembersResponse: {
           type: 'object',
+          additionalProperties: false,
           required: ['audienceId', 'op', 'requested', 'changed', 'totalMembers'],
           properties: {
             audienceId: { type: 'string', format: 'uuid' },
             op: { type: 'string', enum: ['add', 'remove'] },
-            requested: { type: 'integer' },
-            changed: { type: 'integer' },
-            totalMembers: { type: 'integer' },
+            requested: { type: 'integer', minimum: 0 },
+            changed: { type: 'integer', minimum: 0 },
+            totalMembers: { type: 'integer', minimum: 0 },
           },
         },
         EmailSequenceEnrollRequest: {
           type: 'object',
+          additionalProperties: false,
+          oneOf: [
+            { required: ['contactPointId'], not: { required: ['email'] } },
+            { required: ['email'], not: { required: ['contactPointId'] } },
+          ],
           properties: {
             contactPointId: { type: 'string', format: 'uuid' },
-            email: { type: 'string', format: 'email' },
+            email: { type: 'string', format: 'email', maxLength: 254 },
           },
         },
         EmailSequenceEnrollResponse: {
           type: 'object',
-          required: ['enrollmentId', 'alreadyEnrolled'],
+          additionalProperties: false,
+          required: [
+            'enrollmentId',
+            'sequenceId',
+            'contactPointId',
+            'status',
+            'currentStep',
+            'nextSendAt',
+            'enrolledAt',
+            'alreadyEnrolled',
+          ],
           properties: {
             enrollmentId: { type: 'string', format: 'uuid' },
+            sequenceId: { type: 'string', format: 'uuid' },
+            contactPointId: { type: 'string', format: 'uuid' },
+            status: { type: 'string' },
+            currentStep: { type: 'integer', minimum: 0 },
+            nextSendAt: { type: ['string', 'null'], format: 'date-time' },
+            enrolledAt: { type: 'string', format: 'date-time' },
             alreadyEnrolled: { type: 'boolean' },
           },
         },
       },
     },
+};
+
+export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): EmailApiOpenApiDocument {
+  return {
+    ...EMAIL_API_V1_OPENAPI_STATIC,
+    servers: buildServers(options.activeOrigin, options.allowedOrigins),
   };
 }

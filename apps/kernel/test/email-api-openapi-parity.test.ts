@@ -185,6 +185,22 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     for (const lintCode of EMAIL_LINT_CODES) {
       expect(serialized, `runtime OpenAPI missing lint code ${lintCode}`).toContain(lintCode);
     }
+
+    // Schema contract parity with docs/integrations/email-api-v1.openapi.yaml:
+    const schemas = (runtimeSpec.components['schemas'] ?? {}) as Record<string, Record<string, unknown>>;
+    expect(schemas['EmailSendRequest']?.['oneOf']).toEqual([
+      { $ref: '#/components/schemas/EmailSendTemplateRequest' },
+      { $ref: '#/components/schemas/EmailSendInlineRequest' },
+    ]);
+    expect(Array.isArray(schemas['EmailSubscriptionRequest']?.['oneOf'])).toBe(true);
+    expect(Array.isArray(schemas['EmailSequenceEnrollRequest']?.['oneOf'])).toBe(true);
+    const contactProps = (schemas['EmailContactUpsertResponse']?.['properties'] ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(contactProps['email']?.['type']).toEqual(['string', 'null']);
+    expect(contactProps['partyKind']?.['type']).toEqual(['string', 'null']);
+
     expect(runtimeSpec.servers).toEqual([
       { url: 'https://mail.acme.example', description: 'Active validated Ludy API server origin' },
     ]);

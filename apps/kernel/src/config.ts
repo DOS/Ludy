@@ -2323,47 +2323,16 @@ export function parsePublicUrlAliases(value: string | undefined): readonly strin
   return parseOriginAliases(value, 'PUBLIC_URL_ALIASES');
 }
 
-// All recognized API origins: canonical PUBLIC_URL first, followed by explicit PUBLIC_URL_ALIASES and, when
-// PUBLIC_URL (api.<domain>) and APP_URL (app.<domain>) follow the split-domain convention, any paired api.<alias>
-// derived strictly from configured APP_URL_ALIASES (#11158, #11196).
+// All recognized API origins: canonical PUBLIC_URL first, followed by explicitly configured PUBLIC_URL_ALIASES (#11196).
+// Never synthesizes API origins from APP_URL_ALIASES so OpenAPI servers never advertise an unprovisioned or third-party host.
 export function apiOrigins(
-  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES' | 'APP_URL' | 'APP_URL_ALIASES'>,
+  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES'>,
 ): readonly string[] {
   const origins: string[] = [];
   const publicUrl = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL) : null;
   if (publicUrl !== null) origins.push(publicUrl.origin);
   for (const alias of config.PUBLIC_URL_ALIASES) {
     if (!origins.includes(alias)) origins.push(alias);
-  }
-  if (publicUrl !== null && config.APP_URL !== undefined && URL.canParse(config.APP_URL)) {
-    const primaryAppUrl = new URL(config.APP_URL);
-    if (
-      publicUrl.protocol === primaryAppUrl.protocol &&
-      publicUrl.port === primaryAppUrl.port &&
-      publicUrl.hostname.startsWith('api.') &&
-      primaryAppUrl.hostname.startsWith('app.') &&
-      publicUrl.hostname.slice(4) === primaryAppUrl.hostname.slice(4) &&
-      publicUrl.hostname.slice(4).includes('.')
-    ) {
-      for (const appAlias of config.APP_URL_ALIASES) {
-        if (!URL.canParse(appAlias)) continue;
-        const aliasUrl = new URL(appAlias);
-        if (
-          aliasUrl.protocol !== publicUrl.protocol ||
-          aliasUrl.port !== publicUrl.port ||
-          !aliasUrl.hostname.startsWith('app.')
-        ) {
-          continue;
-        }
-        const aliasDomain = aliasUrl.hostname.slice(4);
-        if (!aliasDomain.includes('.')) continue;
-        const portSuffix = aliasUrl.port ? `:${aliasUrl.port}` : '';
-        const derived = `${aliasUrl.protocol}//api.${aliasDomain}${portSuffix}`;
-        if (URL.canParse(derived) && !origins.includes(derived)) {
-          origins.push(derived);
-        }
-      }
-    }
   }
   return origins;
 }
@@ -2395,13 +2364,14 @@ function matchAllowedApiHost(rawHost: string | null | undefined, allowedOrigins:
 
 // Resolves the active API origin strictly against apiOrigins(config) (#11196).
 // Never trusts arbitrary Host or X-Forwarded-Host headers; X-Forwarded-Host is consulted only when
-// TRUSTED_PROXY_HOPS > 0 (selecting the trusted proxy hop from the right), and any unlisted, malformed,
-// or spoofed host falls back to canonical PUBLIC_URL.
+// TRUSTED_PROXY_HOPS > 0 and at least TRUSTED_PROXY_HOPS entries exist (matching clientIp() in http.ts),
+// and any unlisted, incomplete, malformed, or spoofed host falls back to canonical PUBLIC_URL.
 export function resolveAllowedApiOrigin(
-  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES' | 'APP_URL' | 'APP_URL_ALIASES' | 'TRUSTED_PROXY_HOPS'>,
+  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES' | 'TRUSTED_PROXY_HOPS'>,
   headers: { host?: string | null | undefined; xForwardedHost?: string | null | undefined },
+  precomputedAllowedOrigins?: readonly string[],
 ): string {
-  const allowed = apiOrigins(config);
+  const allowed = precomputedAllowedOrigins ?? apiOrigins(config);
   const canonical = allowed[0] ?? config.PUBLIC_URL.replace(/\/+$/, '');
   if (allowed.length <= 1) return canonical;
 
@@ -2412,8 +2382,8 @@ export function resolveAllowedApiOrigin(
         .split(',')
         .map((part) => part.trim())
         .filter((part) => part !== '');
-      if (entries.length === 0) return canonical;
-      const trustedEntry = entries[Math.max(0, entries.length - config.TRUSTED_PROXY_HOPS)];
+      if (entries.length < config.TRUSTED_PROXY_HOPS) return canonical;
+      const trustedEntry = entries[entries.length - config.TRUSTED_PROXY_HOPS];
       return matchAllowedApiHost(trustedEntry, allowed) ?? canonical;
     }
   }

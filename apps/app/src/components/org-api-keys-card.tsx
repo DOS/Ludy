@@ -127,7 +127,7 @@ export function OrgApiKeysView({
 
   const resolvedOrigin = useMemo(() => {
     if (apiOrigin && apiOrigin.trim() !== '') return apiOrigin.trim();
-    if (typeof window !== 'undefined') return serverOrigin();
+    if (typeof window !== 'undefined') return serverOrigin(true);
     return 'https://api.example.com';
   }, [apiOrigin]);
 

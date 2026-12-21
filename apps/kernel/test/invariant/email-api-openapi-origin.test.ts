@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Security and unit tests for host-aware External Email API OpenAPI 3.1 servers and
-// validated API origin allowlists (#11196).
+// Security invariants for host-aware External Email API OpenAPI 3.1 servers and
+// validated PUBLIC_URL_ALIASES allowlists (#11196):
+// - Malformed or non-https PUBLIC_URL_ALIASES entries fail boot closed.
+// - Only explicitly configured PUBLIC_URL and PUBLIC_URL_ALIASES appear in OpenAPI servers
+//   (APP_URL_ALIASES never implicitly synthesizes or advertises an unprovisioned api.<domain>).
+// - Untrusted/spoofed Host and X-Forwarded-Host headers (including incomplete proxy hop chains)
+//   never appear in OpenAPI servers and always fall back to canonical PUBLIC_URL.
+// - GET /api/email/openapi.json enforces authentication, refuses extension tokens, and sets
+//   no-store / no-referrer / nosniff / Vary headers.
 import { describe, expect, it } from 'vitest';
 import type pg from 'pg';
 import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
-import { apiOrigins, loadConfig, resolveAllowedApiOrigin } from '../src/config.ts';
-import type { EmailApiOpenApiDocument } from '../src/email-api-v1-openapi.ts';
-import { createHttpApp } from '../src/http.ts';
+import { apiOrigins, loadConfig, resolveAllowedApiOrigin } from '../../src/config.ts';
+import type { EmailApiOpenApiDocument } from '../../src/email-api-v1-openapi.ts';
+import { createHttpApp } from '../../src/http.ts';
 
 const BASE = {
   DATABASE_URL: 'postgres://localhost/x',
@@ -18,6 +25,7 @@ const BASE = {
 const PUBLIC_SPLIT = {
   ...BASE,
   PUBLIC_URL: 'https://api.ludy.vn',
+  PUBLIC_URL_ALIASES: 'https://api.ludy.so',
   APP_URL: 'https://app.ludy.vn',
   APP_URL_ALIASES: 'https://app.ludy.so',
   CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn,https://app.ludy.so',
@@ -70,7 +78,7 @@ function makeApp(
   });
 }
 
-describe('PUBLIC_URL_ALIASES and apiOrigins allowlist (#11196)', () => {
+describe('PUBLIC_URL_ALIASES and apiOrigins security invariants (#11196)', () => {
   it('fails boot closed on malformed or insecure PUBLIC_URL_ALIASES entries', () => {
     const malformed = [
       '*',
@@ -93,31 +101,29 @@ describe('PUBLIC_URL_ALIASES and apiOrigins allowlist (#11196)', () => {
     );
   });
 
-  it('derives paired api.<alias> origin from APP_URL_ALIASES and merges explicit PUBLIC_URL_ALIASES cleanly', () => {
-    const derivedOnly = loadConfig(PUBLIC_SPLIT);
-    expect(apiOrigins(derivedOnly)).toEqual(['https://api.ludy.vn', 'https://api.ludy.so']);
+  it('lists only explicitly configured PUBLIC_URL and PUBLIC_URL_ALIASES without synthesizing from APP_URL_ALIASES', () => {
+    const appAliasOnly = loadConfig({
+      ...BASE,
+      PUBLIC_URL: 'https://api.ludy.vn',
+      APP_URL: 'https://app.ludy.vn',
+      APP_URL_ALIASES: 'https://app.partner.example',
+      CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn,https://app.partner.example',
+      AUTH_UPSTREAM_URL: 'http://auth:9999',
+    });
+    expect(apiOrigins(appAliasOnly)).toEqual(['https://api.ludy.vn']);
 
     const withExplicit = loadConfig({
       ...PUBLIC_SPLIT,
-      PUBLIC_URL_ALIASES: 'https://api.ludy.so,https://mail-api.acme.example',
+      PUBLIC_URL_ALIASES: 'https://api.ludy.so,https://mail-api.acme.example,https://api.ludy.vn',
     });
     expect(apiOrigins(withExplicit)).toEqual([
       'https://api.ludy.vn',
       'https://api.ludy.so',
       'https://mail-api.acme.example',
     ]);
-
-    const singleDomain = loadConfig({
-      ...BASE,
-      PUBLIC_URL: 'https://api.ludy.vn',
-      APP_URL: 'https://app.ludy.vn',
-      CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn',
-      AUTH_UPSTREAM_URL: 'http://auth:9999',
-    });
-    expect(apiOrigins(singleDomain)).toEqual(['https://api.ludy.vn']);
   });
 
-  it('resolves allowlisted hosts and rejects spoofed Host / X-Forwarded-Host headers', () => {
+  it('resolves allowlisted hosts and rejects spoofed or under-hopped Host / X-Forwarded-Host headers', () => {
     const behindProxy = loadConfig({ ...PUBLIC_SPLIT, TRUSTED_PROXY_HOPS: '1' });
     expect(resolveAllowedApiOrigin(behindProxy, { host: 'api.ludy.so' })).toBe('https://api.ludy.so');
     expect(resolveAllowedApiOrigin(behindProxy, { host: 'API.LUDY.SO:443' })).toBe('https://api.ludy.so');
@@ -148,6 +154,18 @@ describe('PUBLIC_URL_ALIASES and apiOrigins allowlist (#11196)', () => {
       expect(resolveAllowedApiOrigin(behindProxy, headers), JSON.stringify(headers)).toBe('https://api.ludy.vn');
     }
 
+    // With TRUSTED_PROXY_HOPS=2, a chain with fewer than 2 entries is never clamped to index 0.
+    const twoHops = loadConfig({ ...PUBLIC_SPLIT, TRUSTED_PROXY_HOPS: '2' });
+    expect(resolveAllowedApiOrigin(twoHops, { host: '127.0.0.1:8080', xForwardedHost: 'api.ludy.so' })).toBe(
+      'https://api.ludy.vn',
+    );
+    expect(
+      resolveAllowedApiOrigin(twoHops, {
+        host: '127.0.0.1:8080',
+        xForwardedHost: 'evil.example.com, api.ludy.so, internal.proxy',
+      }),
+    ).toBe('https://api.ludy.so');
+
     // With TRUSTED_PROXY_HOPS=0, X-Forwarded-Host is never trusted even if it names an allowlisted host.
     const direct = loadConfig({ ...PUBLIC_SPLIT, TRUSTED_PROXY_HOPS: '0' });
     expect(resolveAllowedApiOrigin(direct, { host: '127.0.0.1:8080', xForwardedHost: 'api.ludy.so' })).toBe(
@@ -175,7 +193,9 @@ describe('GET /api/email/openapi.json host-aware servers & security gates (#1119
     expect(soRes.headers.get('cache-control')).toBe('no-store');
     expect(soRes.headers.get('referrer-policy')).toBe('no-referrer');
     expect(soRes.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(soRes.headers.get('vary')?.toLowerCase()).toContain('host');
+    const vary = soRes.headers.get('vary')?.toLowerCase() ?? '';
+    expect(vary).toContain('host');
+    expect(vary).toContain('x-forwarded-host');
     expect(soRes.headers.get('access-control-allow-origin')).toBe('https://app.ludy.so');
     const soSpec = (await soRes.json()) as EmailApiOpenApiDocument;
     expect(soSpec.openapi).toBe('3.1.0');

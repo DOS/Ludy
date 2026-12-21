@@ -7946,19 +7946,27 @@ export function createHttpApp(deps: HttpDeps) {
 
   // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind bearer check.
   // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
+  const allowedApiOrigins = apiOrigins(config);
   app.get('/api/email/openapi.json', (c) => {
     c.header('cache-control', 'no-store');
     c.header('referrer-policy', 'no-referrer');
     c.header('x-content-type-options', 'nosniff');
     c.header('vary', 'Host', { append: true });
+    if (config.TRUSTED_PROXY_HOPS > 0) {
+      c.header('vary', 'X-Forwarded-Host', { append: true });
+    }
     if (!runtime.installed('email')) return c.notFound();
-    const activeOrigin = resolveAllowedApiOrigin(config, {
-      host: c.req.header('host'),
-      xForwardedHost: c.req.header('x-forwarded-host'),
-    });
+    const activeOrigin = resolveAllowedApiOrigin(
+      config,
+      {
+        host: c.req.header('host'),
+        xForwardedHost: c.req.header('x-forwarded-host'),
+      },
+      allowedApiOrigins,
+    );
     const spec = buildEmailApiV1OpenApiSpec({
       activeOrigin,
-      allowedOrigins: apiOrigins(config),
+      allowedOrigins: allowedApiOrigins,
     });
     return c.json(spec, 200);
   });

@@ -559,7 +559,10 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     ],
   );
 
+  const canDownloadActiveOpenApi = resolvedOrigin === defaultOrigin;
+
   const handleDownloadOpenApi = async () => {
+    if (!canDownloadActiveOpenApi) return;
     setDownloadingOpenApi(true);
     try {
       const response = await apiFetch('/api/email/openapi.json', { orgSlug });
@@ -573,10 +576,16 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
           anchor.href = objectUrl;
           anchor.download = 'ludy-email-api-v1.openapi.json';
           document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
+          if (typeof anchor.click === 'function') {
+            anchor.click();
+          }
+          if (typeof anchor.remove === 'function') {
+            anchor.remove();
+          } else if (anchor.parentNode) {
+            anchor.parentNode.removeChild(anchor);
+          }
         } finally {
-          URL.revokeObjectURL(objectUrl);
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
         }
         toast(t('openApiDownloadedToast'));
       } else {
@@ -1190,12 +1199,22 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-              <p className="text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">{t('openApiLabel')}</span>{' '}
-                <code className="rounded bg-background px-1.5 py-0.5 font-mono text-xs text-foreground" data-testid="email-api-playground-openapi-url">
-                  {openApiUrl}
-                </code>
-              </p>
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">{t('openApiLabel')}</span>{' '}
+                  <code
+                    className="break-all rounded bg-background px-1.5 py-0.5 font-mono text-xs text-foreground"
+                    data-testid="email-api-playground-openapi-url"
+                  >
+                    {openApiUrl}
+                  </code>
+                </p>
+                {!canDownloadActiveOpenApi && (
+                  <p className="text-xs text-muted-foreground" data-testid="email-api-playground-openapi-custom-hint">
+                    {t('openApiCustomOriginHint', { origin: defaultOrigin })}
+                  </p>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
@@ -1213,7 +1232,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                   variant="outline"
                   className={TOUCH_BUTTON}
                   data-testid="email-api-playground-download-openapi"
-                  disabled={downloadingOpenApi}
+                  disabled={downloadingOpenApi || !canDownloadActiveOpenApi}
                   onClick={() => void handleDownloadOpenApi()}
                 >
                   {downloadingOpenApi ? t('openApiDownloadingButton') : t('openApiDownloadButton')}

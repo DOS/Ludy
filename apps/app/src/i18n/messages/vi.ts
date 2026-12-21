@@ -24083,6 +24083,7 @@ export const vi = {
       openApiDownloadingButton: 'Đang tải...',
       openApiDownloadedToast: 'Đã tải tệp OpenAPI 3.1 JSON theo máy chủ hiện tại.',
       openApiDownloadFailedToast: 'Không tải được tệp OpenAPI 3.1 JSON.',
+      openApiCustomOriginHint: 'Nút tải chỉ lấy đặc tả từ máy chủ API đang đăng nhập ({origin}); hãy sao chép URL cho tên miền tùy chỉnh.',
       verifierTitle: 'Kiểm thử chữ ký HMAC trực tiếp (chạy trên trình duyệt)',
       verifierSubtitle: 'Tính HMAC-SHA256 cục bộ trên trình duyệt, không gửi yêu cầu mạng. Khóa bí mật không bao giờ rời khỏi máy.',
       verifierPayloadLabel: 'Nội dung JSON thô',
