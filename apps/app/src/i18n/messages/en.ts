@@ -44917,6 +44917,7 @@ export const en = {
       SIGN_INVALID_INSPECT: 'The PDF inspection data is inconsistent.',
       SIGN_INVALID_MERGE_VARIABLE: 'The merge variable key is unknown or collides with a reserved signing tag prefix.',
       SIGN_INVALID_FIELD_VALUE: 'One or more submitted form field values are missing or invalid.',
+      SIGN_INVALID_INTAKE_VALUE: 'One or more submitted intake values are missing or invalid.',
       SIGN_INVALID_PARENT: 'Follow-up documents require a completed non-meeting-minutes parent contract.',
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',

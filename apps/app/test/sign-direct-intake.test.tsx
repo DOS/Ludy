@@ -22,6 +22,22 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiBase: () => 'https://api.ludy.test',
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    orpc: {},
+    queryClient: new QC(),
+    client: {},
+    getCurrentOrg: () => 'acme',
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    isStepUpRequired: () => false,
+  };
+});
+
 const { SignDirectReadyView, validateDirectStartForm } = await import('../src/routes/sign-direct.tsx');
 const { DirectIntakeEditor, VIETNAM_B2B_INTAKE_PRESETS } = await import(
   '../src/components/sign/direct-intake-editor.tsx'

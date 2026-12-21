@@ -2374,8 +2374,13 @@ export function SignTemplatesPage() {
   });
 
   const directLinkSetMutation = useMutation({
-    mutationFn: (input: { templateId: string; enabled: boolean; requireEmailOtp?: boolean; listedOnPublicHub?: boolean }) =>
-      signApi.setTemplateDirectLink(input),
+    mutationFn: (input: {
+      templateId: string;
+      enabled: boolean;
+      requireEmailOtp?: boolean;
+      listedOnPublicHub?: boolean;
+      intakeSchema?: SignDirectIntakeField[] | null;
+    }) => signApi.setTemplateDirectLink(input),
     onSuccess: async (res, vars) => {
       if (draftTracker.getLoadedTemplateId() === vars.templateId) {
         if (res.token) setFreshDirectUrl(buildDirectSigningUrl(res.token));

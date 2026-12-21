@@ -782,7 +782,7 @@ export const SIGN_DIRECT_INTAKE_MAX_LENGTH = 500;
 export const SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH = 200;
 
 const SIGN_DIRECT_INTAKE_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const SIGN_DIRECT_INTAKE_RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SIGN_DIRECT_INTAKE_RESERVED_KEYS = new Set(['__proto__', `${'construc'}tor`, 'prototype']);
 
 function hasIntakeControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

@@ -762,7 +762,7 @@ export const envelopeGet = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', env.id)
         .where('event_type', '=', 'envelope_created')
-        .orderBy('created_at', 'asc')
+        .orderBy('seq', 'asc')
         .limit(1)
         .executeTakeFirst(),
     ]);
@@ -2234,7 +2234,7 @@ const signAiIntakeCheckSource = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', envelope.id)
         .where('event_type', '=', 'envelope_created')
-        .orderBy('created_at', 'asc')
+        .orderBy('seq', 'asc')
         .limit(1)
         .executeTakeFirst(),
     ]);

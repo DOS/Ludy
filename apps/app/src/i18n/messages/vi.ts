@@ -44942,6 +44942,7 @@ export const vi = {
       SIGN_INVALID_INSPECT: 'Dữ liệu kiểm tra trang PDF không nhất quán',
       SIGN_INVALID_MERGE_VARIABLE: 'Khóa biến trộn không hợp lệ hoặc trùng với tên thẻ ký đã đặt trước',
       SIGN_INVALID_FIELD_VALUE: 'Một hoặc nhiều giá trị biểu mẫu đã gửi chưa hợp lệ hoặc còn thiếu',
+      SIGN_INVALID_INTAKE_VALUE: 'Một hoặc nhiều thông tin đầu vào đã gửi chưa hợp lệ hoặc còn thiếu',
       SIGN_INVALID_PARENT: 'Hồ sơ gốc phải là hợp đồng đã hoàn tất và không phải biên bản cuộc họp',
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',

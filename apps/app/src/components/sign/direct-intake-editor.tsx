@@ -224,14 +224,17 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
                   <Badge variant="outline">{t(`types.${field.type}`)}</Badge>
                 </div>
                 <div className="flex items-center gap-3 text-muted-foreground">
-                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 sm:min-h-6">
+                  <div className="inline-flex min-h-11 items-center gap-1.5 sm:min-h-6">
                     <Checkbox
+                      id={`direct-intake-req-${field.key}`}
                       checked={field.required}
                       disabled={pending}
                       onCheckedChange={(checked) => handleToggleRequired(field.key, checked === true)}
                     />
-                    <span>{t('requiredLabel')}</span>
-                  </label>
+                    <Label htmlFor={`direct-intake-req-${field.key}`} className="cursor-pointer text-xs font-normal">
+                      {t('requiredLabel')}
+                    </Label>
+                  </div>
                   <span>{t('maxLenShort', { max: String(field.maxLength ?? SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH) })}</span>
                 </div>
               </div>
@@ -322,14 +325,17 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs sm:min-h-8">
+          <div className="inline-flex min-h-11 items-center gap-2 text-xs sm:min-h-8">
             <Checkbox
+              id="direct-intake-new-required"
               checked={newRequired}
               disabled={pending}
               onCheckedChange={(checked) => setNewRequired(checked === true)}
             />
-            <span>{t('requiredLabel')}</span>
-          </label>
+            <Label htmlFor="direct-intake-new-required" className="cursor-pointer text-xs font-normal">
+              {t('requiredLabel')}
+            </Label>
+          </div>
           <Button
             type="button"
             variant="outline"
