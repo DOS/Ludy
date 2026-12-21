@@ -43,6 +43,38 @@ export const REFRESH_AT_FRACTION = 0.8;
 // the player stops asking for tickets: a source that loads and then fails again cannot make it ask without end.
 export const MAX_ERROR_REFRESHES = 3;
 export const ERROR_WINDOW_MS = 60_000;
+export const DEFAULT_TICKET_TTL_SECONDS = 60;
+export const MAX_TICKET_TTL_SECONDS = 86_400;
+
+function hasWhitespaceOrControl(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeTicketTtlSeconds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_TICKET_TTL_SECONDS;
+  }
+  return Math.min(MAX_TICKET_TTL_SECONDS, Math.max(1, raw));
+}
+
+function validateVideoTicket(raw: unknown): VideoTicket {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('VIDEO_TICKET_INVALID');
+  }
+  const candidate = raw as { ticket?: unknown; expiresInSeconds?: unknown };
+  if (typeof candidate.ticket !== 'string' || candidate.ticket.length === 0 || hasWhitespaceOrControl(candidate.ticket)) {
+    throw new Error('VIDEO_TICKET_INVALID');
+  }
+  return {
+    ticket: candidate.ticket,
+    expiresInSeconds: normalizeTicketTtlSeconds(candidate.expiresInSeconds),
+  };
+}
 
 export interface VideoTicketPlayer {
   // The first ticket: the URL to give the element.
@@ -59,12 +91,19 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   let stopped = false;
   let timer: unknown = null;
+  let starting: Promise<string> | null = null;
   let refreshing: Promise<void> | null = null;
   let errorsInARow = 0;
   let errorTimes: number[] = [];
   let swapSeq = 0;
+  let scheduleEpoch = 0;
   let pendingSwapCleanup: (() => void) | null = null;
   const now = deps.now ?? (() => Date.now());
+
+  const safeNow = (): number => {
+    const reading = now();
+    return Number.isFinite(reading) ? reading : Date.now();
+  };
 
   const clearPendingSwap = () => {
     if (pendingSwapCleanup) {
@@ -74,23 +113,42 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
     }
   };
 
+  const clearActiveTimer = () => {
+    if (timer !== null) {
+      const activeTimer = timer;
+      timer = null;
+      clearTimer(activeTimer);
+    }
+  };
+
   const schedule = (ticket: VideoTicket) => {
     if (stopped) return;
-    if (timer !== null) clearTimer(timer);
-    timer = setTimer(() => void refresh(), Math.max(1, ticket.expiresInSeconds) * REFRESH_AT_FRACTION * 1000);
+    clearActiveTimer();
+    const delayMs = Math.max(1, Math.round(normalizeTicketTtlSeconds(ticket.expiresInSeconds) * REFRESH_AT_FRACTION * 1000));
+    timer = setTimer(() => {
+      timer = null;
+      void refresh();
+    }, delayMs);
   };
 
   async function refresh(): Promise<void> {
     if (stopped) return;
     if (refreshing) return refreshing;
-    refreshing = (async () => {
+    const epoch = ++scheduleEpoch;
+    starting = null;
+    let settled = false;
+    let pending: Promise<void> | null = null;
+    pending = (async () => {
       try {
-        const next = await deps.fetchTicket();
-        if (stopped) return;
+        const rawNext = await deps.fetchTicket();
+        if (stopped || epoch !== scheduleEpoch) return;
+        const next = validateVideoTicket(rawNext);
+        const el = deps.element();
+        const nextUrl = el ? deps.urlFor(next.ticket) : null;
+        if (stopped || epoch !== scheduleEpoch) return;
         clearPendingSwap();
         const seq = ++swapSeq;
-        const el = deps.element();
-        if (el) {
+        if (el && nextUrl !== null) {
           const at = el.currentTime;
           const wasPlaying = !el.paused && !el.ended;
           let handled = false;
@@ -99,8 +157,21 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
             if (handled || stopped || seq !== swapSeq) return;
             handled = true;
             cleanup();
-            el.currentTime = at;
-            if (wasPlaying) void Promise.resolve(el.play()).catch(() => undefined);
+            if (deps.element() !== el) return;
+            if (Number.isFinite(at) && at > 0) {
+              try {
+                el.currentTime = at;
+              } catch {
+                // Ignore browser InvalidStateError if the media element cannot seek yet.
+              }
+            }
+            if (wasPlaying) {
+              try {
+                void Promise.resolve(el.play()).catch(() => undefined);
+              } catch {
+                // Ignore synchronous play() errors on detached or restricted elements.
+              }
+            }
           };
           const cleanup = () => {
             el.removeEventListener?.('loadedmetadata', onLoadedMetadata);
@@ -108,37 +179,61 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
           pendingSwapCleanup = cleanup;
           el.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
           try {
-            el.src = deps.urlFor(next.ticket);
+            el.src = nextUrl;
           } catch (srcError) {
             swapSeq += 1;
             clearPendingSwap();
             throw srcError;
           }
         }
+        if (stopped || epoch !== scheduleEpoch) return;
         schedule(next);
       } catch (error) {
-        if (!stopped) deps.onFailure(error);
+        if (!stopped && epoch === scheduleEpoch) deps.onFailure(error);
       } finally {
-        refreshing = null;
+        settled = true;
+        if (refreshing === pending) refreshing = null;
       }
     })();
-    return refreshing;
+    if (!settled) refreshing = pending;
+    return pending;
   }
 
   return {
-    async start() {
-      if (stopped) return '';
-      const first = await deps.fetchTicket();
-      if (stopped) return '';
-      schedule(first);
-      return deps.urlFor(first.ticket);
+    start() {
+      if (stopped) return Promise.resolve('');
+      if (starting) return starting;
+      const epoch = ++scheduleEpoch;
+      let settled = false;
+      let pending: Promise<string> | null = null;
+      pending = (async () => {
+        try {
+          const rawFirst = await deps.fetchTicket();
+          if (stopped || epoch !== scheduleEpoch) return '';
+          const first = validateVideoTicket(rawFirst);
+          const url = deps.urlFor(first.ticket);
+          if (stopped || epoch !== scheduleEpoch) return '';
+          schedule(first);
+          return url;
+        } finally {
+          settled = true;
+          if (starting === pending) starting = null;
+        }
+      })();
+      if (!settled) starting = pending;
+      return pending;
     },
     mediaError() {
       if (stopped) return;
       errorsInARow += 1;
-      const at = now();
-      errorTimes = [...errorTimes.filter((t) => at - t < ERROR_WINDOW_MS), at];
+      const at = safeNow();
+      errorTimes = [...errorTimes.filter((t) => t <= at && at - t < ERROR_WINDOW_MS), at];
       if (errorsInARow > MAX_ERROR_REFRESHES || errorTimes.length > MAX_ERROR_REFRESHES) {
+        scheduleEpoch += 1;
+        starting = null;
+        swapSeq += 1;
+        clearPendingSwap();
+        clearActiveTimer();
         deps.onFailure(new Error('VIDEO_TICKET_INVALID'));
         return;
       }
@@ -149,10 +244,11 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
     },
     stop() {
       stopped = true;
+      scheduleEpoch += 1;
+      starting = null;
       swapSeq += 1;
       clearPendingSwap();
-      if (timer !== null) clearTimer(timer);
-      timer = null;
+      clearActiveTimer();
     },
   };
 }
