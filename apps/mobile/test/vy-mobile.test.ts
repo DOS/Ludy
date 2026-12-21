@@ -287,7 +287,7 @@ describe('mobile Vy SSE parser and stream reducer', () => {
 
 describe('mobile Vy and Messenger cache isolation on org switch and sign-out', () => {
   it('removes both vy and messenger query caches on org switch', () => {
-    const removed: readonly unknown[][] = [];
+    const removed: Array<readonly unknown[]> = [];
     wipeVyAndMessengerQueries((filter) => {
       removed.push(filter.queryKey);
     });

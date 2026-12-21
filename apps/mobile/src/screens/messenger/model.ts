@@ -6,7 +6,6 @@ import type { LudyClient } from '@ludy/client';
 export type MessengerChannelView = Awaited<ReturnType<LudyClient['messenger']['channelList']>>[number];
 export type MessengerMessageListResult = Awaited<ReturnType<LudyClient['messenger']['messageList']>>;
 export type MessengerMessageView = MessengerMessageListResult['items'][number];
-export type MessengerMessageSendResult = Awaited<ReturnType<LudyClient['messenger']['messageSend']>>;
 
 export const MESSENGER_MESSAGE_MAX_LENGTH = 10_000;
 

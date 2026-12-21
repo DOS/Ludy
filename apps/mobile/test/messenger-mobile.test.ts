@@ -186,7 +186,7 @@ describe('mobile Messenger messages ordering, sending, and sender labels', () =>
   });
 
   it('wipes messenger query cache on org switch', () => {
-    const keys: readonly unknown[][] = [];
+    const keys: Array<readonly unknown[]> = [];
     wipeVyAndMessengerQueries((filter) => keys.push(filter.queryKey));
     expect(keys).toContainEqual(['messenger']);
   });

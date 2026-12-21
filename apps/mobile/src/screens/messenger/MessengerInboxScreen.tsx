@@ -107,6 +107,7 @@ export function MessengerInboxScreen(props: MessengerInboxScreenProps) {
         userId={userId}
         locale={locale}
         channel={selectedChannel}
+        isActiveTab={isActiveTab}
         isReadOnly={isReadOnly}
         onBack={() => setSelectedChannelId(null)}
       />

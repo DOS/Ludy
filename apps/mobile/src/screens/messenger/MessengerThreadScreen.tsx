@@ -41,12 +41,22 @@ export interface MessengerThreadScreenProps {
   userId: string | null;
   locale: Locale;
   channel: MessengerChannelView;
+  isActiveTab?: boolean;
   isReadOnly?: boolean;
   onBack: () => void;
 }
 
 export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
-  const { serverUrl, orgSlug, userId, locale, channel, isReadOnly = false, onBack } = props;
+  const {
+    serverUrl,
+    orgSlug,
+    userId,
+    locale,
+    channel,
+    isActiveTab = true,
+    isReadOnly = false,
+    onBack,
+  } = props;
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -75,10 +85,10 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const messagesQuery = useQuery({
     queryKey: messagesQueryKey,
     queryFn: () => client.messenger.messageList({ channelId: channel.id, limit: 50 }),
-    enabled: Boolean(orgSlug && !isReadOnly),
+    enabled: Boolean(orgSlug && !isReadOnly && isActiveTab),
     staleTime: 10_000,
     refetchInterval: (query) => {
-      if (isReadOnly) return false;
+      if (isReadOnly || !isActiveTab) return false;
       if (query.state.error && isAccessRefusalError(query.state.error)) return false;
       return 15_000;
     },
@@ -92,7 +102,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const latestMessageId = orderedMessages[orderedMessages.length - 1]?.id ?? null;
 
   useEffect(() => {
-    if (isReadOnly || !messagesQuery.isSuccess || channel.unreadCount <= 0) return;
+    if (isReadOnly || !isActiveTab || !messagesQuery.isSuccess || channel.unreadCount <= 0) return;
     const markKey = `${channel.id}:${latestMessageId ?? 'empty'}`;
     if (lastMarkedRef.current === markKey) return;
     lastMarkedRef.current = markKey;
@@ -111,6 +121,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
       });
   }, [
     isReadOnly,
+    isActiveTab,
     messagesQuery.isSuccess,
     channel.id,
     channel.unreadCount,

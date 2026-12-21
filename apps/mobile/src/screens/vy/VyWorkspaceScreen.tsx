@@ -133,6 +133,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
   const scopeVersionRef = useRef(0);
   const lastHydratedRef = useRef<string | null>(null);
   const streamFinishedAtRef = useRef<number>(0);
+  const draftIdempotencyKeyRef = useRef<string | null>(null);
 
   // Reset all Vy conversation state and abort any stream whenever tenant or user scope changes.
   useEffect(() => {
@@ -141,6 +142,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
     streamAbortRef.current = null;
     lastHydratedRef.current = null;
     streamFinishedAtRef.current = 0;
+    draftIdempotencyKeyRef.current = null;
     setActiveThreadId(null);
     setDraftNewThread(false);
     setDraftText('');
@@ -301,11 +303,17 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
     if (isStreaming) return;
     lastHydratedRef.current = null;
     streamFinishedAtRef.current = 0;
+    draftIdempotencyKeyRef.current = null;
     setDraftNewThread(true);
     setActiveThreadId(null);
     setChatState(createInitialVyChatState());
     setSendError(null);
     setInterruptedNotice(false);
+  }
+
+  function handleDraftChange(next: string) {
+    draftIdempotencyKeyRef.current = null;
+    setDraftText(next);
   }
 
   async function handleStop() {
@@ -379,7 +387,13 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
         void qc.invalidateQueries({ queryKey: ['vy', 'threads', serverUrl, resolvedOrgId, userId] });
       }
 
-      const idempotencyKey = createIdempotencyKey(deviceCrypto);
+      const idempotencyKey =
+        overrideText !== undefined
+          ? createIdempotencyKey(deviceCrypto)
+          : (draftIdempotencyKeyRef.current ?? createIdempotencyKey(deviceCrypto));
+      if (overrideText === undefined) {
+        draftIdempotencyKeyRef.current = idempotencyKey;
+      }
       for await (const event of sendVyMessage({
         ...relayOpts,
         threadId,
@@ -393,6 +407,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
       }
 
       if (scopeVersionRef.current === runScopeVersion) {
+        draftIdempotencyKeyRef.current = null;
         streamFinishedAtRef.current = Date.now();
         setChatState((prev) =>
           applyVyStreamEvent(prev, {
@@ -625,8 +640,10 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
                     onPress={() => {
                       lastHydratedRef.current = null;
                       streamFinishedAtRef.current = 0;
+                      draftIdempotencyKeyRef.current = null;
                       setDraftNewThread(false);
                       setActiveThreadId(thread.id);
+                      setChatState(createInitialVyChatState());
                       setSendError(null);
                       setInterruptedNotice(false);
                     }}
@@ -752,7 +769,7 @@ export function VyWorkspaceScreen(props: VyWorkspaceScreenProps) {
               <TextInput
                 accessibilityLabel={t('vy.chat.composerA11y')}
                 value={draftText}
-                onChangeText={setDraftText}
+                onChangeText={handleDraftChange}
                 placeholder={t('vy.chat.composerPlaceholder')}
                 placeholderTextColor={palette.muted}
                 multiline
