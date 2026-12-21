@@ -3,7 +3,7 @@
 // visible load errors and useId()-scoped DOM ids.
 import { act, useState } from 'react';
 import { IntlProvider } from 'use-intl';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -11,6 +11,10 @@ const PARTY_A = '00000000-0000-4000-8000-00000000a001';
 const PARTY_B = '00000000-0000-4000-8000-00000000b002';
 const DEAL_A = '00000000-0000-4000-8000-00000000d001';
 const PROJECT = '00000000-0000-4000-8000-00000000c001';
+
+// The pickers component never queries here (the data prop is static), but its api module reads window.location at load.
+vi.mock('../src/lib/api.ts', () => ({ orpc: {} }));
+vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: [], aiEnabled: false }) }));
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();

@@ -22,6 +22,7 @@ const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF
 const LABEL_FORMAT_RE = /\p{Cf}/gu;
 const LABEL_CONTROL_RE = /[\p{Cc}\u2028\u2029]+/gu;
 const LABEL_MAX_CHARS = 160;
+const EMPTY: readonly never[] = [];
 
 export interface MeetingContextValue {
   projectId: string;
@@ -181,9 +182,9 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
   const partiesListVisible = hasCrm && !isModuleOff(contactsQuery.error);
   const dealsListVisible = hasCrm && !isModuleOff(dealsQuery.error);
 
-  const rawProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
-  const rawContacts = Array.isArray(contactsQuery.data?.items) ? contactsQuery.data.items : [];
-  const rawDeals = Array.isArray(dealsQuery.data?.items) ? dealsQuery.data.items : [];
+  const rawProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : EMPTY;
+  const rawContacts = Array.isArray(contactsQuery.data?.items) ? contactsQuery.data.items : EMPTY;
+  const rawDeals = Array.isArray(dealsQuery.data?.items) ? dealsQuery.data.items : EMPTY;
 
   const fallbackLabel = t('record.context.selectedFallback');
 
