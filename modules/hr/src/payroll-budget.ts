@@ -2962,7 +2962,11 @@ async function computeBudgetForecastSnapshotInner(
           : ymFy > fiscalYear
             ? headcountLinesRaw.filter((hc) => hc.fiscal_year === fiscalYear)
             : [];
-      const activeLinesForMonth = rawLinesForMonth.filter((hc) => hc.approved_headcount > 0);
+      const activeLinesForMonth = rawLinesForMonth.filter(
+        (hc) =>
+          hc.approved_headcount > 0 &&
+          (hc.planned_start_month === null || hc.planned_start_month <= ym),
+      );
       if (activeLinesForMonth.length === 0) continue;
 
       const linesByScope = new Map<string, RawHeadcountLineRow[]>();
@@ -4033,11 +4037,15 @@ export const budgetAdvisoryCheck = defineQuery({
         : undefined;
 
     const useDeptBudget =
-      deptPlan !== null && deptPlan.monthlyCapVnd !== null && matchedDeptSplit !== undefined;
+      deptPlan !== null &&
+      deptPlan.monthlyCapVnd !== null &&
+      money(deptPlan.monthlyCapVnd).greaterThan(ZERO) &&
+      matchedDeptSplit !== undefined;
     const useLocBudget =
       !useDeptBudget &&
       locPlan !== null &&
       locPlan.monthlyCapVnd !== null &&
+      money(locPlan.monthlyCapVnd).greaterThan(ZERO) &&
       matchedLocSplit !== undefined;
     const effectivePlan = useDeptBudget ? deptPlan! : useLocBudget ? locPlan! : orgPlan;
 

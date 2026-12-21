@@ -1806,5 +1806,60 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     );
     expect(freezeForecast.months[0]!.plannedHireHeadcount).toBe(3); // 5 approved - 2 active in 2026-12
     expect(freezeForecast.months[1]!.plannedHireHeadcount).toBe(0); // 2027 explicit hiring freeze (0 approved)
+
+    // 12. A future-starting headcount line (plannedStartMonth: '2026-12') must NOT absorb existing staff in earlier months ('2026-11').
+    const futureLineOrg = await setupOrg('future-hc-line', { withDeptsAndBranches: false });
+    await futureLineOrg.exec<HrWritten>(futureLineOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: futureLineOrg.legalEntityId,
+      displayName: 'Ky Su Hien Huu',
+      jobTitle: 'Engineer',
+      employment: {
+        effectiveFrom: '2026-09-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    await futureLineOrg.exec<HrHeadcountLineActionResult>(
+      futureLineOrg.owner,
+      'hr.budget.headcount.upsert',
+      {
+        legalEntityId: futureLineOrg.legalEntityId,
+        fiscalYear: 2026,
+        scopeType: 'org',
+        roleTitle: 'Engineer',
+        approvedHeadcount: 1,
+        plannedStartMonth: null,
+        plannedMonthlyGrossVnd: '20000000',
+      },
+    );
+    await futureLineOrg.exec<HrHeadcountLineActionResult>(
+      futureLineOrg.owner,
+      'hr.budget.headcount.upsert',
+      {
+        legalEntityId: futureLineOrg.legalEntityId,
+        fiscalYear: 2026,
+        scopeType: 'org',
+        roleTitle: 'Engineer',
+        approvedHeadcount: 2,
+        plannedStartMonth: '2026-12',
+        plannedMonthlyGrossVnd: '20000000',
+      },
+    );
+    const futureLineForecast = await futureLineOrg.query<HrBudgetForecastResult>(
+      futureLineOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: futureLineOrg.legalEntityId,
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: true,
+      },
+    );
+    // In 2026-11: future line (starts 2026-12) is not active yet, so existing Engineer fills the NULL-start line -> 0 planned hires!
+    expect(futureLineForecast.months[0]!.plannedHireHeadcount).toBe(0);
+    // In 2026-12: both lines active (3 total approved - 1 existing = 2 planned hires).
+    expect(futureLineForecast.months[1]!.plannedHireHeadcount).toBe(2);
   });
 });
