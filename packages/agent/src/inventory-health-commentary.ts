@@ -147,6 +147,17 @@ function isZeroAmount(raw: string): boolean {
   return normalizeDecimalToken(raw) === '0';
 }
 
+function isPositiveWholeVnd(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('-')) return false;
+  return normalizeWholeDigits(trimmed) !== '0';
+}
+
+function isNegativeAmount(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed.startsWith('-') && !isZeroAmount(trimmed);
+}
+
 function joinNatural(items: readonly string[], conjunction: string): string {
   if (items.length <= 1) return items[0] ?? '';
   if (items.length === 2) return `${items[0]} ${conjunction} ${items[1]}`;
@@ -303,7 +314,7 @@ export function deterministicInventoryHealthCommentaryFallback(
     facts.unclosedMonthCount === 0 &&
     !facts.glSubledgerMismatch &&
     facts.slowDeadSkuCount === 0 &&
-    isZeroAmount(facts.waitingShortage1381Vnd);
+    !isPositiveWholeVnd(facts.waitingShortage1381Vnd);
 
   const truncatedEn = facts.itemsTruncated === true ? ' Note: the scan reached its SKU cap.' : '';
   const truncatedVi =
@@ -328,7 +339,7 @@ export function deterministicInventoryHealthCommentaryFallback(
 
     const actions: string[] = [];
     if (facts.negativeStockSkuCount > 0) {
-      const est = !isZeroAmount(facts.estimatedUnderstatedCogsVnd)
+      const est = isPositiveWholeVnd(facts.estimatedUnderstatedCogsVnd)
         ? ` (est. ${formatVndInteger(facts.estimatedUnderstatedCogsVnd)} VND understated COGS)`
         : '';
       actions.push(`${facts.negativeStockSkuCount} negative-stock SKU(s)${est}`);
@@ -341,17 +352,17 @@ export function deterministicInventoryHealthCommentaryFallback(
         `${facts.unclosedMonthCount} unclosed stock month(s) with ${formatVndInteger(facts.unpostedProvisionalCogsVnd)} VND unposted provisional COGS`,
       );
     }
-    if (facts.glSubledgerMismatch) {
+    if (facts.glSubledgerMismatch && normalizeWholeDigits(facts.reconciliationGap156Vnd) !== '0') {
       actions.push(
         `account 156 GL vs sub-ledger gap of ${formatVndInteger(facts.reconciliationGap156Vnd)} VND`,
       );
     }
-    if (!isZeroAmount(facts.waitingShortage1381Vnd)) {
+    if (isPositiveWholeVnd(facts.waitingShortage1381Vnd)) {
       actions.push(
         `account 1381 waiting shortage of ${formatVndInteger(facts.waitingShortage1381Vnd)} VND`,
       );
     }
-    if (facts.slowDeadSkuCount > 0 && !isZeroAmount(facts.stagnantAndDeadValueVnd)) {
+    if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
       actions.push(
         `stagnant/dead stock of ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND across ${facts.slowDeadSkuCount} slow/dead SKU(s)`,
       );
@@ -359,12 +370,13 @@ export function deterministicInventoryHealthCommentaryFallback(
 
     if (actions.length > 0) {
       parts.push(`Prioritize reviewing ${joinNatural(actions, 'and')}.`);
-    } else if (facts.provisionReadyForProposal && !isZeroAmount(facts.stagnantAndDeadValueVnd)) {
+    } else {
+      parts.push('Consider continuing routine stock reconciliation and monthly closes.');
+    }
+    if (facts.provisionReadyForProposal && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
       parts.push(
         `Consider evaluating net realizable value for account 2294 provision (current balance ${formatVndInteger(facts.existingProvision2294Vnd)} VND).`,
       );
-    } else {
-      parts.push('Consider continuing routine stock reconciliation and monthly closes.');
     }
 
     return joinWithinMax(parts, truncatedEn, INVENTORY_HEALTH_COMMENTARY_MAX);
@@ -388,7 +400,7 @@ export function deterministicInventoryHealthCommentaryFallback(
 
   const actions: string[] = [];
   if (facts.negativeStockSkuCount > 0) {
-    const est = !isZeroAmount(facts.estimatedUnderstatedCogsVnd)
+    const est = isPositiveWholeVnd(facts.estimatedUnderstatedCogsVnd)
       ? ` (ước tính thiếu giá vốn ${formatVndInteger(facts.estimatedUnderstatedCogsVnd)} VND)`
       : '';
     actions.push(`${facts.negativeStockSkuCount} mặt hàng âm kho${est}`);
@@ -401,17 +413,17 @@ export function deterministicInventoryHealthCommentaryFallback(
       `${facts.unclosedMonthCount} tháng chưa đóng sổ kho với giá vốn tạm tính ${formatVndInteger(facts.unpostedProvisionalCogsVnd)} VND`,
     );
   }
-  if (facts.glSubledgerMismatch) {
+  if (facts.glSubledgerMismatch && normalizeWholeDigits(facts.reconciliationGap156Vnd) !== '0') {
     actions.push(
       `chênh lệch TK 156 sổ cái và sổ kho ${formatVndInteger(facts.reconciliationGap156Vnd)} VND`,
     );
   }
-  if (!isZeroAmount(facts.waitingShortage1381Vnd)) {
+  if (isPositiveWholeVnd(facts.waitingShortage1381Vnd)) {
     actions.push(
       `tài sản thiếu chờ xử lý TK 1381 ${formatVndInteger(facts.waitingShortage1381Vnd)} VND`,
     );
   }
-  if (facts.slowDeadSkuCount > 0 && !isZeroAmount(facts.stagnantAndDeadValueVnd)) {
+  if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
     actions.push(
       `hàng chậm luân chuyển và đọng vốn ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND trên ${facts.slowDeadSkuCount} mặt hàng`,
     );
@@ -419,12 +431,13 @@ export function deterministicInventoryHealthCommentaryFallback(
 
   if (actions.length > 0) {
     parts.push(`Nên ưu tiên kiểm tra ${joinNatural(actions, 'và')}.`);
-  } else if (facts.provisionReadyForProposal && !isZeroAmount(facts.stagnantAndDeadValueVnd)) {
+  } else {
+    parts.push('Nên duy trì đối chiếu sổ kho TK 156 và đóng sổ giá vốn TK 632 hàng tháng.');
+  }
+  if (facts.provisionReadyForProposal && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
     parts.push(
       `Nên cân nhắc đánh giá giá trị thuần có thể thực hiện để trích lập dự phòng TK 2294 (số dư hiện có ${formatVndInteger(facts.existingProvision2294Vnd)} VND).`,
     );
-  } else {
-    parts.push('Nên duy trì đối chiếu sổ kho TK 156 và đóng sổ giá vốn TK 632 hàng tháng.');
   }
 
   return joinWithinMax(parts, truncatedVi, INVENTORY_HEALTH_COMMENTARY_MAX);
@@ -448,32 +461,35 @@ export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentary
     `period=${facts.period}`,
     `asOf=${facts.asOf}`,
     `periodDays=${facts.periodDays}`,
-    `glInventoryGrossVnd=${facts.glInventoryGrossVnd}`,
-    `glInventoryNetVnd=${facts.glInventoryNetVnd}`,
-    `gl156Vnd=${facts.gl156Vnd}`,
-    `subledger156Vnd=${facts.subledger156Vnd}`,
+    `glInventoryGrossVnd=${normalizeWholeDigits(facts.glInventoryGrossVnd)}`,
+    `glInventoryNetVnd=${normalizeWholeDigits(facts.glInventoryNetVnd)}`,
+    `glInventoryNetNegative=${isNegativeAmount(facts.glInventoryNetVnd) ? 'yes' : 'no'}`,
+    `gl156Vnd=${normalizeWholeDigits(facts.gl156Vnd)}`,
+    `subledger156Vnd=${normalizeWholeDigits(facts.subledger156Vnd)}`,
     `reconciliationGap156AbsVnd=${normalizeWholeDigits(facts.reconciliationGap156Vnd)}`,
     `reconciliationGap156Direction=${gapDirectionOf(facts.reconciliationGap156Vnd)}`,
     `glSubledgerMismatch=${facts.glSubledgerMismatch ? 'yes' : 'no'}`,
     `existingProvision2294AbsVnd=${normalizeWholeDigits(facts.existingProvision2294Vnd)}`,
     `negative2294Anomaly=${facts.negative2294Anomaly ? 'yes' : 'no'}`,
-    `waitingShortage1381Vnd=${facts.waitingShortage1381Vnd}`,
-    `periodCogsVnd=${facts.periodCogsVnd}`,
+    `waitingShortage1381Vnd=${normalizeWholeDigits(facts.waitingShortage1381Vnd)}`,
+    `waitingShortage1381Positive=${isPositiveWholeVnd(facts.waitingShortage1381Vnd) ? 'yes' : 'no'}`,
+    `periodCogsVnd=${normalizeWholeDigits(facts.periodCogsVnd)}`,
     `dioDays=${facts.dioDays ?? 'none'}`,
-    `active0To59ValueVnd=${facts.active0To59ValueVnd}`,
-    `slow60To89ValueVnd=${facts.slow60To89ValueVnd}`,
-    `stagnant90To179ValueVnd=${facts.stagnant90To179ValueVnd}`,
-    `dead180PlusValueVnd=${facts.dead180PlusValueVnd}`,
-    `stagnantAndDeadValueVnd=${facts.stagnantAndDeadValueVnd}`,
+    `active0To59ValueVnd=${normalizeWholeDigits(facts.active0To59ValueVnd)}`,
+    `slow60To89ValueVnd=${normalizeWholeDigits(facts.slow60To89ValueVnd)}`,
+    `stagnant90To179ValueVnd=${normalizeWholeDigits(facts.stagnant90To179ValueVnd)}`,
+    `dead180PlusValueVnd=${normalizeWholeDigits(facts.dead180PlusValueVnd)}`,
+    `stagnantAndDeadValueVnd=${normalizeWholeDigits(facts.stagnantAndDeadValueVnd)}`,
     `stagnant90To179SharePct=${facts.stagnant90To179SharePct}`,
     `dead180PlusSharePct=${facts.dead180PlusSharePct}`,
     `slowDeadSkuCount=${facts.slowDeadSkuCount}`,
     `neverSoldSkuCount=${facts.neverSoldSkuCount}`,
     `negativeStockSkuCount=${facts.negativeStockSkuCount}`,
-    `estimatedUnderstatedCogsVnd=${facts.estimatedUnderstatedCogsVnd}`,
+    `estimatedUnderstatedCogsVnd=${normalizeWholeDigits(facts.estimatedUnderstatedCogsVnd)}`,
     `unpricedSkuCount=${facts.unpricedSkuCount}`,
     `unclosedMonthCount=${facts.unclosedMonthCount}`,
-    `unpostedProvisionalCogsVnd=${facts.unpostedProvisionalCogsVnd}`,
+    `unpostedProvisionalCogsVnd=${normalizeWholeDigits(facts.unpostedProvisionalCogsVnd)}`,
+    `unpostedProvisionalCogsNegative=${isNegativeAmount(facts.unpostedProvisionalCogsVnd) ? 'yes' : 'no'}`,
     `cogsHealthStatus=${facts.cogsHealthStatus}`,
     `provisionReadyForProposal=${facts.provisionReadyForProposal ? 'yes' : 'no'}`,
     `hasPendingProvisionProposal=${facts.hasPendingProvisionProposal ? 'yes' : 'no'}`,
@@ -510,8 +526,13 @@ export function checkInventoryHealthCommentaryOutput(
 
   const normalized = trimmed.normalize('NFKC');
   if (HIDDEN.test(normalized) || FOREIGN_SCRIPT.test(trimmed)) return { kind: 'none', code: 'FORMAT' };
-  if (HTML_TAG.test(trimmed)) return { kind: 'none', code: 'HTML' };
-  if (OBFUSCATED_CONTACT.test(normalized) || draftLinksOutside(trimmed, []).length > 0) {
+  if (hasMarkdownFormat(normalized)) return { kind: 'none', code: 'FORMAT' };
+  if (HTML_TAG.test(trimmed) || HTML_TAG.test(normalized)) return { kind: 'none', code: 'HTML' };
+  if (
+    OBFUSCATED_CONTACT.test(normalized) ||
+    draftLinksOutside(trimmed, []).length > 0 ||
+    draftLinksOutside(normalized, []).length > 0
+  ) {
     return { kind: 'none', code: 'LINK' };
   }
   if (UUID_RE.test(normalized)) return { kind: 'none', code: 'UUID' };

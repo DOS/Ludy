@@ -21,6 +21,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
+import { monthEnd } from './stock-close.ts';
 import { previousMonth } from './stock-cost.ts';
 
 export const INVENTORY_HEALTH_MONEY_SCALE = 4;
@@ -147,11 +148,16 @@ export function computeDioDays(
   return toFixedDecimal(gross.times(periodDays).div(cogs), 1);
 }
 
-/** Upper bound for unclosed ended stock months: min(previousMonth(today), asOfMonth). */
+/**
+ * Upper bound for unclosed ended stock months:
+ * - when `asOf` is month-end (YYYY-MM-lastDay): `min(previousMonth(today), asOfMonth)`
+ * - when `asOf` is mid-month: `min(previousMonth(today), previousMonth(asOfMonth))` so the partial in-progress month is not flagged as unclosed.
+ */
 export function resolveUnclosedUpperMonth(today: string, asOf: string): string {
   const prevToday = previousMonth(today.slice(0, 7));
   const asOfMonth = asOf.slice(0, 7);
-  return asOfMonth < prevToday ? asOfMonth : prevToday;
+  const endedAsOfMonth = asOf === monthEnd(asOfMonth) ? asOfMonth : previousMonth(asOfMonth);
+  return endedAsOfMonth < prevToday ? endedAsOfMonth : prevToday;
 }
 
 /**

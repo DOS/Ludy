@@ -124,6 +124,16 @@ describe('inventory-health domain engine (#11094)', () => {
       ),
     ).toEqual(['2026-05', '2026-06']);
 
+    // Historical mid-month asOf 2026-06-15 -> partial June is excluded -> min(2026-07, 2026-05) = 2026-05
+    expect(
+      selectUnclosedMonths(
+        ['2026-05', '2026-06', '2026-07'],
+        null,
+        '2026-08-15',
+        '2026-06-15',
+      ),
+    ).toEqual(['2026-05']);
+
     // Already closed through upper bound -> empty
     expect(
       selectUnclosedMonths(['2026-07', '2026-08'], '2026-07', '2026-08-15', '2026-08-15'),

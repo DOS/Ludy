@@ -118,6 +118,30 @@ describe('finance.inventory_health_commentary (#11094)', () => {
     expect(checkInventoryHealthCommentaryOutput(emptyFacts, { summary: emptyVi }).kind).toBe('summary');
     const emptyEn = deterministicInventoryHealthCommentaryFallback({ ...emptyFacts, language: 'en' });
     expect(checkInventoryHealthCommentaryOutput({ ...emptyFacts, language: 'en' }, { summary: emptyEn }).kind).toBe('summary');
+
+    // Provision-ready with stagnant/dead stock emits TK 2294 NRV hint and ignores negative (credit) TK 1381
+    const readyFacts: InventoryHealthCommentaryFacts = {
+      ...SAMPLE_FACTS,
+      glSubledgerMismatch: false,
+      reconciliationGap156Vnd: '0',
+      waitingShortage1381Vnd: '-500000',
+      negativeStockSkuCount: 0,
+      estimatedUnderstatedCogsVnd: '0',
+      unpricedSkuCount: 0,
+      unclosedMonthCount: 0,
+      unpostedProvisionalCogsVnd: '0',
+      cogsHealthStatus: 'healthy',
+      provisionReadyForProposal: true,
+    };
+    const readyVi = deterministicInventoryHealthCommentaryFallback(readyFacts);
+    expect(readyVi).toContain('TK 2294');
+    expect(readyVi).not.toContain('TK 1381');
+    expect(checkInventoryHealthCommentaryOutput(readyFacts, { summary: readyVi }).kind).toBe('summary');
+
+    const readyEn = deterministicInventoryHealthCommentaryFallback({ ...readyFacts, language: 'en' });
+    expect(readyEn).toContain('account 2294');
+    expect(readyEn).not.toContain('account 1381');
+    expect(checkInventoryHealthCommentaryOutput({ ...readyFacts, language: 'en' }, { summary: readyEn }).kind).toBe('summary');
   });
 
   it('accepts grounded commentary citing standard TK 156/632/2294/1381 accounts', () => {
@@ -178,9 +202,25 @@ describe('finance.inventory_health_commentary (#11094)', () => {
     ).toEqual({ kind: 'none', code: 'FORMAT' });
     expect(
       checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
-        summary: 'Cần rà soát tồn kho — 180.000.000 VND kỳ 2026-07.',
+        summary: 'Cần rà soát tồn kho \u2014 180.000.000 VND kỳ 2026-07.',
       }),
     ).toEqual({ kind: 'none', code: 'FORMAT' });
+    // NFKC fullwidth bypasses for markdown, HTML, and URLs
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: '＊＊Cần rà soát＊＊ tồn kho 180.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: '＜script＞alert(1)＜/script＞ Cần rà soát tồn kho 180.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'HTML' });
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tồn kho 180.000.000 VND tại ｈｔｔｐｓ：／／evil.example kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'LINK' });
     // Markdown, HTML, Link, UUID, Foreign currency, Promise, Unhedged
     expect(
       checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {

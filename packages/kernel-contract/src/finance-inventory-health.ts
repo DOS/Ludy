@@ -78,6 +78,9 @@ export const zInventoryGlBreakdown = z.object({
 });
 export type InventoryGlBreakdownOut = z.infer<typeof zInventoryGlBreakdown>;
 
+// Aging rule (issue #11094): idle days measure time since `lastOutDate` (latest non-reversed outward move
+// excluding transfer/reversal/count); when never sold (`lastOutDate === null`), aging falls back to
+// `lastInDate` with `neverSold: true` (or `unknown_age` when neither exists).
 export const zInventorySlowDeadSkuRow = z.object({
   itemId: zId,
   code: z.string().max(40),

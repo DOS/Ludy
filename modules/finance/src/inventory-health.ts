@@ -55,7 +55,6 @@ import {
 } from './stock-report.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const PENDING_PROPOSAL_SCAN_LIMIT = 20;
 const ZERO = money('0');
 
 export const zFinanceInventoryHealthInput = z.strictObject({
@@ -322,7 +321,7 @@ async function readItemActivityDates(
             AND rm.reverses_move_id = m.id
             AND rm.move_date <= ${asOf}::date
         )
-      ORDER BY m.move_date DESC, m.id DESC
+      ORDER BY m.move_date DESC
       LIMIT 1
     ) lo ON true
     LEFT JOIN LATERAL (
@@ -343,7 +342,7 @@ async function readItemActivityDates(
             AND rm.reverses_move_id = m.id
             AND rm.move_date <= ${asOf}::date
         )
-      ORDER BY m.move_date DESC, m.id DESC
+      ORDER BY m.move_date DESC
       LIMIT 1
     ) li ON true`.execute(ctx.trx);
 
@@ -450,7 +449,7 @@ async function readPendingProvisionProposalId(
         pg_catalog.lower(${proposalTag})
       ) > 0
     ORDER BY p.created_at DESC
-    LIMIT ${PENDING_PROPOSAL_SCAN_LIMIT}`.execute(ctx.trx);
+    LIMIT 1`.execute(ctx.trx);
 
   return rows[0]?.id ?? null;
 }
@@ -620,13 +619,15 @@ export async function financeInventoryHealthWorkbench(
       ...(openingLayers ? { openingLayers } : {}),
     });
 
-    let unpricedMove =
+    const asOfUnpriced =
       res !== null &&
       (res.unpricedMove ||
         (res.figures.unitCost === null &&
           ownMoves.some(
             (m) => m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === asOfMonth,
           )));
+    let unpricedMove = asOfUnpriced;
+    let priorUnpricedOutQtyDec = ZERO;
 
     if (unclosedMonths.length > 0 && ownMoves.length > 0) {
       const itemMoveMonths = new Set(ownMoves.map((m) => m.date.slice(0, 7)));
@@ -640,15 +641,18 @@ export async function financeInventoryHealthWorkbench(
         });
         if (uRes !== null) {
           unpostedProvisionalCogsDec = unpostedProvisionalCogsDec.plus(money(uRes.figures.outValue));
-          if (
+          const uMonthUnpriced =
             uRes.unpricedMove ||
             (uRes.figures.unitCost === null &&
               ownMoves.some(
                 (m) =>
                   m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === uMonth,
-              ))
-          ) {
+              ));
+          if (uMonthUnpriced) {
             unpricedMove = true;
+            if (uMonth !== asOfMonth) {
+              priorUnpricedOutQtyDec = priorUnpricedOutQtyDec.plus(money(uRes.figures.outQuantity));
+            }
           }
         }
       }
@@ -656,7 +660,11 @@ export async function financeInventoryHealthWorkbench(
 
     const closingQty = res?.figures.closingQuantity ?? '0';
     const closingVal = res?.figures.closingValue ?? '0';
-    const outQty = res?.figures.outQuantity ?? '0';
+    const rawAsOfOutQty = res?.figures.outQuantity ?? '0';
+    const outQty =
+      unpricedMove && !asOfUnpriced && !priorUnpricedOutQtyDec.isZero()
+        ? canonical(priorUnpricedOutQtyDec)
+        : rawAsOfOutQty;
     const unitCost = res?.figures.unitCost ?? null;
 
     if (money(closingQty).lt(ZERO)) negativeItemIds.push(item.id);
