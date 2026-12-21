@@ -57308,6 +57308,7 @@ export const en = {
         saveButton: 'Save new explanation version',
         savingButton: 'Saving...',
         saveSuccess: 'Saved explanation version v{version}.',
+        readOnlyHint: 'Viewer accounts can inspect explanation history, but cannot generate drafts or record new explanations.',
         historyTitle: 'Version history (v1 -> vN)',
         historyEmpty: 'No explanations recorded for this finding yet.',
         historyLoading: 'Loading history...',

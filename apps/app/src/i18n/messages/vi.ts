@@ -57332,6 +57332,7 @@ export const vi = {
         saveButton: 'Lưu bản giải trình mới',
         savingButton: 'Đang lưu...',
         saveSuccess: 'Đã lưu giải trình phiên bản v{version}.',
+        readOnlyHint: 'Tài khoản chỉ xem có thể theo dõi lịch sử giải trình nhưng không thể tạo gợi ý hay lưu bản giải trình mới.',
         historyTitle: 'Lịch sử giải trình (v1 -> vN)',
         historyEmpty: 'Chưa có bản giải trình nào cho phát hiện này.',
         historyLoading: 'Đang tải lịch sử...',
