@@ -2088,9 +2088,16 @@ export const employeeLinkMember = defineCommand({
         .where('id', '=', input.employeeId)
         .execute();
     } catch (error) {
-      const pg = error as { code?: string; constraint?: string };
+      const pg = error as { code?: string; constraint?: string; message?: string };
       if (pg.code === '23505' && pg.constraint === 'payroll_employee_org_user_uidx') {
         throw new DomainError('HR_MEMBER_ALREADY_LINKED', 409, 'Thành viên này đã được liên kết với một hồ sơ nhân viên khác');
+      }
+      if (typeof pg.message === 'string' && pg.message.includes('HR_COMMISSION_DRAFT_BLOCKS_UNLINK')) {
+        throw new DomainError(
+          'HR_COMMISSION_DRAFT_BLOCKS_UNLINK',
+          409,
+          'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp',
+        );
       }
       throw error;
     }

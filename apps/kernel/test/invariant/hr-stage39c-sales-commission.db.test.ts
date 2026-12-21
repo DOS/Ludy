@@ -518,8 +518,9 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
       },
     );
 
-    // pg_proc hardening: all 4 trigger functions pin search_path = pg_catalog, pg_temp and revoke EXECUTE
+    // pg_proc hardening: all 5 trigger functions pin search_path = pg_catalog, pg_temp and revoke EXECUTE
     const guardProcs = [
+      'commission_employee_unlink_guard',
       'commission_plan_delete_guard',
       'commission_plan_write_guard',
       'commission_statement_line_delete_guard',
@@ -793,10 +794,24 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
       o.exec(o.owner, 'hr.commission.statement.cancel', { lineId: ownerLine.lineId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Direct SQL trigger also blocks beneficiary self-approve and self-cancel
+    // Beneficiary owner cannot bypass anti-self-approval by unlinking payroll_employee.user_id while draft exists
+    await expect(
+      o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: o.empOwnerId, userId: null }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
+
+    // Direct SQL trigger also blocks beneficiary self-approve, self-cancel, and draft-time unlink
     await withTenantCtx(
       { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', le_scope: ['*'], flags: [] },
       async (client) => {
+        await expectSqlRejects(
+          client,
+          `UPDATE ludy_hr.payroll_employee
+              SET user_id = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, o.empOwnerId],
+          { message: /HR_COMMISSION_DRAFT_BLOCKS_UNLINK/ },
+          'SQL unlink blocked while draft commission line exists',
+        );
         await expectSqlRejects(
           client,
           `UPDATE ludy_hr.commission_statement_line
@@ -898,6 +913,11 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
     );
     await expect(
       singleOwnerWithL1.exec(singleOwnerWithL1.owner, 'hr.commission.statement.approve', {
+        lineId: ownerWithL1Line.lineId,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      singleOwnerWithL1.exec(singleOwnerWithL1.owner, 'hr.commission.statement.cancel', {
         lineId: ownerWithL1Line.lineId,
       }),
     ).rejects.toMatchObject({ status: 403 });

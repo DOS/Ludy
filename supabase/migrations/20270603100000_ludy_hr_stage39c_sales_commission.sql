@@ -738,14 +738,34 @@ BEGIN
 
   v_sole_owner := ludy_hr.is_sole_owner_org(v_org);
 
+  v_has_other_l1_rejecter := OLD.department_id IS NOT NULL
+    AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
+    AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.department d
+        JOIN ludy_kernel.tenant_member m
+          ON m.org_id = d.org_id
+         AND m.user_id = d.manager_user_id
+       WHERE d.org_id = v_org
+         AND d.id = OLD.department_id
+         AND d.archived_at IS NULL
+         AND d.manager_user_id IS NOT NULL
+         AND d.manager_user_id <> v_user
+         AND d.manager_user_id IS DISTINCT FROM v_emp_user_id
+         AND m.role IN ('owner', 'admin', 'member')
+    );
+
   -- Draft -> cancelled: strictly owner/admin, core fields unchanged, review/sync NULL.
   -- Beneficiary of an active employee cannot self-cancel their own draft line (e.g. clawback)
-  -- unless sole-owner OPC; PDPL erasure on ended employees remains permitted.
+  -- when another eligible approver (owner/admin or L1 department manager) exists;
+  -- PDPL erasure on ended employees remains permitted.
   IF OLD.status = 'draft' AND NEW.status = 'cancelled' THEN
     IF v_role NOT IN ('owner', 'admin') THEN
       RAISE EXCEPTION 'HR_COMMISSION_CANCEL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    IF v_emp_status = 'active' AND v_user = v_emp_user_id AND NOT v_sole_owner THEN
+    IF v_emp_status = 'active'
+       AND v_user = v_emp_user_id
+       AND NOT (v_sole_owner AND NOT v_has_other_l1_rejecter) THEN
       RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF OLD.line_kind = 'commission' AND v_emp_status = 'active' AND EXISTS (
@@ -805,23 +825,6 @@ BEGIN
          AND d.manager_user_id <> v_user
          AND d.manager_user_id IS DISTINCT FROM v_emp_user_id
          AND d.manager_user_id IS DISTINCT FROM OLD.created_by
-         AND m.role IN ('owner', 'admin', 'member')
-    );
-
-  v_has_other_l1_rejecter := OLD.department_id IS NOT NULL
-    AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_hr.department d
-        JOIN ludy_kernel.tenant_member m
-          ON m.org_id = d.org_id
-         AND m.user_id = d.manager_user_id
-       WHERE d.org_id = v_org
-         AND d.id = OLD.department_id
-         AND d.archived_at IS NULL
-         AND d.manager_user_id IS NOT NULL
-         AND d.manager_user_id <> v_user
-         AND d.manager_user_id IS DISTINCT FROM v_emp_user_id
          AND m.role IN ('owner', 'admin', 'member')
     );
 
@@ -976,6 +979,67 @@ CREATE TRIGGER append_only_truncate
   BEFORE TRUNCATE ON ludy_hr.commission_statement_line
   FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.reject_mutation();
 ALTER TABLE ludy_hr.commission_statement_line ENABLE ALWAYS TRIGGER append_only_truncate;
+
+-- Prevent unlinking or reassigning payroll_employee.user_id while draft commission lines
+-- exist for that employee, blocking beneficiary anti-self-approval bypass via temporary unlink.
+-- System/migration writes and PDPL erasure remain permitted.
+CREATE OR REPLACE FUNCTION ludy_hr.commission_employee_unlink_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_actor text;
+BEGIN
+  IF NEW.user_id IS NOT DISTINCT FROM OLD.user_id THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.user_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.erased_at IS NOT NULL OR NEW.erased_at IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+
+  v_actor := ludy_kernel.ctx_actor_type();
+  IF v_actor IS NULL OR v_actor = 'system' THEN
+    RETURN NEW;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_hr.commission_statement_line l
+     WHERE l.org_id = OLD.org_id
+       AND l.employee_id = OLD.id
+       AND l.status = 'draft'
+  ) THEN
+    RAISE EXCEPTION 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ludy_hr.commission_employee_unlink_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.commission_employee_unlink_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS z_commission_employee_unlink_guard ON ludy_hr.payroll_employee;
+CREATE TRIGGER z_commission_employee_unlink_guard
+  BEFORE UPDATE OF user_id ON ludy_hr.payroll_employee
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.commission_employee_unlink_guard();
+ALTER TABLE ludy_hr.payroll_employee ENABLE ALWAYS TRIGGER z_commission_employee_unlink_guard;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.commission_statement_line');
 SELECT ludy_kernel.agent_write_guard_install('ludy_hr.commission_statement_line');

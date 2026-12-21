@@ -399,6 +399,11 @@ function isPgLaterLineError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('HR_COMMISSION_LATER_LINE_EXISTS');
 }
 
+const laterLineExists = () =>
+  invalidLineState(
+    'Không thể từ chối hoặc hủy dòng hoa hồng cũ hơn khi đã có dòng hoa hồng tạo sau trong cùng kỳ; hãy xử lý dòng mới hơn trước để bảo toàn bậc thang lũy tiến',
+  );
+
 async function hasOtherEligibleL1Reviewer(
   trx: Trx,
   orgId: string,
@@ -622,9 +627,7 @@ async function assertNoLaterCommissionLine(
      LIMIT 1
   `.execute(trx);
   if (later.rows.length > 0) {
-    throw invalidLineState(
-      'Không thể từ chối hoặc hủy dòng hoa hồng cũ hơn khi đã có dòng hoa hồng tạo sau trong cùng kỳ; hãy xử lý dòng mới hơn trước để bảo toàn bậc thang lũy tiến',
-    );
+    throw laterLineExists();
   }
 }
 
@@ -1737,8 +1740,8 @@ export const commissionStatementReject = defineCommand({
       id: string;
       period_month: string;
       employee_id: string;
-      line_kind: string;
-      status: string;
+      line_kind: HrCommissionLineKindValue;
+      status: HrCommissionLineStatusValue;
       commission_amount_vnd: string;
       effective_rate_pct: string;
     };
@@ -1814,6 +1817,7 @@ export const commissionStatementCancel = defineCommand({
         'legal_entity_id',
         'period_month',
         'employee_id',
+        'department_id',
         'line_kind',
         'status',
       ])
@@ -1829,7 +1833,15 @@ export const commissionStatementCancel = defineCommand({
     }
 
     // Beneficiary cannot self-cancel their own draft line (e.g. an owner/admin cancelling a
-    // negative clawback created against themselves) unless sole-owner OPC.
+    // negative clawback created against themselves) unless sole-owner OPC with no other L1 reviewer.
+    const allowSoleOwnerCancel = !(await hasOtherEligibleL1Reviewer(
+      ctx.trx,
+      ctx.orgId,
+      existing.department_id,
+      existing.employee_id,
+      null,
+      callerUserId,
+    ));
     await assertStage6bNotSelfApprover(
       ctx.trx,
       ctx.orgId,
@@ -1837,7 +1849,7 @@ export const commissionStatementCancel = defineCommand({
       role,
       existing.employee_id,
       null,
-      true,
+      allowSoleOwnerCancel,
     );
 
     if (existing.line_kind === 'commission') {
@@ -1849,8 +1861,8 @@ export const commissionStatementCancel = defineCommand({
       id: string;
       period_month: string;
       employee_id: string;
-      line_kind: string;
-      status: string;
+      line_kind: HrCommissionLineKindValue;
+      status: HrCommissionLineStatusValue;
       commission_amount_vnd: string;
       effective_rate_pct: string;
     };
