@@ -35,7 +35,7 @@ import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
 import { monthLabel, nextDay, postingDateAllowed } from '../lib/period-lock.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { isAdsManageChange, visibleBidi } from '../lib/ads-change.ts';
 import { invoiceCheckMessage } from '../lib/invoice-checks.ts';
 import { parseExchangeRate } from '../lib/exchange-rate.ts';
@@ -669,6 +669,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const ti = useTranslations('inbox');
   const coworkerNames = useCoworkerNames();
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   // While the file is being read again, poll until the new reading (or its failure) arrives; with the invalidation
   // stream up, its extraction hint refreshes the page instead.
   const live = useStreamLive();
@@ -925,11 +926,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   if (detail.isLoading) return <ProposalSkeleton />;
   if (detail.error) return <ErrorText>{errorMessage(detail.error)}</ErrorText>;
   if (!item) return null;
-  // A foreign-currency invoice converted at a rate is shown in VND, its amounts as booked (#918).
+  // A foreign-currency invoice converted at a rate is shown in the org book currency, its amounts as booked (#918, #11184).
   const foreign = payload?.invoice.foreign ?? null;
-  const currency = foreign ? 'VND' : (payload?.invoice.currency ?? 'VND');
+  const currency = foreign ? bookCurrency : (payload?.invoice.currency ?? bookCurrency);
   // Still in its own currency and waiting for the rate the accountant enters (a new revision).
-  const needsRate = !!payload && !foreign && payload.invoice.currency.toUpperCase() !== 'VND';
+  const needsRate = !!payload && !foreign && payload.invoice.currency.toUpperCase() !== bookCurrency;
   const money = (value: string | null | undefined) => f.money(value, currency);
   const reading = item.extraction?.inFlight ?? false;
   const fileId = item.file?.id;
@@ -1589,6 +1590,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                   <p className="text-xs text-subtle-foreground sm:col-span-3">
                     {t(foreign.source === 'entered' ? 'foreignEntered' : 'foreignInvoice', {
                       currency: foreign.currency,
+                      baseCurrency: bookCurrency,
                       total: f.money(foreign.total, foreign.currency),
                       rate: f.number(foreign.rate),
                     })}
@@ -1606,18 +1608,18 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     }}
                   >
                     <Label className="text-xs">
-                      {t('exchangeRate', { currency: payload.invoice.currency })}
-                      <Input className="mt-1 w-40" inputMode="decimal" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="25450" />
+                      {t('exchangeRate', { currency: payload.invoice.currency, baseCurrency: bookCurrency })}
+                      <Input className="mt-1 w-40" inputMode="decimal" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder={bookCurrency === 'VND' ? '25450' : '1.08'} />
                     </Label>
                     <Button type="submit" variant="outline" size="sm" className="min-h-11" disabled={busy || !enteredRate}>
                       {t('saveExchangeRate')}
                     </Button>
                     {exchangeRate.trim() !== '' && (
                       <p className={enteredRate ? 'w-full text-xs text-muted-foreground' : 'w-full text-xs text-destructive'} aria-live="polite">
-                        {enteredRate ? t('exchangeRateRead', { rate: f.number(enteredRate), currency: payload.invoice.currency }) : t('exchangeRateInvalid')}
+                        {enteredRate ? t('exchangeRateRead', { rate: f.number(enteredRate), currency: payload.invoice.currency, baseCurrency: bookCurrency }) : t('exchangeRateInvalid')}
                       </p>
                     )}
-                    <p className="w-full text-xs text-subtle-foreground">{t('exchangeRateHint')}</p>
+                    <p className="w-full text-xs text-subtle-foreground">{t('exchangeRateHint', { baseCurrency: bookCurrency })}</p>
                   </form>
                 )}
                 {!sale && pending && item?.canEdit && (
