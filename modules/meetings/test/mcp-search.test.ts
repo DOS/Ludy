@@ -17,8 +17,8 @@ describe('tokenize', () => {
     expect(tokenize(text).map((t) => [t.word, text.slice(t.start, t.start + 1)])).toEqual([['hop', 'H'], ['giao', 'g'], ['ban', 'b']]);
   });
 
-  it('treats emoji, controls and bidi marks as separators and survives surrogate pairs', () => {
-    expect(tokenize('a😀b‮c\u0000d').map((t) => t.word)).toEqual(['a', 'b', 'c', 'd']);
+  it('treats emoji and controls as separators, ignores invisible format/bidi marks, and survives surrogate pairs', () => {
+    expect(tokenize('a😀b\u202ec\u0000d').map((t) => t.word)).toEqual(['a', 'bc', 'd']);
     const text = '😀 xin chào';
     const t = tokenize(text);
     expect(text.slice(t[0]?.start)).toBe('xin chào');

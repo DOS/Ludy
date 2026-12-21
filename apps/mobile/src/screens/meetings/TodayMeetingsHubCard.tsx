@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile Today Meetings Hub card: displays today's scheduled calendar meetings, total overlap-merged duration,
 // safe https join links, 1-tap Record/Open actions, expandable deterministic pre-meeting brief facts,
-// truncation notices, and disabled-calendar prompt (issue #9769, #10515, Refs #4889).
+// truncation notices, and disabled-calendar prompt (issue #9769, #10515, #11305, Refs #4889).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
@@ -20,8 +20,14 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import type { MeetingActionFailureReason } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
+  AGENDA_LIST_MAX,
   agendaJoinUrlPlatformLabel,
+  BRIEF_DEALS_MAX,
+  BRIEF_DECISIONS_MAX,
+  BRIEF_ITEMS_MAX,
+  BRIEF_LINES_MAX,
   buildMeetingBriefLines,
   formatBriefMoneyDisplay,
   formatIsoDayForLocale,
@@ -35,6 +41,20 @@ import {
   type UpcomingAgendaEvent,
 } from './model.ts';
 
+export const TODAY_HUB_ITEMS_MAX = AGENDA_LIST_MAX;
+export const TODAY_BRIEF_DECISIONS_MAX = BRIEF_DECISIONS_MAX;
+export const TODAY_BRIEF_ITEMS_MAX = BRIEF_ITEMS_MAX;
+export const TODAY_BRIEF_DEALS_MAX = BRIEF_DEALS_MAX;
+export const TODAY_BRIEF_EXTRA_LINES_MAX =
+  BRIEF_LINES_MAX - BRIEF_DECISIONS_MAX - BRIEF_ITEMS_MAX - BRIEF_DEALS_MAX;
+
+const DECIMAL_MONEY_RE = /^-?\d+(?:\.\d+)?$/;
+
+export interface NormalizedTodayItem {
+  key: string;
+  item: MeetingsTodayItem;
+}
+
 export interface TodayMeetingsHubCardProps {
   today: MeetingsTodayFacts | null;
   isLoading: boolean;
@@ -46,10 +66,55 @@ export interface TodayMeetingsHubCardProps {
   isRecordingActive: boolean;
   sessionScopeKey?: string;
   pendingAgendaIds?: ReadonlySet<string>;
-  onOpenMeeting: (meetingId: string) => void;
-  onRecordEvent: (event: UpcomingAgendaEvent) => void;
-  onOpenPersonalSettings: () => void;
-  onRetry: () => void;
+  onOpenMeeting: (meetingId: string) => void | Promise<unknown>;
+  onRecordEvent: (event: UpcomingAgendaEvent) => void | Promise<unknown>;
+  onOpenPersonalSettings: () => void | Promise<unknown>;
+  onRetry: () => void | Promise<unknown>;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function runWithTapLock(
+  lockRef: { current: boolean },
+  epochRef: { current: number },
+  fn: () => unknown,
+): void {
+  if (lockRef.current) return;
+  const epoch = epochRef.current;
+  lockRef.current = true;
+  let releasedByPromise = false;
+  try {
+    const result = fn();
+    if (isPromiseLike(result)) {
+      releasedByPromise = true;
+      void Promise.resolve(result).then(
+        () => {
+          if (epochRef.current === epoch) {
+            lockRef.current = false;
+          }
+        },
+        () => {
+          if (epochRef.current === epoch) {
+            lockRef.current = false;
+          }
+        },
+      );
+    }
+  } finally {
+    if (!releasedByPromise) {
+      queueMicrotask(() => {
+        if (epochRef.current === epoch) {
+          lockRef.current = false;
+        }
+      });
+    }
+  }
 }
 
 /** Returns true when a Today Hub query error represents access/module revocation that must fail closed. */
@@ -75,6 +140,12 @@ export function shouldFailClosedTodayHub(input: {
   return false;
 }
 
+/** Normalizes a calendar event ID into a trimmed lowercase key, or null when malformed/blank. */
+export function normalizeTodayEventKey(rawId: unknown): string | null {
+  const cleaned = sanitizeHermesDisplayLine(rawId).toLowerCase();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 /** Normalizes pending agenda event UUIDs into a trimmed lowercase set for case-insensitive matching. */
 export function normalizePendingAgendaIds(
   pendingAgendaIds: ReadonlySet<string> | undefined,
@@ -82,32 +153,58 @@ export function normalizePendingAgendaIds(
   const normalized = new Set<string>();
   if (!pendingAgendaIds) return normalized;
   for (const rawId of pendingAgendaIds) {
-    if (typeof rawId !== 'string') continue;
-    const trimmed = rawId.trim().toLowerCase();
-    if (trimmed !== '') {
-      normalized.add(trimmed);
+    const key = normalizeTodayEventKey(rawId);
+    if (key !== null) {
+      normalized.add(key);
     }
   }
   return normalized;
 }
 
-/** Trims a meeting title and falls back when empty or whitespace-only. */
+/** Deduplicates Today Hub items by normalized event key, skipping malformed/blank IDs and bounding count. */
+export function deduplicateTodayItems(
+  items: readonly MeetingsTodayItem[] | null | undefined,
+): readonly NormalizedTodayItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: NormalizedTodayItem[] = [];
+  for (const item of items) {
+    if (out.length >= TODAY_HUB_ITEMS_MAX) break;
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      !item.event ||
+      typeof item.event !== 'object' ||
+      !item.brief ||
+      typeof item.brief !== 'object'
+    ) {
+      continue;
+    }
+    const key = normalizeTodayEventKey(item.event.id);
+    if (key === null || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, item });
+  }
+  return out;
+}
+
+/** Scrubs and NFC-normalizes a meeting title on Hermes, falling back when empty or invisible-only. */
 export function resolveMeetingDisplayTitle(
   rawTitle: string | null | undefined,
   fallbackTitle: string,
 ): string {
-  if (typeof rawTitle !== 'string') return fallbackTitle;
-  const trimmed = rawTitle.trim();
-  return trimmed.length > 0 ? trimmed : fallbackTitle;
+  const cleaned = sanitizeHermesDisplayLine(rawTitle);
+  if (cleaned.length > 0) return cleaned;
+  const cleanFallback = sanitizeHermesDisplayLine(fallbackTitle);
+  return cleanFallback.length > 0 ? cleanFallback : fallbackTitle;
 }
 
-/** Normalizes a meeting identifier, returning null when missing or whitespace-only. */
+/** Normalizes a meeting identifier, returning null when missing or blank/invisible-only. */
 export function normalizeMeetingId(
   meetingId: string | null | undefined,
 ): string | null {
-  if (typeof meetingId !== 'string') return null;
-  const trimmed = meetingId.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  const cleaned = sanitizeHermesDisplayLine(meetingId);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 /** Returns a safe non-negative integer for numeric counters, guarding against NaN/Infinity/negatives. */
@@ -127,27 +224,44 @@ export function toSafePositiveIntOrNull(value: unknown): number | null {
   return floored > 0 ? floored : null;
 }
 
-/** Returns true when a deal money amount is a non-blank string safe for display formatting. */
-export function hasNonBlankMoneyAmount(amount: unknown): amount is string {
-  return typeof amount === 'string' && amount.trim() !== '';
+/**
+ * Scrubs invisible/control characters on Hermes and returns a validated finite decimal string
+ * (optional leading `-`, digits with optional `.` decimals), or null when malformed.
+ */
+export function sanitizeDecimalMoneyAmount(amount: unknown): string | null {
+  const cleaned = sanitizeHermesDisplayLine(amount);
+  if (cleaned === '' || !DECIMAL_MONEY_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
 }
 
-/** Prunes expanded brief IDs so removed event IDs do not accumulate across schedule updates. */
+/** Returns true when a deal money amount is a finite decimal string safe for display formatting. */
+export function hasNonBlankMoneyAmount(amount: unknown): amount is string {
+  return sanitizeDecimalMoneyAmount(amount) !== null;
+}
+
+/** Prunes expanded brief IDs using normalized event keys so removed or recased IDs do not accumulate. */
 export function pruneExpandedBriefIds(
   expanded: ReadonlySet<string>,
   items: readonly MeetingsTodayItem[] | null | undefined,
 ): ReadonlySet<string> {
   if (expanded.size === 0) return expanded;
-  if (!items || items.length === 0) return new Set();
-  const activeIds = new Set<string>();
-  for (const item of items) {
-    activeIds.add(item.event.id);
+  const deduped = deduplicateTodayItems(items);
+  if (deduped.length === 0) return new Set();
+  const activeKeys = new Set<string>();
+  for (const entry of deduped) {
+    activeKeys.add(entry.key);
   }
   let changed = false;
   const next = new Set<string>();
-  for (const id of expanded) {
-    if (activeIds.has(id)) {
-      next.add(id);
+  for (const rawId of expanded) {
+    const key = normalizeTodayEventKey(rawId);
+    if (key !== null && activeKeys.has(key)) {
+      if (key !== rawId || next.has(key)) {
+        changed = true;
+      }
+      next.add(key);
     } else {
       changed = true;
     }
@@ -155,12 +269,41 @@ export function pruneExpandedBriefIds(
   return changed ? next : expanded;
 }
 
+/** Sanitizes, filters, and bounds non-core brief lines (`extraLines`) on Hermes. */
+export function sanitizeBriefExtraLines(
+  briefLines: readonly MeetingBriefLine[] | null | undefined,
+): readonly { key: string; text: string }[] {
+  if (!Array.isArray(briefLines) || briefLines.length === 0) return [];
+  const out: Array<{ key: string; text: string }> = [];
+  for (let idx = 0; idx < briefLines.length; idx += 1) {
+    if (out.length >= TODAY_BRIEF_EXTRA_LINES_MAX) break;
+    const line = briefLines[idx];
+    if (
+      !line ||
+      line.kind === 'decision' ||
+      line.kind === 'item' ||
+      line.kind === 'deal'
+    ) {
+      continue;
+    }
+    const text = sanitizeHermesDisplayLine(line.text);
+    if (text === '') continue;
+    out.push({
+      key: `extra-${line.n}-${idx}`,
+      text: `- ${text}`,
+    });
+  }
+  return out;
+}
+
 /** Builds a per-meeting accessible label for the pre-meeting brief toggle button. */
 export function formatBriefToggleA11yLabel(
   toggleLabel: string,
   displayTitle: string,
 ): string {
-  return `${toggleLabel}: ${displayTitle}`;
+  const cleanToggle = sanitizeHermesDisplayLine(toggleLabel);
+  const cleanTitle = sanitizeHermesDisplayLine(displayTitle);
+  return `${cleanToggle}: ${cleanTitle}`;
 }
 
 function TodayBriefFactsPanel(props: {
@@ -172,12 +315,77 @@ function TodayBriefFactsPanel(props: {
   const { item, briefLines, locale, onOpenMeeting } = props;
   const palette = usePalette();
   const { brief } = item;
-  const extraLines = briefLines.filter(
-    (line) => line.kind !== 'decision' && line.kind !== 'item' && line.kind !== 'deal',
-  );
   const previousMeetingId = normalizeMeetingId(brief.previous?.meetingId);
-  const customerName =
-    typeof brief.customer?.name === 'string' ? brief.customer.name.trim() : '';
+  const customerName = sanitizeHermesDisplayLine(brief.customer?.name);
+
+  const sanitizedDecisions: string[] = [];
+  if (Array.isArray(brief.decisions)) {
+    for (const rawDecision of brief.decisions) {
+      if (sanitizedDecisions.length >= TODAY_BRIEF_DECISIONS_MAX) break;
+      const text = sanitizeHermesDisplayLine(rawDecision);
+      if (text !== '') {
+        sanitizedDecisions.push(text);
+      }
+    }
+  }
+
+  const sanitizedItems: Array<{ key: string; text: string }> = [];
+  if (Array.isArray(brief.items)) {
+    for (let idx = 0; idx < brief.items.length; idx += 1) {
+      if (sanitizedItems.length >= TODAY_BRIEF_ITEMS_MAX) break;
+      const actionItem = brief.items[idx];
+      if (!actionItem || typeof actionItem !== 'object') continue;
+      const title = sanitizeHermesDisplayLine(actionItem.title);
+      if (title === '') continue;
+      const rawDue = actionItem.due ?? actionItem.whenDate;
+      const formattedDue =
+        typeof rawDue === 'string'
+          ? sanitizeHermesDisplayLine(
+              formatIsoDayForLocale(sanitizeHermesDisplayLine(rawDue), locale),
+            )
+          : '';
+      const dueSuffix =
+        formattedDue !== ''
+          ? ` (${t('meetings.detail.brief.dueOn', { date: formattedDue })})`
+          : '';
+      const itemKey = normalizeTodayEventKey(actionItem.id);
+      sanitizedItems.push({
+        key: itemKey !== null ? `${itemKey}-${idx}` : `item-${idx}`,
+        text: `- ${title}${dueSuffix}`,
+      });
+    }
+  }
+
+  const sanitizedDeals: Array<{ key: string; text: string }> = [];
+  if (Array.isArray(brief.deals)) {
+    for (let idx = 0; idx < brief.deals.length; idx += 1) {
+      if (sanitizedDeals.length >= TODAY_BRIEF_DEALS_MAX) break;
+      const deal = brief.deals[idx];
+      if (!deal || typeof deal !== 'object') continue;
+      const title = sanitizeHermesDisplayLine(deal.title);
+      if (title === '') continue;
+      const detailParts: string[] = [];
+      const dealStage = sanitizeHermesDisplayLine(deal.stage);
+      if (dealStage !== '') detailParts.push(dealStage);
+      const cleanAmount = sanitizeDecimalMoneyAmount(deal.amount);
+      if (cleanAmount !== null) {
+        const formattedAmount = sanitizeHermesDisplayLine(
+          formatBriefMoneyDisplay(cleanAmount, 'VND'),
+        );
+        if (formattedAmount !== '') {
+          detailParts.push(formattedAmount);
+        }
+      }
+      const suffix = detailParts.length > 0 ? ` (${detailParts.join(' · ')})` : '';
+      const dealKey = normalizeTodayEventKey(deal.id);
+      sanitizedDeals.push({
+        key: dealKey !== null ? `${dealKey}-${idx}` : `deal-${idx}`,
+        text: `- ${title}${suffix}`,
+      });
+    }
+  }
+
+  const sanitizedExtraLines = sanitizeBriefExtraLines(briefLines);
 
   return (
     <View
@@ -207,7 +415,7 @@ function TodayBriefFactsPanel(props: {
         </View>
       ) : null}
 
-      {brief.decisions.length > 0 ? (
+      {sanitizedDecisions.length > 0 ? (
         <View style={{ gap: 4 }}>
           <Text
             accessibilityRole="header"
@@ -215,13 +423,13 @@ function TodayBriefFactsPanel(props: {
           >
             {t('meetings.detail.brief.decisions')}
           </Text>
-          {brief.decisions.map((decision, idx) => (
+          {sanitizedDecisions.map((decision, idx) => (
             <Body key={`dec-${idx}`}>{`- ${decision}`}</Body>
           ))}
         </View>
       ) : null}
 
-      {brief.items.length > 0 ? (
+      {sanitizedItems.length > 0 ? (
         <View style={{ gap: 4 }}>
           <Text
             accessibilityRole="header"
@@ -229,19 +437,13 @@ function TodayBriefFactsPanel(props: {
           >
             {t('meetings.detail.brief.items')}
           </Text>
-          {brief.items.map((actionItem) => {
-            const due = actionItem.due ?? actionItem.whenDate;
-            const dueSuffix = due
-              ? ` (${t('meetings.detail.brief.dueOn', { date: formatIsoDayForLocale(due, locale) })})`
-              : '';
-            return (
-              <Body key={actionItem.id}>{`- ${actionItem.title}${dueSuffix}`}</Body>
-            );
-          })}
+          {sanitizedItems.map((actionItem) => (
+            <Body key={actionItem.key}>{actionItem.text}</Body>
+          ))}
         </View>
       ) : null}
 
-      {brief.deals.length > 0 ? (
+      {sanitizedDeals.length > 0 ? (
         <View style={{ gap: 4 }}>
           <Text
             accessibilityRole="header"
@@ -251,23 +453,16 @@ function TodayBriefFactsPanel(props: {
               ? t('meetings.detail.brief.deals', { name: customerName })
               : t('meetings.detail.brief.dealsNoName')}
           </Text>
-          {brief.deals.map((deal) => {
-            const detailParts: string[] = [];
-            const dealStage = typeof deal.stage === 'string' ? deal.stage.trim() : '';
-            if (dealStage !== '') detailParts.push(dealStage);
-            if (hasNonBlankMoneyAmount(deal.amount)) {
-              detailParts.push(formatBriefMoneyDisplay(deal.amount, 'VND'));
-            }
-            const suffix = detailParts.length > 0 ? ` (${detailParts.join(' · ')})` : '';
-            return <Body key={deal.id}>{`- ${deal.title}${suffix}`}</Body>;
-          })}
+          {sanitizedDeals.map((deal) => (
+            <Body key={deal.key}>{deal.text}</Body>
+          ))}
         </View>
       ) : null}
 
-      {extraLines.length > 0 ? (
+      {sanitizedExtraLines.length > 0 ? (
         <View style={{ gap: 4 }}>
-          {extraLines.map((line) => (
-            <Body key={`extra-${line.n}`}>{`- ${line.text}`}</Body>
+          {sanitizedExtraLines.map((line) => (
+            <Body key={line.key}>{line.text}</Body>
           ))}
         </View>
       ) : null}
@@ -304,6 +499,8 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
   const epochRef = useRef(0);
   const joinSeqRef = useRef(0);
   const joiningEventIdRef = useRef<string | null>(null);
+  const openMeetingTapLockedRef = useRef(false);
+  const settingsTapLockedRef = useRef(false);
   const recordTapLockedRef = useRef(false);
   const retryTapLockedRef = useRef(false);
 
@@ -320,6 +517,7 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
     () => normalizePendingAgendaIds(pendingAgendaIds),
     [pendingAgendaIds],
   );
+  const dedupedItems = useMemo(() => deduplicateTodayItems(todayItems), [todayItems]);
 
   const liveGuardsRef = useRef({
     failClosed,
@@ -341,6 +539,8 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
       epochRef.current += 1;
       joinSeqRef.current += 1;
       joiningEventIdRef.current = null;
+      openMeetingTapLockedRef.current = false;
+      settingsTapLockedRef.current = false;
       recordTapLockedRef.current = false;
       retryTapLockedRef.current = false;
     };
@@ -350,6 +550,8 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
     epochRef.current += 1;
     joinSeqRef.current += 1;
     joiningEventIdRef.current = null;
+    openMeetingTapLockedRef.current = false;
+    settingsTapLockedRef.current = false;
     recordTapLockedRef.current = false;
     retryTapLockedRef.current = false;
     setExpandedBriefIds((prev) => (prev.size === 0 ? prev : new Set()));
@@ -366,27 +568,30 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
   }
 
   function handleRetry(): void {
-    if (liveGuardsRef.current.failClosed || liveGuardsRef.current.isLoading || retryTapLockedRef.current) {
+    if (
+      liveGuardsRef.current.failClosed ||
+      liveGuardsRef.current.isLoading ||
+      retryTapLockedRef.current
+    ) {
       return;
     }
-    const epoch = epochRef.current;
-    retryTapLockedRef.current = true;
-    try {
-      onRetry();
-    } finally {
-      queueMicrotask(() => {
-        if (epochRef.current === epoch) {
-          retryTapLockedRef.current = false;
-        }
-      });
+    runWithTapLock(retryTapLockedRef, epochRef, () => onRetry());
+  }
+
+  function handleOpenPersonalSettings(): void {
+    if (liveGuardsRef.current.failClosed || settingsTapLockedRef.current) {
+      return;
     }
+    runWithTapLock(settingsTapLockedRef, epochRef, () => onOpenPersonalSettings());
   }
 
   function handleOpenMeeting(meetingId: string | null | undefined): void {
-    if (liveGuardsRef.current.failClosed) return;
+    if (liveGuardsRef.current.failClosed || openMeetingTapLockedRef.current) {
+      return;
+    }
     const safeId = normalizeMeetingId(meetingId);
     if (!safeId) return;
-    onOpenMeeting(safeId);
+    runWithTapLock(openMeetingTapLockedRef, epochRef, () => onOpenMeeting(safeId));
   }
 
   function handleRecordEvent(
@@ -394,10 +599,11 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
     isPendingUpload: boolean,
     recordedMeetingId: string | null,
   ): void {
-    const liveEventId = event.id.trim().toLowerCase();
+    const liveEventKey = normalizeTodayEventKey(event.id);
     const livePendingUpload =
       isPendingUpload ||
-      (liveEventId !== '' && liveGuardsRef.current.normalizedPendingAgendaIds.has(liveEventId));
+      (liveEventKey !== null &&
+        liveGuardsRef.current.normalizedPendingAgendaIds.has(liveEventKey));
     if (
       liveGuardsRef.current.failClosed ||
       liveGuardsRef.current.isRecordingActive ||
@@ -407,38 +613,32 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
     ) {
       return;
     }
-    const epoch = epochRef.current;
-    recordTapLockedRef.current = true;
-    try {
-      onRecordEvent(event);
-    } finally {
-      queueMicrotask(() => {
-        if (epochRef.current === epoch) {
-          recordTapLockedRef.current = false;
-        }
-      });
-    }
+    runWithTapLock(recordTapLockedRef, epochRef, () => onRecordEvent(event));
   }
 
-  function toggleBrief(eventId: string): void {
+  function toggleBrief(rawEventId: string): void {
     if (liveGuardsRef.current.failClosed) return;
+    const eventKey = normalizeTodayEventKey(rawEventId);
+    if (eventKey === null) return;
     setExpandedBriefIds((prev) => {
       const next = new Set(prev);
-      if (next.has(eventId)) {
-        next.delete(eventId);
+      if (next.has(eventKey)) {
+        next.delete(eventKey);
       } else {
-        next.add(eventId);
+        next.add(eventKey);
       }
       return next;
     });
   }
 
   async function handleJoinMeeting(
-    eventId: string,
+    rawEventId: string,
     rawJoinUrl: string | null,
   ): Promise<void> {
     if (liveGuardsRef.current.failClosed) return;
-    if (joiningEventIdRef.current === eventId) return;
+    const eventKey = normalizeTodayEventKey(rawEventId);
+    if (eventKey === null) return;
+    if (joiningEventIdRef.current !== null) return;
     const epoch = epochRef.current;
     const seq = joinSeqRef.current + 1;
     joinSeqRef.current = seq;
@@ -452,8 +652,8 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
       return;
     }
 
-    joiningEventIdRef.current = eventId;
-    setJoiningEventId(eventId);
+    joiningEventIdRef.current = eventKey;
+    setJoiningEventId(eventKey);
     try {
       const ok = await externalBrowser.openWeb(safeUrl, new URL(safeUrl).origin);
       if (
@@ -500,11 +700,13 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
       <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
         <View style={styles.row}>
           <SectionHeading>{t('meetings.today.heading')}</SectionHeading>
-          <LinkButton label={t('meetings.today.settingsShort')} onPress={onOpenPersonalSettings} />
+          <LinkButton label={t('meetings.today.settingsShort')} onPress={handleOpenPersonalSettings} />
         </View>
-        <Banner tone="danger">
-          <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Banner tone="danger">
+            <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
+          </Banner>
+        </View>
         <SecondaryButton
           label={t('meetings.today.retry')}
           disabled={isLoading}
@@ -525,9 +727,11 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
         <SectionHeading>{t('meetings.today.heading')}</SectionHeading>
         {isError ? (
           <View style={{ gap: 8 }}>
-            <Banner tone="danger">
-              <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
-            </Banner>
+            <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+              <Banner tone="danger">
+                <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
+              </Banner>
+            </View>
             <SecondaryButton
               label={t('meetings.today.retry')}
               disabled={isLoading}
@@ -539,7 +743,7 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
         <Body tone="muted">{t('meetings.today.disabledBody')}</Body>
         <SecondaryButton
           label={t('meetings.today.openSettingsButton')}
-          onPress={onOpenPersonalSettings}
+          onPress={handleOpenPersonalSettings}
         />
       </View>
     );
@@ -548,17 +752,18 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
   const safeTotalMinutes = toSafeNonNegativeInt(today.totalMinutes);
   const durationLabel = formatTodayDuration(safeTotalMinutes, locale);
   const safeBriefsFor = toSafePositiveIntOrNull(today.briefsFor);
+  const isAnyJoinInFlight = joiningEventId !== null;
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
       <View style={styles.row}>
         <View style={{ flex: 1, gap: 4 }}>
           <SectionHeading>{t('meetings.today.heading')}</SectionHeading>
-          {today.items.length > 0 ? (
+          {dedupedItems.length > 0 ? (
             <View style={{ alignSelf: 'flex-start' }}>
               <Badge
                 label={t('meetings.today.summaryBadge', {
-                  count: String(today.items.length),
+                  count: String(dedupedItems.length),
                   duration: durationLabel,
                 })}
                 tone="info"
@@ -566,14 +771,16 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
             </View>
           ) : null}
         </View>
-        <LinkButton label={t('meetings.today.settingsShort')} onPress={onOpenPersonalSettings} />
+        <LinkButton label={t('meetings.today.settingsShort')} onPress={handleOpenPersonalSettings} />
       </View>
 
       {isError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
-          </Banner>
+          <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Banner tone="danger">
+              <Body tone="danger">{t(safeMeetingErrorKey(errorReason ?? 'refused'))}</Body>
+            </Banner>
+          </View>
           <SecondaryButton
             label={t('meetings.today.retry')}
             disabled={isLoading}
@@ -591,15 +798,15 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
         </View>
       ) : null}
 
-      {isRecordingActive && today.items.length > 0 ? (
+      {isRecordingActive && dedupedItems.length > 0 ? (
         <Body tone="muted">{t('meetings.upcoming.recordingActiveHint')}</Body>
       ) : null}
 
-      {today.items.length === 0 ? (
+      {dedupedItems.length === 0 ? (
         <Body tone="muted">{t('meetings.today.empty')}</Body>
       ) : (
         <View style={{ gap: 10 }}>
-          {today.items.map((item) => {
+          {dedupedItems.map(({ key: eventKey, item }) => {
             const { event, brief } = item;
             const displayTitle = resolveMeetingDisplayTitle(
               event.title,
@@ -609,24 +816,21 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
             const platformLabel = agendaJoinUrlPlatformLabel(event.joinUrl);
             const safeUrl = safeAgendaJoinUrl(event.joinUrl);
             const recordedMeetingId = normalizeMeetingId(event.meetingId);
-            const normalizedEventId = event.id.trim().toLowerCase();
             const isPendingUpload =
-              !recordedMeetingId &&
-              normalizedEventId !== '' &&
-              normalizedPendingAgendaIds.has(normalizedEventId);
+              !recordedMeetingId && normalizedPendingAgendaIds.has(eventKey);
             const showRecordCta = !recordedMeetingId && !isPendingUpload;
             const safeInvitees = toSafeNonNegativeInt(event.invitees);
             const briefLines = !brief.empty ? buildMeetingBriefLines(brief) : [];
             const hasBrief = !brief.empty && briefLines.length > 0;
-            const briefExpanded = hasBrief && expandedBriefIds.has(event.id);
+            const briefExpanded = hasBrief && expandedBriefIds.has(eventKey);
             const briefToggleLabel = briefExpanded
               ? t('meetings.today.briefHide')
               : t('meetings.today.briefShow', { count: String(briefLines.length) });
-            const isJoiningThisEvent = joiningEventId === event.id;
+            const isJoiningThisEvent = joiningEventId === eventKey;
 
             return (
               <View
-                key={event.id}
+                key={eventKey}
                 style={[
                   styles.card,
                   {
@@ -698,9 +902,9 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
                     <SecondaryButton
                       label={t('meetings.today.joinButton')}
                       accessibilityLabel={t('meetings.today.joinA11y', { title: displayTitle })}
-                      disabled={isJoiningThisEvent}
+                      disabled={isAnyJoinInFlight}
                       busy={isJoiningThisEvent}
-                      onPress={() => void handleJoinMeeting(event.id, event.joinUrl)}
+                      onPress={() => void handleJoinMeeting(eventKey, event.joinUrl)}
                     />
                   ) : null}
 
@@ -712,7 +916,7 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
                         displayTitle,
                       )}
                       expanded={briefExpanded}
-                      onPress={() => toggleBrief(event.id)}
+                      onPress={() => toggleBrief(eventKey)}
                     />
                   ) : null}
                 </View>
@@ -733,7 +937,7 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
 
       {today.moreEvents ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.today.moreEvents', { count: String(today.items.length) })}
+          {t('meetings.today.moreEvents', { count: String(dedupedItems.length) })}
         </Text>
       ) : null}
 

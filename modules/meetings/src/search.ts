@@ -16,20 +16,67 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay } from './retention.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES, clockNow, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
+
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay stays within 4-digit YYYY-MM-DD.
+const MAX_VN_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+const MAX_ISO_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
+
+function resolveClock(now?: Date): Date {
+  if (!(now instanceof Date)) return new Date();
+  const ms = now.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VN_DATE_MS ? now : new Date();
+}
+
+function dedupeIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  return unique;
+}
+
+function safeHeldAtIso(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_ISO_DATE_MS ? raw.toISOString() : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const parsed = new Date(raw);
+  const ms = parsed.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_ISO_DATE_MS ? parsed.toISOString() : null;
+}
+
+function safeStartSeconds(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 /**
  * The hits of one page of the search, for the caller's own transaction: `size + 1` ids from the definer (which keeps the lines the caller reads), then those rows read under row security, which
  * decides again for every row. A line a row-security policy hides, or one of a meeting past its text date, is simply not there. Shared by the search and by the question box (A3, #3161), so both
  * see exactly the same lines and no other door to a meeting's text exists.
  */
-export async function findSearchHits(trx: Trx, orgId: string, q: string, size: number, offset: number): Promise<{ hits: MeetingSearchHit[]; hasMore: boolean }> {
+export async function findSearchHits(
+  trx: Trx,
+  orgId: string,
+  q: string,
+  size: number,
+  offset: number,
+  now: Date = new Date(),
+): Promise<{ hits: MeetingSearchHit[]; hasMore: boolean }> {
+  const clock = resolveClock(now);
   const found = await sql<{ id: string }>`SELECT id FROM ludy_meetings.search_segment_ids(${q}, ${size + 1}, ${offset})`.execute(trx);
-  const ids = found.rows.map((r) => r.id);
+  const ids = dedupeIds(found.rows.map((r) => r.id));
   if (ids.length === 0) return { hits: [], hasMore: false };
-  const hits = await readHits(trx, orgId, ids.slice(0, size), null);
+  const hits = await readHits(trx, orgId, ids.slice(0, size), null, clock);
   return { hits, hasMore: ids.length > size };
 }
 
@@ -37,8 +84,10 @@ export async function findSearchHits(trx: Trx, orgId: string, q: string, size: n
  * The rows of the given segment ids, in the order of the ids, read under the caller's row security (#4965: with a label, only the lines of the meetings that carry it, the label being read under its own
  * row policy too, so a label the caller cannot read matches nothing). A row row security hides, or one of a meeting past its text date, is simply not there: the answer for it is the answer for no match.
  */
-async function readHits(trx: Trx, orgId: string, ids: readonly string[], label: string | null): Promise<MeetingSearchHit[]> {
-  if (ids.length === 0) return [];
+async function readHits(trx: Trx, orgId: string, ids: readonly string[], label: string | null, now: Date = new Date()): Promise<MeetingSearchHit[]> {
+  const uniqueIds = dedupeIds(ids);
+  if (uniqueIds.length === 0) return [];
+  const today = vnDay(resolveClock(now));
   let query = trx
     .selectFrom('ludy_meetings.transcript_segment as s')
     .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 's.org_id').onRef('m.id', '=', 's.meeting_id'))
@@ -53,8 +102,8 @@ async function readHits(trx: Trx, orgId: string, ids: readonly string[], label: 
       sql<string>`COALESCE(m.started_at, m.created_at)`.as('held_at'),
     ])
     .where('s.org_id', '=', orgId)
-    .where('s.id', 'in', ids)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]));
+    .where('s.id', 'in', uniqueIds)
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]));
   if (label !== null) {
     // One label of a meeting matches by its lower-cased text (the table's unique index is on it), so a segment joins at most one label row.
     query = query.where((eb) =>
@@ -71,15 +120,17 @@ async function readHits(trx: Trx, orgId: string, ids: readonly string[], label: 
   const rows = await query.execute();
   const byId = new Map(rows.map((r) => [r.segment_id, r]));
   const hits: MeetingSearchHit[] = [];
-  for (const id of ids) {
+  for (const id of uniqueIds) {
     const r = byId.get(id);
     if (!r) continue;
+    const heldAt = safeHeldAtIso(r.held_at);
+    if (heldAt === null) continue;
     hits.push({
       meetingId: r.meeting_id,
       meetingTitle: r.title,
-      heldAt: new Date(r.held_at).toISOString(),
+      heldAt,
       segmentId: r.segment_id,
-      startSeconds: Number(r.start_seconds),
+      startSeconds: safeStartSeconds(r.start_seconds),
       speakerLabel: r.speaker_label,
       text: r.text,
       stage: r.stage as TranscriptStage,
@@ -103,17 +154,24 @@ async function findLabelledSearchHits(
   label: string,
   size: number,
   offset: number,
+  now: Date = new Date(),
 ): Promise<{ hits: MeetingSearchHit[]; hasMore: boolean; capped: boolean }> {
+  const clock = resolveClock(now);
+  const seen = new Set<string>();
   const ids: string[] = [];
   for (let at = 0; at <= MEETING_SEARCH_HITS_MAX; at += DEFINER_PAGE) {
     const found = await sql<{ id: string }>`SELECT id FROM ludy_meetings.search_segment_ids(${q}, ${DEFINER_PAGE}, ${at})`.execute(trx);
-    ids.push(...found.rows.map((r) => r.id));
-    if (found.rows.length < DEFINER_PAGE) break;
+    for (const row of found.rows) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      ids.push(row.id);
+    }
+    if (found.rows.length < DEFINER_PAGE || ids.length > MEETING_SEARCH_HITS_MAX) break;
   }
   const reachable = ids.slice(0, MEETING_SEARCH_HITS_MAX);
-  const hits = await readHits(trx, orgId, reachable, label);
+  const hits = await readHits(trx, orgId, reachable, label, clock);
   const hasMore = hits.length > offset + size;
-  // Like the unlabelled search, `capped` is said on the last page the filtered list can give (the client stops paging on it), and only when the search had more hits than it can reach.
+  // Like the unlabelled search, `capped` is said on the last page the filtered list can give (the client stops paging on it), and only when the search had more distinct hits than it can reach.
   return { hits: hits.slice(offset, offset + size), hasMore, capped: !hasMore && ids.length > MEETING_SEARCH_HITS_MAX };
 }
 
@@ -124,6 +182,7 @@ export const meetingSearch = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<MeetingSearchResult> => {
     userOf(ctx.actor);
+    const now = clockNow(ctx);
     // At most MEETING_SEARCH_HITS_MAX hits can be paged: a page ends there, and `capped` says there were more.
     const size = Math.min(input.limit, MEETING_SEARCH_HITS_MAX - input.offset);
     if (size < 1) return { hits: [], hasMore: false, capped: true };
@@ -132,10 +191,10 @@ export const meetingSearch = defineQuery({
       const label = cleanLabelText(input.label);
       if (label === '') return { hits: [], hasMore: false, capped: false };
       // With a label (#4965) the page is made of the lines of the labelled meetings, from the hits the search can reach.
-      const found = await findLabelledSearchHits(ctx.trx, ctx.orgId, input.q, label, size, input.offset);
+      const found = await findLabelledSearchHits(ctx.trx, ctx.orgId, input.q, label, size, input.offset, now);
       return { hits: found.hits, hasMore: found.hasMore, capped: found.capped };
     }
-    const { hits, hasMore } = await findSearchHits(ctx.trx, ctx.orgId, input.q, size, input.offset);
+    const { hits, hasMore } = await findSearchHits(ctx.trx, ctx.orgId, input.q, size, input.offset, now);
     return { hits, hasMore, capped: hasMore && input.offset + size >= MEETING_SEARCH_HITS_MAX };
   },
 });
