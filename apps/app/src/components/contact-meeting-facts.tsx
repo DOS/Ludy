@@ -295,6 +295,9 @@ function ContactFactItem({
     if (sourceKind && sourceId && (sourceKind !== targetKind || sourceId !== targetId)) {
       void invalidateDrafts(sourceKind, sourceId);
     }
+    if (linkedMeetingId && (targetKind !== 'meeting' || targetId !== linkedMeetingId)) {
+      void invalidateDrafts('meeting', linkedMeetingId);
+    }
   };
 
   const saveDraft = useMutation({
@@ -875,7 +878,7 @@ function ContactFactItem({
               {t('addedToNotesTruncated')}
             </Alert>
           )}
-          {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+          {activeError !== null && <ErrorText>{errorMessage(activeError)}</ErrorText>}
         </div>
       )}
     </article>

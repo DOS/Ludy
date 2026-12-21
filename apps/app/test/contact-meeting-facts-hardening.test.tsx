@@ -481,7 +481,12 @@ describe('ContactMeetingFacts hardening (#11238)', () => {
     );
 
     // Org B remounted cleanly without Org A's typed draft.
-    expect(host.container.querySelector('[data-testid="contact-facts-draft-input"]')?.value).toBe('Bản nháp chuẩn bị ban đầu');
+    const orgBTextarea = host.container.querySelector('[data-testid="contact-facts-draft-input"]');
+    expect(orgBTextarea).not.toBeNull();
+    expect(orgBTextarea).not.toBe(textarea);
+    expect((orgBTextarea as unknown as { defaultValue?: string }).defaultValue).toBe('Bản nháp chuẩn bị ban đầu');
+    expect(host.container.querySelector('[data-testid="contact-facts-update-draft"]')).toBeNull();
+    expect(host.container.querySelector('[data-testid="contact-facts-char-count"]')?.textContent).toBe('25 / 8000');
 
     // Settle Org A's in-flight calls: save resolves, research rejects, copy resolves.
     await act(async () => {
@@ -710,6 +715,33 @@ describe('ContactMeetingFacts hardening (#11238)', () => {
     expect(keys).toContainEqual(['meetings', 'results', 'notesGet', { meetingId: MEETING_ID }]);
     // Never invalidate unscoped briefDraft.list.key().
     expect(keys).not.toContainEqual(['meetings', 'briefDraft', 'list']);
+
+    // Editing an agenda draft that is linked to a meeting also invalidates that linked meeting's scoped draft list.
+    invalidateSpy.mockClear();
+    const agendaDraft = makeDraft({ targetKind: 'agenda', targetId: AGENDA_ID, body: 'Bản nháp từ lịch' });
+    seedCache({ drafts: [agendaDraft], targetKind: 'agenda', targetId: AGENDA_ID });
+    await host.render(
+      <ContactMeetingFacts
+        slug="acme-agenda"
+        targetKind="agenda"
+        targetId={AGENDA_ID}
+        linkedMeetingId={MEETING_ID}
+        isRecorder
+        canRead
+      />,
+    );
+    const agendaTextarea = host.container.querySelector('[data-testid="contact-facts-draft-input"]')!;
+    await act(async () => {
+      typeTextarea(agendaTextarea, 'Bản nháp lịch đã cập nhật');
+    });
+    await act(async () => {
+      clickNode(host.container.querySelector('[data-testid="contact-facts-update-draft"]')!);
+    });
+    await waitUntil(() => host.container.querySelector('[data-testid="contact-facts-status"]') !== null, 'agenda draft saved');
+    const agendaKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+    expect(agendaKeys).toContainEqual(['meetings', 'briefDraft', 'list', { targetKind: 'agenda', targetId: AGENDA_ID }]);
+    expect(agendaKeys).toContainEqual(['meetings', 'briefDraft', 'list', { targetKind: 'meeting', targetId: MEETING_ID }]);
+    expect(agendaKeys).not.toContainEqual(['meetings', 'briefDraft', 'list']);
   });
 
   it('syncs editBaseRef after auto-save inside putToNotes so retry and subsequent save avoid DRAFT_STALE', async () => {
