@@ -169,7 +169,7 @@ describe('pure helpers', () => {
   });
 
   it('captureEventTitle scrubs control, bidi and zero-width characters and NFC-normalizes', () => {
-    expect(captureEventTitle('Họp‮ giao​ ban\n\ttuần\u0000')).toBe('Họp giao ban tuần');
+    expect(captureEventTitle('Ho\u0323p\u202e giao\u200b ban\n\ttuần\u0000')).toBe('Họp giao ban tuần');
     expect(captureEventTitle('a\ud800b')).toBe('ab');
     expect(Array.from(captureEventTitle('ệ'.repeat(300))).length).toBe(200);
     expect(captureEventTitle(42)).toBe('');
@@ -199,7 +199,7 @@ describe('meetings.capture.suggest', () => {
       {
         agendaRows: [
           row(EVENT_A, 'garbage', new Date('2026-12-20T09:00:00Z')),
-          row(EVENT_B, '2026-12-20T08:20:00Z', '2026-12-20T09:00:00Z', 'Gặp‮ khách\u0007', 'javascript:alert(1)'),
+          row(EVENT_B, '2026-12-20T08:20:00Z', '2026-12-20T09:00:00Z', 'Gặp\u202e khách\u0007', 'javascript:alert(1)'),
           row('00000000-0000-7000-8000-000000000403', new Date('2026-12-20T09:00:00Z'), new Date('2026-12-20T09:00:00Z')),
         ],
       },
