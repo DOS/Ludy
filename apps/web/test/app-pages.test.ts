@@ -62,17 +62,18 @@ describe('app pages', () => {
     }
   });
 
-  it('keep every retired address pointing at a live page, and out of the sitemap', () => {
+  it('keep every retired address pointing at a live page, and out of the sitemap', async () => {
     const live = new Set<string>(KEYS.map((key) => APP_PAGES[key].path));
+    const entries = await sitemap();
     for (const [from, to] of Object.entries(RETIRED_PAGES)) {
       expect(live.has(to), `${from} leads to ${to}`).toBe(true);
       expect(live.has(from), `${from} is retired`).toBe(false);
-      expect(sitemap().map((entry) => entry.url)).not.toContain(`${SITE_URL}${from}`);
+      expect(entries.map((entry) => entry.url)).not.toContain(`${SITE_URL}${from}`);
     }
   });
 
-  it('are in the sitemap once, at the one address of both languages, with no /en entry and no alternates', () => {
-    const entries = sitemap();
+  it('are in the sitemap once, at the one address of both languages, with no /en entry and no alternates', async () => {
+    const entries = await sitemap();
     expect(entries.map((entry) => entry.url).sort()).toEqual([`${SITE_URL}/`, ...KEYS.map((key) => `${SITE_URL}${APP_PAGES[key].path}`), ...Object.values(LEGAL_PAGES).map((page) => `${SITE_URL}${page.path}`)].sort());
     for (const entry of entries) {
       expect(entry.url, entry.url).not.toMatch(/\/en(\/|$)/);
@@ -181,8 +182,8 @@ describe('privacy page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/privacy`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/privacy`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.privacy.path');
     expect(vi.footer.privacy.length).toBeGreaterThan(0);
@@ -272,8 +273,8 @@ describe('terms page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/terms`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/terms`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.terms.path');
     expect(vi.footer.terms.length).toBeGreaterThan(0);
@@ -332,8 +333,8 @@ describe('support page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/support`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/support`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.support.path');
     expect(vi.footer.support.length).toBeGreaterThan(0);

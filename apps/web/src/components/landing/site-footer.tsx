@@ -1,9 +1,11 @@
 import type { Dictionary } from '../../content/vi';
-import { APP_PAGES, appPagePath, DOCS_URL, GITHUB_URL, LEGAL_PAGES, LICENSE_URL, SECURITY_URL, SIGN_IN_URL, type AppPageKey } from '../../content/site';
+import { APP_PAGES, appPagePath, DOCS_URL, GITHUB_URL, LEGAL_PAGES, LICENSE_URL, SECURITY_URL, type AppPageKey } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { LudyMark } from './ui';
 
-export function SiteFooter({ dict }: { dict: Dictionary }) {
+export function SiteFooter({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   const { footer, nav } = dict;
+  const { signInUrl } = appUrlsForEdition(edition);
   return (
     <footer className="border-t border-line pt-12 pb-[max(3rem,env(safe-area-inset-bottom,0px))]">
       <div className="wrap flex flex-col gap-8 md:flex-row md:items-start md:justify-between">
@@ -20,7 +22,7 @@ export function SiteFooter({ dict }: { dict: Dictionary }) {
               {dict.modules[APP_PAGES[key].module].name}
             </a>
           ))}
-          <a href={SIGN_IN_URL} className="text-muted hover:text-fg">
+          <a href={signInUrl} className="text-muted hover:text-fg">
             {nav.signIn}
           </a>
           <a href={GITHUB_URL} className="text-muted hover:text-fg">
