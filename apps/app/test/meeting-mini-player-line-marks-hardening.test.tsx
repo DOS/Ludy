@@ -347,6 +347,7 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
       hasVideo: boolean;
       chapters?: readonly MiniPlayerChapter[];
     }) {
+      const scopeRef = useRef<HTMLDivElement | null>(null);
       const audioRef = useRef<HTMLAudioElement | null>(null);
       const videoRef = useRef<HTMLVideoElement | null>(null);
       const [currentTime, setCurrentTime] = useState<number | null>(0);
@@ -355,10 +356,11 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
       const [rate, setRate] = useState<PlaybackRate>(1);
 
       return (
-        <div>
+        <div ref={scopeRef} data-testid="hardening-scope">
           {hasAudio && <audio ref={audioRef} data-testid="hardening-audio" src="blob:audio" />}
           {hasVideo && <video ref={videoRef} data-testid="hardening-video" src="/api/meetings/m1/video/stream" />}
           <MeetingMiniPlayer
+            shortcutScopeRef={scopeRef}
             chapters={chapters}
             audioRef={audioRef}
             videoRef={videoRef}
@@ -374,6 +376,9 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
             onAutoFollowChange={setAutoFollow}
             onRateChange={setRate}
           />
+          <button type="button" data-testid="transcript-sibling-btn">
+            Transcript line
+          </button>
         </div>
       );
     }
@@ -461,6 +466,20 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
     });
     expect(container.querySelector('[data-testid="mini-player-shortcuts-legend"]')).toBeNull();
     expect(globalThis.document.activeElement).toBe(toggleBtn);
+
+    // When focus is on a transcript sibling button outside the mini-player section, Escape closes legend without stealing focus.
+    const transcriptSibling = container.querySelector('[data-testid="transcript-sibling-btn"]')!;
+    await act(async () => {
+      toggleBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="mini-player-shortcuts-legend"]')).not.toBeNull();
+    transcriptSibling.focus();
+    expect(globalThis.document.activeElement).toBe(transcriptSibling);
+    await act(async () => {
+      transcriptSibling.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="mini-player-shortcuts-legend"]')).toBeNull();
+    expect(globalThis.document.activeElement).toBe(transcriptSibling);
 
     // Re-open shortcuts legend and set duration, then remove all media sources -> resets shortcutsOpen and duration.
     audio.duration = 240;
@@ -720,8 +739,11 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
     expect(state.addCalls.at(-1)).toEqual({ meetingId: MEETING_A, startSeconds: 40, endSeconds: 40 });
   });
 
-  it('suppresses invalidation and state writes after getCacheEpoch() changes or unmount', async () => {
-    seedHighlights(MEETING_A);
+  it('fences state writes across meeting switch/unmount, scopes invalidations to targetMeetingId, and suppresses invalidations after getCacheEpoch() changes', async () => {
+    seedHighlights(MEETING_A, [
+      { id: 'h-a-own', startSeconds: 20, endSeconds: 20, mine: true, markedBy: null },
+    ]);
+    seedHighlights(MEETING_B);
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -730,15 +752,19 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
     domHarness.setMountedRoot(root);
 
     let latest!: ReturnType<typeof useLineMarks>;
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={state.client}>
-          <IntlProvider locale="en" messages={catalog('en')}>
-            <LineMarksHarness meetingId={MEETING_A} onState={(m) => (latest = m)} />
-          </IntlProvider>
-        </QueryClientProvider>,
-      );
-    });
+    const renderMarks = async (meetingId: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <LineMarksHarness meetingId={meetingId} onState={(m) => (latest = m)} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await renderMarks(MEETING_A);
 
     // 1. In-flight add resolves AFTER cache epoch bumps -> no invalidation, no anchor advance, lock still released.
     const deferredAdd = createDeferred<unknown>();
@@ -772,7 +798,69 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
     expect(latest.error).toBeNull();
     expect(invalidateSpy).not.toHaveBeenCalled();
 
-    // 3. In-flight add resolves AFTER unmount -> invalidation is suppressed.
+    // 3. Meeting A -> Meeting B switch while add is pending (same cache epoch):
+    //    Meeting A's commit still invalidates ONLY MEETING_A's cache key, while never advancing MEETING_B's Shift anchor.
+    seedHighlights(MEETING_A, [
+      { id: 'h-a-own', startSeconds: 20, endSeconds: 20, mine: true, markedBy: null },
+    ]);
+    seedHighlights(MEETING_B);
+    await renderMarks(MEETING_A);
+    const deferredSwitchAdd = createDeferred<unknown>();
+    state.addHandler = () => deferredSwitchAdd.promise;
+    await act(async () => {
+      latest.click(12, false);
+    });
+    await renderMarks(MEETING_B);
+    await act(async () => {
+      deferredSwitchAdd.resolve({ id: 'h-a-12' });
+      await flushMicrotasks();
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenLastCalledWith({
+      queryKey: ['meetings', 'highlight', 'list', { input: { meetingId: MEETING_A } }],
+    });
+
+    // Establish anchor on MEETING_B at 30s, switch to MEETING_A, start remove, switch back to MEETING_B:
+    // late remove from MEETING_A still invalidates ONLY MEETING_A and must not clear MEETING_B's anchor or lock.
+    state.addHandler = null;
+    await act(async () => {
+      latest.click(30, true);
+      await flushMicrotasks();
+    });
+    expect(state.addCalls.at(-1)).toEqual({ meetingId: MEETING_B, startSeconds: 30, endSeconds: 30 });
+
+    await renderMarks(MEETING_A);
+    const deferredSwitchRemove = createDeferred<unknown>();
+    state.removeHandler = () => deferredSwitchRemove.promise;
+    invalidateSpy.mockClear();
+    await act(async () => {
+      latest.click(20, false);
+    });
+    expect(state.removeCalls.at(-1)).toEqual({ meetingId: MEETING_A, highlightId: 'h-a-own' });
+    await renderMarks(MEETING_B);
+    await act(async () => {
+      latest.click(35, false);
+      await flushMicrotasks();
+    });
+    invalidateSpy.mockClear();
+    await act(async () => {
+      deferredSwitchRemove.resolve({});
+      await flushMicrotasks();
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenLastCalledWith({
+      queryKey: ['meetings', 'highlight', 'list', { input: { meetingId: MEETING_A } }],
+    });
+    // MEETING_B's anchor at 35s was preserved (Shift-click at 45s produces 35..45).
+    await act(async () => {
+      latest.click(45, true);
+      await flushMicrotasks();
+    });
+    expect(state.addCalls.at(-1)).toEqual({ meetingId: MEETING_B, startSeconds: 35, endSeconds: 45 });
+
+    // 4. In-flight add resolves AFTER unmount (same cache epoch) -> still invalidates ONLY MEETING_A's cache key.
+    await renderMarks(MEETING_A);
+    invalidateSpy.mockClear();
     const deferredUnmount = createDeferred<unknown>();
     state.addHandler = () => deferredUnmount.promise;
     await act(async () => {
@@ -786,7 +874,10 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
       deferredUnmount.resolve({ id: 'h-after-unmount' });
       await flushMicrotasks();
     });
-    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenLastCalledWith({
+      queryKey: ['meetings', 'highlight', 'list', { input: { meetingId: MEETING_A } }],
+    });
   });
 
   it('guards refusalOf and MarkError against throwing getters and malformed errors', async () => {

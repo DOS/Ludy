@@ -806,7 +806,10 @@ export function MeetingMiniPlayer({
 
   const closeShortcutsAndRestoreFocus = () => {
     setShortcutsOpen(false);
-    shortcutsToggleRef.current?.focus({ preventScroll: true });
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl && sectionRef.current?.contains(activeEl)) {
+      shortcutsToggleRef.current?.focus({ preventScroll: true });
+    }
   };
 
   const shortcutHandlersRef = useRef({

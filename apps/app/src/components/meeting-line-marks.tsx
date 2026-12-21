@@ -113,8 +113,9 @@ export function useLineMarks(meetingId: string) {
         endSeconds: vars.endSeconds,
       }),
     onSuccess: (_res, vars) => {
-      if (!isCurrentScope(vars)) return;
-      last.current = { meetingId: vars.targetMeetingId, second: vars.anchorSecond };
+      if (isCurrentScope(vars)) {
+        last.current = { meetingId: vars.targetMeetingId, second: vars.anchorSecond };
+      }
       return refreshHighlights(vars.targetMeetingId, vars.cacheEpoch);
     },
     onError: (err, vars) => {
@@ -132,8 +133,9 @@ export function useLineMarks(meetingId: string) {
         highlightId: vars.highlightId,
       }),
     onSuccess: (_res, vars) => {
-      if (!isCurrentScope(vars)) return;
-      last.current = null;
+      if (isCurrentScope(vars)) {
+        last.current = null;
+      }
       return refreshHighlights(vars.targetMeetingId, vars.cacheEpoch);
     },
     onError: (err, vars) => {
