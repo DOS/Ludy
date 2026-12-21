@@ -57,15 +57,71 @@ const ACTION_LABELS_VI: Readonly<Record<RecordingHotkeyAction, string>> = {
 };
 
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
+// Strips C0/C1 controls, lone surrogates, every format char (BiDi overrides/isolates, zero-width, soft hyphen, BOM,
+// Unicode Tags), the U+E0000 tag block start, and invisible blank fillers that render as nothing (#11302).
+const CONTROL_AND_BIDI_RE =
+  /[\p{Cc}\p{Cs}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
 
-function sanitizeAcceleratorLabelInput(raw: unknown): string {
+/** Upper bound on raw UTF-16 units scanned before sanitizing, so hostile megabyte strings stay cheap. */
+const MAX_RAW_SCAN_UNITS = 4096;
+/** Accelerators are at most 64 chars after validation, so a longer label is never meaningful. */
+const MAX_ACCELERATOR_LABEL_CODE_POINTS = 64;
+/** Diagnostic error detail kept in a log line. */
+const MAX_ERROR_DETAIL_CODE_POINTS = 300;
+/** Whole log line cap, applied after composing the message. */
+const MAX_LOG_LINE_CODE_POINTS = 512;
+/** Failure items scanned by formatRecordingHotkeysError; status() never yields more than one per action. */
+const MAX_FAILURE_ITEMS_SCANNED = 32;
+/** Distinct failure details rendered in the banner. */
+const MAX_FAILURE_DETAILS = 8;
+
+function capCodePoints(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const points = Array.from(value);
+  return points.length <= max ? value : points.slice(0, max).join('').trimEnd();
+}
+
+/** NFC-normalizes, strips control/BiDi/format/tag/invisible-filler characters, collapses whitespace, and caps length. */
+function sanitizeDisplayText(raw: unknown, maxCodePoints: number): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  let text = raw.length > MAX_RAW_SCAN_UNITS ? raw.slice(0, MAX_RAW_SCAN_UNITS) : raw;
+  // Drop lone surrogates (including one split by the scan cap) before normalizing.
+  text = text.replace(/\p{Cs}/gu, '');
+  try {
+    text = text.normalize('NFC');
+  } catch {
+    // normalize() only throws on a bad form argument; keep the un-normalized text.
+  }
+  text = text
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(CONTROL_AND_BIDI_RE, '')
     .replace(/\s+/gu, ' ')
     .trim();
+  return capCodePoints(text, maxCodePoints);
+}
+
+function sanitizeAcceleratorLabelInput(raw: unknown): string {
+  return sanitizeDisplayText(raw, MAX_ACCELERATOR_LABEL_CODE_POINTS);
+}
+
+/** Reads an own data or accessor property without letting a throwing getter escape. */
+function readOwn(target: object, key: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.hasOwn(target, key)) return { ok: true, value: undefined };
+    return { ok: true, value: (target as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isPlainRecord(value: unknown): value is object {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    // A revoked Proxy throws from Array.isArray; treat it as malformed.
+    return false;
+  }
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -77,6 +133,10 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 }
 
 function describeError(error: unknown): string {
+  return sanitizeDisplayText(describeErrorRaw(error), MAX_ERROR_DETAIL_CODE_POINTS);
+}
+
+function describeErrorRaw(error: unknown): string {
   if (error instanceof Error) {
     try {
       return typeof error.message === 'string' ? error.message : String(error.message);
@@ -99,16 +159,49 @@ export function formatRecordingHotkeysError(
   failures: readonly RecordingHotkeyFailure[],
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  if (failures.length === 0) return null;
-  const details = failures
-    .map((item) => {
-      const actionLabel = ACTION_LABELS_VI[item.action];
-      const cleaned = sanitizeAcceleratorLabelInput(item.accelerator);
-      const formatted = cleaned.length > 0 ? formatAcceleratorLabel(cleaned, platform).trim() : '';
-      return formatted.length > 0 ? `${actionLabel} (${formatted})` : actionLabel;
-    })
-    .join(', ');
-  return `Không đăng ký được phím tắt ghi âm ${details} vì đang bị ứng dụng khác dùng.`;
+  const raw: unknown = failures;
+  let length: number;
+  try {
+    if (!Array.isArray(raw)) return null;
+    length = raw.length;
+  } catch {
+    return null;
+  }
+  const list = raw as readonly unknown[];
+  const seen = new Set<string>();
+  const details: string[] = [];
+  const scanLimit = Math.min(length, MAX_FAILURE_ITEMS_SCANNED);
+  for (let index = 0; index < scanLimit && details.length < MAX_FAILURE_DETAILS; index += 1) {
+    let item: unknown;
+    try {
+      item = list[index];
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(item)) continue;
+    const actionRead = readOwn(item, 'action');
+    if (!actionRead.ok || typeof actionRead.value !== 'string' || !Object.hasOwn(ACTION_LABELS_VI, actionRead.value)) {
+      continue;
+    }
+    const action = actionRead.value as RecordingHotkeyAction;
+    const acceleratorRead = readOwn(item, 'accelerator');
+    const cleaned = acceleratorRead.ok ? sanitizeAcceleratorLabelInput(acceleratorRead.value) : '';
+    let formatted = '';
+    if (cleaned.length > 0) {
+      try {
+        formatted = sanitizeAcceleratorLabelInput(formatAcceleratorLabel(cleaned, platform));
+      } catch {
+        formatted = '';
+      }
+    }
+    const dedupeKey = `${action}\u0000${formatted}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const actionLabel = ACTION_LABELS_VI[action];
+    details.push(formatted.length > 0 ? `${actionLabel} (${formatted})` : actionLabel);
+  }
+  if (details.length === 0) return null;
+  return `Không đăng ký được phím tắt ghi âm ${details.join(', ')} vì đang bị ứng dụng khác dùng.`;
 }
 
 export function createRecordingHotkeysManager(options: {
@@ -147,7 +240,7 @@ export function createRecordingHotkeysManager(options: {
   const safeLog = (message: string): void => {
     if (typeof rawLog !== 'function') return;
     try {
-      rawLog(message);
+      rawLog(sanitizeDisplayText(message, MAX_LOG_LINE_CODE_POINTS));
     } catch {
       // Never let a throwing logger abort shortcut cleanup or action error handling.
     }
@@ -219,41 +312,80 @@ export function createRecordingHotkeysManager(options: {
     if (typeof raw !== 'string') {
       return { valid: false, accelerator: '' };
     }
-    const checked = validateAccelerator(raw);
-    return checked.ok ? { valid: true, accelerator: checked.accelerator } : { valid: false, accelerator: raw.trim() };
+    let checked: ReturnType<typeof validateAccelerator>;
+    try {
+      checked = validateAccelerator(raw);
+    } catch {
+      return { valid: false, accelerator: sanitizeAcceleratorLabelInput(raw) };
+    }
+    return checked.ok
+      ? { valid: true, accelerator: checked.accelerator }
+      : { valid: false, accelerator: sanitizeAcceleratorLabelInput(raw) };
+  };
+
+  /** Snapshots every sync field getter-safely; null means the payload is malformed and hotkeys must fail closed. */
+  const readSyncInput = (
+    rawInput: unknown,
+  ): {
+    signedIn: unknown;
+    phase: unknown;
+    enabled: unknown;
+    bookmark: unknown;
+    note: unknown;
+    pause: unknown;
+    quickAddAccelerator: unknown;
+    retryFailed: unknown;
+  } | null => {
+    if (!isPlainRecord(rawInput)) return null;
+    const signedIn = readOwn(rawInput, 'signedIn');
+    const phase = readOwn(rawInput, 'phase');
+    const config = readOwn(rawInput, 'config');
+    const quickAdd = readOwn(rawInput, 'quickAddAccelerator');
+    const retryFailed = readOwn(rawInput, 'retryFailed');
+    if (!signedIn.ok || !phase.ok || !config.ok || !quickAdd.ok || !retryFailed.ok) return null;
+    if (!isPlainRecord(config.value)) return null;
+    const enabled = readOwn(config.value, 'enabled');
+    const bookmark = readOwn(config.value, 'bookmark');
+    const note = readOwn(config.value, 'note');
+    const pause = readOwn(config.value, 'pause');
+    if (!enabled.ok || !bookmark.ok || !note.ok || !pause.ok) return null;
+    return {
+      signedIn: signedIn.value,
+      phase: phase.value,
+      enabled: enabled.value,
+      bookmark: bookmark.value,
+      note: note.value,
+      pause: pause.value,
+      quickAddAccelerator: quickAdd.value,
+      retryFailed: retryFailed.value,
+    };
   };
 
   const sync = (input: RecordingHotkeysSyncInput): RecordingHotkeysStatus => {
     const mySyncGen = ++syncGeneration;
-    const rawInput: unknown = input;
-    if (rawInput === null || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
-      unregisterAll();
-      return buildStatus();
-    }
-    const rawConfig: unknown = input.config;
+    const snapshot = readSyncInput(input);
     if (
-      input.signedIn !== true ||
-      !isRecordingHotkeysPhase(input.phase) ||
-      rawConfig === null ||
-      typeof rawConfig !== 'object' ||
-      Array.isArray(rawConfig) ||
-      input.config.enabled !== true
+      snapshot === null ||
+      snapshot.signedIn !== true ||
+      typeof snapshot.phase !== 'string' ||
+      !isRecordingHotkeysPhase(snapshot.phase as CapturePhase) ||
+      snapshot.enabled !== true
     ) {
       unregisterAll();
       return buildStatus();
     }
 
     const desiredByAction: Record<RecordingHotkeyAction, { valid: boolean; accelerator: string }> = {
-      bookmark: resolveDesired(input.config.bookmark),
-      note: resolveDesired(input.config.note),
-      pause: resolveDesired(input.config.pause),
+      bookmark: resolveDesired(snapshot.bookmark),
+      note: resolveDesired(snapshot.note),
+      pause: resolveDesired(snapshot.pause),
     };
 
+    const quickAddRaw = snapshot.quickAddAccelerator;
     const quickAddChecked =
-      typeof input.quickAddAccelerator === 'string' && input.quickAddAccelerator.trim().length > 0
-        ? validateAccelerator(input.quickAddAccelerator)
-        : null;
+      typeof quickAddRaw === 'string' && quickAddRaw.trim().length > 0 ? validateAccelerator(quickAddRaw) : null;
     const quickAddKey = quickAddChecked?.ok ? acceleratorConflictKey(quickAddChecked.accelerator, platform) : null;
+    const retryFailed = snapshot.retryFailed === true;
 
     // Step 1: unregister any changed, invalid, retried, or conflicting entries before registering new shortcuts.
     for (const action of RECORDING_HOTKEY_ACTIONS) {
@@ -265,9 +397,15 @@ export function createRecordingHotkeysManager(options: {
       const shouldDrop =
         !target.valid ||
         conflictWithQuickAdd ||
-        existing.accelerator !== target.accelerator ||
+        // Aliases that map to the same physical shortcut on this OS (e.g. Command vs CommandOrControl on macOS)
+        // keep the live registration instead of churning unregister/register during a recording.
+        (existing.accelerator !== target.accelerator &&
+          (!existing.registered ||
+            !target.valid ||
+            acceleratorConflictKey(existing.accelerator, platform) !==
+              acceleratorConflictKey(target.accelerator, platform))) ||
         existing.blockedByConflict ||
-        (input.retryFailed === true && !existing.registered);
+        (retryFailed && !existing.registered);
       if (shouldDrop) {
         resetActionLock(action);
         entries.delete(action);
