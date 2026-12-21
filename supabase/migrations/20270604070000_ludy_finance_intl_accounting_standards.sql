@@ -441,6 +441,46 @@ BEGIN
       DETAIL = pg_catalog.json_build_object('proposalIds', v_pending)::text;
   END IF;
 
+  -- Refuse switching if the entity already holds bank, fixed-asset, or rule rows on accounts outside the target chart
+  -- (e.g. TT133 1121 / 211 / 214 rows that would be stranded under a 4-digit international standard).
+  IF EXISTS (
+       SELECT 1 FROM ludy_finance.bank_line bl
+        WHERE bl.org_id = v_org AND bl.legal_entity_id = v_entity
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = bl.bank_account)
+     )
+     OR EXISTS (
+       SELECT 1 FROM ludy_finance.bank_feed_account bfa
+        WHERE bfa.org_id = v_org AND bfa.legal_entity_id = v_entity
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = bfa.bank_account)
+     )
+     OR EXISTS (
+       SELECT 1 FROM ludy_finance.bank_account_number ban
+        WHERE ban.org_id = v_org AND ban.legal_entity_id = v_entity
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = ban.bank_account)
+     )
+     OR EXISTS (
+       SELECT 1 FROM ludy_finance.fixed_asset fa
+        WHERE fa.org_id = v_org AND fa.legal_entity_id = v_entity
+          AND (
+            NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = fa.asset_account)
+            OR (fa.accumulated_account IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = fa.accumulated_account))
+            OR NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = fa.expense_account)
+          )
+     )
+     OR EXISTS (
+       SELECT 1 FROM ludy_finance.categorization_rule cr
+        WHERE cr.org_id = v_org AND cr.legal_entity_id = v_entity
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = cr.debit_account)
+     )
+     OR EXISTS (
+       SELECT 1 FROM ludy_finance.vendor_account_rule var
+        WHERE var.org_id = v_org
+          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = var.debit_account)
+     ) THEN
+    RAISE EXCEPTION 'BOOKS_SETUP_DATA_EXISTS' USING ERRCODE = '23514',
+      DETAIL = pg_catalog.json_build_object('legalEntityId', v_entity, 'targetRegime', p_regime)::text;
+  END IF;
+
   SELECT le.kind INTO v_entity_kind
     FROM ludy_kernel.legal_entity le
    WHERE le.org_id = v_org AND le.id = v_entity
@@ -831,6 +871,13 @@ BEGIN
   END IF;
 
   IF ludy_finance.is_international_regime(v_eff_regime) THEN
+    IF NEW.regime IS DISTINCT FROM v_eff_regime OR NEW.chart_version IS DISTINCT FROM v_eff_version THEN
+      RAISE EXCEPTION 'fixed_asset_accounts'
+        USING ERRCODE = '23514',
+              CONSTRAINT = 'fixed_asset_accounts',
+              DETAIL = pg_catalog.format('fixed_asset regime/version (%s/%s) must match effective books (%s/%s)',
+                NEW.regime, NEW.chart_version, v_eff_regime, v_eff_version);
+    END IF;
     v_ok := coalesce(
       CASE NEW.kind
         WHEN 'fixed_asset' THEN

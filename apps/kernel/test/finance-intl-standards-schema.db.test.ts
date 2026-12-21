@@ -304,6 +304,19 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
       asTenant(vnOrg.orgId, ownerId, (c) => c.query(`SELECT * FROM ludy_finance.configure_global_books($1, 'ifrs_sme', 12)`, [vnOrg.entityId])),
     ).rejects.toThrow(/BOOKS_GLOBAL_ONLY/);
 
+    // Pre-existing TT133 setup data (e.g., 1121 bank account or 211/214 fixed asset) blocks switching to an international standard.
+    const strandedOrg = await setupOrg('Stranded Setup Global', { countryCode: 'US', localizationPack: 'global', baseCurrency: 'USD' });
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
+         VALUES ($1, $2, '1121', '3000000001')`,
+        [strandedOrg.orgId, strandedOrg.entityId],
+      ),
+    );
+    await expect(
+      asTenant(strandedOrg.orgId, ownerId, (c) => c.query(`SELECT * FROM ludy_finance.configure_global_books($1, 'us_gaap', 12)`, [strandedOrg.entityId])),
+    ).rejects.toThrow(/BOOKS_SETUP_DATA_EXISTS/);
+
     // MODULE_OFF check when finance is disabled on the org.
     await withAdmin((c) => c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'finance') WHERE org_id = $1`, [sgOrg.orgId]));
     await expect(
