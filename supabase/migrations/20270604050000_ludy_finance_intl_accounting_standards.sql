@@ -308,7 +308,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_entity uuid := p_legal_entity_id;
-  v_date date := coalesce(p_on_date, pg_catalog.current_date);
+  v_date date := coalesce(p_on_date, CURRENT_DATE);
   v_regime text;
   v_version text;
 BEGIN
