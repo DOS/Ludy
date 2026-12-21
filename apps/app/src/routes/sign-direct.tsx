@@ -254,7 +254,8 @@ export function validateDirectStartForm(input: {
         normalizedIntakeValues && Object.hasOwn(normalizedIntakeValues, key)
           ? normalizedIntakeValues[key]
           : undefined;
-      const rawVal = fromMerge !== undefined && fromMerge.trim().length > 0 ? fromMerge : (fromIntake ?? '');
+      const rawVal =
+        typeof fromMerge === 'string' && fromMerge.trim().length > 0 ? fromMerge : (fromIntake ?? '');
       const val = (typeof rawVal === 'string' ? rawVal : '').trim();
       if (!val || val.length > 500) {
         return { ok: false, errorKey: 'mergeValuesRequiredError' };
@@ -534,7 +535,10 @@ export function SignDirectReadyView({
   const formFields =
     (viewState.mergeVariables ?? []).length === 0
       ? (viewState.formFields ?? []).filter(
-          (f) => f.fieldType === 'checkbox' || !f.fieldKey || !intakeKeySet.has(f.fieldKey),
+          (f) =>
+            (f.fieldType !== 'text' && f.fieldType !== 'date' && f.fieldType !== 'number') ||
+            !f.fieldKey ||
+            !intakeKeySet.has(f.fieldKey),
         )
       : [];
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
