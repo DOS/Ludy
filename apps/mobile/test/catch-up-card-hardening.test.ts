@@ -175,7 +175,6 @@ describe('CatchUpCard source wiring (#11357)', () => {
     expect(CARD_SRC.match(/disabled=\{sharingMode !== null \|\| vyLoading\}/g)?.length).toBe(2);
     expect(CARD_SRC).toContain("accessibilityLabel={t('meetings.detail.catchUp.copyButton')}");
     expect(CARD_SRC).toContain("accessibilityLabel={t('meetings.detail.catchUp.shareButton')}");
-    expect(CARD_SRC).toContain("accessibilityLabel={t('meetings.detail.catchUp.vyButton')}");
     expect(CARD_SRC).toContain("accessibilityLabel={t('meetings.prep.retry')}");
   });
 });

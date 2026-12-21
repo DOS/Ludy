@@ -488,6 +488,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
+        resetCardState();
         revokedErrRef.current = err;
         setTerminal({ scope: scopeRef.current, reason: err.reason });
         queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
@@ -495,6 +496,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
       }
     } else if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
+        resetCardState();
         notFoundErrRef.current = err;
         setTerminal({ scope: scopeRef.current, reason: 'not-found' });
         queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
@@ -634,6 +636,13 @@ export function CatchUpCard(props: CatchUpCardProps) {
           onMeetingNotFoundRef.current();
           return;
         }
+        if (outcome.reason === 'catch-up-redacted') {
+          // Minutes were redacted after the status read: drop cached items until the next read.
+          queryClient.setQueryData<CatchUpStatus>(statusQueryKey, (prev) =>
+            prev && prev.yourItems.length > 0 ? { ...prev, yourItems: [] } : prev,
+          );
+          void queryClient.invalidateQueries({ queryKey: statusQueryKey, exact: true });
+        }
         setVyError(formatCatchUpActionError(outcome));
         return;
       }
@@ -745,6 +754,8 @@ export function CatchUpCard(props: CatchUpCardProps) {
   }
 
   if (!eligible) return null;
+  // No bound user: the status read is disabled, so render nothing rather than a stuck spinner.
+  if (normalizedUserId === '') return null;
 
   if (status && (status.reason === 'is_recorder' || status.reason === 'not_published')) {
     return null;
@@ -959,7 +970,6 @@ export function CatchUpCard(props: CatchUpCardProps) {
                               ? t('meetings.detail.catchUp.vyAgain')
                               : t('meetings.detail.catchUp.vyButton')
                         }
-                        accessibilityLabel={t('meetings.detail.catchUp.vyButton')}
                         busy={vyLoading}
                         disabled={vyLoading || isReadOnly || sharingMode !== null}
                         onPress={() => void handleRunCatchUp()}

@@ -126,6 +126,7 @@ const queryHarness = vi.hoisted(() => ({
   client: {
     removeQueries: vi.fn(),
     setQueryData: vi.fn(),
+    invalidateQueries: vi.fn(async () => undefined),
   },
   registeredStatus: null as RegisteredQuery | null,
   statusState: {
@@ -675,10 +676,15 @@ describe('CatchUpCard (#10218)', () => {
     actionsMock.writeMeetingCatchUp.mockImplementationOnce(() => deferredVy.promise);
     vi.mocked(sharePort.copyText).mockImplementationOnce(() => deferredCopy.promise);
 
+    // Vy and Copy/Share are mutually exclusive (#11357), so each in-flight action is cancelled
+    // by its own tenant switch.
     pressElement(findPrimaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.vyButton')));
     driver.flushDirty();
-    pressElement(findSecondaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.copyButton')));
-    driver.flushDirty();
+    const copyWhileVy = findSecondaryButtonByLabel(
+      driver.tree(),
+      t('meetings.detail.catchUp.copyButton'),
+    );
+    expect(copyWhileVy?.props['disabled']).toBe(true);
 
     // Switch tenant to ORG_B and emit session change
     runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
@@ -686,9 +692,25 @@ describe('CatchUpCard (#10218)', () => {
     driver.flushDirty();
 
     deferredVy.resolve({ ok: true, value: answer });
-    deferredCopy.resolve(true);
     await driver.settle();
     expect(findBodyTexts(driver.tree())).not.toContain(vyLineText);
+
+    runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
+    runtimeHarness.emitSessionChange();
+    driver.flushDirty();
+    pressElement(findSecondaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.copyButton')));
+    driver.flushDirty();
+    const vyWhileCopy = findPrimaryButtonByLabel(
+      driver.tree(),
+      t('meetings.detail.catchUp.vyButton'),
+    );
+    expect(vyWhileCopy?.props['disabled']).toBe(true);
+
+    runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
+    runtimeHarness.emitSessionChange();
+    driver.flushDirty();
+    deferredCopy.resolve(true);
+    await driver.settle();
     expect(findBodyTexts(driver.tree())).not.toContain(t('meetings.detail.catchUp.copied'));
 
     // 4) Sign-out and readOnly transitions also wipe populated state
