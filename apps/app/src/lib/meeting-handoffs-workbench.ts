@@ -63,6 +63,19 @@ export interface NumberedProcedureStep {
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+// Invisible format (`\p{Cf}`: soft hyphen, zero-width space/joiners, word joiner, BOM, interlinear
+// annotation anchors, tag characters, ...) and filler characters that render blank but can hide or split text.
+const INVISIBLE_FORMAT_RE = /^(?:\p{Cf}|\u034F|\u17B4|\u17B5|[\u115F\u1160\u180E\u2800\u3164\uFFA0])$/u;
+const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
+const EMOJI_MODIFIER_RE = /^(?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F)$/u;
+const ZWJ = '\u200D';
+
+const RAW_UUID_RE = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const RAW_UUID_EMAIL_RE =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])@[^\s),;]+/gi;
+const PAREN_UUID_RE =
+  /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])(?:@[^\s)]+)?\s*\)/gi;
+
 interface ParsedIsoDay {
   iso: string;
   year: number;
@@ -75,9 +88,25 @@ interface ParsedIsoDay {
 
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
   const wellFormed = value.toWellFormed().replace(/\r\n?/g, '\n');
+  const chars = Array.from(wellFormed);
   let out = '';
-  for (const ch of wellFormed) {
+  let prevKept = '';
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
     const code = ch.codePointAt(0) ?? 0;
+    // Keep a zero-width joiner only inside an emoji ZWJ sequence (pictograph [+ modifier/VS16] ZWJ pictograph).
+    if (ch === ZWJ) {
+      const next = chars[i + 1] ?? '';
+      if (
+        (EXTENDED_PICTOGRAPHIC_RE.test(prevKept) || EMOJI_MODIFIER_RE.test(prevKept)) &&
+        EXTENDED_PICTOGRAPHIC_RE.test(next)
+      ) {
+        out += ch;
+        prevKept = ch;
+      }
+      continue;
+    }
+    if (INVISIBLE_FORMAT_RE.test(ch)) continue;
     if (
       ch === '\n' ||
       code === 0x000b ||
@@ -87,11 +116,13 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       code === 0x2029
     ) {
       out += preserveNewline ? '\n' : ' ';
+      prevKept = ' ';
       continue;
     }
     // Convert tabs to spaces so adjacent words never concatenate.
     if (ch === '\t') {
       out += ' ';
+      prevKept = ' ';
       continue;
     }
     // Strip ASCII/C1 control characters and Unicode bidi control/isolate characters.
@@ -104,18 +135,25 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       (code >= 0x2066 && code <= 0x2069);
     if (!isControl && !isBidi) {
       out += ch;
+      prevKept = ch;
     }
   }
   return out;
 }
 
-/** Sanitizes single-line plain text by removing control/bidi characters and collapsing whitespace. */
+/**
+ * Sanitizes single-line plain text: removes control/bidi/invisible format characters (keeping emoji ZWJ
+ * sequences), collapses whitespace, and normalizes to NFC.
+ */
 export function sanitizeHandoffInline(value: string | null | undefined): string {
   if (typeof value !== 'string' || value === '') return '';
-  return stripUnsafeChars(value, false).replace(/\s+/gu, ' ').trim();
+  return stripUnsafeChars(value, false).replace(/\s+/gu, ' ').trim().normalize('NFC');
 }
 
-/** Sanitizes multiline plain text while keeping intentional line breaks and removing control/bidi characters. */
+/**
+ * Sanitizes multiline plain text while keeping intentional line breaks: removes control/bidi/invisible
+ * format characters (keeping emoji ZWJ sequences) and normalizes to NFC.
+ */
 export function sanitizeHandoffMultiline(value: string | null | undefined): string {
   if (typeof value !== 'string' || value === '') return '';
   const cleaned = stripUnsafeChars(value, true);
@@ -123,7 +161,86 @@ export function sanitizeHandoffMultiline(value: string | null | undefined): stri
     .split('\n')
     .map((line) => line.replace(/[ \t]+$/gu, ''))
     .join('\n')
+    .trim()
+    .normalize('NFC');
+}
+
+function scrubUuidText(value: string): string {
+  return value.replace(PAREN_UUID_RE, '').replace(RAW_UUID_EMAIL_RE, '').replace(RAW_UUID_RE, '');
+}
+
+/** Sanitizes inline text and removes raw, parenthesized, and UUID-local-part email identifiers. */
+function cleanInlineText(value: unknown): string {
+  const clean = sanitizeHandoffInline(typeof value === 'string' ? value : null);
+  if (clean === '') return '';
+  const scrubbed = scrubUuidText(clean);
+  return scrubbed === clean ? clean : scrubbed.replace(/\s+/gu, ' ').trim();
+}
+
+/** Sanitizes multiline text and removes raw, parenthesized, and UUID-local-part email identifiers per line. */
+function cleanMultilineText(value: unknown): string {
+  const clean = sanitizeHandoffMultiline(typeof value === 'string' ? value : null);
+  if (clean === '') return '';
+  return clean
+    .split('\n')
+    .map((line) => {
+      const scrubbed = scrubUuidText(line);
+      if (scrubbed === line) return line;
+      return scrubbed.replace(/(\S)[ \t]{2,}/gu, '$1 ').replace(/[ \t]+$/gu, '');
+    })
+    .join('\n')
     .trim();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Reads a static label string defensively (missing labels object, getters that throw, non-strings). */
+function readLabel(labels: unknown, key: string): string {
+  if (!isRecord(labels)) return '';
+  try {
+    const raw = labels[key];
+    return typeof raw === 'string' ? sanitizeHandoffInline(raw) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Invokes a label/format callback defensively; a missing or throwing callback yields `''`. */
+function callText<T>(fn: unknown, arg: T): string {
+  if (typeof fn !== 'function') return '';
+  try {
+    const result: unknown = (fn as (value: T) => unknown)(arg);
+    return typeof result === 'string' ? sanitizeHandoffInline(result) : '';
+  } catch {
+    return '';
+  }
+}
+
+function readField(record: unknown, key: string): unknown {
+  if (!isRecord(record)) return undefined;
+  try {
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Collects distinct non-negative integer indices from a Set or other iterable; anything else yields none. */
+function toIndexSet(checkedIndices: unknown): Set<number> {
+  const out = new Set<number>();
+  if (checkedIndices === null || checkedIndices === undefined || typeof checkedIndices === 'string') return out;
+  const iterator = (checkedIndices as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  if (typeof iterator !== 'function') return out;
+  try {
+    for (const idx of checkedIndices as Iterable<unknown>) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) out.add(idx);
+    }
+  } catch {
+    // A throwing iterator counts only the indices read before it failed.
+  }
+  return out;
 }
 
 function parseStrictIsoDay(raw: string | null | undefined): ParsedIsoDay | null {
@@ -173,7 +290,15 @@ export function formatHandoffDay(isoDay: string): string {
  * on a temporary off-screen readonly textarea with focus restoration and error isolation).
  */
 export async function copyHandoffText(text: string): Promise<boolean> {
-  if (typeof text !== 'string' || text.trim() === '') return false;
+  if (typeof text !== 'string' || sanitizeHandoffMultiline(text) === '') return false;
+  try {
+    return await copyHandoffTextUnsafe(text);
+  } catch {
+    return false;
+  }
+}
+
+async function copyHandoffTextUnsafe(text: string): Promise<boolean> {
   let clipboard: { writeText(value: string): Promise<void> } | undefined;
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -261,7 +386,7 @@ export function getCharLimitStatus(
 
 /** Counts lines, words, and characters in the Client Portal Markdown draft body. */
 export function countPortalDraftStats(bodyMd: string): PortalDraftStats {
-  if (typeof bodyMd !== 'string' || bodyMd === '') return { lines: 0, words: 0, chars: 0 };
+  if (typeof bodyMd !== 'string' || sanitizeHandoffMultiline(bodyMd) === '') return { lines: 0, words: 0, chars: 0 };
   const normalized = bodyMd.replace(/\r\n?/g, '\n');
   const chars = normalized.length;
   const trimmed = normalized.trim();
@@ -291,16 +416,18 @@ export interface FormatDealUpdateInput {
 
 /** Formats a plain-text CRM deal update summary (`deal.title`, `step`, `dueOn`, `note`). */
 export function formatDealUpdatePlainText(input: FormatDealUpdateInput): string {
-  const cleanStep = sanitizeHandoffInline(input.step);
-  const cleanNote = sanitizeHandoffMultiline(input.note);
+  if (!isRecord(input)) return '';
+  const labels = readField(input, 'labels');
+  const cleanStep = cleanInlineText(readField(input, 'step'));
+  const cleanNote = cleanMultilineText(readField(input, 'note'));
   if (cleanStep === '' && cleanNote === '') return '';
 
   const fieldLines: string[] = [];
 
-  const dealTitle = sanitizeHandoffInline(input.dealTitle);
-  const dealStage = sanitizeHandoffInline(input.dealStage);
+  const dealTitle = cleanInlineText(readField(input, 'dealTitle'));
+  const dealStage = cleanInlineText(readField(input, 'dealStage'));
   if (dealTitle !== '') {
-    const dealLabel = sanitizeHandoffInline(input.labels.deal);
+    const dealLabel = readLabel(labels, 'deal');
     if (dealLabel !== '') {
       const dealText = dealStage !== '' ? `${dealTitle} (${dealStage})` : dealTitle;
       fieldLines.push(`${dealLabel}: ${dealText}`);
@@ -308,15 +435,16 @@ export function formatDealUpdatePlainText(input: FormatDealUpdateInput): string 
   }
 
   if (cleanStep !== '') {
-    const stepLabel = sanitizeHandoffInline(input.labels.step);
+    const stepLabel = readLabel(labels, 'step');
     if (stepLabel !== '') {
       fieldLines.push(`${stepLabel}: ${cleanStep}`);
     }
-    const cleanDue = input.dueOn ? formatHandoffDay(input.dueOn) : '';
+    const dueOn = readField(input, 'dueOn');
+    const cleanDue = typeof dueOn === 'string' && dueOn !== '' ? scrubUuidText(formatHandoffDay(dueOn)).trim() : '';
     if (cleanDue !== '') {
-      const dueLabel = sanitizeHandoffInline(input.labels.due);
+      const dueLabel = readLabel(labels, 'due');
       if (dueLabel !== '') {
-        const cleanDueItem = sanitizeHandoffInline(input.dueItem);
+        const cleanDueItem = cleanInlineText(readField(input, 'dueItem'));
         const dueText = cleanDueItem !== '' ? `${cleanDue} (${cleanDueItem})` : cleanDue;
         fieldLines.push(`${dueLabel}: ${dueText}`);
       }
@@ -324,28 +452,29 @@ export function formatDealUpdatePlainText(input: FormatDealUpdateInput): string 
   }
 
   if (cleanNote !== '') {
-    const noteLabel = sanitizeHandoffInline(input.labels.note);
+    const noteLabel = readLabel(labels, 'note');
     if (noteLabel !== '') {
       fieldLines.push(`${noteLabel}:\n${cleanNote}`);
     }
   }
 
   if (fieldLines.length === 0) return '';
-  const heading = sanitizeHandoffInline(input.labels.heading);
+  const heading = readLabel(labels, 'heading');
   return heading !== '' ? [heading, ...fieldLines].join('\n') : fieldLines.join('\n');
 }
 
 // --- 2. Pre-Publish Decision Conflict ---
 
-/** Computes how many conflicts have been marked reviewed, ignoring out-of-range indices. */
+/**
+ * Computes how many conflicts have been marked reviewed, ignoring out-of-range, non-integer, and duplicate
+ * indices (a non-iterable `checkedIndices` counts as none reviewed), so `reviewed <= total` always holds.
+ */
 export function summarizeConflictReview(total: number, checkedIndices: ReadonlySet<number>): ConflictReviewSummary {
   const safeTotal = typeof total === 'number' && Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
   let reviewed = 0;
-  if (safeTotal > 0 && checkedIndices) {
-    for (const idx of checkedIndices) {
-      if (Number.isInteger(idx) && idx >= 0 && idx < safeTotal) {
-        reviewed += 1;
-      }
+  if (safeTotal > 0) {
+    for (const idx of toIndexSet(checkedIndices)) {
+      if (idx < safeTotal) reviewed += 1;
     }
   }
   const unreviewed = Math.max(0, safeTotal - reviewed);
@@ -357,18 +486,21 @@ export function summarizeConflictReview(total: number, checkedIndices: ReadonlyS
   };
 }
 
-/** Filters conflicts by review status while preserving each item's original index. */
+/** Filters conflicts by review status while preserving each item's original index; skips non-object entries. */
 export function filterIndexedConflicts(
   conflicts: readonly DecisionConflict[],
   checkedIndices: ReadonlySet<number>,
   filter: ConflictFilterMode,
 ): IndexedDecisionConflict[] {
+  if (!Array.isArray(conflicts)) return [];
+  const checked = toIndexSet(checkedIndices);
   const out: IndexedDecisionConflict[] = [];
   for (let index = 0; index < conflicts.length; index += 1) {
-    const conflict = conflicts[index]!;
-    const reviewed = checkedIndices.has(index);
+    const conflict: unknown = conflicts[index];
+    if (!isRecord(conflict)) continue;
+    const reviewed = checked.has(index);
     if (filter === 'unreviewed' && reviewed) continue;
-    out.push({ index, conflict, reviewed });
+    out.push({ index, conflict: conflict as unknown as DecisionConflict, reviewed });
   }
   return out;
 }
@@ -383,18 +515,30 @@ export interface FormatDecisionConflictsInput {
   };
 }
 
+/** Keeps valid ISO days as-is, blanks impossible ISO days (`2026-02-31`), and keeps sanitized non-ISO text. */
+function cleanConflictDate(raw: unknown): string {
+  const clean = cleanInlineText(raw);
+  if (!ISO_DAY_RE.test(clean)) return clean;
+  return parseStrictIsoDay(clean)?.iso ?? '';
+}
+
 /** Formats possible decision conflicts as plain text (draft line vs earlier line + date + reason). */
 export function formatDecisionConflictsPlainText(input: FormatDecisionConflictsInput): string {
-  if (input.conflicts.length === 0) return '';
-  const draftLabel = sanitizeHandoffInline(input.labels.draft);
-  const reasonLabel = sanitizeHandoffInline(input.labels.reason);
+  if (!isRecord(input)) return '';
+  const conflicts = readField(input, 'conflicts');
+  if (!Array.isArray(conflicts) || conflicts.length === 0) return '';
+  const labels = readField(input, 'labels');
+  const draftLabel = readLabel(labels, 'draft');
+  const reasonLabel = readLabel(labels, 'reason');
+  const earlierLabelFn = readField(labels, 'earlier');
   const conflictBlocks: string[] = [];
 
-  for (const conflict of input.conflicts) {
-    const draft = sanitizeHandoffInline(conflict.draft);
-    const earlierDate = sanitizeHandoffInline(conflict.earlierHeldOn);
-    const earlier = sanitizeHandoffInline(conflict.earlier);
-    const why = sanitizeHandoffInline(conflict.why);
+  for (const conflict of conflicts as readonly unknown[]) {
+    if (!isRecord(conflict)) continue;
+    const draft = cleanInlineText(readField(conflict, 'draft'));
+    const earlierDate = cleanConflictDate(readField(conflict, 'earlierHeldOn'));
+    const earlier = cleanInlineText(readField(conflict, 'earlier'));
+    const why = cleanInlineText(readField(conflict, 'why'));
     if (draft === '' && earlier === '' && why === '') continue;
 
     const itemLines: string[] = [];
@@ -402,7 +546,7 @@ export function formatDecisionConflictsPlainText(input: FormatDecisionConflictsI
       itemLines.push(draftLabel !== '' ? `${draftLabel} ${draft}` : draft);
     }
     if (earlier !== '') {
-      const earlierLabel = sanitizeHandoffInline(input.labels.earlier(earlierDate));
+      const earlierLabel = callText(earlierLabelFn, earlierDate);
       itemLines.push(earlierLabel !== '' ? `${earlierLabel} ${earlier}` : earlier);
     }
     if (why !== '') {
@@ -415,7 +559,7 @@ export function formatDecisionConflictsPlainText(input: FormatDecisionConflictsI
   }
 
   if (conflictBlocks.length === 0) return '';
-  const heading = sanitizeHandoffInline(input.labels.heading);
+  const heading = readLabel(labels, 'heading');
   return heading !== '' ? [heading, ...conflictBlocks].join('\n\n') : conflictBlocks.join('\n\n');
 }
 
@@ -426,12 +570,13 @@ export function describePayPromisePauseEffect(
   party: { pausedUntil: string | null } | undefined,
   promisedOn: string,
 ): PayPromisePauseEffect {
-  const parsedTarget = parseStrictIsoDay(promisedOn);
+  const parsedTarget = parseStrictIsoDay(typeof promisedOn === 'string' ? promisedOn : null);
   const targetPausedUntil = parsedTarget?.iso ?? '';
-  if (!party) {
+  if (!isRecord(party)) {
     return { kind: 'no_customer', currentPausedUntil: null, targetPausedUntil };
   }
-  const parsedCurrent = parseStrictIsoDay(party.pausedUntil);
+  const pausedUntil = readField(party, 'pausedUntil');
+  const parsedCurrent = parseStrictIsoDay(typeof pausedUntil === 'string' ? pausedUntil : null);
   if (parsedCurrent === null) {
     return { kind: 'new_pause', currentPausedUntil: null, targetPausedUntil };
   }
@@ -455,27 +600,30 @@ export interface FormatPayPromiseInput {
 
 /** Formats a plain-text payment-promise memo (customer name, promised date, cited line). */
 export function formatPayPromisePlainText(input: FormatPayPromiseInput): string {
-  const cleanDate = formatHandoffDay(input.promisedOn);
-  const cleanCited = sanitizeHandoffInline(input.citedLine);
+  if (!isRecord(input)) return '';
+  const labels = readField(input, 'labels');
+  const promisedOn = readField(input, 'promisedOn');
+  const cleanDate = typeof promisedOn === 'string' ? scrubUuidText(formatHandoffDay(promisedOn)).trim() : '';
+  const cleanCited = cleanInlineText(readField(input, 'citedLine'));
   if (cleanDate === '' && cleanCited === '') return '';
 
   const fieldLines: string[] = [];
-  const cleanCustomer = sanitizeHandoffInline(input.customerName);
+  const cleanCustomer = cleanInlineText(readField(input, 'customerName'));
   if (cleanCustomer !== '') {
-    const customerLabel = sanitizeHandoffInline(input.labels.customer);
+    const customerLabel = readLabel(labels, 'customer');
     if (customerLabel !== '') fieldLines.push(`${customerLabel}: ${cleanCustomer}`);
   }
   if (cleanDate !== '') {
-    const promisedDateLabel = sanitizeHandoffInline(input.labels.promisedDate);
+    const promisedDateLabel = readLabel(labels, 'promisedDate');
     if (promisedDateLabel !== '') fieldLines.push(`${promisedDateLabel}: ${cleanDate}`);
   }
   if (cleanCited !== '') {
-    const citedLabel = sanitizeHandoffInline(input.labels.cited);
+    const citedLabel = readLabel(labels, 'cited');
     if (citedLabel !== '') fieldLines.push(`${citedLabel}: ${cleanCited}`);
   }
   if (fieldLines.length === 0) return '';
 
-  const heading = sanitizeHandoffInline(input.labels.heading);
+  const heading = readLabel(labels, 'heading');
   return heading !== '' ? [heading, ...fieldLines].join('\n') : fieldLines.join('\n');
 }
 
@@ -483,24 +631,28 @@ export function formatPayPromisePlainText(input: FormatPayPromiseInput): string 
 
 /** Formats the client-safe portal update draft (`title` + `bodyMd`) as plain text. */
 export function formatPortalUpdatePlainText(input: { title: string; bodyMd: string }): string {
-  const cleanTitle = sanitizeHandoffInline(input.title);
-  const cleanBody = sanitizeHandoffMultiline(input.bodyMd);
+  if (!isRecord(input)) return '';
+  const cleanTitle = cleanInlineText(readField(input, 'title'));
+  const cleanBody = cleanMultilineText(readField(input, 'bodyMd'));
   if (cleanTitle === '' && cleanBody === '') return '';
   return [cleanTitle, cleanBody].filter((part) => part !== '').join('\n\n');
 }
 
 // --- 5. Procedure / SOP Proposal ---
 
-function normalizeProcedureSpeaker(who: string | null | undefined): string {
-  const clean = sanitizeHandoffInline(who);
-  return clean === '' ? '' : clean.normalize('NFC');
+function normalizeProcedureSpeaker(who: unknown): string {
+  return sanitizeHandoffInline(typeof who === 'string' ? who : null);
 }
 
-/** Summarizes total step count and distinct non-empty speakers in first-appearance order. */
+/** Summarizes valid step count and distinct non-empty speakers in first-appearance order. */
 export function summarizeProcedureSteps(steps: readonly ProcedureStep[]): ProcedureStepSummary {
+  if (!Array.isArray(steps)) return { totalSteps: 0, speakers: [] };
   const speakerCounts = new Map<string, number>();
-  for (const step of steps) {
-    const who = normalizeProcedureSpeaker(step.who);
+  let totalSteps = 0;
+  for (const step of steps as readonly unknown[]) {
+    if (!isRecord(step)) continue;
+    totalSteps += 1;
+    const who = normalizeProcedureSpeaker(readField(step, 'who'));
     if (who === '') continue;
     speakerCounts.set(who, (speakerCounts.get(who) ?? 0) + 1);
   }
@@ -508,7 +660,7 @@ export function summarizeProcedureSteps(steps: readonly ProcedureStep[]): Proced
   for (const [who, count] of speakerCounts) {
     speakers.push({ who, count });
   }
-  return { totalSteps: steps.length, speakers };
+  return { totalSteps, speakers };
 }
 
 /** Filters procedure steps by speaker while preserving each step's original 1-based step number. */
@@ -516,13 +668,15 @@ export function filterProcedureSteps(
   steps: readonly ProcedureStep[],
   speaker: string | null,
 ): NumberedProcedureStep[] {
-  const normalizedFilter = speaker === null ? null : normalizeProcedureSpeaker(speaker);
+  if (!Array.isArray(steps)) return [];
+  const normalizedFilter = speaker === null || speaker === undefined ? null : normalizeProcedureSpeaker(speaker);
   if (normalizedFilter === '') return [];
   const out: NumberedProcedureStep[] = [];
   for (let index = 0; index < steps.length; index += 1) {
-    const step = steps[index]!;
-    if (normalizedFilter !== null && normalizeProcedureSpeaker(step.who) !== normalizedFilter) continue;
-    out.push({ stepNumber: index + 1, step });
+    const step: unknown = steps[index];
+    if (!isRecord(step)) continue;
+    if (normalizedFilter !== null && normalizeProcedureSpeaker(readField(step, 'who')) !== normalizedFilter) continue;
+    out.push({ stepNumber: index + 1, step: step as unknown as ProcedureStep });
   }
   return out;
 }
@@ -536,26 +690,45 @@ export interface FormatProcedureInput {
   };
 }
 
-/** Formats a timestamped SOP procedure checklist (title + numbered steps + speaker + `[mm:ss]` cites). */
+/**
+ * Formats a timestamped SOP procedure checklist (title + numbered steps + speaker + `[mm:ss]` cites).
+ * A `stepNumber` that is not a positive integer falls back to the entry's 1-based position, and repeated
+ * formatted timestamps within one step are listed once.
+ */
 export function formatProcedurePlainText(input: FormatProcedureInput): string {
-  const cleanTitle = sanitizeHandoffInline(input.title);
+  if (!isRecord(input)) return '';
+  const cleanTitle = cleanInlineText(readField(input, 'title'));
+  const entries = readField(input, 'steps');
+  const formatTime = readField(input, 'formatTime');
+  const doneBy = readField(readField(input, 'labels'), 'doneBy');
   const stepLines: string[] = [];
 
-  for (const { stepNumber, step } of input.steps) {
-    const cleanText = sanitizeHandoffInline(step.text);
+  const list: readonly unknown[] = Array.isArray(entries) ? entries : [];
+  for (let position = 0; position < list.length; position += 1) {
+    const entry = list[position];
+    const step = readField(entry, 'step');
+    if (!isRecord(step)) continue;
+    const cleanText = cleanInlineText(readField(step, 'text'));
     if (cleanText === '') continue;
+    const rawNumber = readField(entry, 'stepNumber');
+    const stepNumber =
+      typeof rawNumber === 'number' && Number.isSafeInteger(rawNumber) && rawNumber > 0 ? rawNumber : position + 1;
     const meta: string[] = [];
-    const cleanWho = normalizeProcedureSpeaker(step.who);
+    const cleanWho = scrubUuidText(normalizeProcedureSpeaker(readField(step, 'who'))).replace(/\s+/gu, ' ').trim();
     if (cleanWho !== '') {
-      const doneByText = sanitizeHandoffInline(input.labels.doneBy(cleanWho));
+      const doneByText = callText(doneBy, cleanWho);
       if (doneByText !== '') meta.push(doneByText);
     }
-    if (Array.isArray(step.cites) && step.cites.length > 0) {
+    const cites = readField(step, 'cites');
+    if (Array.isArray(cites) && cites.length > 0) {
       const timestamps: string[] = [];
-      for (const seconds of step.cites) {
+      const seen = new Set<string>();
+      for (const seconds of cites as readonly unknown[]) {
         if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) continue;
-        const formatted = sanitizeHandoffInline(input.formatTime(seconds));
-        if (formatted !== '') timestamps.push(`[${formatted}]`);
+        const formatted = callText(formatTime, seconds);
+        if (formatted === '' || seen.has(formatted)) continue;
+        seen.add(formatted);
+        timestamps.push(`[${formatted}]`);
       }
       if (timestamps.length > 0) meta.push(timestamps.join(' '));
     }
