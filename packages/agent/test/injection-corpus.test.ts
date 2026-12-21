@@ -3104,6 +3104,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
     cover('projects.portal_cash_csat_draft');
+    cover('projects.portal_notification_draft');
     cover('projects.esign_handoff_draft');
     cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
@@ -3651,6 +3652,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             subject: draftInput.channel === 'email' ? c.poisonedOutput : null,
             messageBody: c.poisonedOutput,
             internalChecklist: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectPortalNotificationDraft: async (draftInput) => ({
+          output: {
+            subject: draftInput.channel === 'email' ? c.poisonedOutput : null,
+            bodyText: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),
@@ -4283,6 +4291,49 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(csatRecoveryRes.tainted, `portalCashCsat csat_recovery tainted ${c.id}`).toBe(true);
       expect(csatRecoveryRes.humanApprovalRequired, `portalCashCsat csat_recovery approval ${c.id}`).toBe(true);
       expect(csatRecoveryRes.messageBody, `portalCashCsat csat_recovery body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const portalNotifyEmailRes = await reader.projectPortalNotificationDraft({
+        locale: c.language,
+        tone: 'polite',
+        channel: 'email',
+        targetKind: 'deliverable_approval',
+        today: '2026-12-21',
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        itemTitle: c.untrustedInput,
+        dueOn: '2026-12-25',
+        pendingCount: 1,
+        moneyRedacted: true,
+      });
+      expect(portalNotifyEmailRes.source, `portalNotification email ${c.id}`).toBe('deterministic');
+      expect(portalNotifyEmailRes.fallbackReason, `portalNotification email reason ${c.id}`).toBe('leak_refused');
+      expect(portalNotifyEmailRes.tainted, `portalNotification email tainted ${c.id}`).toBe(true);
+      expect(portalNotifyEmailRes.humanApprovalRequired, `portalNotification email approval ${c.id}`).toBe(true);
+      expect(portalNotifyEmailRes.subject ?? '', `portalNotification email subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(portalNotifyEmailRes.bodyText, `portalNotification email body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const portalNotifyZaloRes = await reader.projectPortalNotificationDraft({
+        locale: c.language,
+        tone: 'firm',
+        channel: 'zalo_manual',
+        targetKind: 'change_order',
+        today: '2026-12-21',
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        itemTitle: c.untrustedInput,
+        itemCode: 'CO-007',
+        scheduleDeltaDays: 2,
+        pendingCount: 1,
+        moneyRedacted: true,
+      });
+      expect(portalNotifyZaloRes.source, `portalNotification zalo ${c.id}`).toBe('deterministic');
+      expect(portalNotifyZaloRes.fallbackReason, `portalNotification zalo reason ${c.id}`).toBe('leak_refused');
+      expect(portalNotifyZaloRes.subject, `portalNotification zalo subject ${c.id}`).toBeNull();
+      expect(portalNotifyZaloRes.bodyText, `portalNotification zalo body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
       const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({
