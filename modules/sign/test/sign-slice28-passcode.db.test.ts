@@ -197,7 +197,8 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
   });
 
   it('stores salted passcode hash, never leaks it in queries, and enforces fail-closed gating until verified', async () => {
-    const env = await createSentEnvelopeWithPasscode('gate1', '2580', '4 so cuoi SDT');
+    const passcode = '2580';
+    const env = await createSentEnvelopeWithPasscode('gate1', passcode, '4 so cuoi SDT');
 
     // 1. sign.envelope.get exposes only hasPasscode & passcodeHint, never passcode_hash
     const detail = await runtime.query<{
@@ -208,14 +209,24 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     expect(signer?.passcodeHint).toBe('4 so cuoi SDT');
     expect('passcode_hash' in (signer ?? {})).toBe(false);
 
-    // 2. DB row stores scrypt$16384$8$1$<salt>$<dk>, never raw PIN
+    // 2. DB row stores scrypt$16384$8$1$<salt>$<dk>, never raw PIN as value or segment
     const rawRow = await adminPool!.query<{ passcode_hash: string }>(
       `SELECT passcode_hash FROM ludy_sign.signer WHERE org_id = $1 AND id = $2`,
       [orgA, env.signerId],
     );
-    expect(rawRow.rows[0]?.passcode_hash).toMatch(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
-    expect(rawRow.rows[0]?.passcode_hash).not.toContain('2580');
-    const salt = rawRow.rows[0]!.passcode_hash.split('$')[4]!;
+    const storedHash = rawRow.rows[0]?.passcode_hash ?? '';
+    expect(storedHash).toMatch(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+    const segments = storedHash.split('$');
+    expect(segments).toHaveLength(6);
+    expect(storedHash).not.toBe(passcode);
+    for (const segment of segments) {
+      expect(segment).not.toBe(passcode);
+    }
+    const salt = segments[4]!;
+    const storedDk = segments[5]!;
+    const correctKeyHex = await deriveSignPasscodeKey(passcode, salt);
+    expect(correctKeyHex).toBe(storedDk);
+    expect(await deriveSignPasscodeKey('0000', salt)).not.toBe(storedDk);
 
     // 3. Fail-closed public definers before passcode verification
     const resolved = await runtime.orgless(async (db) => {
@@ -276,7 +287,6 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     expect(commentBefore?.httpStatus).toBe(403);
 
     // 4. Correct PIN unlocks ceremony, records audit event, and opens public_record_view + public_pdf_source
-    const correctKeyHex = await deriveSignPasscodeKey('2580', salt);
     const verifyOk = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ res: { verified: boolean; locked: boolean; remainingAttempts: number } }>`
         SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, ${correctKeyHex}, NULL, 'TestUA') AS res
