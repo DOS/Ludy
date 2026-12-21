@@ -15454,6 +15454,7 @@ export const vi = {
         dealNone: 'Không gắn deal',
         lockedHint: 'Đang ghi âm nên ngữ cảnh cuộc họp tạm khóa.',
         selectedFallback: 'Mục đã chọn sẵn',
+        loadFailed: 'Chưa tải được danh sách này. Bạn vẫn có thể ghi âm và gắn ngữ cảnh sau.',
       },
       scratchpad: {
         title: 'Ghi chú nhanh trong cuộc họp',

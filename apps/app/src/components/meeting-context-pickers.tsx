@@ -2,8 +2,10 @@
 // Optional pre-tagging context pickers (Project, Customer, Deal) for /meetings/record and the upload panel (#8913).
 // Loads readable options under caller RLS, hides disabled modules cleanly via installedModules() and isModuleOff(),
 // preserves URL-prefilled UUIDs even before lists resolve, and works 100% with AI off.
+// Hardened in #10967: canonical lowercase UUIDs, party/deal reconciliation, sanitized labels, visible load errors,
+// and useId()-scoped DOM ids.
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, type Dispatch, type SetStateAction } from 'react';
+import { useId, useMemo, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -14,6 +16,12 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Format characters (zero-width, BOM, bidi controls), control characters and whitespace never belong in a UUID.
+const ID_NOISE_RE = /[\p{Cf}\p{Cc}\s]/gu;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LABEL_FORMAT_RE = /\p{Cf}/gu;
+const LABEL_CONTROL_RE = /[\p{Cc}\u2028\u2029]+/gu;
+const LABEL_MAX_CHARS = 160;
 
 export interface MeetingContextValue {
   projectId: string;
@@ -27,35 +35,103 @@ interface MeetingContextAvailability {
   dealsVisible: boolean;
 }
 
-interface MeetingContextOption {
+export interface MeetingContextOption {
   id: string;
   label: string;
+  /** The deal's customer, when known; used to clear a deal that no longer fits the chosen customer. */
+  partyId?: string;
 }
 
 interface MeetingContextData extends MeetingContextAvailability {
   projects: readonly MeetingContextOption[];
   parties: readonly MeetingContextOption[];
   deals: readonly MeetingContextOption[];
+  projectsFailed?: boolean;
+  partiesFailed?: boolean;
+  dealsFailed?: boolean;
 }
 
-export function normalizePrefillId(raw: string | undefined): string {
-  const trimmed = raw?.trim() ?? '';
-  if (trimmed === '' || !UUID_RE.test(trimmed)) return '';
-  return trimmed.toLowerCase();
+/** Canonical form of a UUID from a URL, an option or state: invisible characters stripped, validated, lowercase. */
+export function normalizePrefillId(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  const scrubbed = raw.replace(ID_NOISE_RE, '');
+  if (scrubbed === '' || !UUID_RE.test(scrubbed)) return '';
+  return scrubbed.toLowerCase();
+}
+
+/**
+ * A label safe to show in an option: lone surrogates and format characters (bidi overrides, zero-width) removed,
+ * control characters and line breaks folded to a space, whitespace collapsed, NFC-normalized and bounded.
+ * Returns '' when nothing visible is left.
+ */
+export function sanitizeContextLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(LABEL_FORMAT_RE, '')
+    .replace(LABEL_CONTROL_RE, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .normalize('NFC');
+  const chars = Array.from(cleaned);
+  return chars.length > LABEL_MAX_CHARS ? `${chars.slice(0, LABEL_MAX_CHARS - 1).join('').trimEnd()}…` : cleaned;
 }
 
 export function meetingContextPayload(
   value: MeetingContextValue,
   availability: MeetingContextAvailability,
 ): { projectId?: string; partyId?: string; dealId?: string } {
-  const projectId = availability.projectsVisible ? value.projectId.trim() : '';
-  const partyId = availability.partiesVisible ? value.partyId.trim() : '';
-  const dealId = availability.dealsVisible ? value.dealId.trim() : '';
+  const projectId = availability.projectsVisible ? normalizePrefillId(value.projectId) : '';
+  const partyId = availability.partiesVisible ? normalizePrefillId(value.partyId) : '';
+  const dealId = availability.dealsVisible ? normalizePrefillId(value.dealId) : '';
   return {
     ...(projectId !== '' ? { projectId } : {}),
     ...(partyId !== '' ? { partyId } : {}),
     ...(dealId !== '' ? { dealId } : {}),
   };
+}
+
+/**
+ * The next context after the customer changes: a selected deal known to belong to another customer is cleared.
+ * A deal whose customer is unknown, or a cleared customer, keeps the deal.
+ */
+export function reconcilePartyChange(
+  prev: MeetingContextValue,
+  nextPartyRaw: string,
+  deals: readonly MeetingContextOption[],
+): MeetingContextValue {
+  const partyId = normalizePrefillId(nextPartyRaw);
+  const dealId = normalizePrefillId(prev.dealId);
+  if (partyId === '' || dealId === '') return { ...prev, partyId, dealId };
+  const deal = deals.find((d) => d.id === dealId);
+  const dealParty = normalizePrefillId(deal?.partyId);
+  return { ...prev, partyId, dealId: dealParty !== '' && dealParty !== partyId ? '' : dealId };
+}
+
+/** Builds options with lowercase ids, sanitized labels and no duplicate (case-variant) ids, keeping the first. */
+function buildOptions<T>(
+  rows: readonly T[],
+  toOption: (row: T) => { id: unknown; label: string; partyId?: unknown },
+  fallbackLabel: string,
+): MeetingContextOption[] {
+  const seen = new Set<string>();
+  const out: MeetingContextOption[] = [];
+  for (const row of rows) {
+    const raw = toOption(row);
+    const id = normalizePrefillId(typeof raw.id === 'string' ? raw.id : '');
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    const partyId = normalizePrefillId(typeof raw.partyId === 'string' ? raw.partyId : '');
+    out.push({ id, label: raw.label !== '' ? raw.label : fallbackLabel, ...(partyId !== '' ? { partyId } : {}) });
+  }
+  return out;
+}
+
+function dealLabel(title: unknown, partyName: unknown): string {
+  const cleanTitle = sanitizeContextLabel(title);
+  const cleanParty = sanitizeContextLabel(partyName);
+  if (cleanTitle === '') return '';
+  return cleanParty !== '' ? `${cleanTitle} (${cleanParty})` : cleanTitle;
 }
 
 export function useMeetingContextData(value: MeetingContextValue, enabled = true): MeetingContextData {
@@ -70,9 +146,13 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     }
   }, [modulesVersion]);
 
+  const projectId = normalizePrefillId(value.projectId);
+  const partyId = normalizePrefillId(value.partyId);
+  const dealId = normalizePrefillId(value.dealId);
+
   const hasProjects = enabled && modules.includes('projects');
   const hasCrm = enabled && modules.includes('crm');
-  const validPartyFilter = UUID_RE.test(value.partyId) ? value.partyId : undefined;
+  const validPartyFilter = partyId !== '' ? partyId : undefined;
 
   const projectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } }),
@@ -97,88 +177,102 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
 
-  const projectsVisible = hasProjects && !isModuleOff(projectsQuery.error);
-  const partiesVisible = hasCrm && !isModuleOff(contactsQuery.error);
-  const dealsVisible = hasCrm && !isModuleOff(dealsQuery.error);
+  const projectsListVisible = hasProjects && !isModuleOff(projectsQuery.error);
+  const partiesListVisible = hasCrm && !isModuleOff(contactsQuery.error);
+  const dealsListVisible = hasCrm && !isModuleOff(dealsQuery.error);
 
   const rawProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
   const rawContacts = Array.isArray(contactsQuery.data?.items) ? contactsQuery.data.items : [];
   const rawDeals = Array.isArray(dealsQuery.data?.items) ? dealsQuery.data.items : [];
 
-  const missingProject =
-    projectsVisible &&
-    UUID_RE.test(value.projectId) &&
-    projectsQuery.isSuccess &&
-    !rawProjects.some((p) => p.id.toLowerCase() === value.projectId.toLowerCase());
+  const fallbackLabel = t('record.context.selectedFallback');
 
-  const missingParty =
-    partiesVisible &&
-    UUID_RE.test(value.partyId) &&
-    contactsQuery.isSuccess &&
-    !rawContacts.some((p) => p.id.toLowerCase() === value.partyId.toLowerCase());
+  const listedProjects = useMemo(
+    () => buildOptions(rawProjects, (p) => ({ id: p.id, label: sanitizeContextLabel(p.name) }), fallbackLabel),
+    [rawProjects, fallbackLabel],
+  );
+  const listedParties = useMemo(
+    () => buildOptions(rawContacts, (c) => ({ id: c.id, label: sanitizeContextLabel(c.name) }), fallbackLabel),
+    [rawContacts, fallbackLabel],
+  );
+  const listedDeals = useMemo(
+    () => buildOptions(rawDeals, (d) => ({ id: d.id, label: dealLabel(d.title, d.partyName), partyId: d.partyId }), fallbackLabel),
+    [rawDeals, fallbackLabel],
+  );
 
-  const missingDeal =
-    dealsVisible &&
-    UUID_RE.test(value.dealId) &&
-    dealsQuery.isSuccess &&
-    !rawDeals.some((d) => d.id.toLowerCase() === value.dealId.toLowerCase());
+  const missingProject = projectsListVisible && projectId !== '' && projectsQuery.isSuccess && !listedProjects.some((p) => p.id === projectId);
+  const missingParty = partiesListVisible && partyId !== '' && contactsQuery.isSuccess && !listedParties.some((p) => p.id === partyId);
+  const missingDeal = dealsListVisible && dealId !== '' && dealsQuery.isSuccess && !listedDeals.some((d) => d.id === dealId);
 
   const prefilledProject = useQuery({
-    ...orpc.projects.get.queryOptions({ input: { id: value.projectId } }),
+    ...orpc.projects.get.queryOptions({ input: { id: projectId } }),
     ...READ_ONCE,
     enabled: missingProject,
     retry: false,
   });
 
   const prefilledParty = useQuery({
-    ...orpc.crm.contacts.get.queryOptions({ input: { partyId: value.partyId } }),
+    ...orpc.crm.contacts.get.queryOptions({ input: { partyId } }),
     ...READ_ONCE,
     enabled: missingParty,
     retry: false,
   });
 
   const prefilledDeal = useQuery({
-    ...orpc.crm.deals.get.queryOptions({ input: { dealId: value.dealId } }),
+    ...orpc.crm.deals.get.queryOptions({ input: { dealId } }),
     ...READ_ONCE,
     enabled: missingDeal,
     retry: false,
   });
 
-  const fallbackLabel = t('record.context.selectedFallback');
+  // MODULE_OFF from a prefilled single-item lookup hides the picker just like one from its list.
+  const projectsVisible = projectsListVisible && !isModuleOff(prefilledProject.error);
+  const partiesVisible = partiesListVisible && !isModuleOff(prefilledParty.error);
+  const dealsVisible = dealsListVisible && !isModuleOff(prefilledDeal.error);
+
+  const prefilledProjectName = sanitizeContextLabel(prefilledProject.data?.name);
+  const prefilledPartyName = sanitizeContextLabel(prefilledParty.data?.name);
+  const prefilledDealLabel = dealLabel(prefilledDeal.data?.title, prefilledDeal.data?.partyName);
+  const prefilledDealParty = normalizePrefillId(typeof prefilledDeal.data?.partyId === 'string' ? prefilledDeal.data.partyId : '');
 
   const projects = useMemo<MeetingContextOption[]>(() => {
-    const out = rawProjects.map((p) => ({ id: p.id, label: p.name }));
-    if (value.projectId !== '' && !out.some((p) => p.id.toLowerCase() === value.projectId.toLowerCase())) {
-      const resolvedName = typeof prefilledProject.data?.name === 'string' && prefilledProject.data.name.trim() !== '' ? prefilledProject.data.name : fallbackLabel;
-      out.unshift({ id: value.projectId, label: resolvedName });
-    }
-    return out;
-  }, [rawProjects, value.projectId, prefilledProject.data?.name, fallbackLabel]);
+    if (projectId === '' || listedProjects.some((p) => p.id === projectId)) return listedProjects;
+    return [{ id: projectId, label: prefilledProjectName !== '' ? prefilledProjectName : fallbackLabel }, ...listedProjects];
+  }, [listedProjects, projectId, prefilledProjectName, fallbackLabel]);
 
   const parties = useMemo<MeetingContextOption[]>(() => {
-    const out = rawContacts.map((c) => ({ id: c.id, label: c.name }));
-    if (value.partyId !== '' && !out.some((p) => p.id.toLowerCase() === value.partyId.toLowerCase())) {
-      const resolvedName = typeof prefilledParty.data?.name === 'string' && prefilledParty.data.name.trim() !== '' ? prefilledParty.data.name : fallbackLabel;
-      out.unshift({ id: value.partyId, label: resolvedName });
-    }
-    return out;
-  }, [rawContacts, value.partyId, prefilledParty.data?.name, fallbackLabel]);
+    if (partyId === '' || listedParties.some((p) => p.id === partyId)) return listedParties;
+    return [{ id: partyId, label: prefilledPartyName !== '' ? prefilledPartyName : fallbackLabel }, ...listedParties];
+  }, [listedParties, partyId, prefilledPartyName, fallbackLabel]);
 
   const deals = useMemo<MeetingContextOption[]>(() => {
-    const out = rawDeals.map((d) => ({
-      id: d.id,
-      label: d.partyName ? `${d.title} (${d.partyName})` : d.title,
-    }));
-    if (value.dealId !== '' && !out.some((d) => d.id.toLowerCase() === value.dealId.toLowerCase())) {
-      const resolvedTitle = typeof prefilledDeal.data?.title === 'string' && prefilledDeal.data.title.trim() !== '' ? prefilledDeal.data.title : null;
-      const resolvedParty = typeof prefilledDeal.data?.partyName === 'string' && prefilledDeal.data.partyName.trim() !== '' ? prefilledDeal.data.partyName : null;
-      const resolvedLabel = resolvedTitle ? (resolvedParty ? `${resolvedTitle} (${resolvedParty})` : resolvedTitle) : fallbackLabel;
-      out.unshift({ id: value.dealId, label: resolvedLabel });
-    }
-    return out;
-  }, [rawDeals, value.dealId, prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel]);
+    if (dealId === '' || listedDeals.some((d) => d.id === dealId)) return listedDeals;
+    return [
+      {
+        id: dealId,
+        label: prefilledDealLabel !== '' ? prefilledDealLabel : fallbackLabel,
+        ...(prefilledDealParty !== '' ? { partyId: prefilledDealParty } : {}),
+      },
+      ...listedDeals,
+    ];
+  }, [listedDeals, dealId, prefilledDealLabel, prefilledDealParty, fallbackLabel]);
 
-  return { projectsVisible, partiesVisible, dealsVisible, projects, parties, deals };
+  return {
+    projectsVisible,
+    partiesVisible,
+    dealsVisible,
+    projects,
+    parties,
+    deals,
+    projectsFailed: projectsVisible && projectsQuery.isError,
+    partiesFailed: partiesVisible && contactsQuery.isError,
+    dealsFailed: dealsVisible && dealsQuery.isError,
+  };
+}
+
+function scopedIdBase(idPrefix: string, reactId: string): string {
+  const prefix = idPrefix.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'meeting-context';
+  return `${prefix}-${reactId.replace(/[^A-Za-z0-9_-]/g, '')}`;
 }
 
 export function MeetingContextPickers({
@@ -199,39 +293,66 @@ export function MeetingContextPickers({
   columns?: 2 | 3;
 }) {
   const t = useTranslations('meetings');
+  const reactId = useId();
   const { projectsVisible, partiesVisible, dealsVisible, projects, parties, deals } = data;
   if (!projectsVisible && !partiesVisible && !dealsVisible) return null;
 
+  const base = scopedIdBase(idPrefix, reactId);
+  const testPrefix = idPrefix.replace(/\s+/g, '');
+  const ids = {
+    heading: `${base}-heading`,
+    hint: `${base}-hint`,
+    project: `${base}-project`,
+    party: `${base}-party`,
+    deal: `${base}-deal`,
+  };
+  const describedBy = (field: 'project' | 'party' | 'deal', failed: boolean | undefined) =>
+    failed ? `${ids.hint} ${base}-${field}-error` : ids.hint;
   const gridClass = columns === 2 ? 'grid min-w-0 gap-3 sm:grid-cols-2' : 'grid min-w-0 gap-3 sm:grid-cols-3';
+  const errorNotice = (field: 'project' | 'party' | 'deal', failed: boolean | undefined) =>
+    failed ? (
+      <p
+        id={`${base}-${field}-error`}
+        role="status"
+        aria-live="polite"
+        className="text-xs text-destructive"
+        data-testid={`${testPrefix}-${field}-error`}
+      >
+        {t('record.context.loadFailed')}
+      </p>
+    ) : null;
 
   return (
     <section
-      aria-labelledby={`${idPrefix}-heading`}
+      aria-labelledby={ids.heading}
       className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/20 p-4"
-      data-testid={`${idPrefix}-section`}
+      data-testid={`${testPrefix}-section`}
     >
       <div className="space-y-0.5">
-        <h2 id={`${idPrefix}-heading`} className="text-sm font-medium text-foreground">
+        <h2 id={ids.heading} className="text-sm font-medium text-foreground">
           {t('record.context.title')}
         </h2>
-        <p className="text-xs text-muted-foreground">{lockedHint ?? t('record.context.hint')}</p>
+        <p id={ids.hint} className="text-xs text-muted-foreground">
+          {lockedHint ?? t('record.context.hint')}
+        </p>
       </div>
       <div className={gridClass}>
         {projectsVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-project`} className={PHONE_TARGET}>
+            <Label htmlFor={ids.project} className={PHONE_TARGET}>
               {t('record.context.project')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-project`}
+              id={ids.project}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.projectId}
+              value={normalizePrefillId(value.projectId)}
               disabled={disabled}
+              aria-describedby={describedBy('project', data.projectsFailed)}
               onChange={(e) => {
-                const next = e.target.value;
+                const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, projectId: next }));
               }}
-              data-testid={`${idPrefix}-project`}
+              data-testid={`${testPrefix}-project`}
             >
               <NativeSelectOption value="">{t('record.context.projectNone')}</NativeSelectOption>
               {projects.map((p) => (
@@ -240,23 +361,25 @@ export function MeetingContextPickers({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            {errorNotice('project', data.projectsFailed)}
           </div>
         )}
         {partiesVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-party`} className={PHONE_TARGET}>
+            <Label htmlFor={ids.party} className={PHONE_TARGET}>
               {t('record.context.party')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-party`}
+              id={ids.party}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.partyId}
+              value={normalizePrefillId(value.partyId)}
               disabled={disabled}
+              aria-describedby={describedBy('party', data.partiesFailed)}
               onChange={(e) => {
                 const next = e.target.value;
-                onChange((prev) => ({ ...prev, partyId: next }));
+                onChange((prev) => reconcilePartyChange(prev, next, deals));
               }}
-              data-testid={`${idPrefix}-party`}
+              data-testid={`${testPrefix}-party`}
             >
               <NativeSelectOption value="">{t('record.context.partyNone')}</NativeSelectOption>
               {parties.map((p) => (
@@ -265,23 +388,25 @@ export function MeetingContextPickers({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            {errorNotice('party', data.partiesFailed)}
           </div>
         )}
         {dealsVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-deal`} className={PHONE_TARGET}>
+            <Label htmlFor={ids.deal} className={PHONE_TARGET}>
               {t('record.context.deal')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-deal`}
+              id={ids.deal}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.dealId}
+              value={normalizePrefillId(value.dealId)}
               disabled={disabled}
+              aria-describedby={describedBy('deal', data.dealsFailed)}
               onChange={(e) => {
-                const next = e.target.value;
+                const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, dealId: next }));
               }}
-              data-testid={`${idPrefix}-deal`}
+              data-testid={`${testPrefix}-deal`}
             >
               <NativeSelectOption value="">{t('record.context.dealNone')}</NativeSelectOption>
               {deals.map((d) => (
@@ -290,6 +415,7 @@ export function MeetingContextPickers({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            {errorNotice('deal', data.dealsFailed)}
           </div>
         )}
       </div>

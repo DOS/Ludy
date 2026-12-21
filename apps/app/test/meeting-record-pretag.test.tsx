@@ -326,11 +326,14 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     }, 'context picker options loaded');
 
     // Explicit <label for=...> wiring for WCAG 2.2 AA and 44px mobile touch target classes.
-    for (const id of ['record-context-project', 'record-context-party', 'record-context-deal']) {
-      const label = container.querySelector(`label[for="${id}"]`);
-      const select = container.querySelector(`select#${id}`);
-      expect(label).not.toBeNull();
+    // Ids are useId()-scoped (#10967); the label points at the select's own id.
+    for (const testId of ['record-context-project', 'record-context-party', 'record-context-deal']) {
+      const select = container.querySelector(`[data-testid="${testId}"]`);
       expect(select).not.toBeNull();
+      const id = select!.getAttribute('id') ?? '';
+      expect(id.startsWith(`${testId.replace(/-(project|party|deal)$/, '')}-`)).toBe(true);
+      const label = container.querySelector(`label[for="${id}"]`);
+      expect(label).not.toBeNull();
       expect(label!.className).toContain('max-md:min-h-11');
       expect(select!.className).toContain('max-md:min-h-11');
     }

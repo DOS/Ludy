@@ -15432,6 +15432,7 @@ export const en = {
         dealNone: 'No deal',
         lockedHint: 'Context is locked while recording is in progress.',
         selectedFallback: 'Pre-selected item',
+        loadFailed: 'Could not load this list right now. You can still record without it and tag the meeting later.',
       },
       scratchpad: {
         title: 'Quick notes during the meeting',
