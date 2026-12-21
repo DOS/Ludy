@@ -119,10 +119,12 @@ describe('meeting grounding checks', () => {
     expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi hai tỷ cho thiết bị.')).toBe(true);
     expect(numberWordsGrounded('Cần hai tỉ để mua máy.', 'Cần hai tỷ để mua máy.')).toBe(true);
     expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(true);
-    // the sentence's side only: a cited "tỉ" in front of such a word is not read as "tỷ" (a known limit, as before), and no other number is tied
-    expect(numberWordsGrounded('Chi hai tỷ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(false);
+    // the sentence's side only, and no other number is tied
     expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.')).toBe(false);
   });
+  // The reverse, an honest sentence "hai tỷ" for a cited "hai tỉ cho thiết bị", stays dropped as before: reading the cited side the same way would let a cited "thứ năm tỉ giá" ground "năm tỷ" (a must-drop row of the
+  // invariant). Not asserted as wanted behaviour: tracked in #11396.
+  it.todo('keeps "Chi hai tỷ cho thiết bị." for a cited "Chi hai tỉ cho thiết bị." without grounding "năm tỷ" by a cited "thứ năm tỉ giá" #11396');
 
   it('unifies "mốt", "tư", "tỉ" only where they are a number, and "lăm" and "năm" never (#9390)', () => {
     // a lone "tư" or "mốt" is not a count; "tư" and "mốt" after "mươi" are; "tỉ" is "tỷ" after a number only; "lăm" stays "lăm"
