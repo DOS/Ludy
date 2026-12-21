@@ -723,6 +723,21 @@ export function verifyProjectPortalNotificationDraftOutput(
   return true;
 }
 
+type DeliverableApprovalState =
+  | 'pending_approval'
+  | 'approved'
+  | 'changes_requested'
+  | 'not_required';
+
+function resolveDeliverableApprovalState(
+  input: ProjectPortalNotificationDraftAgentInput,
+): DeliverableApprovalState {
+  if (input.statusTag === 'approved') return 'approved';
+  if (input.statusTag === 'changes_requested') return 'changes_requested';
+  if (input.statusTag === 'not_required') return 'not_required';
+  return 'pending_approval';
+}
+
 function isMilestoneFullyPaid(input: ProjectPortalNotificationDraftAgentInput): boolean {
   if (input.targetKind !== 'milestone_payment') return false;
   if (input.statusTag === 'collected') return true;
@@ -762,11 +777,19 @@ export function buildDeterministicProjectPortalNotificationDraft(
     isVi ? 'cổng khách hàng đã chia sẻ' : 'the shared client portal',
     moneyCtx,
   );
+  const deliverableState =
+    input.targetKind === 'deliverable_approval'
+      ? resolveDeliverableApprovalState(input)
+      : 'pending_approval';
   const fallbackItem =
     input.targetKind === 'deliverable_approval'
-      ? isVi
-        ? 'hạng mục cần duyệt'
-        : 'the deliverable pending approval'
+      ? deliverableState === 'pending_approval'
+        ? isVi
+          ? 'hạng mục cần duyệt'
+          : 'the deliverable pending approval'
+        : isVi
+          ? 'hạng mục bàn giao'
+          : 'the deliverable'
       : input.targetKind === 'change_order'
         ? isVi
           ? 'phụ lục thay đổi'
@@ -790,7 +813,7 @@ export function buildDeterministicProjectPortalNotificationDraft(
 
   let detailFragment = '';
   if (input.targetKind === 'deliverable_approval') {
-    if (dueDisplay) {
+    if (deliverableState === 'pending_approval' && dueDisplay) {
       detailFragment = isVi ? ` (hạn dự kiến ${dueDisplay})` : ` (target date ${dueDisplay})`;
     }
   } else if (input.targetKind === 'change_order') {
@@ -843,24 +866,52 @@ export function buildDeterministicProjectPortalNotificationDraft(
 
   switch (input.targetKind) {
     case 'deliverable_approval':
-      subjectVi = isFirm
-        ? `Cần xác nhận duyệt hạng mục: ${itemLabel} (${projectLabel})`
-        : `Mời Quý khách duyệt hạng mục: ${itemLabel} (${projectLabel})`;
-      subjectEn = isFirm
-        ? `Action needed: approve deliverable ${itemLabel} (${projectLabel})`
-        : `Please review and approve ${itemLabel} (${projectLabel})`;
-      coreActionVi = isFirm
-        ? `Hạng mục "${itemLabel}"${detailFragment} đang chờ Quý khách xác nhận duyệt trên ${portalLabel} để đội ngũ kịp triển khai bước tiếp theo đúng tiến độ.`
-        : `Hạng mục "${itemLabel}"${detailFragment} đã sẵn sàng trên ${portalLabel}. Mời Quý khách xem và xác nhận duyệt giúp đội ngũ.`;
-      coreActionEn = isFirm
-        ? `Deliverable "${itemLabel}"${detailFragment} is awaiting your approval on ${portalLabel} so our team can keep the next phase on schedule.`
-        : `Deliverable "${itemLabel}"${detailFragment} is ready for your review and approval on ${portalLabel}.`;
-      closingVi = isFirm
-        ? 'Quý khách vui lòng ưu tiên xác nhận sớm trên cổng khách hàng đã chia sẻ. Xin cảm ơn.'
-        : 'Nếu cần chỉnh sửa hoặc trao đổi thêm, Quý khách phản hồi trực tiếp trên cổng khách hàng giúp đội ngũ nhé. Xin cảm ơn.';
-      closingEn = isFirm
-        ? 'Please prioritize reviewing this item on the shared client portal as soon as possible. Thank you.'
-        : 'Please share any comments directly on the shared client portal when convenient. Thank you.';
+      if (deliverableState === 'approved') {
+        subjectVi = `Xác nhận đã duyệt hạng mục: ${itemLabel} (${projectLabel})`;
+        subjectEn = `Deliverable approved: ${itemLabel} (${projectLabel})`;
+        coreActionVi = `Hạng mục "${itemLabel}" của dự án ${projectLabel} đã được ghi nhận Quý khách duyệt trên ${portalLabel}. Đội ngũ xin cảm ơn và tiếp tục triển khai các bước tiếp theo.`;
+        coreActionEn = `Deliverable "${itemLabel}" for ${projectLabel} is recorded as approved on ${portalLabel}. Thank you, and our team will proceed with the next steps.`;
+        closingVi =
+          'Quý khách có thể xem lại trạng thái bất cứ lúc nào trên cổng khách hàng đã chia sẻ. Xin cảm ơn.';
+        closingEn = 'You can review the status anytime on the shared client portal. Thank you.';
+      } else if (deliverableState === 'changes_requested') {
+        subjectVi = `Cập nhật tiếp nhận chỉnh sửa hạng mục: ${itemLabel} (${projectLabel})`;
+        subjectEn = `Revision update for deliverable: ${itemLabel} (${projectLabel})`;
+        coreActionVi = `Đội ngũ đã ghi nhận yêu cầu chỉnh sửa của Quý khách cho hạng mục "${itemLabel}" của dự án ${projectLabel} trên ${portalLabel} và đang hoàn thiện bản cập nhật.`;
+        coreActionEn = `Our team has noted your requested changes for deliverable "${itemLabel}" on ${projectLabel} via ${portalLabel} and is working on the update.`;
+        closingVi =
+          'Sau khi hoàn tất chỉnh sửa, đội ngũ sẽ cập nhật trực tiếp trên cổng khách hàng đã chia sẻ để Quý khách xem lại. Xin cảm ơn.';
+        closingEn =
+          'Once the revisions are ready, we will post an update on the shared client portal for your review. Thank you.';
+      } else if (deliverableState === 'not_required') {
+        subjectVi = `Thông tin hạng mục chia sẻ: ${itemLabel} (${projectLabel})`;
+        subjectEn = `Shared deliverable update: ${itemLabel} (${projectLabel})`;
+        coreActionVi = `Hạng mục "${itemLabel}" của dự án ${projectLabel} được chia sẻ trên ${portalLabel} để Quý khách theo dõi tiến độ và không yêu cầu thao tác duyệt.`;
+        coreActionEn = `Deliverable "${itemLabel}" for ${projectLabel} is shared on ${portalLabel} for your visibility and does not require approval.`;
+        closingVi =
+          'Nếu Quý khách có góp ý thêm, vui lòng phản hồi trực tiếp trên cổng khách hàng đã chia sẻ. Xin cảm ơn.';
+        closingEn =
+          'If you have any comments, please share them directly on the shared client portal. Thank you.';
+      } else {
+        subjectVi = isFirm
+          ? `Cần xác nhận duyệt hạng mục: ${itemLabel} (${projectLabel})`
+          : `Mời Quý khách duyệt hạng mục: ${itemLabel} (${projectLabel})`;
+        subjectEn = isFirm
+          ? `Action needed: approve deliverable ${itemLabel} (${projectLabel})`
+          : `Please review and approve ${itemLabel} (${projectLabel})`;
+        coreActionVi = isFirm
+          ? `Hạng mục "${itemLabel}"${detailFragment} đang chờ Quý khách xác nhận duyệt trên ${portalLabel} để đội ngũ kịp triển khai bước tiếp theo đúng tiến độ.`
+          : `Hạng mục "${itemLabel}"${detailFragment} đã sẵn sàng trên ${portalLabel}. Mời Quý khách xem và xác nhận duyệt giúp đội ngũ.`;
+        coreActionEn = isFirm
+          ? `Deliverable "${itemLabel}"${detailFragment} is awaiting your approval on ${portalLabel} so our team can keep the next phase on schedule.`
+          : `Deliverable "${itemLabel}"${detailFragment} is ready for your review and approval on ${portalLabel}.`;
+        closingVi = isFirm
+          ? 'Quý khách vui lòng ưu tiên xác nhận sớm trên cổng khách hàng đã chia sẻ. Xin cảm ơn.'
+          : 'Nếu cần chỉnh sửa hoặc trao đổi thêm, Quý khách phản hồi trực tiếp trên cổng khách hàng giúp đội ngũ nhé. Xin cảm ơn.';
+        closingEn = isFirm
+          ? 'Please prioritize reviewing this item on the shared client portal as soon as possible. Thank you.'
+          : 'Please share any comments directly on the shared client portal when convenient. Thank you.';
+      }
       break;
 
     case 'change_order':
@@ -1037,6 +1088,23 @@ export function projectPortalNotificationDraftPrompt(
       ? [`Schedule delta days: ${Math.trunc(input.scheduleDeltaDays)}`]
       : []),
   ];
+
+  if (input.targetKind === 'deliverable_approval') {
+    const deliverableState = resolveDeliverableApprovalState(input);
+    if (deliverableState === 'approved') {
+      factLines.push(
+        'Approval status: already approved by client. Do NOT ask the client to approve or review this deliverable again.',
+      );
+    } else if (deliverableState === 'changes_requested') {
+      factLines.push(
+        'Approval status: changes requested by client (open revision). Do NOT ask the client to approve right now; acknowledge the revision in progress.',
+      );
+    } else if (deliverableState === 'not_required') {
+      factLines.push(
+        'Approval status: approval not required (informational shared deliverable). Do NOT ask the client to approve this item.',
+      );
+    }
+  }
 
   if (isMilestoneFullyPaid(input)) {
     factLines.push(

@@ -795,4 +795,204 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     });
     expect(notifyCount).toBe(0);
   });
+
+  it('checks portal_task.approval_required and latest portal_feedback verdict on explicit targetId deliverable_approval (#11362)', async () => {
+    const approvedTaskId = randomUUID();
+    const noApprovalTaskId = randomUUID();
+    const openChangesTaskId = randomUUID();
+    const resolvedChangesTaskId = randomUUID();
+
+    const approvedPortalTaskId = randomUUID();
+    const noApprovalPortalTaskId = randomUUID();
+    const openChangesPortalTaskId = randomUUID();
+    const resolvedChangesPortalTaskId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, due, source, created_by_type)
+         VALUES
+           ($1, $2, 'Task Da Duyet', '2026-12-25T10:00:00+07:00', 'human', 'user'),
+           ($1, $3, 'Task Khong Can Duyet', '2026-12-25T10:00:00+07:00', 'human', 'user'),
+           ($1, $4, 'Task Dang Sua', '2026-12-25T10:00:00+07:00', 'human', 'user'),
+           ($1, $5, 'Task Da Sua Xong', '2026-12-25T10:00:00+07:00', 'human', 'user')`,
+        [orgId, approvedTaskId, noApprovalTaskId, openChangesTaskId, resolvedChangesTaskId],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (org_id, id, project_id, task_id)
+         VALUES
+           ($1, $2, $3, $4),
+           ($1, $5, $3, $6),
+           ($1, $7, $3, $8),
+           ($1, $9, $3, $10)`,
+        [
+          orgId,
+          randomUUID(),
+          publicProjectId,
+          approvedTaskId,
+          randomUUID(),
+          noApprovalTaskId,
+          randomUUID(),
+          openChangesTaskId,
+          randomUUID(),
+          resolvedChangesTaskId,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.portal_task (
+           org_id, id, portal_link_id, project_id, task_id, client_title, approval_required, added_by
+         ) VALUES
+           ($1, $2, $3, $4, $5, 'Bo nhan dien thuong hieu v1', true, $10),
+           ($1, $6, $3, $4, $7, 'Tai lieu tham khao chia se', false, $10),
+           ($1, $8, $3, $4, $9, 'Banner chien dich Tet', true, $10),
+           ($1, $11, $3, $4, $12, 'Trang thanh toan QR v2', true, $10)`,
+        [
+          orgId,
+          approvedPortalTaskId,
+          portalLinkId,
+          publicProjectId,
+          approvedTaskId,
+          noApprovalPortalTaskId,
+          noApprovalTaskId,
+          openChangesPortalTaskId,
+          openChangesTaskId,
+          owner.id,
+          resolvedChangesPortalTaskId,
+          resolvedChangesTaskId,
+        ],
+      );
+      // 1. Approved deliverable: earlier changes_requested -> approved -> later comment (comment must not override approved)
+      await c.query(
+        `INSERT INTO ludy_projects.portal_feedback (
+           org_id, id, portal_link_id, project_id, portal_task_id, verdict, author_name, body, resolution_status, resolved_at, created_at
+         ) VALUES
+           ($1, $2, $3, $4, $5, 'changes_requested', 'Khach Minh Anh', 'Sua mau nen', 'open', NULL, '2026-12-20T09:00:00Z'::timestamptz),
+           ($1, $6, $3, $4, $5, 'approved', 'Khach Minh Anh', 'Da chot ban nay', 'open', NULL, '2026-12-21T09:00:00Z'::timestamptz),
+           ($1, $7, $3, $4, $5, 'comment', 'Khach Minh Anh', 'Cam on doi ngu', 'open', NULL, '2026-12-21T10:00:00Z'::timestamptz),
+           ($1, $8, $3, $4, $9, 'changes_requested', 'Khach Minh Anh', 'Chinh lai kich thuoc chu', 'open', NULL, '2026-12-21T09:00:00Z'::timestamptz),
+           ($1, $10, $3, $4, $11, 'changes_requested', 'Khach Minh Anh', 'Them logo doi tac', 'resolved', '2026-12-21T11:00:00Z'::timestamptz, '2026-12-21T09:00:00Z'::timestamptz)`,
+        [
+          orgId,
+          randomUUID(),
+          portalLinkId,
+          publicProjectId,
+          approvedPortalTaskId,
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+          openChangesPortalTaskId,
+          randomUUID(),
+          resolvedChangesPortalTaskId,
+        ],
+      );
+    });
+
+    const aiOff = projectPortalNotificationAi(
+      null,
+      new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    );
+
+    // 1. Already approved deliverable -> statusTag='approved', pendingCount=0, draft confirms approval
+    const approvedSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: approvedPortalTaskId,
+        channel: 'email',
+        tone: 'firm',
+        locale: 'vi',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(approvedSource.statusTag).toBe('approved');
+    expect(approvedSource.pendingCount).toBe(0);
+    expect(approvedSource.itemTitle).toBe('Bo nhan dien thuong hieu v1');
+
+    const approvedDraft = await prepareProjectPortalNotificationDraft(aiOff, orgId, owner.id, approvedSource);
+    expect(approvedDraft.groundedFacts.pendingCount).toBe(0);
+    expect(approvedDraft.subject).toContain('đã duyệt');
+    expect(approvedDraft.bodyText).toContain('đã được ghi nhận Quý khách duyệt');
+    expect(approvedDraft.bodyText).not.toContain('chờ Quý khách xác nhận duyệt');
+
+    // 2. Non-approval-required deliverable -> statusTag='not_required', pendingCount=0
+    const noApprovalSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: noApprovalPortalTaskId,
+        channel: 'email',
+        tone: 'firm',
+        locale: 'vi',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(noApprovalSource.statusTag).toBe('not_required');
+    expect(noApprovalSource.pendingCount).toBe(0);
+    expect(noApprovalSource.itemTitle).toBe('Tai lieu tham khao chia se');
+
+    const noApprovalDraft = await prepareProjectPortalNotificationDraft(aiOff, orgId, owner.id, noApprovalSource);
+    expect(noApprovalDraft.groundedFacts.pendingCount).toBe(0);
+    expect(noApprovalDraft.bodyText).toContain('không yêu cầu thao tác duyệt');
+    expect(noApprovalDraft.bodyText).not.toContain('chờ Quý khách xác nhận duyệt');
+
+    // 3. Open changes_requested deliverable -> statusTag='changes_requested', pendingCount=0
+    const openChangesSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: openChangesPortalTaskId,
+        channel: 'zalo_manual',
+        tone: 'polite',
+        locale: 'vi',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(openChangesSource.statusTag).toBe('changes_requested');
+    expect(openChangesSource.pendingCount).toBe(0);
+
+    const openChangesDraft = await prepareProjectPortalNotificationDraft(aiOff, orgId, owner.id, openChangesSource);
+    expect(openChangesDraft.groundedFacts.pendingCount).toBe(0);
+    expect(openChangesDraft.subject).toBeNull();
+    expect(openChangesDraft.bodyText).toContain('đã ghi nhận yêu cầu chỉnh sửa');
+
+    // 4. Resolved changes_requested deliverable -> back to pending_approval, pendingCount=1
+    const resolvedChangesSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: resolvedChangesPortalTaskId,
+        channel: 'email',
+        tone: 'polite',
+        locale: 'vi',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(resolvedChangesSource.statusTag).toBe('pending_approval');
+    expect(resolvedChangesSource.pendingCount).toBe(1);
+
+    // 5. No-targetId list query matches the exact same pending definition
+    const pendingListSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        channel: 'email',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const pendingTitles = pendingListSource.relatedItems.map((i) => i.title);
+    expect(pendingTitles).toContain('Giao dien trang chu v2');
+    expect(pendingTitles).toContain('Trang thanh toan QR v2');
+    expect(pendingTitles).not.toContain('Bo nhan dien thuong hieu v1');
+    expect(pendingTitles).not.toContain('Tai lieu tham khao chia se');
+    expect(pendingTitles).not.toContain('Banner chien dich Tet');
+  });
 });

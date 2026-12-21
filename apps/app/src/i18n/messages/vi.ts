@@ -43331,6 +43331,17 @@ export const vi = {
       HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'Bạn không thể tự gỡ hoặc đổi liên kết tài khoản khỏi hồ sơ nhân viên của chính mình khi tổ chức có người duyệt khác',
       HR_COMMISSION_PAYROLL_NOT_SYNCED: 'Không thể đồng bộ hoa hồng vào bảng lương nháp vì cột hoa hồng KPI của một số nhân sự đã được chỉnh tay',
       HR_COMMISSION_ATTRIBUTION_TRUNCATED: 'Số lượng đơn hàng hoặc chứng từ thu tiền vượt ngưỡng xử lý một lượt; hãy tạo lại bảng kê hoặc thu hẹp phạm vi để tránh tính thiếu hoa hồng',
+      HR_BUDGET_SCOPE_INVALID: 'Phạm vi áp dụng của kế hoạch quỹ lương hoặc dòng định biên không hợp lệ',
+      HR_BUDGET_PERIOD_MISMATCH: 'Tháng đã chọn không nằm trong năm tài chính của kế hoạch',
+      HR_BUDGET_DEPARTMENT_INVALID: 'Phòng ban không tồn tại, đã lưu trữ hoặc không thuộc pháp nhân này',
+      HR_BUDGET_WORK_LOCATION_INVALID: 'Chi nhánh hoặc địa điểm làm việc không tồn tại, đã lưu trữ hoặc không thuộc pháp nhân này',
+      HR_BUDGET_PLAN_NOT_FOUND: 'Không tìm thấy kế hoạch quỹ lương này',
+      HR_BUDGET_PLAN_DUPLICATE: 'Đã có kế hoạch quỹ lương đang hoạt động cho phạm vi và kỳ này',
+      HR_HEADCOUNT_LINE_NOT_FOUND: 'Không tìm thấy dòng định biên nhân sự này',
+      HR_HEADCOUNT_LINE_DUPLICATE: 'Đã có dòng định biên đang hoạt động cho chức danh, phạm vi và tháng bắt đầu này',
+      HR_BUDGET_BASELINE_SOURCE_REQUIRED: 'Chưa có kỳ lương đã duyệt để lấy định mức gốc; hãy nhập doanh thu mục tiêu và tỷ lệ quỹ lương (%) hoặc hạn mức tháng dự kiến',
+      HR_BUDGET_SLOTS_FORBIDDEN: 'Chỉ quản trị viên hoặc quản lý phòng ban, chi nhánh đang hoạt động mới xem được định biên nhân sự',
+      HR_BUDGET_AMOUNT_OVERFLOW: 'Số tiền hạn mức quỹ lương hoặc doanh thu mục tiêu sau khi nhân hệ số vượt giới hạn cho phép',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
@@ -47334,6 +47345,20 @@ export const vi = {
           batches: 'Xem lịch sử các lô nhập máy chấm công',
         },
         rollup_to_payroll: 'Tổng hợp ngày công, nghỉ không lương, giờ làm thêm và giờ đêm từ chấm công vào bảng lương nháp',
+      },
+      budget: {
+        headcount: {
+          archive: 'Lưu trữ dòng định biên nhân sự trong kế hoạch quỹ lương',
+          list: 'Xem danh sách dòng định biên nhân sự theo kế hoạch quỹ lương',
+          slots: 'Xem số lượng định biên nhân sự còn lại theo phạm vi quản lý (không kèm thông tin lương)',
+          upsert: 'Tạo hoặc cập nhật dòng định biên nhân sự trong kế hoạch quỹ lương',
+        },
+        plan: {
+          archive: 'Lưu trữ kế hoạch quỹ lương',
+          list: 'Xem danh sách kế hoạch quỹ lương theo năm tài chính và phạm vi',
+          seed_baseline: 'Khởi tạo nhanh kế hoạch quỹ lương gốc từ kỳ lương đã duyệt hoặc tỷ lệ doanh thu mục tiêu',
+          upsert: 'Tạo hoặc cập nhật kế hoạch quỹ lương theo tổ chức, phòng ban hoặc chi nhánh',
+        },
       },
       kiosk: {
         device: {

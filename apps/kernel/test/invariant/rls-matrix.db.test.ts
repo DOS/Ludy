@@ -226,9 +226,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
-  // Stage 39D HR (#11135, Step 0): workforce headcount budget lines and monthly payroll budget plans. Land before their tables.
-  'ludy_hr.headcount_budget_line',
-  'ludy_hr.payroll_budget_plan',
+  // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.

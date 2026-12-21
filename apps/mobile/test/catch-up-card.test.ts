@@ -123,6 +123,11 @@ const runtimeHarness = vi.hoisted(() => {
 });
 
 const queryHarness = vi.hoisted(() => ({
+  client: {
+    removeQueries: vi.fn(),
+    setQueryData: vi.fn(),
+    invalidateQueries: vi.fn(async () => undefined),
+  },
   registeredStatus: null as RegisteredQuery | null,
   statusState: {
     data: undefined as CatchUpStatus | undefined,
@@ -227,6 +232,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       };
       return queryHarness.statusState;
     },
+    useQueryClient: () => queryHarness.client,
   };
 });
 
@@ -670,10 +676,15 @@ describe('CatchUpCard (#10218)', () => {
     actionsMock.writeMeetingCatchUp.mockImplementationOnce(() => deferredVy.promise);
     vi.mocked(sharePort.copyText).mockImplementationOnce(() => deferredCopy.promise);
 
+    // Vy and Copy/Share are mutually exclusive (#11357), so each in-flight action is cancelled
+    // by its own tenant switch.
     pressElement(findPrimaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.vyButton')));
     driver.flushDirty();
-    pressElement(findSecondaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.copyButton')));
-    driver.flushDirty();
+    const copyWhileVy = findSecondaryButtonByLabel(
+      driver.tree(),
+      t('meetings.detail.catchUp.copyButton'),
+    );
+    expect(copyWhileVy?.props['disabled']).toBe(true);
 
     // Switch tenant to ORG_B and emit session change
     runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
@@ -681,9 +692,25 @@ describe('CatchUpCard (#10218)', () => {
     driver.flushDirty();
 
     deferredVy.resolve({ ok: true, value: answer });
-    deferredCopy.resolve(true);
     await driver.settle();
     expect(findBodyTexts(driver.tree())).not.toContain(vyLineText);
+
+    runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
+    runtimeHarness.emitSessionChange();
+    driver.flushDirty();
+    pressElement(findSecondaryButtonByLabel(driver.tree(), t('meetings.detail.catchUp.copyButton')));
+    driver.flushDirty();
+    const vyWhileCopy = findPrimaryButtonByLabel(
+      driver.tree(),
+      t('meetings.detail.catchUp.vyButton'),
+    );
+    expect(vyWhileCopy?.props['disabled']).toBe(true);
+
+    runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_B };
+    runtimeHarness.emitSessionChange();
+    driver.flushDirty();
+    deferredCopy.resolve(true);
+    await driver.settle();
     expect(findBodyTexts(driver.tree())).not.toContain(t('meetings.detail.catchUp.copied'));
 
     // 4) Sign-out and readOnly transitions also wipe populated state
@@ -1126,7 +1153,7 @@ describe('CatchUpCard (#10218)', () => {
     driver.unmount();
   });
 
-  it('enforces strict bound === userId equality when userId prop is null', async () => {
+  it('fails closed when the userId prop is null, bound or not', async () => {
     const driver = createCardDriver();
     const props = makeProps({ userId: null });
 
@@ -1137,12 +1164,13 @@ describe('CatchUpCard (#10218)', () => {
       queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
     ).rejects.toThrow('stale-session');
 
-    // Unbound session (bound === null) strictly matches null userId prop
+    // Unbound session (bound === null) with a null userId prop fails closed (#11357)
     runtimeHarness.boundUserId = null;
-    actionsMock.loadMeetingCatchUpStatus.mockResolvedValueOnce({ ok: true, value: makeStatus() });
+    driver.render(props);
+    expect(queryHarness.registeredStatus!.enabled).toBe(false);
     await expect(
       queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
-    ).resolves.toMatchObject({ meetingId: MEETING_1 });
+    ).rejects.toThrow('stale-session');
 
     driver.unmount();
   });
@@ -1158,7 +1186,7 @@ describe('CatchUpCard (#10218)', () => {
     expect(src).toContain('shareActingRef');
     expect(src).toContain('shareSeqRef');
     expect(src).not.toContain('bound === null || bound === userId');
-    expect(src).toContain('bound === userId');
+    expect(src).toContain('isBoundCatchUpUser(bound, normalizedUserId)');
     // Every `.current =` mutation must live inside useEffect, resetCardState, or async handlers, never top-level render
     const topLevelRefWrites = src
       .split('\n')

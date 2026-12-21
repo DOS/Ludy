@@ -7,7 +7,7 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_DURATION_PRESETS,
@@ -148,6 +148,7 @@ import {
   readFreshCachedTodoForQuickUpdate,
   rollbackTodoTx,
   settleTodoTx,
+  subscribeReconciledTodoIds,
   type TodoTxHandle,
 } from '../lib/my-work-optimistic.ts';
 import {
@@ -228,6 +229,17 @@ import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT = MY_WORK_LIST_COLOR_DOT;
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
+
+interface PendingOptimisticComplete {
+  tempId: string;
+  originEpoch: number;
+  originSlug: string;
+  title: string;
+  dueOn: string | null;
+  timeZone: string;
+  recurrence: TodoRecurrence | null;
+}
 
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
@@ -1338,6 +1350,7 @@ export function MyWorkPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [pendingOpenOptimisticId, setPendingOpenOptimisticId] = useState<string | null>(null);
+  const pendingCompleteOptimisticRef = useRef<Map<string, PendingOptimisticComplete>>(new Map());
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [feedDialogOpen, setFeedDialogOpen] = useState(false);
@@ -1383,7 +1396,7 @@ export function MyWorkPage() {
     );
   }, [slug]);
   const shortcutsOpenRef = useRef(false);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     shortcutsOpenRef.current = shortcutsOpen;
   }, [shortcutsOpen]);
   const me = useQuery(orpc.me.get.queryOptions());
@@ -1784,7 +1797,11 @@ export function MyWorkPage() {
     }
     return filtered.todos.map((i) => i.id);
   }, [view, activeList, visibleSectionGroups, visibleGroups, collapsedGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, filtered.todos]);
-  const visibleSelected = selected && order.includes(selected) ? selected : null;
+  const resolvedSelected =
+    selected && isOptimisticTodoId(selected)
+      ? (getReconciledTodoId(queryClient, selected) ?? selected)
+      : selected;
+  const visibleSelected = resolvedSelected && order.includes(resolvedSelected) ? resolvedSelected : null;
 
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
@@ -1956,6 +1973,78 @@ export function MyWorkPage() {
       settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
+
+  const actMutateRef = useRef(act.mutate);
+  const isSameOrgSessionRef = useRef(isSameOrgSession);
+  useIsomorphicLayoutEffect(() => {
+    actMutateRef.current = act.mutate;
+    isSameOrgSessionRef.current = isSameOrgSession;
+  });
+
+  // Drop any queued optimistic completions when switching orgs.
+  useEffect(() => {
+    pendingCompleteOptimisticRef.current.clear();
+  }, [slug]);
+
+  // Keep keyboard selection and queued X completions intact when an optimistic Quick Add swaps to its server ID (#11373).
+  useEffect(() => {
+    const unsubscribe = subscribeReconciledTodoIds(queryClient, (tempId, realId) => {
+      setSelected((cur) => (cur === tempId ? realId : cur));
+      const pending = pendingCompleteOptimisticRef.current.get(tempId);
+      if (!pending) return;
+      pendingCompleteOptimisticRef.current.delete(tempId);
+      if (!isSameOrgSessionRef.current(pending.originEpoch, pending.originSlug)) return;
+      const liveTodo = findTodoInCaches(queryClient, todoCacheKeys, realId);
+      if (liveTodo && liveTodo.status !== 'open') return;
+      actMutateRef.current({
+        what: 'complete',
+        todoId: realId,
+        title: liveTodo ? liveTodo.title : pending.title,
+        dueOn: liveTodo ? liveTodo.dueOn : pending.dueOn,
+        timeZone: liveTodo ? liveTodo.timeZone : pending.timeZone,
+        recurrence: liveTodo ? liveTodo.recurrence : pending.recurrence,
+      });
+    });
+    return () => {
+      unsubscribe();
+      pendingCompleteOptimisticRef.current.clear();
+    };
+  }, [todoCacheKeys]);
+
+  // Migrate selected state and flush or prune pending optimistic completions after cache updates/rollbacks.
+  useEffect(() => {
+    if (selected && isOptimisticTodoId(selected)) {
+      const realId = getReconciledTodoId(queryClient, selected);
+      if (realId) {
+        setSelected((cur) => (cur === selected ? realId : cur));
+      }
+    }
+    if (pendingCompleteOptimisticRef.current.size === 0) return;
+    for (const [tempId, pending] of Array.from(pendingCompleteOptimisticRef.current.entries())) {
+      if (!isSameOrgSessionRef.current(pending.originEpoch, pending.originSlug)) {
+        pendingCompleteOptimisticRef.current.delete(tempId);
+        continue;
+      }
+      const realId = getReconciledTodoId(queryClient, tempId);
+      if (realId) {
+        pendingCompleteOptimisticRef.current.delete(tempId);
+        const liveTodo = findTodoInCaches(queryClient, todoCacheKeys, realId);
+        if (liveTodo && liveTodo.status !== 'open') continue;
+        actMutateRef.current({
+          what: 'complete',
+          todoId: realId,
+          title: liveTodo ? liveTodo.title : pending.title,
+          dueOn: liveTodo ? liveTodo.dueOn : pending.dueOn,
+          timeZone: liveTodo ? liveTodo.timeZone : pending.timeZone,
+          recurrence: liveTodo ? liveTodo.recurrence : pending.recurrence,
+        });
+        continue;
+      }
+      if (!findTodoInCaches(queryClient, todoCacheKeys, tempId)) {
+        pendingCompleteOptimisticRef.current.delete(tempId);
+      }
+    }
+  }, [selected, todos, todoCacheKeys]);
 
   const reschedule = useMutation({
     mutationFn: (v: { todoIds: string[]; dueOn: string; bulk?: boolean }) => {
@@ -2780,13 +2869,58 @@ export function MyWorkPage() {
   }, [slug, today]);
 
   const shortcuts = useRef<Partial<Record<MyWorkKeyboardAction, () => void>>>({});
-  // The handlers of this render, set after it commits; the key listener reads them through the ref.
-  useEffect(() => {
+  // Keep shortcut handlers synchronized at commit time (layout phase) so a keydown dispatched right after
+  // DOM commit (e.g. X right after J sets aria-current="true") never reads stale previous-render handlers (#11373).
+  useIsomorphicLayoutEffect(() => {
     const selectedTodo = visibleSelected ? filtered.todos.find((x) => x.id === visibleSelected) : undefined;
     const selectedTask = !selectedTodo && visibleSelected ? filtered.tasks.find((x) => x.id === visibleSelected) : undefined;
     const setFocusedPriority = (priority: TodoPriority) => {
       if (isListTransitioning || !writer || !selectedTodo || isOptimisticTodoId(selectedTodo.id) || selectedTodo.status !== 'open' || selectedTodo.priority === priority) return;
       quickUpdate.mutate({ todoId: selectedTodo.id, priority });
+    };
+    const toggleSelectedTodoComplete = (todo: TodoSummary) => {
+      if (todo.status === 'done') {
+        if (isOptimisticTodoId(todo.id)) return;
+        act.mutate({ what: 'reopen', todoId: todo.id });
+        return;
+      }
+      if (todo.status !== 'open') return;
+      if (isOptimisticTodoId(todo.id)) {
+        const reconciledId = getReconciledTodoId(queryClient, todo.id);
+        if (reconciledId) {
+          const liveTodo = findTodoInCaches(queryClient, todoCacheKeys, reconciledId) ?? todo;
+          if (liveTodo.status !== 'open') return;
+          act.mutate({
+            what: 'complete',
+            todoId: reconciledId,
+            title: liveTodo.title,
+            dueOn: liveTodo.dueOn,
+            timeZone: liveTodo.timeZone,
+            recurrence: liveTodo.recurrence,
+          });
+          return;
+        }
+        pendingCompleteOptimisticRef.current.set(todo.id, {
+          tempId: todo.id,
+          originEpoch: getCacheEpoch(queryClient),
+          originSlug: slug,
+          title: todo.title,
+          dueOn: todo.dueOn,
+          timeZone: todo.timeZone,
+          recurrence: todo.recurrence,
+        });
+        return;
+      }
+      const liveTodo = findTodoInCaches(queryClient, todoCacheKeys, todo.id);
+      if (liveTodo && liveTodo.status !== 'open') return;
+      act.mutate({
+        what: 'complete',
+        todoId: todo.id,
+        title: todo.title,
+        dueOn: todo.dueOn,
+        timeZone: todo.timeZone,
+        recurrence: todo.recurrence,
+      });
     };
     shortcuts.current = {
       quickAdd: () => quickAdd.current?.focus(),
@@ -2797,22 +2931,12 @@ export function MyWorkPage() {
       toggleLayout: () => setLayoutMode(layoutMode === 'table' ? 'list' : 'table'),
       toggleSplitCalendar: () => setSplitCalendarOpen(!splitCalendarOpen),
       toggleShortcuts: () => setShortcutsOpen((open) => !open),
-      ...(selectedTodo && !isListTransitioning && !isOptimisticTodoId(selectedTodo.id) && (needsWork || view === 'done') && (selectedTodo.status === 'open' || selectedTodo.status === 'done')
+      ...(selectedTodo &&
+      !isListTransitioning &&
+      (needsWork || view === 'done') &&
+      (selectedTodo.status === 'open' || (selectedTodo.status === 'done' && !isOptimisticTodoId(selectedTodo.id)))
         ? {
-            toggleComplete: () => {
-              if (selectedTodo.status === 'done') {
-                act.mutate({ what: 'reopen', todoId: selectedTodo.id });
-                return;
-              }
-              act.mutate({
-                what: 'complete',
-                todoId: selectedTodo.id,
-                title: selectedTodo.title,
-                dueOn: selectedTodo.dueOn,
-                timeZone: selectedTodo.timeZone,
-                recurrence: selectedTodo.recurrence,
-              });
-            },
+            toggleComplete: () => toggleSelectedTodoComplete(selectedTodo),
           }
         : {}),
       ...(selectedTodo && !isListTransitioning && view !== 'trash'
