@@ -12,33 +12,71 @@ export function useCopyFeedback(copy: (text: string) => Promise<boolean> = copyT
   const [state, setState] = useState<CopyState>('idle');
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
+  const mountedRef = useRef(false);
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
+
+  const clearTimer = useCallback(() => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       seq.current += 1;
-      if (timer.current !== null) clearTimeout(timer.current);
-    },
-    [],
-  );
+      clearTimer();
+    };
+  }, [clearTimer]);
+
   const run = useCallback(
     (text: string) => {
+      if (!mountedRef.current) return;
       const mine = ++seq.current;
-      const settle = (ok: boolean) => {
-        if (mine !== seq.current) return;
-        setState(ok ? 'copied' : 'failed');
-        if (timer.current !== null) clearTimeout(timer.current);
-        timer.current = setTimeout(() => {
-          if (mine === seq.current) setState('idle');
+      clearTimer();
+      const settle = (ok: unknown) => {
+        if (!mountedRef.current || mine !== seq.current) return;
+        setState(ok === true ? 'copied' : 'failed');
+        clearTimer();
+        const handle = setTimeout(() => {
+          if (timer.current === handle) timer.current = null;
+          if (!mountedRef.current || mine !== seq.current) return;
+          setState('idle');
         }, FEEDBACK_MS);
+        timer.current = handle;
       };
-      void copy(text).then(settle, () => settle(false));
+      if (typeof text !== 'string' || text.length === 0) {
+        settle(false);
+        return;
+      }
+      const copyFn = copyRef.current;
+      if (typeof copyFn !== 'function') {
+        settle(false);
+        return;
+      }
+      let result: Promise<unknown>;
+      try {
+        result = Promise.resolve(copyFn(text));
+      } catch {
+        settle(false);
+        return;
+      }
+      void result.then(
+        (ok) => settle(ok),
+        () => settle(false),
+      );
     },
-    [copy],
+    [clearTimer],
   );
+
   const reset = useCallback(() => {
     seq.current += 1;
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-    setState('idle');
-  }, []);
+    clearTimer();
+    if (mountedRef.current) setState('idle');
+  }, [clearTimer]);
+
   return { state, run, reset };
 }
