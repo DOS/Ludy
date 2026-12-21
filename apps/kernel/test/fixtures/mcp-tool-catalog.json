@@ -669,7 +669,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "a32d041c74b91f25d93a64bcee1d46a79b8e99b3cf29c352f1f3b87cfcd2b9a9",
-      "outputSchemaSha256": "46fd25ddf5f1ed3677b9499d4d83a4d8b982f0e3255c2e8ac6fe6640145d670d"
+      "outputSchemaSha256": "ee88488e57027f74154ad111ea0c45a5cfed4e6a851edf837776dcaf0e806895"
     },
     {
       "name": "ludy_payment_reminder_draft",
@@ -2973,7 +2973,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "a32d041c74b91f25d93a64bcee1d46a79b8e99b3cf29c352f1f3b87cfcd2b9a9",
-      "outputSchemaSha256": "46fd25ddf5f1ed3677b9499d4d83a4d8b982f0e3255c2e8ac6fe6640145d670d"
+      "outputSchemaSha256": "ee88488e57027f74154ad111ea0c45a5cfed4e6a851edf837776dcaf0e806895"
     },
     {
       "name": "ludy_party_create",
@@ -4163,7 +4163,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "a32d041c74b91f25d93a64bcee1d46a79b8e99b3cf29c352f1f3b87cfcd2b9a9",
-      "outputSchemaSha256": "46fd25ddf5f1ed3677b9499d4d83a4d8b982f0e3255c2e8ac6fe6640145d670d"
+      "outputSchemaSha256": "ee88488e57027f74154ad111ea0c45a5cfed4e6a851edf837776dcaf0e806895"
     },
     {
       "name": "ludy_quote",
@@ -4543,7 +4543,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "a32d041c74b91f25d93a64bcee1d46a79b8e99b3cf29c352f1f3b87cfcd2b9a9",
-      "outputSchemaSha256": "46fd25ddf5f1ed3677b9499d4d83a4d8b982f0e3255c2e8ac6fe6640145d670d"
+      "outputSchemaSha256": "ee88488e57027f74154ad111ea0c45a5cfed4e6a851edf837776dcaf0e806895"
     },
     {
       "name": "ludy_quote",

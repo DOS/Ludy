@@ -311,6 +311,13 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Free-text notes on a contact or target account profile that may name or hold contact details of a person (#9551)',
   },
+  // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
+  'ludy_crm.party_profile.tags': {
+    kind: 'free_text',
+    handling: 'erase',
+    list: true,
+    reason: 'Free-text tags on a contact or company profile that may name or hold contact details of a person (#11198)',
+  },
   // Per-rep Dy writing style optional sign-off (#9314): user-typed short sign-off line (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_crm.rep_style_profile.default_sign_off': {
     kind: 'free_text',
@@ -4951,6 +4958,38 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
+  const seenPartyProfileTagIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const partyProfileTagsEntry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.tags'];
+  const partyProfileTags = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT pp.id,
+           pg_catalog.jsonb_build_object(
+             'id', pp.id,
+             'party_id', pp.party_id,
+             'lifecycle_stage', pp.lifecycle_stage,
+             'tags', pp.tags
+           ) AS row
+      FROM ludy_crm.party_profile pp
+      JOIN ludy_kernel.party p ON p.org_id = pp.org_id AND p.id = pp.party_id
+     WHERE pp.org_id = ${orgId}::uuid
+       AND pg_catalog.cardinality(pp.tags) > 0
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+     ORDER BY pp.updated_at DESC, pp.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (partyProfileTags.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of partyProfileTags.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenPartyProfileTagIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.party_profile.tags',
+      handling: partyProfileTagsEntry.handling,
+      reason: partyProfileTagsEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Meeting text the owner cannot read (an attendees-only meeting, a draft that is not theirs): counted per recorder, never listed (#2594, ADR-0047 points 2 and 7).
   let meetingText: PersonalDataResult['meetingText'] = null;
   if (privateCounts) {
@@ -5258,6 +5297,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.public_verified',
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
+  'ludy_crm.party_profile.tags',
   'ludy_crm.pre_meeting_brief.summary',
   'ludy_crm.pre_meeting_brief.points',
   'ludy_crm.pre_meeting_brief.facts',
@@ -5918,21 +5958,27 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
     }
-    // CRM Target Account & Contact Lifecycle Stage free-text notes (#9551 Slice 2): clear notes on erased person parties (free-text mention redaction runs inside !shortNumber below).
+    // CRM Target Account, Contact Lifecycle Stage notes & tags (#9551 Slice 2, #11198): clear notes and tags on erased person parties (free-text mention redaction runs inside !shortNumber below).
     if (linkedPartyIds.length > 0) {
-      const { rows: clearedPersonProfiles } = await sql<{ id: string }>`
+      const { rows: clearedPersonProfiles } = await sql<{ had_notes: boolean; had_tags: boolean }>`
         UPDATE ludy_crm.party_profile pp
            SET target_notes = NULL,
+               tags = '{}'::text[],
                updated_at = ${ctx.now}
-         WHERE pp.org_id = ${ctx.orgId}::uuid
-           AND pp.target_notes IS NOT NULL
+          FROM ludy_crm.party_profile o
+         WHERE o.org_id = pp.org_id
+           AND o.id = pp.id
+           AND pp.org_id = ${ctx.orgId}::uuid
+           AND (pp.target_notes IS NOT NULL OR pg_catalog.cardinality(pp.tags) > 0)
            AND pp.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
               WHERE lp.org_id = pp.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
            )
-         RETURNING pp.id`.execute(ctx.trx);
-      add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.length);
+         RETURNING (o.target_notes IS NOT NULL) AS had_notes,
+                   (pg_catalog.cardinality(o.tags) > 0) AS had_tags`.execute(ctx.trx);
+      add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.filter((r) => r.had_notes).length);
+      add('ludy_crm.party_profile.tags', clearedPersonProfiles.filter((r) => r.had_tags).length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -9580,6 +9626,20 @@ export const personalDataErase = defineCommand({
            AND ${profileMentionPred}
          RETURNING pp.id`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', redactedProfileNotes.length);
+
+      // CRM Contact & Company profile tags (#11198): remove matching tags (or clear all tags when the value spans across tags) when not a short number.
+      const profileTagsText = sql`pg_catalog.array_to_string(pp.tags, ' ')`;
+      const profileKeptTags = sql`ARRAY(SELECT g.v FROM pg_catalog.unnest(pp.tags) WITH ORDINALITY AS g(v, i) WHERE NOT ${freeTextMatch(probe, sql.ref('g.v'))} ORDER BY g.i)`;
+      const profileStillAcross = freeTextMatch(probe, sql`pg_catalog.array_to_string(${profileKeptTags}, ' ')`);
+      const { rows: redactedProfileTags } = await sql<{ id: string }>`
+        UPDATE ludy_crm.party_profile pp
+           SET tags = CASE WHEN ${profileStillAcross} THEN '{}'::text[] ELSE ${profileKeptTags} END,
+               updated_at = ${ctx.now}
+         WHERE pp.org_id = ${ctx.orgId}::uuid
+           AND pg_catalog.cardinality(pp.tags) > 0
+           AND ${freeTextMatch(probe, profileTagsText)}
+         RETURNING pp.id`.execute(ctx.trx);
+      add('ludy_crm.party_profile.tags', redactedProfileTags.length);
 
       // Org Uy ad-draft style optional brand-voice tagline (#2474): clear when mentioning an erased person's name/contact (guarded against short numbers).
       const adTaglinePred = freeTextMatch(probe, sql.ref('asp.brand_tagline'));

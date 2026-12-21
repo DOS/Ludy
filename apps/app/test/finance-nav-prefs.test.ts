@@ -155,10 +155,12 @@ describe('Finance active sub-item helpers', () => {
 });
 
 describe('URL tab deep-link helpers', () => {
-  it('resolves valid query param, falls back to hash, and ignores unknown values', () => {
+  it('gives explicit valid #hash precedence over ?tab=, falls back to query param, and ignores unknown values (#11233)', () => {
     const allowed = ['return', 'invoices', 'rules'] as const;
     expect(resolveTabFromUrl(allowed, 'return', '?period=2026-09&tab=rules', '')).toBe('rules');
     expect(resolveTabFromUrl(allowed, 'return', '?period=2026-09', '#invoices')).toBe('invoices');
+    expect(resolveTabFromUrl(allowed, 'return', '?tab=rules', '#invoices')).toBe('invoices');
+    expect(resolveTabFromUrl(allowed, 'return', '?tab=rules', '#unrelated-anchor')).toBe('rules');
     expect(resolveTabFromUrl(allowed, 'return', '?tab=invalid', '#also-invalid')).toBe('return');
     expect(resolveTabFromUrl(allowed, 'return', '', '')).toBe('return');
   });

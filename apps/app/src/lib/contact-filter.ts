@@ -30,6 +30,8 @@ export interface ContactFilterState {
   taxCode: Tri;
   lifecycleStage: ContactLifecycleFilter;
   targetTier: ContactTargetTierFilter;
+  tag?: string;
+  archived?: boolean;
   // Conditions the bar has no control for, kept as stored.
   rest: FilterCondition[];
 }
@@ -42,6 +44,8 @@ export const EMPTY_CONTACT_FILTER: ContactFilterState = {
   taxCode: '',
   lifecycleStage: '',
   targetTier: '',
+  tag: '',
+  archived: false,
   rest: [],
 };
 
@@ -58,6 +62,9 @@ export function contactFilterToAst(state: ContactFilterState): FilterAst {
   }
   if (state.lifecycleStage) all.push({ field: 'lifecycle_stage', op: 'is', value: state.lifecycleStage });
   if (state.targetTier) all.push({ field: 'target_tier', op: 'is', value: state.targetTier });
+  const tag = (state.tag ?? '').trim();
+  if (tag) all.push({ field: 'tag', op: 'is', value: tag });
+  if (state.archived === true) all.push({ field: 'archived', op: 'is', value: true });
   return { v: 1, all: [...all, ...state.rest] };
 }
 
@@ -70,6 +77,10 @@ export function astToContactFilter(ast: FilterAst): ContactFilterState {
       state.lifecycleStage = c.value as PartyLifecycleStage;
     } else if (c.field === 'target_tier' && c.op === 'is' && typeof c.value === 'string' && TIER_SET.has(c.value) && state.targetTier === '') {
       state.targetTier = c.value as TargetAccountTier;
+    } else if (c.field === 'tag' && c.op === 'is' && typeof c.value === 'string' && c.value.trim() !== '' && (state.tag ?? '') === '') {
+      state.tag = c.value.trim();
+    } else if (c.field === 'archived' && c.op === 'is' && c.value === true && !state.archived) {
+      state.archived = true;
     } else if (c.field in FLAGS && c.op === 'is' && typeof c.value === 'boolean') {
       const key = FLAGS[c.field as keyof typeof FLAGS];
       if (state[key] === '') state[key] = c.value ? 'yes' : 'no';
