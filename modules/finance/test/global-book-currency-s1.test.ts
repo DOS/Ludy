@@ -252,7 +252,7 @@ describe('broadened contract Zod schemas (#11182)', () => {
     // Financial statements contract preserves currency over oRPC.
     const parsedStatements = zFinancialStatements.safeParse({
       currency: 'USD',
-      period: { from: '2026-01-01', to: '2026-03-31', label: 'Q1 2026' },
+      period: { period: '2026-Q1', kind: 'quarter', from: '2026-01-01', to: '2026-03-31' },
       b01: { asOf: '2026-03-31', lines: [], unmapped: [], balanced: true },
       b02: { from: '2026-01-01', to: '2026-03-31', lines: [], unmapped: [] },
       comparison: { startOfYear: null, lastYear: null, previous: null },
@@ -675,7 +675,7 @@ describe('depreciation, provisions, budgets, variance, stock & print across curr
         { month: '2026-01', rows: [{ accountCode: '6422', net: '100' }] },
         { month: '2026-02', rows: [{ accountCode: '6422', net: '100' }] },
         { month: '2026-03', rows: [{ accountCode: '6422', net: '100.04' }] },
-        { month: '2026-04', rows: [{ accountCode: '6422', net: '2000000' }] },
+        { month: '2026-04', rows: [{ accountCode: '6422', net: '10000000' }] },
       ],
       [],
       '2026-01-01',
