@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CredentialVault, EgressError, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
 import { buildDeterministicSealExplanation, classifySealCertExpiry } from '@ludy/mod-sign';
-import { cmsHasCadesSignedAttrs, isCmsSignedDataDer } from '@ludy/sign';
+import { cmsHasCadesSignedAttrs, isCmsSignedDataDer, preparePadesSignedAttrs } from '@ludy/sign';
 import {
   assertSafeCscBaseUrl,
   openOrgSealCredential,
@@ -136,16 +136,21 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
     expect(assertSafeCscBaseUrl('https://cs-try.ssl.com/')).toBe('https://cs-try.ssl.com');
 
     const { certPem, privateKeyPem } = generateSelfSignedCertPair(180);
+    const certMeta = parseAndValidateSealCertPem(certPem);
     const digestSha256 = createHash('sha256').update('csc-pdf-byte-range').digest('hex');
+    const prepared = preparePadesSignedAttrs({ digestSha256, certificateChainDer: certMeta.chainDer });
+    const canonicalSet = Uint8Array.from(prepared.signedAttrsDer);
+    canonicalSet[0] = 0x31;
+
     const seenUrls: string[] = [];
     const mockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
       seenUrls.push(url);
       const headers = new Headers(init?.headers);
       expect(headers.get('authorization')).toBe('Bearer csc-token-xyz');
       const body = JSON.parse(String(init?.body ?? '{}')) as { hash: string[] };
-      const hashBytes = Buffer.from(body.hash[0]!, 'base64');
-      // Produce a valid RSA signature over the hash bytes for testing assembly.
-      const sig = cryptoSign('sha256', hashBytes, privateKeyPem);
+      expect(Buffer.from(body.hash[0]!, 'base64').toString('hex')).toBe(prepared.signedAttrsSetSha256);
+      // Real CSC signHash signs the SHA-256 digest of canonicalSet with the HSM private key.
+      const sig = cryptoSign('sha256', Buffer.from(canonicalSet), privateKeyPem);
       return new Response(JSON.stringify({ signatures: [sig.toString('base64')] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -163,6 +168,27 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
     expect(seenUrls).toEqual(['https://cs-try.ssl.com/csc/v1/signatures/signHash']);
     expect(isCmsSignedDataDer(result.cmsDer)).toBe(true);
     expect(cmsHasCadesSignedAttrs(result.cmsDer)).toBe(true);
+
+    // Mismatched HSM key signature must be rejected with SIGN_SEAL_CSC_SIGNATURE_MISMATCH (422).
+    const wrongKeyPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => {
+          const badSig = cryptoSign('sha256', Buffer.from(canonicalSet), wrongKeyPem);
+          return new Response(JSON.stringify({ signatures: [badSig.toString('base64')] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_SIGNATURE_MISMATCH', status: 422 });
 
     // Permanent CSC auth failure (401) maps to 422 DomainError; EgressError('blocked') propagates as EgressError.
     await expect(

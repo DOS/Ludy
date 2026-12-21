@@ -6,7 +6,7 @@
 //     CredentialBroker (credentials.ts), never returning or logging plaintext secrets.
 //   - Enforces SSRF-safe egressFetch({ httpsOnly: true }) for CSC Cloud HSM API signing calls.
 //   - Preserves $0 self-signed default whenever org_seal_config is disabled or mode = 'self_signed'.
-import { X509Certificate, createPrivateKey, sign as cryptoSign } from 'node:crypto';
+import { X509Certificate, createPrivateKey, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { createSecureContext } from 'node:tls';
 import {
   DomainError,
@@ -15,7 +15,9 @@ import {
   type EgressOptions,
 } from '@ludy/kernel-runtime';
 import {
+  CaProviderError,
   assembleDetachedCmsSignedData,
+  isCmsSignedDataDer,
   preparePadesSignedAttrs,
   resolveCmsOrWrapRawSignature,
 } from '@ludy/sign';
@@ -410,21 +412,52 @@ export async function signDigestWithCscCloudHsm(input: {
     );
   }
   const sigBytes = new Uint8Array(Buffer.from(firstSigB64, 'base64'));
-  const resolved = await resolveCmsOrWrapRawSignature({
-    providerLabel: 'CSC Cloud HSM',
-    sigBytes,
-    rawChain: undefined,
-    inlineChainDer: certMeta ? certMeta.chainDer : [],
-    ...(signedAttrsDer ? { signedAttrsDer } : {}),
-    loadChainDer: async () => {
-      if (certMeta && certMeta.chainDer.length > 0) return certMeta.chainDer;
-      throw new DomainError(
-        'SIGN_SEAL_CSC_CERT_REQUIRED',
-        422,
-        'CSC Cloud HSM returned raw signature bytes without a configured X.509 certificate chain',
-      );
-    },
-  });
+  if (!certMeta || !signedAttrsDer) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_CERT_REQUIRED',
+      422,
+      'CSC Cloud HSM requires a configured X.509 certificate chain to verify and assemble PAdES signatures',
+    );
+  }
+  if (isCmsSignedDataDer(sigBytes)) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_SIGNATURE_MISMATCH',
+      422,
+      'CSC Cloud HSM returned an unverified CMS envelope instead of a raw hash signature',
+    );
+  }
+  const canonicalSet = Uint8Array.from(signedAttrsDer);
+  canonicalSet[0] = 0x31;
+  const leafCert = new X509Certificate(Buffer.from(certMeta.chainDer[0]!));
+  let signatureValid = false;
+  try {
+    signatureValid = cryptoVerify('sha256', Buffer.from(canonicalSet), leafCert.publicKey, Buffer.from(sigBytes));
+  } catch {
+    signatureValid = false;
+  }
+  if (!signatureValid) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_SIGNATURE_MISMATCH',
+      422,
+      'CSC Cloud HSM signature does not verify against the configured X.509 certificate public key',
+    );
+  }
+  let resolved;
+  try {
+    resolved = await resolveCmsOrWrapRawSignature({
+      providerLabel: 'CSC Cloud HSM',
+      sigBytes,
+      rawChain: undefined,
+      inlineChainDer: certMeta.chainDer,
+      signedAttrsDer,
+      loadChainDer: async () => certMeta.chainDer,
+    });
+  } catch (error) {
+    if (error instanceof CaProviderError) {
+      throw new DomainError('SIGN_SEAL_CSC_INVALID_RESPONSE', 422, error.message);
+    }
+    throw error;
+  }
   return {
     cmsDer: resolved.cmsDer,
     subFilter: resolved.subFilter,
