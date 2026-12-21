@@ -61,6 +61,7 @@ export async function checkDomain(deps: EmailDomainCheckDeps, claim: EmailDomain
         spfOk: evaluation.spfOk,
         dkimOk: evaluation.dkimOk,
         dmarcPresent: evaluation.dmarcPresent,
+        ...(evaluation.dmarcPolicy !== undefined ? { dmarcPolicy: evaluation.dmarcPolicy } : {}),
         unavailable: evaluation.unavailable,
         ...(evaluation.txtChecked !== undefined ? { txtChecked: evaluation.txtChecked } : {}),
         ...(evaluation.spfChecked !== undefined ? { spfChecked: evaluation.spfChecked } : {}),

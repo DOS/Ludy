@@ -32,6 +32,8 @@ export interface CachedSopListItem {
   id: string;
   title: string;
   visibility: CachedNoteVisibility;
+  notebookId?: string | null | undefined;
+  mine?: boolean | undefined;
   docKind: CachedNoteDocKind;
   sopStatus: CachedNoteSopStatus | null;
   pinned: boolean;
@@ -300,6 +302,12 @@ export function sanitizeSopListItem(raw: unknown): CachedSopListItem | null {
     id: item.id.trim().slice(0, 128),
     title: truncateText(item.title, MAX_TITLE_LEN),
     visibility: item.visibility as CachedNoteVisibility,
+    ...(isNonEmptyString(item.notebookId)
+      ? { notebookId: item.notebookId.trim().slice(0, 128) }
+      : item.notebookId === null
+        ? { notebookId: null }
+        : {}),
+    ...(typeof item.mine === 'boolean' ? { mine: item.mine } : {}),
     docKind,
     sopStatus,
     pinned: item.pinned === true,

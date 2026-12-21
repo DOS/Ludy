@@ -271,10 +271,10 @@ export const vi = {
       },
       {
         key: 'teamwork' as const, name: 'Ludy Cộng tác', shortLabel: 'Cộng tác', coworker: N.gm,
-        short: 'Việc của tôi, dự án nhóm, ghi chú và biên bản cuộc họp.',
+        short: 'Dự án, cổng khách hàng, wiki SOP, biên lãi và cuộc họp.',
         bullets: [
-          'Theo dõi việc cá nhân, tiến độ dự án và ghi chú chung trong một chỗ.',
-          `Ghi nhận cuộc họp và để ${N.gm} tự tổng hợp đầu việc cần làm tiếp theo.`
+          'Quản lý dự án, việc riêng, cổng khách hàng, wiki SOP, phiếu phát sinh ký số và biên lãi.',
+          `Ghi chú gắn hồ sơ, họp có biên bản A4, bấm giờ di động và điểm tin nhanh từ ${N.gm}.`
         ]
       },
       {

@@ -656,7 +656,7 @@ export function OrgLayout() {
           onMyAttendance: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'attendance' } }),
           onMyPay: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'pay' } }),
         },
-        onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/overview', params: { slug: orgSlug } }),
+        onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/vy', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
         onSetLocale: setLocale,

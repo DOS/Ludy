@@ -9,7 +9,7 @@
 // Works 100% deterministically with AI off; optional Vy Drawer trigger when AI is available.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
@@ -19,9 +19,15 @@ import {
   type RiskControlSeverity,
   type RiskControlStatus,
   type TaxRiskAuditOut,
+  type TaxRiskFindingContract,
   type TaxRiskPairKeyContract,
   type TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
+import {
+  resolveNonCashPaymentLegalRefId,
+  type LegalCitationId,
+  type ResolvedLegalCitation,
+} from '@ludy/l10n-vn';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -31,6 +37,14 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import {
+  LegalArticleDrawer,
+  LegalCitationBadge,
+} from '../components/finance/legal-article-drawer.tsx';
+import {
+  SupplierRiskPanel,
+  type LegalCitationSelection,
+} from '../components/finance/supplier-risk-panel.tsx';
 import { Empty, LoadError, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { orpc } from '../lib/api.ts';
@@ -39,7 +53,69 @@ import { formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 
-const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
+const LINK_CLASS = 'inline-flex min-h-11 max-w-full items-center text-sm font-medium text-link whitespace-normal break-words hover:underline';
+const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
+
+const KNOWN_FINDING_CODES = new Set<string>([
+  'portal_invoice_mismatch',
+  'unfiled_supplementary_sales',
+  'sales_number_gaps',
+  'rate_split_warnings',
+  'portal_list_not_uploaded',
+  'vat_133_input_mismatch',
+  'vat_3331_output_mismatch',
+  'bank_balance_mismatch',
+  'negative_cash_days',
+  'bank_balance_breaks',
+  'unbooked_bank_lines',
+  'duplicate_bank_lines',
+  'unallocated_ar_ap_lines',
+  'open_staff_advances',
+  'manual_bank_vouchers',
+  'payroll_334_debit_balance',
+  'payroll_338_debit_balance',
+  'payroll_reversed_unreplaced',
+  'payroll_pending_proposals',
+  'stock_close_open',
+  'stock_negative_closing',
+  'stock_156_inventory_mismatch',
+  'stock_1381_waiting_shortage',
+  'stock_632_cogs_variance',
+  'non_cash_invoice_unchecked',
+  'cash_voucher_above_threshold',
+  'unusual_duplicate_invoice',
+  'unusual_control_manual',
+  'unusual_amount_outlier',
+  'unusual_new_account',
+  'unusual_off_day',
+  'cit_decree132_interest_cap',
+  'cit_decree132_carryforward_expiring',
+  'cit_tt96_tk811_penalties',
+  'cit_tt96_unpaid_charter_capital',
+  'cit_tt96_welfare_cap',
+  'cit_provisional_under_80pct',
+]);
+
+function monthEndIsoDate(month: string): string {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!match) return RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
+  const year = Number(match[1]);
+  const monthNum = Number(match[2]);
+  const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  return `${match[1]}-${match[2]}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function TaxRiskFindingLabel({ finding }: { finding: TaxRiskFindingContract }) {
+  const tCodes = useTranslations('financeMonthEndHub.crossAudit.findingCodes');
+  if (KNOWN_FINDING_CODES.has(finding.code)) {
+    return (
+      <>
+        {tCodes(finding.code as Exclude<Parameters<typeof tCodes>[0], 'generic'>, { count: String(finding.count) })}
+      </>
+    );
+  }
+  return <>{tCodes('generic', { code: finding.code, count: String(finding.count) })}</>;
+}
 
 function statusBadgeVariant(status: RiskControlStatus): 'success' | 'warning' | 'destructive' {
   if (status === 'clean') return 'success';
@@ -122,6 +198,27 @@ export function RiskControlView({ slug }: { slug: string }) {
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
   const gmName = useCoworkerNames().gm;
+  const legalDrawerId = `risk-control-legal-drawer-${useId()}`;
+  const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [activeCitation, setActiveCitation] = useState<LegalCitationSelection | null>(null);
+
+  useEffect(() => {
+    setActiveCitation(null);
+  }, [month, entity.legalEntityId]);
+
+  const handleOpenCitation = (
+    key: string,
+    resolved: ResolvedLegalCitation,
+    asOfDate: string,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    legalTriggerRef.current = triggerEl;
+    setActiveCitation({
+      key,
+      legalRefId: resolved.citation.id,
+      asOfDate,
+    });
+  };
 
   const queryInput = useMemo(
     () => ({
@@ -147,6 +244,11 @@ export function RiskControlView({ slug }: { slug: string }) {
   const hasAuditError = crossAuditQuery.isError;
 
   const effectiveMonth = summary?.month ?? month;
+  const periodAsOfDate = useMemo(() => monthEndIsoDate(effectiveMonth), [effectiveMonth]);
+  const thresholdLegalRefId: LegalCitationId = useMemo(
+    () => resolveNonCashPaymentLegalRefId(periodAsOfDate),
+    [periodAsOfDate],
+  );
   const isLegacyPeriod = `${effectiveMonth}-01` < RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
   const activeThresholdVnd =
     summary?.highValueThresholdVnd ??
@@ -318,6 +420,22 @@ export function RiskControlView({ slug }: { slug: string }) {
       ) : null}
 
       <div className="space-y-4">
+        {/* Section 0: Wave 7A Supplier Risk & 5M Split-Invoice Scanner */}
+        <SupplierRiskPanel
+          slug={slug}
+          month={month}
+          legalEntityId={entity.legalEntityId}
+          ready={entity.ready}
+          scan={audit?.supplierRisk}
+          scanPending={crossAuditQuery.isPending}
+          scanError={hasAuditError ? crossAuditQuery.error : null}
+          onRetryScan={() => void crossAuditQuery.refetch()}
+          scanFetching={crossAuditQuery.isFetching}
+          activeCitationKey={activeCitation?.key ?? null}
+          drawerId={legalDrawerId}
+          onOpenCitation={handleOpenCitation}
+        />
+
         {/* Section 1: Duplicate supplier invoices */}
         <Card className="p-4" data-testid="risk-control-duplicates-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -365,37 +483,39 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
               )
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('table.supplier')}</TableHead>
-                    <TableHead>{t('table.invoiceNumber')}</TableHead>
-                    <TableHead>{t('table.occurrences')}</TableHead>
-                    <TableHead>{t('table.latestDate')}</TableHead>
-                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
-                    <TableHead>{t('table.severity')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {summary.duplicateInvoices.map((group) => (
-                    <TableRow key={`${group.partyId}-${group.normalizedInvoiceNumber}`}>
-                      <TableCell className="font-medium">{group.partyName}</TableCell>
-                      <TableCell className="font-mono text-xs">{group.invoiceNumberDisplay}</TableCell>
-                      <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
-                      <TableCell>{group.latestInvoiceDate}</TableCell>
-                      <TableCell className="text-right">
-                        <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
-                        {group.hasMissingExchangeRate ? (
-                          <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
-                      </TableCell>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('table.supplier')}</TableHead>
+                      <TableHead>{t('table.invoiceNumber')}</TableHead>
+                      <TableHead>{t('table.occurrences')}</TableHead>
+                      <TableHead>{t('table.latestDate')}</TableHead>
+                      <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                      <TableHead>{t('table.severity')}</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {summary.duplicateInvoices.map((group) => (
+                      <TableRow key={`${group.partyId}-${group.normalizedInvoiceNumber}`}>
+                        <TableCell className="font-medium">{group.partyName}</TableCell>
+                        <TableCell className="font-mono text-xs">{group.invoiceNumberDisplay}</TableCell>
+                        <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
+                        <TableCell>{group.latestInvoiceDate}</TableCell>
+                        <TableCell className="text-right">
+                          <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
+                          {group.hasMissingExchangeRate ? (
+                            <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           ) : null}
         </Card>
@@ -427,11 +547,24 @@ export function RiskControlView({ slug }: { slug: string }) {
               <p className="mt-0.5 text-sm text-muted-foreground">
                 {t('sections.missingTaxCode.description', { threshold: formattedThreshold })}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground" data-testid="risk-control-threshold-citation">
-                {isLegacyPeriod
-                  ? t('sections.missingTaxCode.statutoryLegacy')
-                  : t('sections.missingTaxCode.statutoryCurrent')}
-              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <p className="text-xs text-muted-foreground" data-testid="risk-control-threshold-citation">
+                  {isLegacyPeriod
+                    ? t('sections.missingTaxCode.statutoryLegacy')
+                    : t('sections.missingTaxCode.statutoryCurrent')}
+                </p>
+                <LegalCitationBadge
+                  legalRefId={thresholdLegalRefId}
+                  asOfDate={periodAsOfDate}
+                  compact
+                  isOpen={activeCitation?.key === 'threshold-statutory'}
+                  drawerId={legalDrawerId}
+                  onOpen={(resolved, triggerEl) =>
+                    handleOpenCitation('threshold-statutory', resolved, periodAsOfDate, triggerEl)
+                  }
+                  data-testid="risk-control-threshold-legal-badge"
+                />
+              </div>
             </div>
             <Link to="/$slug/vendors" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-vendors">
               {t('actions.openVendors')}
@@ -460,47 +593,49 @@ export function RiskControlView({ slug }: { slug: string }) {
                 />
               )
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('table.supplier')}</TableHead>
-                    <TableHead>{t('table.invoiceNumber')}</TableHead>
-                    <TableHead>{t('table.invoiceDate')}</TableHead>
-                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
-                    <TableHead>{t('table.severity')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {summary.highValueMissingTaxCode.map((item) => (
-                    <TableRow key={item.documentId}>
-                      <TableCell className="font-medium">{item.partyName}</TableCell>
-                      <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
-                      <TableCell>{item.invoiceDate}</TableCell>
-                      <TableCell className="text-right">
-                        <MoneyText>
-                          {formatMoney(
-                            item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
-                            locale,
-                            item.currency,
-                          )}
-                        </MoneyText>
-                        {item.currency.toUpperCase() !== 'VND' ? (
-                          item.missingExchangeRate || item.totalVnd === null ? (
-                            <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
-                          ) : (
-                            <div className="text-xs text-muted-foreground">
-                              {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
-                            </div>
-                          )
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
-                      </TableCell>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('table.supplier')}</TableHead>
+                      <TableHead>{t('table.invoiceNumber')}</TableHead>
+                      <TableHead>{t('table.invoiceDate')}</TableHead>
+                      <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                      <TableHead>{t('table.severity')}</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {summary.highValueMissingTaxCode.map((item) => (
+                      <TableRow key={item.documentId}>
+                        <TableCell className="font-medium">{item.partyName}</TableCell>
+                        <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
+                        <TableCell>{item.invoiceDate}</TableCell>
+                        <TableCell className="text-right">
+                          <MoneyText>
+                            {formatMoney(
+                              item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
+                              locale,
+                              item.currency,
+                            )}
+                          </MoneyText>
+                          {item.currency.toUpperCase() !== 'VND' ? (
+                            item.missingExchangeRate || item.totalVnd === null ? (
+                              <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
+                            ) : (
+                              <div className="text-xs text-muted-foreground">
+                                {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
+                              </div>
+                            )
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           ) : null}
         </Card>
@@ -558,28 +693,30 @@ export function RiskControlView({ slug }: { slug: string }) {
             summary.stalePendingProposals.length === 0 ? (
               <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('table.proposalTitle')}</TableHead>
-                    <TableHead>{t('table.command')}</TableHead>
-                    <TableHead>{t('table.age')}</TableHead>
-                    <TableHead>{t('table.severity')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {summary.stalePendingProposals.map((item) => (
-                    <TableRow key={item.proposalId}>
-                      <TableCell className="font-medium">{item.title}</TableCell>
-                      <TableCell className="font-mono text-xs">{item.command}</TableCell>
-                      <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
-                      <TableCell>
-                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
-                      </TableCell>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('table.proposalTitle')}</TableHead>
+                      <TableHead>{t('table.command')}</TableHead>
+                      <TableHead>{t('table.age')}</TableHead>
+                      <TableHead>{t('table.severity')}</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {summary.stalePendingProposals.map((item) => (
+                      <TableRow key={item.proposalId}>
+                        <TableCell className="font-medium">{item.title}</TableCell>
+                        <TableCell className="font-mono text-xs">{item.command}</TableCell>
+                        <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
+                        <TableCell>
+                          <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           ) : null}
         </Card>
@@ -636,7 +773,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                             : t('sections.countBadge', { count: String(count) })}
                       </Badge>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-xs text-muted-foreground">
                         {count === 0
                           ? t('sections.crossAudit.noFindings')
@@ -646,6 +783,58 @@ export function RiskControlView({ slug }: { slug: string }) {
                         {t('actions.inspectPair')}
                       </CrossAuditFixLink>
                     </div>
+                    {pair.findings.length > 0 ? (
+                      <ul
+                        className="space-y-2 border-t border-border pt-2"
+                        data-testid={`risk-control-pair-findings-${pair.key}`}
+                      >
+                        {pair.findings.map((finding, idx) => {
+                          const findingKey = `cross-audit:${pair.key}:${finding.code}:${idx}`;
+                          const findingAsOf = finding.asOfDate ?? periodAsOfDate;
+                          return (
+                            <li
+                              key={findingKey}
+                              className="rounded-md bg-muted/30 p-2.5 space-y-2 text-xs"
+                              data-testid={`risk-control-finding-${finding.code}`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="min-w-0 flex-1 break-words font-medium text-foreground">
+                                  <TaxRiskFindingLabel finding={finding} />
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge
+                                    variant={severityBadgeVariant(finding.severity)}
+                                    className={WRAP_BADGE_CLASS}
+                                  >
+                                    {t(`severity.${finding.severity}`)}
+                                  </Badge>
+                                  {finding.amount !== null ? (
+                                    <MoneyText className="font-medium text-destructive">
+                                      {formatMoney(finding.amount, locale, 'VND')}
+                                    </MoneyText>
+                                  ) : null}
+                                </div>
+                              </div>
+                              {finding.legalRefId ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <LegalCitationBadge
+                                    legalRefId={finding.legalRefId}
+                                    asOfDate={findingAsOf}
+                                    compact
+                                    isOpen={activeCitation?.key === findingKey}
+                                    drawerId={legalDrawerId}
+                                    onOpen={(resolved, triggerEl) =>
+                                      handleOpenCitation(findingKey, resolved, findingAsOf, triggerEl)
+                                    }
+                                    data-testid={`risk-control-finding-legal-badge-${finding.code}`}
+                                  />
+                                </div>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
                   </div>
                 );
               })}
@@ -653,6 +842,19 @@ export function RiskControlView({ slug }: { slug: string }) {
           ) : null}
         </Card>
       </div>
+
+      <LegalArticleDrawer
+        open={activeCitation !== null}
+        onClose={() => setActiveCitation(null)}
+        legalRefId={activeCitation?.legalRefId ?? null}
+        asOfDate={activeCitation?.asOfDate ?? periodAsOfDate}
+        drawerId={legalDrawerId}
+        finalFocus={legalTriggerRef}
+        onSelectCitation={(nextId) =>
+          setActiveCitation((prev) => (prev ? { ...prev, legalRefId: nextId } : prev))
+        }
+        data-testid="risk-control-legal-drawer"
+      />
     </PageCanvas>
   );
 }

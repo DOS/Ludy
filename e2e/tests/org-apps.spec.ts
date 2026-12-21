@@ -69,7 +69,7 @@ test('an owner switches Social off and on again from Settings', async ({ page })
 
   // The screen does not open for anyone in the company: the address goes to the overview.
   await page.goto(`/${slug}/social`);
-  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
 
   // Back on: everything is where it was.
   await page.goto(`/${slug}/settings/apps`);
@@ -97,7 +97,7 @@ test('an open screen of an app goes to the overview when the owner switches the 
   await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-social').getByText('Đã tắt')).toBeVisible();
 
-  await expect(other).toHaveURL(new RegExp(`/${slug}/overview$`), { timeout: 15_000 });
+  await expect(other).toHaveURL(new RegExp(`/${slug}/vy$`), { timeout: 15_000 });
 });
 
 // A screen that stays is rendered again, not rebuilt: what its user has typed is kept while its app list changes.

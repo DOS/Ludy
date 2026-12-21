@@ -39,7 +39,12 @@ import {
 } from './screens/meetings/recording-uploader.ts';
 import { createTeamworkBriefCache, type TeamworkBriefCache } from './screens/teamwork/brief-cache.ts';
 import { createTeamworkCache, type TeamworkCache } from './screens/teamwork/cache.ts';
+import { createTeamworkEodCache, type TeamworkEodCache } from './screens/teamwork/eod-cache.ts';
 import { createTeamworkCaptureQueue, type TeamworkCaptureQueue } from './screens/teamwork/offline-queue.ts';
+import {
+  createTeamworkManagerApprovalsCache,
+  type TeamworkManagerApprovalsCache,
+} from './screens/teamwork/manager-approvals-cache.ts';
 import {
   createTeamworkProjectsCache,
   type TeamworkProjectsCache,
@@ -69,7 +74,10 @@ export const conversationsCache: ConversationsCache = createConversationsCache(s
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
+export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
 export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
+export const teamworkManagerApprovalsCache: TeamworkManagerApprovalsCache =
+  createTeamworkManagerApprovalsCache(secureKeyValue);
 export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);

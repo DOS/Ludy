@@ -3,7 +3,7 @@
 // org publishes, how what a lookup found is judged, which status follows, and which From address a mail may carry. No I/O: the worker
 // reads DNS through a DnsTxtReader and the commands store what these functions decide.
 import { domainToASCII } from 'node:url';
-import { EMAIL_DOMAIN_STATUSES, EMAIL_RECORD_PURPOSES, type EmailDomainStatus, type EmailRecordPurpose } from '@ludy/kernel-contract';
+import { EMAIL_DOMAIN_STATUSES, EMAIL_RECORD_PURPOSES, type EmailDmarcPolicy, type EmailDomainStatus, type EmailRecordPurpose } from '@ludy/kernel-contract';
 
 // What the DNS check reads. A lookup answers its TXT values, an empty list for "no such record" (NXDOMAIN or no data), or `ok: false` when the
 // resolver itself did not answer (a timeout, SERVFAIL): the check then says nothing about the domain and keeps its status.
@@ -102,6 +102,7 @@ export interface DomainEvaluation {
   spfOk: boolean;
   dkimOk: boolean;
   dmarcPresent: boolean;
+  dmarcPolicy?: EmailDmarcPolicy | null;
   // A lookup that decides the status (the proof, SPF or DKIM) the resolver did not answer: the status is indeterminate and does not move.
   unavailable: boolean;
   // Which of the four lookups the resolver answered (true) vs failed to answer (false).
@@ -122,7 +123,14 @@ const tagsOf = (record: string): Map<string, string> => {
 
 const SPF_ALL = /^[+?~-]?all$/;
 const SPF_ALLOW_MECHANISM = /^(?:\+?(?:ip4:.+|ip6:.+|include:.+|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?:[:/]|$)|exists:.+)|redirect=.+)/;
-const DMARC_POLICIES = new Set(['none', 'quarantine', 'reject']);
+
+export function parseDmarcPolicy(records: readonly string[]): EmailDmarcPolicy | null {
+  const dmarcRecords = records.filter((v) => /^v=dmarc1\s*(;|$)/i.test(v.trim()));
+  if (dmarcRecords.length !== 1) return null;
+  const policy = tagsOf(dmarcRecords[0]!).get('p')?.toLowerCase();
+  if (policy === 'none' || policy === 'quarantine' || policy === 'reject') return policy;
+  return null;
+}
 
 function isSpfValid(records: readonly string[], include: string | null): boolean {
   const spfRecords = records.filter((v) => /^v=spf1(\s|$)/i.test(v.trim()));
@@ -142,13 +150,6 @@ function isSpfValid(records: readonly string[], include: string | null): boolean
   return active.some((t) => SPF_ALLOW_MECHANISM.test(t));
 }
 
-function isDmarcValid(records: readonly string[]): boolean {
-  const dmarcRecords = records.filter((v) => /^v=dmarc1\s*(;|$)/i.test(v.trim()));
-  if (dmarcRecords.length !== 1) return false;
-  const policy = tagsOf(dmarcRecords[0]!).get('p')?.toLowerCase();
-  return policy !== undefined && DMARC_POLICIES.has(policy);
-}
-
 // Judges what the four lookups found. Each field is a plain yes or no: the proof of control is present, there is exactly one SPF record, it names the
 // deployment's include (when there is one) before any `all` directive and does not allow everyone (`+all` or a bare `all`), the DKIM record carries Ludy's
 // public key, and a single valid DMARC policy record exists. When answered lookups already prove (TXT + SPF or TXT + DKIM) or disprove (missing TXT proof,
@@ -163,7 +164,8 @@ export function evaluateReads(reads: DomainReads, facts: DomainFacts, include: s
       const tags = tagsOf(v);
       return tags.get('p') === facts.dkimPublicKey && (tags.get('v') === undefined || tags.get('v')!.toUpperCase() === 'DKIM1');
     });
-  const dmarcPresent = reads.dmarc.ok && isDmarcValid(values(reads.dmarc));
+  const dmarcPolicy = reads.dmarc.ok ? parseDmarcPolicy(values(reads.dmarc)) : null;
+  const dmarcPresent = dmarcPolicy !== null;
   const provenTrue = txtOk && (spfOk || dkimOk);
   const provenFalse = (reads.verify.ok && !txtOk) || (reads.spf.ok && !spfOk && reads.dkim.ok && !dkimOk);
   // DMARC does not decide the status, so a DMARC lookup the resolver could not answer reads as "no record" (marketing stays off) and never freezes the others.
@@ -173,6 +175,7 @@ export function evaluateReads(reads: DomainReads, facts: DomainFacts, include: s
     spfOk,
     dkimOk,
     dmarcPresent,
+    dmarcPolicy,
     unavailable,
     txtChecked: reads.verify.ok,
     spfChecked: reads.spf.ok,
@@ -235,6 +238,7 @@ export type MailStream = (typeof MAIL_STREAMS)[number];
 export interface SenderDomainState {
   domain: string;
   status: SenderDomainStatus;
+  isDefault?: boolean;
   spfOk: boolean | null;
   dkimOk: boolean | null;
   dmarcPresent: boolean | null;
@@ -273,7 +277,7 @@ const LOCAL_PART = /^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$/;
 // the org's own address as Reply-To. An unverified or failing domain never appears in From.
 export function resolveFrom(request: FromRequest, include: string | null = spfInclude): FromDecision {
   const local = request.localPart && LOCAL_PART.test(request.localPart) && !request.localPart.includes('..') ? request.localPart : 'no-reply';
-  const sorted = [...request.domains].sort((a, b) => a.domain.localeCompare(b.domain));
+  const sorted = [...request.domains].sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)) || a.domain.localeCompare(b.domain));
   if (request.stream === 'marketing') {
     const domain = sorted.find((d) => marketingEligible(d, include));
     if (!domain) return { ok: false, code: 'MARKETING_DOMAIN_REQUIRED' };

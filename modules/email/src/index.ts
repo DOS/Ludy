@@ -22,6 +22,7 @@ export * from './campaign-replies.ts';
 export * from './campaigns.ts';
 export * from './check.ts';
 export * from './consent.ts';
+export * from './deliverability.ts';
 export * from './dkim.ts';
 export * from './dkim-reseal.ts';
 export * from './domain.ts';

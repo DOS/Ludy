@@ -88,6 +88,7 @@ import {
   zTaxCalendarHubOut,
 } from './finance-tax-calendar.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
+import { zCapitalizationGuardInput, zCapitalizationGuardReport } from './capitalization-guard.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -435,10 +436,16 @@ import {
   zTaxFilingReceiptDownloadOut,
   zTaxFilingReceiptListAsk,
   zTaxFilingReceiptListOut,
+  zTaxFilingReceiptParseAsk,
+  zTaxFilingReceiptParseOut,
   zTaxFilingReceiptRecordAsk,
   zTaxFilingReceiptRecordOut,
   zTaxRiskAuditAsk,
   zTaxRiskAuditOut,
+  zSupplierRiskScanAsk,
+  zSupplierRiskScanOut,
+  zSupplierRiskSummaryAsk,
+  zSupplierRiskSummaryOut,
   zTaxRiskExplanationHistoryAsk,
   zTaxRiskExplanationHistoryOut,
   zTaxRiskExplanationDraftAsk,
@@ -649,6 +656,8 @@ import {
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
+  zBankStatementParsePdfInput,
+  zBankStatementParsePdfResult,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
@@ -1450,6 +1459,8 @@ export const financeContractParts = {
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
+    supplierRisk: oc.input(zSupplierRiskScanAsk).output(zSupplierRiskScanOut),
+    supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
@@ -1464,6 +1475,7 @@ export const financeContractParts = {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
+      parse: oc.input(zTaxFilingReceiptParseAsk).output(zTaxFilingReceiptParseOut),
     },
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
@@ -1648,6 +1660,10 @@ export const financeContractParts = {
     openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
+    // Circular 45/2013/TT-BTC Capitalization Guard (#10815): read-only detector for direct-expensed >= 30M fixed
+    // asset candidates and 10M-30M prepaid/CCDC candidates with optional metered PII-free Ly classification and
+    // pre-built human-approved journal voucher reclassification drafts.
+    capitalizationGuard: oc.input(zCapitalizationGuardInput.optional()).output(zCapitalizationGuardReport),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>
@@ -1669,6 +1685,7 @@ export const financeContractParts = {
   // idempotencyKey returns the first result.
   bank: {
     preview: oc.input(zBankStatementImport).output(zBankImportPreview),
+    parsePdf: oc.input(zBankStatementParsePdfInput).output(zBankStatementParsePdfResult),
     import: oc.input(zBankStatementImport.extend({ idempotencyKey: zId })).output(zBankImportResult),
     // A statement read from a file sent by email or dropped in the Inbox (#2142) waits, staged, for a member: statementConfirm
     // (owners, admins, members; R1, audited) stores its lines once, on the account its account number is mapped to, and

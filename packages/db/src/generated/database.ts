@@ -461,6 +461,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_link': ProjectsPortalLinkTable;
@@ -2006,6 +2007,11 @@ export interface EmailMarketingSettingTable {
   open_tracking_enabled: Generated<boolean>;
   monthly_send_cap: number | null;
   api_daily_send_cap: Generated<number>;
+  api_guard_paused_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  api_guard_pause_reason: ColumnType<string | null, string | null, NotGranted>;
+  api_guard_resumed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  api_guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
+  api_guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_email.sender_domain */
@@ -2032,6 +2038,8 @@ export interface EmailSenderDomainTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_default: Generated<boolean>;
+  dmarc_policy: string | null;
 }
 
 /** ludy_email.sequence_enrollment */
@@ -8232,6 +8240,28 @@ export interface ProjectsMemberCapacityTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.portal_csat_rating */
+export interface ProjectsPortalCsatRatingTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  portal_link_id: string;
+  target_kind: string;
+  target_id: string;
+  rating: number;
+  author_name: string;
+  note: string | null;
+  allow_testimonial_use: Generated<boolean>;
+  submitter_email_hash: string | null;
+  tainted: Generated<boolean>;
+  recovery_status: Generated<string>;
+  recovery_note: string | null;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.portal_document_request */
 export interface ProjectsPortalDocumentRequestTable {
   org_id: string;
@@ -8305,6 +8335,10 @@ export interface ProjectsPortalLinkTable {
   brand_logo: string | null;
   hide_brand_footer: Generated<boolean>;
   wiki_notebook_id: string | null;
+  show_payment_strip: Generated<boolean>;
+  payment_bank_account_id: string | null;
+  show_retainer_statement: Generated<boolean>;
+  allow_handover_csat: Generated<boolean>;
 }
 
 /** ludy_projects.portal_task */
@@ -8957,6 +8991,11 @@ export interface ProjectsProjectTriageItemTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   custom_answers: ColumnType<unknown, string | null | undefined, string | null>;
+  source_channel: Generated<string>;
+  source_message_id: string | null;
+  sla_due_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  client_notified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  client_notified_by: string | null;
 }
 
 /** ludy_projects.roadmap_announcement */

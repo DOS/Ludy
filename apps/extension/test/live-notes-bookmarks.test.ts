@@ -267,7 +267,7 @@ describe('session live notes hardening (#10018)', () => {
       text: '😀'.repeat(LIVE_NOTE_TEXT_MAX + 5),
     });
     expect(out[0]?.elapsedSeconds).toBe(0);
-    expect(out[0]?.stamp).toBe('[00: 09]');
+    expect(out[0]?.stamp).toBe('[00:00]');
     expect(noLoneSurrogate(out[0]?.text ?? '')).toBe(true);
     expect(Array.from(out[0]?.text ?? '')).toHaveLength(LIVE_NOTE_TEXT_MAX);
   });
@@ -277,7 +277,7 @@ describe('session live notes hardening (#10018)', () => {
       { ...base, elapsedSeconds: 5, stamp: '[00:05]', text: 'later' },
       { ...base, elapsedSeconds: Number.NaN, stamp: '[00:\n00]\u0000', text: 'first' },
     ]);
-    expect(copy).toBe('[00: 00] first\n[00:05] later');
+    expect(copy).toBe('[00:00] first\n[00:05] later');
   });
 });
 

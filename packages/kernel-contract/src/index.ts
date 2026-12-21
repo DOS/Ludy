@@ -394,3 +394,5 @@ export * from './hr-stage39a.ts';
 export * from './hr-stage39b.ts';
 export * from './projects-client-delivery-brief.ts';
 export * from './projects-esign-handoff.ts';
+export * from './capitalization-guard.ts';
+export * from './projects-portal-cash-csat.ts';

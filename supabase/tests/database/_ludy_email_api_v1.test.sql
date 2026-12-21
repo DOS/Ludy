@@ -3,7 +3,7 @@
 -- External Email API v1 (ludy_email.api_daily_usage, template.api_slug, and
 -- orgless SECURITY DEFINER procedures, issue #10368).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(40);
+SELECT plan(63);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -415,4 +415,310 @@ SELECT ok(
   'api_v1_domains_list isolates sender domains across organizations'
 );
 
+-- ---------------------------------------------------------------------------
+-- 5. Multi-domain default, explicit fromDomain, and 7-day API guard (#10875)
+-- ---------------------------------------------------------------------------
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE'),
+  '4-arg api_v1_resolve_send_context is executable by ludy_app only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE'),
+  'api_guard_pause is executable by ludy_worker only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE'),
+  'api_guard_resume is executable by ludy_app only'
+);
+
+SELECT ok(
+  NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_paused_at', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_pause_reason', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_resumed_at', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_complaint_rate', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_bounce_rate', 'UPDATE'),
+  'ludy_tenant has zero UPDATE privilege on api_guard_* columns'
+);
+
+ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard;
+SELECT throws_ok($$
+  UPDATE ludy_email.sender_domain
+     SET is_default = true
+   WHERE org_id = current_setting('test.o_a')::uuid
+     AND id = '00000000-0000-7000-8000-000000000303'
+$$, '23514', NULL, 'sender_domain_default_verified_ck rejects is_default = true on pending domain');
+
+UPDATE ludy_email.sender_domain
+   SET is_default = true,
+       dmarc_policy = 'quarantine'
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000301';
+
+SELECT throws_ok($$
+  UPDATE ludy_email.sender_domain
+     SET is_default = true
+   WHERE org_id = current_setting('test.o_a')::uuid
+     AND id = '00000000-0000-7000-8000-000000000302'
+$$, '23505', NULL, 'sender_domain_org_default_uidx enforces at most one default domain per org');
+ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard;
+
+SELECT ok(
+  (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'domain') = 'older.acme-v12.test'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'isDefault')::boolean = true
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'dmarcPolicy') = 'quarantine'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 1 ->> 'isDefault')::boolean = false
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL) -> 'senderDomain' ->> 'domain') = 'older.acme-v12.test',
+  'explicit is_default overrides newest verified domain in api_v1_domains_list and 3-arg resolve_send_context'
+);
+
+SELECT ok(
+  (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'NEWEST.acme-v12.test.') -> 'senderDomain' ->> 'domain') = 'newest.acme-v12.test'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'pending.acme-v12.test') ->> 'status') = 'sender_domain_not_verified'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'unknown.acme-v12.test') ->> 'status') = 'sender_domain_not_verified'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('5', 64), NULL, NULL, 'older.acme-v12.test') ->> 'status') = 'sender_domain_not_verified',
+  '4-arg api_v1_resolve_send_context picks verified fromDomain and rejects pending, unknown, or cross-org domains'
+);
+
+ALTER TABLE ludy_email.marketing_setting DISABLE TRIGGER b_marketing_setting_guard;
+UPDATE ludy_email.marketing_setting
+   SET api_daily_send_cap = 10,
+       api_guard_paused_at = now(),
+       api_guard_pause_reason = 'hard_bounce_rate',
+       api_guard_complaint_rate = 0,
+       api_guard_bounce_rate = 0.08
+ WHERE org_id = current_setting('test.o_a')::uuid;
+ALTER TABLE ludy_email.marketing_setting ENABLE ALWAYS TRIGGER b_marketing_setting_guard;
+
+SELECT ok(
+  (ludy_email.api_v1_send(
+    repeat('1', 64),
+    'idem-key-guard-blocked',
+    repeat('9', 64),
+    'buyer3@example.test',
+    'Blocked Order',
+    'older.acme-v12.test',
+    '{"subject":"Blocked Order","preheader":"","locale":"en","blocks":[{"type":"text","text":"Blocked"}],"fromName":"Org A","fromAddress":"noreply@older.acme-v12.test","orgName":"Org A"}'::jsonb,
+    'email.api_v1'
+  ) ->> 'status') = 'api_sending_paused_health_guard'
+  AND (SELECT sent_count FROM ludy_email.api_daily_usage WHERE org_id = current_setting('test.o_a')::uuid AND day = (now() AT TIME ZONE 'UTC')::date) = 1
+  AND (ludy_email.api_v1_send(
+    repeat('1', 64),
+    'idem-key-1',
+    repeat('c', 64),
+    'buyer@example.test',
+    'Order 1001',
+    'example.test',
+    '{"subject":"Order 1001","preheader":"","locale":"en","blocks":[{"type":"text","text":"Confirmed"}],"fromName":"Org A","fromAddress":"noreply@example.test","orgName":"Org A"}'::jsonb,
+    'email.api_v1'
+  ) ->> 'status') = 'ok',
+  'api_v1_send refuses new sends with api_sending_paused_health_guard without consuming daily cap while replaying prior idempotent sends'
+);
+
+-- ---------------------------------------------------------------------------
+-- 6. Zero-downtime API key rotation & request_count telemetry (#10876)
+-- ---------------------------------------------------------------------------
+SELECT has_column('ludy_kernel', 'api_key', 'request_count', 'ludy_kernel.api_key has request_count column');
+SELECT has_column('ludy_kernel', 'api_key', 'rotated_from_id', 'ludy_kernel.api_key has rotated_from_id column');
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_kernel.api_key_rotate(uuid, uuid, text, text, text, timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_kernel.api_key_rotate(uuid, uuid, text, text, text, timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_kernel.api_key_rotate(uuid, uuid, text, text, text, timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_kernel.api_key_rotate(uuid, uuid, text, text, text, timestamptz)', 'EXECUTE'),
+  'api_key_rotate is executable by ludy_app only'
+);
+
+SELECT set_config(
+  'test.rc_before',
+  (SELECT request_count::text FROM ludy_kernel.api_key WHERE org_id = current_setting('test.o_a')::uuid AND id = '00000000-0000-7000-8000-000000000101'),
+  true
+);
+SELECT ludy_kernel.api_key_authenticate(repeat('1', 64), 'email');
+SELECT is(
+  (SELECT request_count FROM ludy_kernel.api_key WHERE org_id = current_setting('test.o_a')::uuid AND id = '00000000-0000-7000-8000-000000000101'),
+  current_setting('test.rc_before')::bigint + 1,
+  'api_key_authenticate atomically increments request_count on active key'
+);
+
+UPDATE ludy_kernel.tenant
+   SET apps_off = ARRAY['email']::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
+SELECT ludy_kernel.api_key_authenticate(repeat('1', 64), 'email');
+UPDATE ludy_kernel.tenant
+   SET apps_off = '{}'::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
+SELECT is(
+  (SELECT request_count FROM ludy_kernel.api_key WHERE org_id = current_setting('test.o_a')::uuid AND id = '00000000-0000-7000-8000-000000000101'),
+  current_setting('test.rc_before')::bigint + 1,
+  'api_key_authenticate does not increment request_count when email app is off'
+);
+
+-- Enter sealed owner context for org A to test ludy_kernel.api_key_rotate
+SELECT ludy_kernel.enter_context(current_setting('test.u_a')::uuid, current_setting('test.o_a')::uuid);
+
+SELECT set_config(
+  'test.rot_24h',
+  ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000101'::uuid,
+    '00000000-0000-7000-8000-000000000111'::uuid,
+    'ludy_ak_rot10001',
+    repeat('a', 64),
+    '24h',
+    NULL
+  )::text,
+  true
+);
+
+SELECT ok(
+  (current_setting('test.rot_24h')::jsonb -> 'key' ->> 'id') = '00000000-0000-7000-8000-000000000111'
+  AND (current_setting('test.rot_24h')::jsonb -> 'key' ->> 'name') = 'Full A'
+  AND (current_setting('test.rot_24h')::jsonb -> 'key' ->> 'rotatedFromId') = '00000000-0000-7000-8000-000000000101'
+  AND (current_setting('test.rot_24h')::jsonb -> 'key' ->> 'requestCount')::bigint = 0
+  AND (current_setting('test.rot_24h')::jsonb -> 'previousKey' ->> 'name') LIKE 'Full A (rotated %)'
+  AND (current_setting('test.rot_24h')::jsonb -> 'previousKey' ->> 'revokedAt') IS NULL
+  AND (current_setting('test.rot_24h')::jsonb -> 'previousKey' ->> 'expiresAt') IS NOT NULL,
+  'api_key_rotate with 24h grace keeps old key active with rotated suffix and links new key via rotatedFromId'
+);
+
+-- Clear user context briefly via superuser to authenticate both keys (api_key_authenticate rejects user context)
+SELECT set_config('ludy.ctx', '', true), set_config('ludy.ctx_seal', '', true);
+SELECT ok(
+  (ludy_kernel.api_key_authenticate(repeat('1', 64), 'email') ->> 'status') = 'ok'
+  AND (ludy_kernel.api_key_authenticate(repeat('a', 64), 'email') ->> 'status') = 'ok',
+  'api_key_authenticate accepts both old key (during 24h grace) and new rotated key'
+);
+
+-- Re-seal owner context via ctx_write for second rotation same UTC date + immediate rotation + error guards
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'user',
+  'user', current_setting('test.u_a')::uuid,
+  'role', 'owner',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
+
+SELECT throws_ok($$
+  SELECT ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000101'::uuid,
+    '00000000-0000-7000-8000-000000000117'::uuid,
+    'ludy_ak_rot70007',
+    repeat('9', 64),
+    '24h',
+    NULL
+  )
+$$, '22023', 'API_KEY_ALREADY_ROTATED', 'api_key_rotate rejects already-rotated key still in grace window');
+
+SELECT set_config(
+  'test.rot_second',
+  ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000111'::uuid,
+    '00000000-0000-7000-8000-000000000112'::uuid,
+    'ludy_ak_rot20002',
+    repeat('b', 64),
+    '72h',
+    NULL
+  )::text,
+  true
+);
+
+SELECT ok(
+  (current_setting('test.rot_second')::jsonb -> 'key' ->> 'name') = 'Full A'
+  AND (current_setting('test.rot_second')::jsonb -> 'previousKey' ->> 'name') LIKE 'Full A (rotated % #2)',
+  'second rotation on the same UTC date appends #2 suffix without unique name collision'
+);
+
+SELECT set_config(
+  'test.rot_imm',
+  ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000102'::uuid,
+    '00000000-0000-7000-8000-000000000113'::uuid,
+    'ludy_ak_rot30003',
+    repeat('c', 64),
+    'immediate',
+    NULL
+  )::text,
+  true
+);
+
+SELECT ok(
+  (current_setting('test.rot_imm')::jsonb -> 'key' ->> 'id') = '00000000-0000-7000-8000-000000000113'
+  AND (current_setting('test.rot_imm')::jsonb -> 'previousKey' ->> 'revokedAt') IS NOT NULL,
+  'api_key_rotate with immediate grace revokes source key immediately'
+);
+
+SELECT set_config('ludy.ctx', '', true), set_config('ludy.ctx_seal', '', true);
+SELECT is(
+  (ludy_kernel.api_key_authenticate(repeat('2', 64), 'email') ->> 'status'),
+  'unauthorized',
+  'api_key_authenticate rejects immediately-rotated source key'
+);
+
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'user',
+  'user', current_setting('test.u_a')::uuid,
+  'role', 'owner',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
+
+SELECT throws_ok($$
+  SELECT ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000103'::uuid,
+    '00000000-0000-7000-8000-000000000114'::uuid,
+    'ludy_ak_rot40004',
+    repeat('d', 64),
+    '24h',
+    NULL
+  )
+$$, '22023', 'API_KEY_ALREADY_REVOKED', 'api_key_rotate rejects already-revoked source key');
+
+SELECT throws_ok($$
+  SELECT ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000104'::uuid,
+    '00000000-0000-7000-8000-000000000115'::uuid,
+    'ludy_ak_rot50005',
+    repeat('e', 64),
+    '24h',
+    NULL
+  )
+$$, '22023', 'API_KEY_EXPIRED', 'api_key_rotate rejects expired source key');
+
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'user',
+  'user', current_setting('test.u_a')::uuid,
+  'agent', '00000000-0000-7000-8000-000000000999'::uuid,
+  'role', 'owner',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
+
+SELECT throws_ok($$
+  SELECT ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000112'::uuid,
+    '00000000-0000-7000-8000-000000000116'::uuid,
+    'ludy_ak_rot60006',
+    repeat('f', 64),
+    '24h',
+    NULL
+  )
+$$, '42501', 'API_KEY_FORBIDDEN', 'api_key_rotate rejects agent callers');
 SELECT * FROM finish();

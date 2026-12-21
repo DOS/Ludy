@@ -34,7 +34,7 @@ test('self-host mode (EXTERNAL_ORG_SYNC_MODE=off) renders org switcher, Settings
   const first = await createOrg(page, 'Công ty Tự Chủ Một');
   await page.goto('/onboarding');
   const second = await createOrg(page, 'Công ty Tự Chủ Hai');
-  await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
 
   // Multi-org without activeOrgId lands on /clients.
   await page.goto('/');
@@ -60,7 +60,7 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
   const localSlug = await createOrg(page, 'Công ty Nội Bộ');
   await page.goto('/onboarding');
   const syncedSlug = await createOrg(page, 'Công ty Đồng Bộ OIDC');
-  await expect(page).toHaveURL(new RegExp(`/${syncedSlug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${syncedSlug}/vy$`));
 
   // Link the second org in ludy_kernel.org_external_link so kernel.org.get returns externallySynced: true.
   exec(
@@ -89,7 +89,7 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
 
   await test.step('landing on / routes cleanly to activeOrgId overview', async () => {
     await page.goto('/');
-    await expect(page).toHaveURL(new RegExp(`/${syncedSlug}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${syncedSlug}/vy$`));
   });
 
   await test.step('Org Switcher displays synced-org badge only on the externally synced org', async () => {

@@ -11,6 +11,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, withIntakeAiApplyAuth, type FinanceCommandList, type FinanceQueryList, type IntakeAiApplyGrant } from './intake.ts';
@@ -40,7 +41,18 @@ import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } fro
 import { bankBalanceCheck } from './bank-balance-check.ts';
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
-import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
+import {
+  bankStatementConfirm,
+  bankStatementLines,
+  bankStatementParsePdfTarget,
+  bankStatementReject,
+  bankStatementStage,
+} from './bank-statement-file.ts';
+export {
+  parseUploadedBankStatementPdf,
+  type BankStatementParsePdfTarget,
+  type ParseUploadedBankStatementPdfDeps,
+} from './bank-statement-file.ts';
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
 import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
@@ -83,7 +95,11 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
-import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
+import {
+  financeManagerialPnlQuery,
+  financeSupplierRiskScanQuery,
+  financeTaxRiskAuditQuery,
+} from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
@@ -356,7 +372,7 @@ export { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketpl
 export type { MarketplaceProposalFacts } from './marketplace-proposal-facts.ts';
 export type { OriginalsFacts } from './original-difference.ts';
 export { readMarketplaceIncomeFile, recordMarketplaceIncomeReadFailure, type MarketplaceIncomeFileDeps } from './marketplace-income.ts';
-export { NOT_A_STATEMENT, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
+export { NOT_A_STATEMENT, pdfStatementFileRows, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
 export {
   checkPortalList,
   firstPerOutcome,
@@ -489,24 +505,33 @@ export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
 export * from './domain/fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
+export * from './domain/pdf-bank-statement-parser.ts';
+export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
 export {
+  parseUploadedTaxFilingReceipt,
   readVerifiedTaxFilingReceipt,
   taxFilingReceiptCommands,
   taxFilingReceiptList,
   taxFilingReceiptMeta,
+  taxFilingReceiptParseTarget,
   taxFilingReceiptQueries,
   taxFilingReceiptRecord,
   zTaxFilingReceiptListInput,
   zTaxFilingReceiptMetaInput,
+  zTaxFilingReceiptParseInput,
   zTaxFilingReceiptRecordInput,
+  type ParseUploadedTaxFilingReceiptDeps,
   type TaxFilingReceiptListInput,
   type TaxFilingReceiptListItem,
   type TaxFilingReceiptListResult,
   type TaxFilingReceiptMeta,
   type TaxFilingReceiptMetaInput,
+  type TaxFilingReceiptParseInput,
+  type TaxFilingReceiptParseResult,
+  type TaxFilingReceiptParseTarget,
   type TaxFilingReceiptRecordInput,
   type TaxFilingReceiptRecordResult,
 } from './tax-filing-receipt.ts';
@@ -603,12 +628,16 @@ export {
 } from './carry-forward.ts';
 export {
   financeManagerialPnlPeriod,
+  financeSupplierRiskScan,
   financeTaxRiskAuditPeriod,
   zManagerialPnlPeriodInput,
+  zSupplierRiskScanInput,
   zTaxRiskAuditPeriodInput,
   type ManagerialPnlPeriodInput,
+  type SupplierRiskScanInput,
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
+export * from './domain/supplier-risk.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -673,6 +702,7 @@ export const financeQueries: FinanceQueryList = [
   ...bankAccountNumberQueries,
   bankStatementStage,
   bankStatementLines,
+  bankStatementParsePdfTarget,
   ...statementsHtkkQueries,
   fileForExtraction,
   purchaseLookup,
@@ -708,6 +738,7 @@ export const financeQueries: FinanceQueryList = [
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeTaxRiskAuditQuery,
+  financeSupplierRiskScanQuery,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
@@ -836,6 +867,7 @@ export const financeQueries: FinanceQueryList = [
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeTaxCalendarHubQuery,
+  financeFixedAssetCapitalizationGuardQuery,
   printPayload,
 ];
 export {
@@ -887,6 +919,7 @@ export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
+export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';
 export * from './domain/fct.ts';
 export * from './domain/fct-01ntnn-xml.ts';

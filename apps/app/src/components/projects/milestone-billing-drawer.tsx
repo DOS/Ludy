@@ -15,6 +15,7 @@ import {
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -45,6 +46,7 @@ import {
   type ProjectAcceptanceCompletedTask,
 } from '../project-acceptance-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectPortalCashCsatVyDialog } from './project-portal-cash-csat-vy-dialog.tsx';
 
 export interface MilestoneBillingDrawerProject {
   id: string;
@@ -102,6 +104,17 @@ function resolveVatRateFromPayload(payload: Record<string, unknown> | null): Pro
   return '8%';
 }
 
+function hasPositiveRemainingAmount(milestone: ProjectMilestone): boolean {
+  const target = milestone.billedAmount ?? milestone.billableAmount;
+  if (!target) return false;
+  try {
+    const remaining = new Decimal(target).minus(new Decimal(milestone.collectedAmount ?? '0'));
+    return remaining.gt(0);
+  } catch {
+    return false;
+  }
+}
+
 function MilestoneBillingDrawerContent({
   onOpenChange,
   project,
@@ -117,6 +130,7 @@ function MilestoneBillingDrawerContent({
 }: Omit<MilestoneBillingDrawerProps, 'open' | 'milestone'> & { milestone: ProjectMilestone }) {
   const t = useTranslations('projects');
   const ta = useTranslations('projects.acceptance');
+  const tv = useTranslations('projects.portal.vyCashCsat');
   const tc = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
@@ -146,6 +160,7 @@ function MilestoneBillingDrawerContent({
     liveData?.items.find((item) => item.milestoneId === milestone.id) ?? null;
 
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
+  const [vyPaymentNudgeOpen, setVyPaymentNudgeOpen] = useState(false);
   const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>('8%');
   const [invoiceRef, setInvoiceRef] = useState(milestone.invoiceRef ?? '');
   const [createPaymentIntent, setCreatePaymentIntent] = useState(false);
@@ -155,6 +170,7 @@ function MilestoneBillingDrawerContent({
     setVatRate('8%');
     setCreatePaymentIntent(false);
     setAcceptanceOpen(false);
+    setVyPaymentNudgeOpen(false);
   }, [slug, project.id, milestone.id, milestone.invoiceRef]);
 
   const invalidateAll = async () => {
@@ -261,6 +277,12 @@ function MilestoneBillingDrawerContent({
     milestone.billableAmount !== null &&
     !isInvoicedOrCollected &&
     pendingProposalId === null;
+
+  const canDraftVyPaymentNudge =
+    canManage &&
+    !isArchived &&
+    (msBillingStatus === 'invoiced' || msBillingStatus === 'partially_collected') &&
+    hasPositiveRemainingAmount(milestone);
 
   const canCreatePaymentIntentOption = effectiveFinanceEnabled && msCurrency === 'VND';
   const mutationError =
@@ -372,6 +394,20 @@ function MilestoneBillingDrawerContent({
                 <p className="text-xs text-muted-foreground" data-testid="milestone-drawer-invoice-ref">
                   {t('softwareMeta.milestoneBillingInvoiceRefPrefix', { ref: milestone.invoiceRef })}
                 </p>
+              )}
+              {canDraftVyPaymentNudge && (
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    data-testid="milestone-drawer-vy-payment-nudge-btn"
+                    onClick={() => setVyPaymentNudgeOpen(true)}
+                  >
+                    {tv('modes.payment_nudge.triggerBtn')}
+                  </Button>
+                </div>
               )}
             </section>
 
@@ -682,6 +718,17 @@ function MilestoneBillingDrawerContent({
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      {vyPaymentNudgeOpen && canDraftVyPaymentNudge && (
+        <ProjectPortalCashCsatVyDialog
+          open
+          onOpenChange={setVyPaymentNudgeOpen}
+          slug={slug}
+          projectId={project.id}
+          mode="payment_nudge"
+          milestoneId={milestone.id}
+        />
+      )}
 
       {acceptanceOpen && !isPrivate && effectiveSignEnabled && (
         <ProjectAcceptanceSignHandoff

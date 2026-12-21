@@ -1972,21 +1972,396 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(await orgBDomainsRes.json()).toMatchObject({ domains: [], verifiedCount: 0 });
   });
 
-  it('enforces per-key and per-IP rate limits and cleans up api_key + api_daily_usage on org_purge', async () => {
+  it('supports explicit fromDomain selection, default sender domain precedence, and 7-day API deliverability guard pause/resume (#10875)', async () => {
+    const mailDomainId = await admin(async (c) => {
+      const existing = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sender_domain WHERE org_id = $1 AND domain = 'mail.acme-test.example'`,
+        [orgA.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'notify.acme-test.example', 'pending', $2, 'ludy2', $3, $4)`,
+        [orgA.orgId, 'e'.repeat(32), 'E'.repeat(128), owner.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'orgb.acme-test.example', 'pending', $2, 'ludy3', $3, $4)`,
+        [orgB.orgId, 'f'.repeat(32), 'F'.repeat(128), foreignOwner.userId],
+      );
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  dmarc_policy = 'reject',
+                  verified_at = now() + interval '1 minute',
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'notify.acme-test.example'`,
+          [orgA.orgId],
+        );
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  dmarc_policy = 'quarantine',
+                  verified_at = now(),
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'orgb.acme-test.example'`,
+          [orgB.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+      return existing.rows[0]!.id;
+    });
+
+    // Pin older mail.acme-test.example as explicit default over newer notify.acme-test.example.
+    const setDefaultRes = await rpc<{ id: string; isDefault: boolean }>(
+      'email/setDefaultDomain',
+      owner,
+      { id: mailDomainId, idempotencyKey: randomUUID() },
+    );
+    expect(setDefaultRes.status).toBe(200);
+    expect(setDefaultRes.body).toMatchObject({ id: mailDomainId, isDefault: true });
+
+    const domainsAfterDefault = await apiGet('/api/v1/email/domains', `Bearer ${readOnlySecret}`);
+    expect(domainsAfterDefault.status).toBe(200);
+    const domainsBody = (await domainsAfterDefault.json()) as {
+      domains: Array<{ domain: string; isDefault: boolean; dmarcPolicy: string | null }>;
+    };
+    expect(domainsBody.domains[0]).toMatchObject({ domain: 'mail.acme-test.example', isDefault: true });
+    expect(domainsBody.domains[1]).toMatchObject({
+      domain: 'notify.acme-test.example',
+      isDefault: false,
+      dmarcPolicy: 'reject',
+    });
+
+    // Omitting fromDomain uses the org's explicit default verified domain.
+    const defaultSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'default-domain@example.com', subject: 'Default domain send', text: 'Uses default domain.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'from-domain-default-1', targetApp: appProd },
+    );
+    expect(defaultSend.status).toBe(202);
+    const defaultSendBody = (await defaultSend.json()) as { messageId: string };
+    const defaultRow = await admin(async (c) =>
+      (
+        await c.query<{ payload: Record<string, unknown> }>(
+          'SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, defaultSendBody.messageId],
+        )
+      ).rows[0]!,
+    );
+    expect(defaultRow.payload.fromAddress).toBe('noreply@mail.acme-test.example');
+
+    // Explicit fromDomain (case-insensitive, trailing dot normalized) selects notify.acme-test.example.
+    const explicitSend = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'explicit-domain@example.com',
+        fromDomain: 'NOTIFY.acme-test.example.',
+        fromLocalPart: 'alerts',
+        subject: 'Explicit domain send',
+        text: 'Uses secondary verified domain.',
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'from-domain-explicit-1', targetApp: appProd },
+    );
+    expect(explicitSend.status).toBe(202);
+    const explicitSendBody = (await explicitSend.json()) as { messageId: string };
+    const explicitRow = await admin(async (c) =>
+      (
+        await c.query<{ payload: Record<string, unknown> }>(
+          'SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, explicitSendBody.messageId],
+        )
+      ).rows[0]!,
+    );
+    expect(explicitRow.payload.fromAddress).toBe('alerts@notify.acme-test.example');
+
+    // Pending, unknown, and cross-org fromDomain values all fail closed with 422 SENDER_DOMAIN_NOT_VERIFIED.
+    for (const [idx, badDomain] of ['pending.acme-test.example', 'missing.acme-test.example', 'orgb.acme-test.example'].entries()) {
+      const badRes = await apiPost(
+        '/api/v1/email/send',
+        { to: 'bad-domain@example.com', fromDomain: badDomain, subject: 'Bad domain', text: 'Should reject.' },
+        { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: `from-domain-bad-${idx}`, targetApp: appProd },
+      );
+      expect(badRes.status, badDomain).toBe(422);
+      assertNoStoreHeaders(badRes);
+      expect(await badRes.json()).toMatchObject({ code: 'SENDER_DOMAIN_NOT_VERIFIED' });
+    }
+
+    // Pause the 7-day External API deliverability guard -> POST /api/v1/email/send fails with 422 API_SENDING_PAUSED_HEALTH_GUARD.
+    await admin(async (c) => {
+      await c.query('ALTER TABLE ludy_email.marketing_setting DISABLE TRIGGER b_marketing_setting_guard');
+      try {
+        await c.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, api_guard_paused_at, api_guard_pause_reason, api_guard_complaint_rate, api_guard_bounce_rate)
+           VALUES ($1, now(), 'hard_bounce_rate', 0, 0.08)
+           ON CONFLICT (org_id) DO UPDATE
+             SET api_guard_paused_at = EXCLUDED.api_guard_paused_at,
+                 api_guard_pause_reason = EXCLUDED.api_guard_pause_reason,
+                 api_guard_complaint_rate = EXCLUDED.api_guard_complaint_rate,
+                 api_guard_bounce_rate = EXCLUDED.api_guard_bounce_rate`,
+          [orgA.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.marketing_setting ENABLE ALWAYS TRIGGER b_marketing_setting_guard');
+      }
+    });
+
+    const pausedRes = await apiPost(
+      '/api/v1/email/send',
+      { to: 'paused@example.com', subject: 'Guard paused', text: 'Should refuse.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'guard-paused-1' },
+    );
+    expect(pausedRes.status).toBe(422);
+    assertNoStoreHeaders(pausedRes);
+    expect(await pausedRes.json()).toMatchObject({ code: 'API_SENDING_PAUSED_HEALTH_GUARD' });
+
+    // Owner resumes the External API guard via authenticated RPC -> sends succeed again.
+    const resumeRes = await rpc<{ resumed: boolean; resumedAt: string | null }>(
+      'email/resumeApiGuard',
+      owner,
+      { idempotencyKey: randomUUID() },
+    );
+    expect(resumeRes.status).toBe(200);
+    expect(resumeRes.body.resumed).toBe(true);
+    expect(resumeRes.body.resumedAt).toBeTruthy();
+
+    const resumedSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'resumed@example.com', subject: 'Guard resumed', text: 'Accepted after resume.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'guard-resumed-1' },
+    );
+    expect(resumedSend.status).toBe(202);
+  });
+
+  it('supports zero-downtime API key rotation with grace window, request_count telemetry, MFA step-up, and X-RateLimit-* headers (#10876)', async () => {
+    const srcCreated = await rpc<{
+      apiKey: { id: string; name: string; scopes: string[]; requestCount: number; rotatedFromId: string | null };
+      secret: string;
+    }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Rotation Lifecycle Key', scopes: ['email:read', 'email:send'] },
+    );
+    expect(srcCreated.status).toBe(200);
+    expect(srcCreated.body.apiKey.requestCount).toBe(0);
+    expect(srcCreated.body.apiKey.rotatedFromId).toBeNull();
+    const oldKeyId = srcCreated.body.apiKey.id;
+    const oldSecret = srcCreated.body.secret;
+
+    // Member and viewer cannot rotate keys; MCP actor cannot invoke kernel.api_key.rotate.
+    for (const denied of [member, viewer]) {
+      const deniedRot = await rpc('org/apiKeys/rotate', denied, {
+        apiKeyId: oldKeyId,
+        graceWindow: '24h',
+      });
+      expect(deniedRot.status).toBe(403);
+    }
+    await expect(
+      runtime.execute(
+        'kernel.api_key.rotate',
+        {
+          apiKeyId: oldKeyId,
+          keyPrefix: 'ludy_ak_mcpdenied',
+          keySha256: 'a'.repeat(64),
+          graceWindow: '24h',
+          expiresAt: null,
+        },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: { grantId: randomUUID(), clientId: 'mcp-test-client', clientName: 'MCP Test', scopes: ['email:write'] },
+          },
+          orgId: orgA.orgId,
+        },
+      ),
+    ).rejects.toThrow();
+
+    // Stale aal2 MFA is rejected with 403 STEP_UP_REQUIRED.
+    const nowS = Math.floor(Date.now() / 1000);
+    const staleRot = await rpc(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: oldKeyId, graceWindow: '24h' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS - 600 },
+    );
+    expect(staleRot.status).toBe(403);
+
+    // Fresh aal2 MFA rotates with 24h grace window.
+    const rotated24h = await rpc<{
+      apiKey: {
+        id: string;
+        name: string;
+        keyPrefix: string;
+        scopes: string[];
+        requestCount: number;
+        rotatedFromId: string | null;
+      };
+      previousKey: {
+        id: string;
+        name: string;
+        revokedAt: string | null;
+        expiresAt: string | null;
+      };
+      secret: string;
+    }>(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: oldKeyId, graceWindow: '24h' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(rotated24h.status).toBe(200);
+    expect(rotated24h.body.secret).toMatch(/^ludy_ak_[A-Za-z0-9_-]{32,64}$/);
+    expect(rotated24h.body.secret).not.toBe(oldSecret);
+    expect(rotated24h.body.apiKey.keyPrefix).toBe(rotated24h.body.secret.slice(0, 16));
+    expect(rotated24h.body.apiKey.name).toBe('Rotation Lifecycle Key');
+    expect(rotated24h.body.apiKey.scopes).toEqual(['email:read', 'email:send']);
+    expect(rotated24h.body.apiKey.rotatedFromId).toBe(oldKeyId);
+    expect(rotated24h.body.apiKey.requestCount).toBe(0);
+    expect(rotated24h.body.previousKey.id).toBe(oldKeyId);
+    expect(rotated24h.body.previousKey.name).toMatch(/^Rotation Lifecycle Key \(rotated \d{4}-\d{2}-\d{2}\)$/);
+    expect(rotated24h.body.previousKey.revokedAt).toBeNull();
+    expect(rotated24h.body.previousKey.expiresAt).toBeTruthy();
+
+    const { id: newKeyId } = rotated24h.body.apiKey;
+    const nextBearerTok = rotated24h.body.secret;
+
+    // Zero cleartext rotated secret persisted anywhere in Postgres.
+    const secretLeaks = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT (
+               (SELECT count(*) FROM ludy_kernel.api_key WHERE org_id = $1 AND (name LIKE '%' || $2 || '%' OR key_prefix = $2 OR key_sha256 = $2))
+               + (SELECT count(*) FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE '%' || $2 || '%')
+               + (SELECT count(*) FROM ludy_kernel.outbox_event WHERE org_id = $1 AND payload::text LIKE '%' || $2 || '%')
+               + (SELECT count(*) FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND response::text LIKE '%' || $2 || '%')
+             )::text AS n`,
+            [orgA.orgId, nextBearerTok],
+          )
+        ).rows[0]!.n,
+      ),
+    );
+    expect(secretLeaks).toBe(0);
+
+    // During 24h grace window, both old and new keys authenticate, emit X-RateLimit-* headers, and increment request_count.
+    const oldCall = await apiGet('/api/v1/email/domains', `Bearer ${oldSecret}`, app, '198.51.100.81');
+    expect(oldCall.status).toBe(200);
+    assertNoStoreHeaders(oldCall);
+    const oldLimit = Number(oldCall.headers.get('x-ratelimit-limit'));
+    const oldRemaining = Number(oldCall.headers.get('x-ratelimit-remaining'));
+    const oldReset = Number(oldCall.headers.get('x-ratelimit-reset'));
+    expect(Number.isInteger(oldLimit) && oldLimit > 0).toBe(true);
+    expect(Number.isInteger(oldRemaining) && oldRemaining >= 0 && oldRemaining < oldLimit).toBe(true);
+    expect(Number.isInteger(oldReset) && oldReset >= Math.floor(Date.now() / 1000)).toBe(true);
+
+    const newCall1 = await apiGet('/api/v1/email/domains', `Bearer ${nextBearerTok}`, app, '198.51.100.82');
+    expect(newCall1.status).toBe(200);
+    const newRem1 = Number(newCall1.headers.get('x-ratelimit-remaining'));
+
+    const newCall2 = await apiGet('/api/v1/email/domains', `Bearer ${nextBearerTok}`, app, '198.51.100.82');
+    expect(newCall2.status).toBe(200);
+    const newRem2 = Number(newCall2.headers.get('x-ratelimit-remaining'));
+    expect(newRem2).toBe(newRem1 - 1);
+
+    const listedAfterCalls = await rpc<{
+      items: Array<{ id: string; requestCount: number; rotatedFromId: string | null }>;
+    }>('org/apiKeys/list', owner, {});
+    expect(listedAfterCalls.status).toBe(200);
+    expect(listedAfterCalls.body.items.find((k) => k.id === oldKeyId)?.requestCount).toBe(1);
+    expect(listedAfterCalls.body.items.find((k) => k.id === newKeyId)?.requestCount).toBe(2);
+    expect(listedAfterCalls.body.items.find((k) => k.id === newKeyId)?.rotatedFromId).toBe(oldKeyId);
+
+    // Double-rotating the source key while it is still active in its 24h grace window returns 409 API_KEY_ALREADY_ROTATED.
+    const doubleRotate = await rpc(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: oldKeyId, graceWindow: '24h' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(doubleRotate.status).toBe(409);
+
+    // Expiring the old grace key rejects old secret with 401 while new secret continues working.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.api_key SET expires_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, oldKeyId],
+      ),
+    );
+    expect((await apiGet('/api/v1/email/domains', `Bearer ${oldSecret}`, app, '198.51.100.81')).status).toBe(401);
+    expect((await apiGet('/api/v1/email/domains', `Bearer ${nextBearerTok}`, app, '198.51.100.82')).status).toBe(200);
+
+    // Immediate rotation revokes the source key at once; rotating an already-revoked key returns 409.
+    const rotatedImm = await rpc<{
+      apiKey: { id: string; rotatedFromId: string | null };
+      previousKey: { id: string; revokedAt: string | null };
+      secret: string;
+    }>(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: newKeyId, graceWindow: 'immediate' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(rotatedImm.status).toBe(200);
+    expect(rotatedImm.body.previousKey.revokedAt).toBeTruthy();
+    expect(rotatedImm.body.apiKey.rotatedFromId).toBe(newKeyId);
+    expect((await apiGet('/api/v1/email/domains', `Bearer ${nextBearerTok}`, app, '198.51.100.82')).status).toBe(401);
+    expect((await apiGet('/api/v1/email/domains', `Bearer ${rotatedImm.body.secret}`, app, '198.51.100.82')).status).toBe(200);
+
+    const rotAlreadyRevoked = await rpc(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: newKeyId, graceWindow: '24h' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(rotAlreadyRevoked.status).toBe(409);
+  });
+
+  it('enforces per-key and per-IP rate limits with X-RateLimit-* headers and cleans up rotated api_key + api_daily_usage on org_purge', async () => {
     const k1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
     expect(k1.status).toBe(404);
+    expect(k1.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(k1.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(Number(k1.headers.get('x-ratelimit-reset'))).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000));
     const k2 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
     expect(k2.status).toBe(429);
     expect(k2.headers.get('retry-after')).toBeTruthy();
+    expect(k2.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(k2.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(Number(k2.headers.get('x-ratelimit-reset'))).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000));
     expect(await k2.json()).toMatchObject({ code: 'RATE_LIMITED' });
 
     const ip1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightIp, '198.51.100.72');
     expect(ip1.status).toBe(404);
+    expect(ip1.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(ip1.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(Number(ip1.headers.get('x-ratelimit-reset'))).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000));
     const ip2 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightIp, '198.51.100.72');
     expect(ip2.status).toBe(429);
     expect(ip2.headers.get('retry-after')).toBeTruthy();
+    expect(ip2.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(ip2.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(Number(ip2.headers.get('x-ratelimit-reset'))).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000));
 
-    // Verify ludy_kernel.org_purge cleanly deletes an org holding ludy_kernel.api_key and ludy_email.api_daily_usage rows.
+    // Verify ludy_kernel.org_purge cleanly deletes an org holding rotated ludy_kernel.api_key and ludy_email.api_daily_usage rows.
     const purgeOrg = await createOrg(runtime, asUser(owner), 'Cong ty Purge Email API');
     const purgeKey = await rpc<{ apiKey: { id: string }; secret: string }>(
       'org/apiKeys/create',
@@ -1996,10 +2371,18 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     );
     expect(purgeKey.status).toBe(200);
 
+    const purgeRotated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: purgeKey.body.apiKey.id, graceWindow: '24h' },
+      purgeOrg.slug,
+    );
+    expect(purgeRotated.status).toBe(200);
+
     const purgeSend = await apiPost(
       '/api/v1/email/send',
       { to: 'purge@example.com', subject: 'Purge usage seed', text: 'Seed daily usage row' },
-      { bearer: `Bearer ${purgeKey.body.secret}`, idempotencyKey: 'purge-seed-1' },
+      { bearer: `Bearer ${purgeRotated.body.secret}`, idempotencyKey: 'purge-seed-1' },
     );
     expect(purgeSend.status).toBe(202);
 

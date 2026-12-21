@@ -39,6 +39,10 @@ import {
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
 import {
+  zProjectPortalCashCsatVyDraftInput,
+  zProjectPortalCashCsatVyDraftResult,
+} from './projects-portal-cash-csat.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -321,6 +325,18 @@ import {
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zProjectCashForecastUpcomingInflowsInput,
+  zProjectCashForecastUpcomingInflowsResult,
+  zProjectRetainerMonthEndConsoleInput,
+  zProjectRetainerMonthEndConsoleResult,
+  zProjectRetainerBatchMonthEndRolloverInput,
+  zProjectRetainerBatchMonthEndRolloverResult,
+  zProjectRetainerBatchSpawnNextMonthTasksInput,
+  zProjectRetainerBatchSpawnNextMonthTasksResult,
+  zProjectRetainerBatchRequestBillingProposalsInput,
+  zProjectRetainerBatchRequestBillingProposalsResult,
+  zProjectRetainerMonthEndBriefInput,
+  zProjectRetainerMonthEndBriefResult,
   zTeamworkMobileDailyBriefInput,
   zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
@@ -571,6 +587,10 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateResult,
   zProjectIntakeFormUpdateRpcInput,
+  zProjectPortalCsatListInput,
+  zProjectPortalCsatListResult,
+  zProjectPortalCsatResolveInput,
+  zProjectPortalCsatResolveResult,
   zProjectPortalDocRequestCreateInput,
   zProjectPortalDocRequestDeleteInput,
   zProjectPortalDocRequestDeleteResult,
@@ -598,6 +618,8 @@ import {
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkCreateResult,
   zProjectPortalLinkListInput,
+  zProjectPortalPaymentBankOptionsInput,
+  zProjectPortalPaymentBankOptionsResult,
   zProjectPortalLinkListResult,
   zProjectPortalLinkMutateResult,
   zProjectPortalLinkRevokeInput,
@@ -658,7 +680,9 @@ import {
   zRoadmapSignalRollupResult,
 } from './projects-roadmap.ts';
 import {
+  PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE,
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
+  validProjectTriageSourceMessage,
   validProjectTriageSourcePair,
   zProjectIntakeReplyDraftInput,
   zProjectIntakeReplyDraftResult,
@@ -666,12 +690,20 @@ import {
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
+  zProjectTriageByConversationInput,
+  zProjectTriageByConversationResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageDraftResolutionReplyInput,
+  zProjectTriageDraftResolutionReplyResult,
+  zProjectTriageExtractFromThreadInput,
+  zProjectTriageExtractFromThreadResult,
   zProjectTriageIntakeAssistInput,
   zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
+  zProjectTriageMarkClientNotifiedInput,
+  zProjectTriageMarkClientNotifiedResult,
   zProjectTriageMergeInput,
   zProjectTriageMutateResult,
   zProjectTriageReopenInput,
@@ -882,6 +914,9 @@ import {
   zEmailWebhookDeliveriesInput,
   zEmailWebhookDeliveriesResult,
   zEmailApiPlaygroundPreviewInput,
+  zEmailApiGuardResumeCall,
+  zEmailApiGuardResumeResult,
+  zEmailDeliverabilityHealth,
   zEmailApiPlaygroundPreviewResult,
   zEmailApiPlaygroundTestSendCall,
   zEmailApiPlaygroundTestSendResult,
@@ -890,6 +925,8 @@ import {
   zEmailWebhookPingInput,
   zEmailWebhookPingResult,
   zEmailWebhookRecord,
+  zEmailWebhookReplayInput,
+  zEmailWebhookReplayResult,
   zEmailWebhookRotateSecretInput,
   zEmailWebhookUpdateInput,
   zEmailWebhookWithSecretResult,
@@ -902,6 +939,9 @@ export const emailContract = {
   addDomain: oc.input(zEmailSenderDomainAddCall).output(zEmailSenderDomain),
   checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
   removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
+  setDefaultDomain: oc.input(zEmailSenderDomainRefCall).output(zEmailSenderDomain),
+  deliverabilityHealth: oc.output(zEmailDeliverabilityHealth),
+  resumeApiGuard: oc.input(zEmailApiGuardResumeCall).output(zEmailApiGuardResumeResult),
   from: oc.input(zEmailFromInput).output(zEmailFrom),
   topics: oc.output(zEmailTopicList),
   createTopic: oc.input(zEmailTopicCreateCall).output(zEmailTopic),
@@ -981,6 +1021,7 @@ export const emailContract = {
     rotateSecret: oc.input(zEmailWebhookRotateSecretInput).output(zEmailWebhookWithSecretResult),
     delete: oc.input(zEmailWebhookDeleteInput).output(zEmailWebhookDeleteResult),
     ping: oc.input(zEmailWebhookPingInput).output(zEmailWebhookPingResult),
+    replay: oc.input(zEmailWebhookReplayInput).output(zEmailWebhookReplayResult),
   },
 };
 
@@ -1595,6 +1636,26 @@ export const projectsContract = {
       .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
+    monthEndConsole: oc
+      .input(zProjectRetainerMonthEndConsoleInput)
+      .output(zProjectRetainerMonthEndConsoleResult),
+    batchMonthEndRollover: oc
+      .input(zProjectRetainerBatchMonthEndRolloverInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchMonthEndRolloverResult),
+    batchSpawnNextMonthTasks: oc
+      .input(zProjectRetainerBatchSpawnNextMonthTasksInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchSpawnNextMonthTasksResult),
+    batchRequestBillingProposals: oc
+      .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchRequestBillingProposalsResult),
+    monthEndBrief: oc
+      .input(zProjectRetainerMonthEndBriefInput)
+      .output(zProjectRetainerMonthEndBriefResult),
+  },
+  cashForecast: {
+    upcomingInflows: oc
+      .input(zProjectCashForecastUpcomingInflowsInput)
+      .output(zProjectCashForecastUpcomingInflowsResult),
   },
   sopPlaybooks: {
     previewFromNote: oc
@@ -1747,10 +1808,15 @@ export const projectsContract = {
       .input(
         zProjectTriageCreateFields
           .extend({ idempotencyKey: zId })
-          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE),
+          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE)
+          .refine(validProjectTriageSourceMessage, PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE),
       )
       .output(zProjectTriageMutateResult),
     list: oc.input(zProjectTriageListInput).output(zProjectTriageListResult),
+    byConversation: oc.input(zProjectTriageByConversationInput).output(zProjectTriageByConversationResult),
+    markClientNotified: oc
+      .input(zProjectTriageMarkClientNotifiedInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMarkClientNotifiedResult),
     accept: oc
       .input(zProjectTriageAcceptInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageAcceptResult),
@@ -1767,6 +1833,12 @@ export const projectsContract = {
       .input(zProjectTriageReopenInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageMutateResult),
     assist: oc.input(zProjectTriageAssistInput).output(zProjectTriageAssistResult),
+    extractFromThread: oc
+      .input(zProjectTriageExtractFromThreadInput)
+      .output(zProjectTriageExtractFromThreadResult),
+    draftResolutionReply: oc
+      .input(zProjectTriageDraftResolutionReplyInput)
+      .output(zProjectTriageDraftResolutionReplyResult),
   },
   github: {
     bindingGet: oc.input(zGithubBindingGetInput).output(zGithubBindingGetResult),
@@ -1877,6 +1949,20 @@ export const projectsContract = {
         .input(zProjectPortalDocRequestReminderDraftInput)
         .output(zProjectPortalDocRequestReminderDraftResult),
     },
+    paymentBankOptions: oc
+      .input(zProjectPortalPaymentBankOptionsInput)
+      .output(zProjectPortalPaymentBankOptionsResult),
+    csat: {
+      list: oc
+        .input(zProjectPortalCsatListInput)
+        .output(zProjectPortalCsatListResult),
+      resolve: oc
+        .input(zProjectPortalCsatResolveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalCsatResolveResult),
+    },
+    vyCashCsatDraft: oc
+      .input(zProjectPortalCashCsatVyDraftInput)
+      .output(zProjectPortalCashCsatVyDraftResult),
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),

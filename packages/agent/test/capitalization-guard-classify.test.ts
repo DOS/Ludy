@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Ly's metered PII-free TT45 Capitalization Guard classifier (issue #10815).
+import { describe, expect, it } from 'vitest';
+import {
+  CapitalizationGuardClassifyCoworker,
+  capitalizationGuardClassifyPrompt,
+  checkCapitalizationGuardClassifyOutput,
+  deterministicCapitalizationGuardClassifyFallback,
+  sanitizeCapitalizationDescription,
+  type CapGuardClassifyFacts,
+} from '../src/capitalization-guard-classify.ts';
+
+describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
+  it('enforces PII-free prompt payloads via PiiShield (zero vendor, MST, bank, phone, email, or exact VND)', () => {
+    const raw =
+      'HĐ 0000123 - Công ty TNHH Điện Máy Hoàng Minh MST 0100000000 STK 19000000001122 LH 0900000000 sales@example.com - Mua máy lạnh công nghiệp 5HP giá 42.500.000 VND';
+    const sanitized = sanitizeCapitalizationDescription(raw, {
+      parties: ['Công ty TNHH Điện Máy Hoàng Minh'],
+      taxCodes: ['0100000000'],
+      bankAccounts: ['19000000001122'],
+      phones: ['0900000000'],
+      emails: ['sales@example.com'],
+    });
+
+    expect(sanitized).toContain('Mua máy lạnh công nghiệp 5HP');
+    expect(sanitized).not.toContain('Hoàng Minh');
+    expect(sanitized).not.toContain('0100000000');
+    expect(sanitized).not.toContain('19000000001122');
+    expect(sanitized).not.toContain('0900000000');
+    expect(sanitized).not.toContain('sales@example.com');
+    expect(sanitized).not.toContain('0000123');
+    expect(sanitized).not.toContain('42.500.000');
+
+    // Also strips unaccented company prefixes, passport/CCCD IDs, and formatted comma amounts even without registered knownPii.
+    const unaccented = sanitizeCapitalizationDescription(
+      'Cong ty TNHH Dien May Beta - Mua may in laser ho chieu AB123456 18,500,000 đ',
+    );
+    expect(unaccented).toContain('Mua may in laser');
+    expect(unaccented).not.toContain('Beta');
+    expect(unaccented).not.toContain('AB123456');
+    expect(unaccented).not.toContain('18,500,000');
+
+    const prompt = capitalizationGuardClassifyPrompt({
+      language: 'vi',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: raw,
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+      ],
+    });
+    expect(prompt).toContain('accountPrefix=642');
+    expect(prompt).toContain('amountBand=30m_to_100m');
+    expect(prompt).not.toContain('0100000000');
+    expect(prompt).not.toContain('19000000001122');
+    expect(prompt).not.toContain('0900000000');
+    expect(prompt).not.toContain('sales@example.com');
+    expect(prompt).not.toContain('Hoàng Minh');
+  });
+
+  it('validates verdicts, TT45/TT96 useful-life month bounds, and advisory wording strictly', () => {
+    const facts: CapGuardClassifyFacts = {
+      language: 'vi',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Mua máy chủ server Dell PowerEdge',
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+        {
+          row: 2,
+          sanitizedDescription: 'Bảo hiểm tài sản văn phòng 12 tháng',
+          amountBand: '10m_to_15m',
+          accountPrefix: '642',
+        },
+        {
+          row: 3,
+          sanitizedDescription: 'Dịch vụ chạy quảng cáo marketing tháng 03',
+          amountBand: '30m_to_100m',
+          accountPrefix: '641',
+        },
+      ],
+    };
+
+    const ok = checkCapitalizationGuardClassifyOutput(facts, {
+      items: [
+        {
+          row: 1,
+          verdict: 'tscd_211_213',
+          usefulLifeMonths: 48,
+          confidence: 'high',
+          reason: 'Gợi ý vốn hóa TSCĐ vào TK 2111 theo TT 45/2013 và TT 133/2016 với thời gian khấu hao 48 tháng.',
+        },
+        {
+          row: 2,
+          verdict: 'prepaid_242',
+          usefulLifeMonths: 12,
+          confidence: 'medium',
+          reason: 'Gợi ý phân bổ chi phí trả trước qua TK 242 trong 12 tháng theo TT 96.',
+        },
+        {
+          row: 3,
+          verdict: 'valid_period_service',
+          usefulLifeMonths: null,
+          confidence: 'medium',
+          reason: 'Gợi ý đây có thể là chi phí dịch vụ marketing trong kỳ hợp lệ, cần kiểm tra nghiệm thu.',
+        },
+      ],
+    });
+
+    expect(ok.kind).toBe('suggestions');
+    if (ok.kind === 'suggestions') {
+      expect(ok.items[0]?.confidence).toBe('medium'); // AI 'high' capped to 'medium'
+      expect(ok.items[0]?.usefulLifeMonths).toBe(48);
+      expect(ok.items[1]?.verdict).toBe('prepaid_242');
+      expect(ok.items[2]?.verdict).toBe('valid_period_service');
+      expect(ok.items[2]?.usefulLifeMonths).toBeNull();
+    }
+
+    // Out-of-bounds usefulLifeMonths must be refused.
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [facts.candidates[0]!] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 24,
+              confidence: 'medium',
+              reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'INVALID_USEFUL_LIFE' });
+
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [{ ...facts.candidates[1]!, row: 1 }] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'prepaid_242',
+              usefulLifeMonths: 48,
+              confidence: 'medium',
+              reason: 'Gợi ý phân bổ qua TK 242.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'INVALID_USEFUL_LIFE' });
+
+    // Refuses tscd_211_213 verdict on items strictly below 30M VND (Circular 45 threshold invariant).
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [{ ...facts.candidates[1]!, row: 1 }] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 36,
+              confidence: 'medium',
+              reason: 'Gợi ý vốn hóa TSCĐ vào TK 2111 theo TT 45.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'INVALID_VERDICT' });
+
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [{ ...facts.candidates[2]!, row: 1 }] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'valid_period_service',
+              usefulLifeMonths: 12,
+              confidence: 'medium',
+              reason: 'Gợi ý chi phí dịch vụ trong kỳ.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'INVALID_USEFUL_LIFE' });
+
+    // Promise / auto-post claims and ungrounded amounts must be refused.
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [facts.candidates[0]!] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 36,
+              confidence: 'medium',
+              reason: 'Gợi ý đã kết chuyển tự động sang TK 211.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'PROMISE' });
+
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [facts.candidates[0]!] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 36,
+              confidence: 'medium',
+              reason: 'Gợi ý vốn hóa khoản 45000000 đồng vào TK 211.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+  });
+
+  it('provides 100% deterministic AI-off fallback with zero false negatives on >= 30M lines', () => {
+    const items = deterministicCapitalizationGuardClassifyFallback({
+      language: 'vi',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Mua laptop MacBook Pro',
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+        {
+          row: 2,
+          sanitizedDescription: 'Dịch vụ marketing Facebook ads',
+          amountBand: '30m_to_100m',
+          accountPrefix: '641',
+        },
+        {
+          row: 3,
+          sanitizedDescription: 'Bảo hiểm tài sản 12 tháng',
+          amountBand: '10m_to_15m',
+          accountPrefix: '642',
+        },
+      ],
+    });
+
+    expect(items[0]?.verdict).toBe('tscd_211_213');
+    expect(items[0]?.usefulLifeMonths).toBe(36);
+    // >= 30M service-like item stays tscd_211_213 in deterministic mode (zero false negatives) with low confidence.
+    expect(items[1]?.verdict).toBe('tscd_211_213');
+    expect(items[1]?.confidence).toBe('low');
+    expect(items[2]?.verdict).toBe('prepaid_242');
+    expect(items[2]?.usefulLifeMonths).toBe(12);
+  });
+
+  it('runs coworker with injected generator and reports usage', async () => {
+    let seenPrompt = '';
+    let seenTokens = 0;
+    const coworker = new CapitalizationGuardClassifyCoworker(
+      { baseURL: 'http://localhost:9999/v1', apiKey: 'test', model: 'test' },
+      async ({ prompt }) => {
+        seenPrompt = prompt;
+        return {
+          output: {
+            items: [
+              {
+                row: 1,
+                verdict: 'valid_period_service',
+                usefulLifeMonths: null,
+                confidence: 'medium',
+                reason: 'Suggested valid period marketing service; please review acceptance minutes.',
+              },
+            ],
+          },
+          usage: { inputTokens: 120, outputTokens: 40 },
+        };
+      },
+    );
+
+    const res = await coworker.classify(
+      {
+        language: 'en',
+        candidates: [
+          {
+            row: 1,
+            sanitizedDescription: 'Công ty TNHH Media ABC MST 0100000000 - Digital marketing campaign Q1',
+            amountBand: '30m_to_100m',
+            accountPrefix: '641',
+          },
+        ],
+      },
+      (u) => {
+        seenTokens = u.inputTokens + u.outputTokens;
+      },
+    );
+
+    expect(seenPrompt).not.toContain('0100000000');
+    expect(seenPrompt).not.toContain('Media ABC');
+    expect(seenTokens).toBe(160);
+    expect(res.kind).toBe('suggestions');
+    if (res.kind === 'suggestions') {
+      expect(res.items[0]?.verdict).toBe('valid_period_service');
+    }
+  });
+});

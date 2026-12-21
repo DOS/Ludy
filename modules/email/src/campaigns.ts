@@ -496,13 +496,14 @@ export async function resolveOrgMarketingFrom(
   const orgName = tenant?.name ?? '';
   const rows = await ctx.trx
     .selectFrom('ludy_email.sender_domain')
-    .select(['id', 'domain', 'status', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
+    .select(['id', 'domain', 'status', 'is_default', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
     .where('org_id', '=', ctx.orgId)
     .orderBy('domain', 'asc')
     .execute();
   const domains: SenderDomainState[] = rows.map((r) => ({
     domain: r.domain,
     status: r.status,
+    isDefault: r.is_default,
     spfOk: r.spf_ok,
     dkimOk: r.dkim_ok,
     dmarcPresent: r.dmarc_present,
