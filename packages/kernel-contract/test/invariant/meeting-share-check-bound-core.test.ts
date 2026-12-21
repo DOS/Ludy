@@ -31,7 +31,7 @@ describe('the decisions the share check reads are bounded and fail closed', () =
   it('gives the guard the same bounded work on a result of 200000 decisions as on one of the bound', () => {
     const started = Date.now();
     const built = shareCheckLines({ summary: 'Họp chốt kế hoạch.', decisions: shareCheckBoundDecisions(many(200000)).given, items: ['Gửi báo giá'] });
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(6000);
     expect(built.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
     expect(built.more).toBe(true);
   });

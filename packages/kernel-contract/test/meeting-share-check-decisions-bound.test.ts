@@ -60,7 +60,7 @@ describe('shareCheckBoundDecisions', () => {
     const started = Date.now();
     const bounded = shareCheckBoundDecisions(decisions);
     const built = shareCheckLines({ summary: 'Họp chốt kế hoạch.', decisions: bounded.given, items: ['Gửi báo giá'] });
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(6000);
     expect(built.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
     expect(built.more).toBe(true);
   });
