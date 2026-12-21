@@ -547,6 +547,7 @@ export interface LudySignSchema {
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': SignMessagingSettingsTable;
+  'ludy_sign.org_seal_config': SignOrgSealConfigTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
@@ -9995,6 +9996,28 @@ export interface SignMessagingSettingsTable {
   sms_credential_ciphertext: Buffer | null;
   sms_credential_hint: string | null;
   sms_monthly_cap: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.org_seal_config */
+export interface SignOrgSealConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  mode: Generated<string>;
+  enabled: Generated<boolean>;
+  label: string | null;
+  csc_base_url: string | null;
+  csc_credential_id: string | null;
+  credential_key_id: string | null;
+  credential_ciphertext: Buffer | null;
+  credential_hint: string | null;
+  cert_subject: string | null;
+  cert_issuer: string | null;
+  cert_serial: string | null;
+  cert_valid_from: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cert_valid_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

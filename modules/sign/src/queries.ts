@@ -54,6 +54,7 @@ import { signBrandingQueries } from './branding.ts';
 import { signClauseSnippetQueries } from './clause-snippets.ts';
 import { computeRecipientInitials, signFolderQueries } from './folders.ts';
 import { signMessagingQueries } from './messaging.ts';
+import { signSealConfigQueries } from './seal-config.ts';
 import { signTemplateCatalogQueries } from './template-catalog.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
@@ -3813,6 +3814,7 @@ export const signQueries: SignQueryList = [
   ...signFolderQueries,
   ...signClauseSnippetQueries,
   ...signMessagingQueries,
+  ...signSealConfigQueries,
   ...signTemplateCatalogQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,

@@ -160,6 +160,11 @@ export function resolvePostSealCounterparty(input: {
   };
 }
 
+export function normalizePostSealCurrency(code: string | null | undefined): string {
+  const trimmed = code?.trim().toUpperCase();
+  return trimmed && trimmed.length > 0 ? trimmed : 'VND';
+}
+
 export function resolvePostSealInvoiceAmount(input: {
   obligation: SignEnvelopeObligationRecordContract | null;
   quote: Quote | null;
@@ -173,10 +178,110 @@ export function resolvePostSealInvoiceAmount(input: {
   return null;
 }
 
+export function resolvePostSealContractAmount(input: {
+  obligation: SignEnvelopeObligationRecordContract | null;
+  quote: Quote | null;
+  order: Pick<SalesOrderSummary, 'total' | 'currency'> | null;
+  pricingTable?: { grandTotal: string; currency: string } | null | undefined;
+}): { amount: string; currency: string } | null {
+  // Authoritative CRM order/quote amounts take precedence over extracted obligation metadata so
+  // a default-VND obligation never masks a foreign-currency CRM contract.
+  if (input.order?.total) {
+    return {
+      amount: input.order.total,
+      currency: normalizePostSealCurrency(input.order.currency ?? input.quote?.currency),
+    };
+  }
+  if (input.quote?.total) {
+    return { amount: input.quote.total, currency: normalizePostSealCurrency(input.quote.currency) };
+  }
+  if (input.obligation?.contractValue) {
+    return {
+      amount: input.obligation.contractValue,
+      currency: normalizePostSealCurrency(input.obligation.currency),
+    };
+  }
+  if (input.pricingTable?.grandTotal) {
+    return {
+      amount: input.pricingTable.grandTotal,
+      currency: normalizePostSealCurrency(input.pricingTable.currency),
+    };
+  }
+  return null;
+}
+
+export interface PostSealDealAmountSyncPlan {
+  targetAmount: string | null;
+  targetCurrency: string;
+  dealCurrency: string;
+  currencyMismatch: boolean;
+  canSync: boolean;
+}
+
+export function resolvePostSealDealAmountSync(input: {
+  deal: Pick<Deal, 'amount' | 'currency'> | null;
+  order: Pick<SalesOrderSummary, 'total' | 'currency'> | null;
+  quote: Pick<Quote, 'total' | 'currency'> | null;
+  contractAmount: string | null;
+  contractCurrency?: string | null | undefined;
+}): PostSealDealAmountSyncPlan {
+  const dealCurrency = normalizePostSealCurrency(input.deal?.currency);
+  let targetAmount: string | null = null;
+  let targetCurrency = 'VND';
+  if (input.order?.total) {
+    targetAmount = input.order.total;
+    targetCurrency = normalizePostSealCurrency(input.order.currency ?? input.quote?.currency);
+  } else if (input.quote?.total) {
+    targetAmount = input.quote.total;
+    targetCurrency = normalizePostSealCurrency(input.quote.currency);
+  } else if (input.contractAmount) {
+    targetAmount = input.contractAmount;
+    targetCurrency = normalizePostSealCurrency(input.contractCurrency);
+  }
+  const hasPositiveTarget = Boolean(targetAmount && isPositiveMoneyAmount(targetAmount));
+  // Never overwrite a deal amount with a quote/order total in a different currency.
+  const currencyMismatch = Boolean(input.deal && hasPositiveTarget && targetCurrency !== dealCurrency);
+  const canSync = Boolean(
+    input.deal &&
+      targetAmount &&
+      hasPositiveTarget &&
+      !currencyMismatch &&
+      !areSameMoneyAmounts(targetAmount, input.deal.amount),
+  );
+  return { targetAmount, targetCurrency, dealCurrency, currencyMismatch, canSync };
+}
+
+export function resolvePostSealInvoiceCurrency(input: {
+  sourceKind: string;
+  order: Pick<SalesOrderSummary, 'currency'> | null;
+  quote: Pick<Quote, 'currency'> | null;
+  obligation: Pick<SignEnvelopeObligationRecordContract, 'currency'> | null;
+  pricingTable?: { currency: string } | null | undefined;
+}): string | null {
+  if (input.sourceKind === 'crm_order') {
+    return input.order ? normalizePostSealCurrency(input.order.currency) : null;
+  }
+  if (input.sourceKind === 'crm_quote') {
+    if (input.order?.currency) return normalizePostSealCurrency(input.order.currency);
+    return input.quote ? normalizePostSealCurrency(input.quote.currency) : null;
+  }
+  if (input.pricingTable?.currency) {
+    return normalizePostSealCurrency(input.pricingTable.currency);
+  }
+  if (input.obligation?.currency) {
+    return normalizePostSealCurrency(input.obligation.currency);
+  }
+  return 'VND';
+}
+
 export function resolveSalesInvoicePrefillPricing(input: {
   quote: Quote | null;
 }): { amount: string | null; vatRate: string | null } {
   if (!input.quote) return { amount: null, vatRate: null };
+  // Vietnam e-invoice prefill only accepts VND amounts; never copy foreign-currency subtotals.
+  if (normalizePostSealCurrency(input.quote.currency) !== 'VND') {
+    return { amount: null, vatRate: null };
+  }
   const itemLines = input.quote.lines.filter((line) => line.kind === 'item');
   if (itemLines.length === 0) return { amount: null, vatRate: null };
   const distinctRates = new Set(itemLines.map((line) => line.vatRate?.trim() ?? ''));
@@ -670,12 +775,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
     quote,
     order,
   });
-  const contractAmount =
-    resolvePostSealInvoiceAmount({
-      obligation,
-      quote,
-      order,
-    }) ?? signedPricingTable?.grandTotal ?? null;
+  const effectiveOrder = order ?? linkedOrderSummary;
+  const contractDisplay = resolvePostSealContractAmount({
+    obligation,
+    quote,
+    order: effectiveOrder,
+    pricingTable: signedPricingTable,
+  });
+  const contractAmount = contractDisplay?.amount ?? null;
+  const contractCurrency = contractDisplay?.currency ?? 'VND';
   const prefillPricing = resolveSalesInvoicePrefillPricing({ quote });
 
   const vyDraftMutation = useMutation({
@@ -767,13 +875,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
-  const targetDealAmount = order?.total ?? quote?.total ?? contractAmount ?? null;
-  const shouldOfferAmountSync = Boolean(
-    deal &&
-      targetDealAmount &&
-      isPositiveMoneyAmount(targetDealAmount) &&
-      !areSameMoneyAmounts(targetDealAmount, deal.amount),
-  );
+  const dealSyncPlan = resolvePostSealDealAmountSync({
+    deal,
+    order: effectiveOrder,
+    quote,
+    contractAmount,
+    contractCurrency,
+  });
+  const targetDealAmount = dealSyncPlan.targetAmount;
+  const shouldOfferAmountSync = dealSyncPlan.canSync;
 
   const winDealMutation = useMutation({
     mutationFn: async () => {
@@ -785,8 +895,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         stageId: wonStage.id,
       });
       await queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
+      const movedDealCurrency = normalizePostSealCurrency(moved.currency);
       if (
         syncDealAmount &&
+        !dealSyncPlan.currencyMismatch &&
+        movedDealCurrency === dealSyncPlan.targetCurrency &&
         targetDealAmount &&
         isPositiveMoneyAmount(targetDealAmount) &&
         !areSameMoneyAmounts(targetDealAmount, moved.amount)
@@ -823,6 +936,19 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
     mutationFn: async () => {
       if (!deal || !targetDealAmount || !isPositiveMoneyAmount(targetDealAmount)) {
         throw new Error('Target deal amount unavailable');
+      }
+      if (
+        dealSyncPlan.currencyMismatch ||
+        normalizePostSealCurrency(deal.currency) !== dealSyncPlan.targetCurrency
+      ) {
+        throw new ApiError(
+          'DEAL_CURRENCY_MISMATCH',
+          422,
+          t('dealAmountCurrencyMismatch', {
+            sourceCurrency: dealSyncPlan.targetCurrency,
+            dealCurrency: dealSyncPlan.dealCurrency,
+          }),
+        );
       }
       const updated = await client.crm.deals.update({
         dealId: deal.id,
@@ -865,7 +991,21 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         quoteQuery.isError ||
         (quote?.status === 'accepted' && (dealOrdersQuery.isPending || dealOrdersQuery.isError || !linkedConfirmedOrderId))));
 
+  // Vietnam e-invoices only support VND; block foreign-currency quotes/orders from prefilling /sales-invoices
+  // or invoking order-to-invoice handoff.
+  const invoiceCurrency = resolvePostSealInvoiceCurrency({
+    sourceKind: envelope.sourceKind,
+    order: effectiveOrder,
+    quote,
+    obligation,
+    pricingTable: signedPricingTable,
+  });
+  const invoiceCurrencyUnsupported = Boolean(invoiceCurrency && invoiceCurrency !== 'VND');
+
   const handleOpenInvoicePrefill = () => {
+    if (invoiceCurrencyUnsupported) {
+      return;
+    }
     if (linkedConfirmedOrderId) {
       orderInvoiceMutation.mutate(linkedConfirmedOrderId);
       return;
@@ -901,14 +1041,22 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const canWinDeal = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'open' && wonStage);
   const canRetryAmountSync = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'won' && shouldOfferAmountSync);
 
-  const invoiceButtonDisabled = sourceStateLoadingOrMissing || (requiresOrderHandoff && !linkedConfirmedOrderId);
+  const protocolCurrencyUnsupported = contractCurrency !== 'VND';
+  const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
+  const invoiceButtonDisabled =
+    sourceStateLoadingOrMissing ||
+    invoiceCurrencyUnsupported ||
+    (requiresOrderHandoff && !linkedConfirmedOrderId);
   const showCrmDisabledNote = crmSourceUnavailable;
   const showOrderCancelledNote = Boolean(envelope.sourceKind === 'crm_order' && order && order.status !== 'confirmed');
+  const showCurrencyUnsupportedNote = invoiceCurrencyUnsupported && !crmSourceUnavailable;
   const crmDisabledNoteId = `${idPrefix}-crm-disabled-note`;
   const orderCancelledNoteId = `${idPrefix}-order-cancelled-note`;
+  const currencyUnsupportedNoteId = `${idPrefix}-currency-unsupported-note`;
   const invoiceDescribedByIds: string[] = [];
   if (showCrmDisabledNote) invoiceDescribedByIds.push(crmDisabledNoteId);
   if (showOrderCancelledNote) invoiceDescribedByIds.push(orderCancelledNoteId);
+  if (showCurrencyUnsupportedNote) invoiceDescribedByIds.push(currencyUnsupportedNoteId);
   const invoiceDescribedBy =
     invoiceButtonDisabled && invoiceDescribedByIds.length > 0 ? invoiceDescribedByIds.join(' ') : undefined;
 
@@ -927,7 +1075,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
           <div className="flex items-baseline justify-between gap-2">
             <dt className="text-muted-foreground">{t('contractTotalLabel')}</dt>
             <dd className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-contract-total">
-              {contractAmount ? f.money(contractAmount) : t('contractTotalMissing')}
+              {contractAmount ? f.money(contractAmount, contractCurrency) : t('contractTotalMissing')}
             </dd>
           </div>
           {buyerName ? (
@@ -943,7 +1091,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('depositStatusLabel')}</dt>
               <dd className="text-right font-medium text-foreground">
-                {deposit.amount ? f.money(deposit.amount) : t('depositPending')} -{' '}
+                {deposit.amount ? f.money(deposit.amount, deposit.currency) : t('depositPending')} -{' '}
                 {deposit.signerNoticeAt ? t('depositNoticed') : t('depositAwaiting')}
               </dd>
             </div>
@@ -987,6 +1135,12 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
             {showOrderCancelledNote ? (
               <p id={orderCancelledNoteId} className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">
                 {t('orderInvoiceUnavailable')}
+              </p>
+            ) : null}
+
+            {showCurrencyUnsupportedNote && invoiceCurrency ? (
+              <p id={currencyUnsupportedNoteId} className="text-warning" data-testid="post-seal-currency-unsupported-note">
+                {t('currencyInvoiceUnavailable', { currency: invoiceCurrency })}
               </p>
             ) : null}
 
@@ -1133,18 +1287,31 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => setProtocolDialogOpen(true)}
+                disabled={protocolCurrencyUnsupported}
+                aria-describedby={protocolCurrencyUnsupported ? protocolCurrencyNoteId : undefined}
+                onClick={() => {
+                  if (!protocolCurrencyUnsupported) setProtocolDialogOpen(true);
+                }}
                 data-testid="post-seal-acceptance-protocol-btn"
               >
                 {tProtocol('openButton')}
               </Button>
             </div>
+            {protocolCurrencyUnsupported ? (
+              <p
+                id={protocolCurrencyNoteId}
+                className="text-warning"
+                data-testid="post-seal-protocol-currency-unsupported-note"
+              >
+                {t('protocolCurrencyUnavailable', { currency: contractCurrency })}
+              </p>
+            ) : null}
             <AcceptanceLiquidationDialog
-              open={protocolDialogOpen}
+              open={protocolDialogOpen && !protocolCurrencyUnsupported}
               onOpenChange={setProtocolDialogOpen}
               slug={slug}
               envelope={envelope}
-              parentContractValueVnd={contractAmount}
+              parentContractValueVnd={contractCurrency === 'VND' ? contractAmount : null}
               buyerName={buyerName}
               buyerTaxCode={buyerTaxCode}
               canEdit={canEdit}
@@ -1196,9 +1363,16 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       data-testid="post-seal-sync-deal-amount-checkbox"
                     />
                     <Label htmlFor={`${idPrefix}-sync-deal-amount`} className="cursor-pointer text-xs text-foreground">
-                      {t('syncDealAmountLabel', { amount: f.money(targetDealAmount) })}
+                      {t('syncDealAmountLabel', { amount: f.money(targetDealAmount, dealSyncPlan.targetCurrency) })}
                     </Label>
                   </div>
+                ) : dealSyncPlan.currencyMismatch ? (
+                  <p className="text-warning" data-testid="post-seal-deal-currency-mismatch-note">
+                    {t('dealAmountCurrencyMismatch', {
+                      sourceCurrency: dealSyncPlan.targetCurrency,
+                      dealCurrency: dealSyncPlan.dealCurrency,
+                    })}
+                  </p>
                 ) : null}
                 <Button
                   type="button"
@@ -1223,6 +1397,14 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                     {t('moveSucceededSyncFailedToast')}
                   </p>
                 ) : null}
+                {dealSyncPlan.currencyMismatch && hasCrm && canEdit ? (
+                  <p className="text-warning" data-testid="post-seal-deal-currency-mismatch-note">
+                    {t('dealAmountCurrencyMismatch', {
+                      sourceCurrency: dealSyncPlan.targetCurrency,
+                      dealCurrency: dealSyncPlan.dealCurrency,
+                    })}
+                  </p>
+                ) : null}
                 {canRetryAmountSync && targetDealAmount ? (
                   <Button
                     type="button"
@@ -1233,7 +1415,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                     onClick={() => syncDealAmountMutation.mutate()}
                     data-testid="post-seal-sync-deal-amount-btn"
                   >
-                    {t('syncDealAmountButton', { amount: f.money(targetDealAmount) })}
+                    {t('syncDealAmountButton', { amount: f.money(targetDealAmount, dealSyncPlan.targetCurrency) })}
                   </Button>
                 ) : null}
                 {syncDealAmountMutation.error ? (

@@ -129,7 +129,12 @@ const {
   createEmptyQuoteRow,
   hasQuoteTableMergeVariables,
 } = await import('../src/components/sign/sign-quote-table-editor.tsx');
-const { InstantiateTemplateForm } = await import('../src/routes/sign-templates.tsx');
+const {
+  InstantiateTemplateForm,
+  applyPrefillQuoteTableResult,
+  normalizeSignQuoteCurrency,
+  resolvePrefillQuoteCurrency,
+} = await import('../src/routes/sign-templates.tsx');
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -498,6 +503,156 @@ describe('Slice 13b SignQuoteTableEditor & InstantiateTemplateForm (#6722)', () 
     expect(html).toContain('data-testid="sign-tpl-prefill-btn"');
     expect(html).toContain('data-testid="template-quote-vy-prefill-btn"');
     assertPairedLabels(html);
+  });
+
+  it('preserves USD 49.99 currency and minor units in SignQuoteTableEditor, InstantiateTemplateForm, and prefill currency resolution (#11380)', async () => {
+    const usdRows: SignQuoteTableRowInput[] = [
+      {
+        description: 'Global SaaS License',
+        unit: 'Seat',
+        quantity: '1',
+        unitPrice: '49.99',
+        discountPercent: '0',
+        vatRate: '0',
+      },
+    ];
+
+    const editorHtml = renderLocale(
+      <SignQuoteTableEditor rows={usdRows} currency="USD" onChangeRows={vi.fn()} />,
+      'en',
+    );
+    expect(editorHtml).toContain('49.99 USD');
+    expect(editorHtml).not.toContain('50 VND');
+    expect(editorHtml).not.toContain('50 USD');
+
+    const jpyRows: SignQuoteTableRowInput[] = [
+      {
+        description: 'Tokyo Support Pack',
+        unit: 'Month',
+        quantity: '2',
+        unitPrice: '1500',
+        discountPercent: '0',
+        vatRate: '10',
+      },
+    ];
+    const jpyHtml = renderLocale(
+      <SignQuoteTableEditor rows={jpyRows} currency="JPY" onChangeRows={vi.fn()} />,
+      'en',
+    );
+    expect(jpyHtml).toContain('3,300 JPY');
+    expect(jpyHtml).not.toContain('3,300.00 JPY');
+
+    const formHtml = renderLocale(
+      <InstantiateTemplateForm
+        roles={[
+          {
+            id: 'role-usd-1',
+            roleKey: 'r1',
+            signerRole: 'signer',
+            roleLabel: 'Customer',
+            routingOrder: 1,
+            deliveryMode: 'link',
+            requireEmailOtp: false,
+            fixedUserId: null,
+          },
+        ]}
+        title="Global MSA 2026"
+        recipients={{ r1: { name: 'Jane Doe', email: '', phone: '', deliveryMode: 'link' } }}
+        mergeVariables={['customer_name', 'items.description', 'items.line_total']}
+        mergeValues={{ customer_name: 'Northwind Inc.' }}
+        quoteItems={usdRows}
+        quoteCurrency="USD"
+        crmEnabled
+        crmQuotes={[{ id: 'q-usd', number: 'BG-2026-0499', partyName: 'Northwind Inc.', total: '49.99', currency: 'USD' }]}
+        selectedQuoteId="q-usd"
+        autoSend={false}
+        autoSendAllowed={false}
+        error={null}
+        pending={false}
+        onChangeTitle={vi.fn()}
+        onChangeRecipient={vi.fn()}
+        onChangeAutoSend={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+      'en',
+    );
+    expect(formHtml).toContain('49.99 USD');
+    expect(formHtml).not.toContain('50 VND');
+    expect(formHtml).toContain('BG-2026-0499 - Northwind Inc. (49.99 USD)');
+    assertPairedLabels(formHtml);
+
+    expect(normalizeSignQuoteCurrency(' usd ')).toBe('USD');
+    expect(normalizeSignQuoteCurrency('bad')).toBe('VND');
+    expect(normalizeSignQuoteCurrency('ZZZ')).toBe('VND');
+    expect(
+      resolvePrefillQuoteCurrency({
+        prefillCurrency: 'USD',
+        selectedQuoteCurrency: 'VND',
+        currentCurrency: 'VND',
+      }),
+    ).toBe('USD');
+    expect(
+      resolvePrefillQuoteCurrency({
+        prefillCurrency: undefined,
+        selectedSalesOrderCurrency: 'EUR',
+        selectedQuoteCurrency: 'USD',
+        currentCurrency: 'VND',
+      }),
+    ).toBe('EUR');
+    expect(
+      resolvePrefillQuoteCurrency({
+        prefillCurrency: undefined,
+        selectedQuoteCurrency: 'USD',
+        currentCurrency: 'VND',
+      }),
+    ).toBe('USD');
+
+    // Prefill updates rows and currency atomically: switching to a quote/notes prefill with no quoteItems
+    // must NEVER relabel already-populated USD rows as VND.
+    const afterUsdPrefill = applyPrefillQuoteTableResult({
+      currentItems: [createEmptyQuoteRow()],
+      currentCurrency: 'VND',
+      nextItems: usdRows,
+      prefillCurrency: 'USD',
+    });
+    expect(afterUsdPrefill).toEqual({ items: usdRows, currency: 'USD' });
+
+    const afterEmptyVndPrefill = applyPrefillQuoteTableResult({
+      currentItems: afterUsdPrefill.items,
+      currentCurrency: afterUsdPrefill.currency,
+      nextItems: [],
+      prefillCurrency: undefined,
+      selectedQuoteCurrency: 'VND',
+    });
+    expect(afterEmptyVndPrefill).toEqual({ items: usdRows, currency: 'USD' });
+
+    const vndRows: SignQuoteTableRowInput[] = [
+      { description: 'Goi dich vu VN', unit: 'Goi', quantity: '1', unitPrice: '1000000', discountPercent: '0', vatRate: '10' },
+    ];
+    const afterVndPrefill = applyPrefillQuoteTableResult({
+      currentItems: afterUsdPrefill.items,
+      currentCurrency: afterUsdPrefill.currency,
+      nextItems: vndRows,
+      prefillCurrency: 'VND',
+    });
+    expect(afterVndPrefill).toEqual({ items: vndRows, currency: 'VND' });
+
+    clientMocks.instantiate.mockResolvedValueOnce({
+      envelopeId: '01900000-0000-7000-8000-000000000299',
+      status: 'draft',
+      version: 1,
+      links: [],
+    });
+    await signApi.instantiateTemplate({
+      templateId: '01900000-0000-7000-8000-000000000200',
+      title: 'Global MSA 2026',
+      recipients: [{ roleKey: 'r1', name: 'Jane Doe' }],
+      quoteItems: usdRows,
+      quoteCurrency: 'USD',
+    });
+    expect(clientMocks.instantiate).toHaveBeenCalledWith(
+      expect.objectContaining({ quoteItems: usdRows, quoteCurrency: 'USD' }),
+    );
   });
 });
 
