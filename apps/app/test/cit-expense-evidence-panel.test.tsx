@@ -31,10 +31,10 @@ const testState = vi.hoisted(() => ({
     bankLines: readonly BankLine[];
     legalEntityId: string;
     open: boolean;
-    initialRecipientName?: string;
-    initialNote?: string;
+    initialRecipientName?: string | undefined;
+    initialNote?: string | undefined;
   },
-  toasts: [] as Array<{ message: string; tone?: string }>,
+  toasts: [] as Array<{ message: string; tone?: string | undefined }>,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -109,8 +109,8 @@ vi.mock('../src/components/document-request-drawer.tsx', () => ({
     legalEntityId: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    initialRecipientName?: string;
-    initialNote?: string;
+    initialRecipientName?: string | undefined;
+    initialNote?: string | undefined;
   }) => {
     testState.drawerProps = {
       bankLines: props.bankLines,
@@ -463,8 +463,12 @@ describe('CIT Expense Evidence Panel pure helpers (#11095)', () => {
   });
 
   it('builds prefilled BankLine with decimal.js negation, active-request detection, and deterministic digest', () => {
-    const bankLine = buildPrefilledBankLineForInvoice(BANK_INCOMPLETE_INVOICE, 'HĐ 1C25TMA-0000123 - Minh Anh');
+    const bankLine = buildPrefilledBankLineForInvoice(
+      { ...BANK_INCOMPLETE_INVOICE, bankLineId: BANK_LINE_1 },
+      'HĐ 1C25TMA-0000123 - Minh Anh',
+    );
     expect(bankLine.id).toBe(BANK_LINE_1);
+    expect(bankLine.importId).toBe('00000000-0000-0000-0000-000000000000');
     expect(bankLine.amount).toBe('-11000000');
     expect(bankLine.date).toBe('2025-08-15');
     expect(bankLine.reference).toBe('1C25TMA-0000123');
@@ -489,6 +493,8 @@ describe('CIT Expense Evidence Panel pure helpers (#11095)', () => {
     expect(note).not.toContain('UNC');
 
     expect(findReminderDraftForInvoice(SAMPLE_CHECKLIST, DOC_NON_BANK_ID)).toContain('1C25TKT-0000456');
+    // Unmatched documentId must return null so another supplier's combined draft can never leak.
+    expect(findReminderDraftForInvoice(SAMPLE_CHECKLIST, DOC_BANK_ID)).toBeNull();
   });
 
   it('keeps 100% vi.ts / en.ts key parity for citEvidence namespace', () => {
@@ -625,6 +631,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
   it('supports interactive filtering, conditional aria-controls expand/collapse, bitemporal LegalArticleDrawer trigger, Wave 6A drawer prefill, non-bank reminder copy, and state reset on month change', async () => {
     const body = domHarness.installScopedDom();
     const copiedTexts: string[] = [];
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         clipboard: {
@@ -636,6 +643,7 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
       configurable: true,
       writable: true,
     });
+    try {
 
     const openedCitations: Array<{ key: string; id: string; asOfDate: string }> = [];
     const digest = computeCitEvidenceChecklistDigest(SAMPLE_CHECKLIST);
@@ -768,6 +776,13 @@ describe('CitExpenseEvidencePanel rendering & interactions (#11095)', () => {
     expect(body.querySelector('[data-testid="mock-document-request-drawer"]')).toBeNull();
     expect(body.querySelector('[data-testid="cit-evidence-filtered-empty"]')).toBeNull();
     expect(body.querySelector(`[data-testid="cit-evidence-toggle-${DOC_BANK_ID}"]`)?.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+    }
   });
 
   it('hides interactive document-request button for viewer and while org role is still loading (fail-closed RBAC)', async () => {

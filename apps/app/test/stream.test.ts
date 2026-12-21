@@ -189,9 +189,10 @@ describe('invalidateHint', () => {
         'digest-1',
       ] as const;
       const meKey = orpc.me.get.queryKey();
-      qc.setQueryData(checklistKey, {});
-      qc.setQueryData(summaryKey, {});
-      qc.setQueryData(meKey, {});
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(checklistKey);
+      seed(summaryKey);
+      seed(meKey);
 
       await invalidateHint(qc, { type, id });
       expect(qc.getQueryState(checklistKey)?.isInvalidated, `${type} citEvidenceChecklist`).toBe(true);

@@ -140,26 +140,28 @@ export function hasActiveDocumentRequest(
   return req.itemStatus === 'pending' || req.itemStatus === 'received';
 }
 
+const NIL_IMPORT_ID = '00000000-0000-0000-0000-000000000000';
+
 /** Builds a type-safe BankLine payload for Wave 6A DocumentRequestDrawer using decimal.js (zero JS float math). */
 export function buildPrefilledBankLineForInvoice(
   invoice: Pick<
     CitEvidenceInvoiceRowContract,
-    'bankLineId' | 'invoiceDate' | 'invoiceSeries' | 'invoiceNumber' | 'total'
-  >,
+    'invoiceDate' | 'invoiceSeries' | 'invoiceNumber' | 'total'
+  > & { bankLineId: string },
   description: string,
 ): BankLine {
   const totalDec = money(invoice.total);
   const outgoingAmount = totalDec.greaterThan(0) ? totalDec.negated().toFixed() : totalDec.toFixed();
   const ref = formatCitInvoiceRef(invoice);
   return {
-    id: invoice.bankLineId!,
+    id: invoice.bankLineId,
     date: invoice.invoiceDate,
     description,
     amount: outgoingAmount,
     balance: null,
     reference: ref === '#' ? null : ref,
     ambiguous: false,
-    importId: invoice.bankLineId!,
+    importId: NIL_IMPORT_ID,
     state: { status: 'open' },
   };
 }
@@ -170,21 +172,30 @@ export function buildMissingEvidenceNote(
   itemLabels: Readonly<Record<CitEvidenceItemKindContract, string>>,
   prefix: string,
 ): string {
-  const missingLabels = invoice.items
+  const primaryLabels = invoice.items
     .filter((item) => item.state === 'missing' || item.state === 'waiting_client')
     .map((item) => itemLabels[item.kind]);
-  if (missingLabels.length === 0) return prefix;
-  return `${prefix} ${missingLabels.join('; ')}.`;
+  const labels =
+    primaryLabels.length > 0
+      ? primaryLabels
+      : invoice.items
+          .filter((item) => item.state !== 'uploaded')
+          .map((item) => itemLabels[item.kind]);
+  if (labels.length === 0) return prefix;
+  return `${prefix} ${labels.join('; ')}.`;
 }
 
-/** Finds the deterministic supplier-grouped Vietnamese reminder draft covering a non-bank invoice. */
+/**
+ * Finds the deterministic supplier-grouped Vietnamese reminder draft covering a non-bank invoice.
+ * Returns null when no group matches so another supplier's combined draft can never leak into a
+ * single-supplier copy action.
+ */
 export function findReminderDraftForInvoice(
-  checklist: Pick<CitEvidenceChecklistOut, 'reminderDrafts' | 'reminderDraftVi'>,
+  checklist: Pick<CitEvidenceChecklistOut, 'reminderDrafts'>,
   documentId: string,
 ): string | null {
   const group = checklist.reminderDrafts.find((g) => g.documentIds.includes(documentId));
-  if (group?.draftVi) return group.draftVi;
-  return checklist.reminderDraftVi;
+  return group?.draftVi ?? null;
 }
 
 function invoiceStatusBadgeVariant(
@@ -259,6 +270,10 @@ export function CitExpenseEvidencePanel({
   const [localCitation, setLocalCitation] = useState<LegalCitationSelection | null>(null);
 
   useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setSelectedCategory('all');
     setSelectedStatus('all');
     setExpandedIds(new Set());
@@ -793,7 +808,11 @@ export function CitExpenseEvidencePanel({
                   const sellerDisplay = sanitizeSellerLabel(inv.sellerName, t('sellerUnknown'));
                   const activeDocReq = hasActiveDocumentRequest(inv);
                   const showBankRequestFlow = inv.bankLineId !== null && inv.status !== 'complete';
-                  const showNonBankCopyFlow = inv.bankLineId === null && inv.missingCount > 0;
+                  const supplierReminderDraft =
+                    inv.bankLineId === null && inv.missingCount > 0
+                      ? findReminderDraftForInvoice(checklist, inv.documentId)
+                      : null;
+                  const showNonBankCopyFlow = supplierReminderDraft !== null;
                   const exposurePositive = money(inv.citExposure).greaterThan(0);
 
                   return (
@@ -1059,7 +1078,7 @@ export function CitExpenseEvidencePanel({
           key={drawerTarget.documentId}
           bankLines={[
             buildPrefilledBankLineForInvoice(
-              drawerTarget,
+              { ...drawerTarget, bankLineId: drawerTarget.bankLineId },
               t('drawer.bankLineDescription', {
                 invoiceRef: formatCitInvoiceRef(drawerTarget),
                 seller: sanitizeSellerLabel(drawerTarget.sellerName, t('sellerUnknown')),
