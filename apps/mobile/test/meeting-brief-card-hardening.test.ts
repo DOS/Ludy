@@ -1164,12 +1164,18 @@ describe('MeetingBriefCard hardening (#11316)', () => {
       const cleanedMulti = sanitizeBriefMultiline('Dong 1\u202e\u0000\r\n\u200b\nDong 2\udc00');
       expect(cleanedMulti).toBe('Dong 1\nDong 2');
       expect(hasLoneSurrogate(cleanedMulti)).toBe(false);
-      expect(hasStrippedDisplayChar(cleanedMulti)).toBe(false);
+      expect(cleanedMulti.includes('\r')).toBe(false);
+      for (const line of cleanedMulti.split('\n')) {
+        expect(hasStrippedDisplayChar(line)).toBe(false);
+      }
 
       const cleanedPrep = sanitizeBriefPrepShareText('Header\u202e\n\n- Line 1\ud800');
       expect(cleanedPrep).toBe('Header\n\n- Line 1');
       expect(hasLoneSurrogate(cleanedPrep)).toBe(false);
-      expect(hasStrippedDisplayChar(cleanedPrep)).toBe(false);
+      expect(cleanedPrep.includes('\r')).toBe(false);
+      for (const line of cleanedPrep.split('\n')) {
+        expect(hasStrippedDisplayChar(line)).toBe(false);
+      }
     });
 
     it('sanitizes all rendered entities, Vy sentences, and share title with zero BiDi/control/lone-surrogate leakage', async () => {
@@ -1325,7 +1331,10 @@ describe('MeetingBriefCard hardening (#11316)', () => {
       expect(hasLoneSurrogate(sharedPayload.title)).toBe(false);
       expect(hasStrippedDisplayChar(sharedPayload.title)).toBe(false);
       expect(hasLoneSurrogate(sharedPayload.message)).toBe(false);
-      expect(hasStrippedDisplayChar(sharedPayload.message)).toBe(false);
+      expect(sharedPayload.message.includes('\r')).toBe(false);
+      for (const line of sharedPayload.message.split('\n')) {
+        expect(hasStrippedDisplayChar(line)).toBe(false);
+      }
     });
   });
 

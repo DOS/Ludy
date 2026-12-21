@@ -667,6 +667,9 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
           signal.aborted ||
           !mountedRef.current ||
           scopeRef.current !== activeScope ||
+          !eligibleRef.current ||
+          accessRevokedRef.current ||
+          isReadOnlyRef.current ||
           !isSameOnlineTenantEpoch(startEpoch) ||
           (thrown instanceof Error && thrown.name === 'AbortError')
         ) {
@@ -769,7 +772,10 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
           signal.aborted ||
           !mountedRef.current ||
           scopeRef.current !== activeScope ||
+          !eligibleRef.current ||
           !aiEnabledRef.current ||
+          accessRevokedRef.current ||
+          isReadOnlyRef.current ||
           !isSameOnlineTenantEpoch(startEpoch) ||
           (thrown instanceof Error && thrown.name === 'AbortError')
         ) {
@@ -1259,7 +1265,8 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
     if (err.scope !== undefined && err.scope !== currentScope) {
       return false;
     }
-    if (typeof err.epoch === 'number' && !isSameOnlineTenantEpoch(err.epoch)) {
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(errEpoch)) {
       return false;
     }
     return true;
