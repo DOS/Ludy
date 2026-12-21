@@ -7,6 +7,8 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   canUseVy: true,
+  aiOn: true,
+  todayItems: [] as import('@ludy/kernel-contract').TodayItem[],
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
@@ -85,7 +87,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 queryKey: path,
                 queryFn: () =>
                   Promise.resolve({
-                    items: [],
+                    items: state.todayItems,
                     coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' },
                     dropped: 0,
                     truncated: 0,
@@ -98,10 +100,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 queryKey: path,
                 queryFn: () =>
                   Promise.resolve({
-                    aiOn: true,
-                    percent: 25,
-                    state: 'ok',
-                    scope: 'org',
+                    aiOn: state.aiOn,
+                    percent: state.aiOn ? 25 : null,
+                    state: state.aiOn ? 'ok' : 'none',
+                    scope: state.aiOn ? 'org' : null,
                     resetAt: '2026-12-31T00:00:00Z',
                   }),
               };
@@ -153,6 +155,8 @@ describe('VyWorkspacePage', () => {
   beforeEach(() => {
     state.qc.clear();
     state.canUseVy = true;
+    state.aiOn = true;
+    state.todayItems = [];
     setActiveLocale('vi');
   });
 
@@ -272,5 +276,28 @@ describe('VyWorkspacePage', () => {
     const chipButtons = starters?.querySelectorAll('button') ?? [];
     expect(chipButtons.length).toBeGreaterThanOrEqual(2);
     expect(chipButtons.length).toBeLessThanOrEqual(3);
+  });
+
+  it('unlocks DOS Claw Vy chat while keeping Today Brief deterministic when legacy aiMeter.aiOn is false (#11002)', async () => {
+    state.aiOn = false;
+    state.todayItems = [
+      {
+        id: 'today-1',
+        app: 'finance',
+        kind: 'proposal',
+        href: '/inbox',
+        title: { key: 'finance.proposals' },
+      },
+    ];
+    const container = await mountPage('vi');
+
+    expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-brief-ai-host"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-brief-summary"]')).not.toBeNull();
+
+    const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
+    expect(panel?.getAttribute('data-chat-status')).toBe('ready');
+    expect(container.querySelector('[data-testid="coworker-chat-status"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
   });
 });
