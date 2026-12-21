@@ -11055,6 +11055,8 @@ export interface MeetingBriefLine {
   n: number;
   kind: MeetingBriefLineKind;
   text: string;
+  // The title a person typed, as it sits in `text` (an open item, a deal, an eSign contract): the mirror of the contract's `BriefLine.title`.
+  title?: string;
   source:
     | { type: 'meeting'; id: string }
     | { type: 'deal'; id: string }
@@ -11122,9 +11124,11 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
           ? [`status: ${DIGEST_STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`]
           : []),
       ];
+      const title = flattenDigestText(item.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'item',
-        text: `Open item: ${flattenDigestText(item.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+        text: `Open item: ${title} (${parts.join('; ')})`,
+        title,
         source,
       });
     }
@@ -11140,9 +11144,11 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
       ...(deal.amount !== null ? [`amount: ${groupedMoneyAmount(deal.amount)} VND`] : []),
       ...(deal.expectedClose !== null ? [`expected close: ${deal.expectedClose}`] : []),
     ];
+    const title = flattenDigestText(deal.title, DIGEST_LINE_TEXT_MAX);
     lines.push({
       kind: 'deal',
-      text: `Open deal${customerSuffix}: ${flattenDigestText(deal.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+      text: `Open deal${customerSuffix}: ${title} (${parts.join('; ')})`,
+      title,
       source: { type: 'deal', id: deal.id },
     });
   }
@@ -11256,9 +11262,11 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
           ? [`completed: ${vnDateOfInstant(contract.completedAt)}`]
           : []),
       ];
+      const title = flattenDigestText(contract.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'sign_contract',
-        text: `eSign contract${customerSuffix}: ${flattenDigestText(contract.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+        text: `eSign contract${customerSuffix}: ${title} (${parts.join('; ')})`,
+        title,
         source: { type: 'envelope', id: contract.id },
       });
     }
