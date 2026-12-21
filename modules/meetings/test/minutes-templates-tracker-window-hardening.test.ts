@@ -349,7 +349,7 @@ describe('minutes-templates hardening (#11356)', () => {
     const memberHarness = createHarness({ memberRole: 'member', listRows: [] });
     await minutesTemplateList.handler(memberHarness.queryCtx, {});
     const memberListSql = memberHarness.queries.find((q) => q.sql.includes('minutes_template'));
-    expect(memberListSql?.sql.toLowerCase()).toContain('archived_at is null');
+    expect(memberListSql?.sql.toLowerCase().replaceAll('"', '')).toContain('archived_at is null');
     expect(memberListSql?.sql.toLowerCase()).toContain('limit $');
     expect(memberListSql?.parameters).toContain(TEMPLATES_ACTIVE_MAX);
   });
