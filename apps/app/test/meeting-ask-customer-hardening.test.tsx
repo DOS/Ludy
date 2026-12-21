@@ -219,7 +219,9 @@ function typeTextarea(node: FakeDomNode | null, nextValue: string): void {
 
 function setSelectValue(node: FakeDomNode | null, nextValue: string): void {
   if (!node) throw new Error('missing select');
-  valueSetter.call(node, nextValue);
+  for (const opt of node.querySelectorAll('option')) {
+    opt.selected = opt.value === nextValue;
+  }
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
@@ -297,9 +299,9 @@ describe('MeetingAskCustomer pure hardening helpers (#10916)', () => {
   });
 
   it('sanitizeAskCustomerQuestion strips controls, bidi/zero-width formats, invisible fillers, and lone surrogates, normalizes Vietnamese NFD->NFC, and enforces ASK_QUESTION_MAX cleanly', () => {
-    // Invisible-only payload becomes empty string.
+    // Invisible-only payload (including lone low+high surrogates ordered so they cannot pair) becomes empty string.
     expect(
-      sanitizeAskCustomerQuestion('\u0000\u001f\u007f\u200b\u200c\u200d\u200e\u200f\u202e\u2066\ufeff\u00ad\u2800\u3164\ud800\udfff\u{e0001}'),
+      sanitizeAskCustomerQuestion('\u0000\u001f\u007f\u200b\u200c\u200d\u200e\u200f\u202e\u2066\ufeff\u00ad\u2800\u3164\udfff\ud800\u{e0001}'),
     ).toBe('');
 
     // Vietnamese NFD ("tiếng" in NFD = 7 code units) normalizes to NFC (5 chars < ASK_QUESTION_MIN).
@@ -499,6 +501,13 @@ describe('MeetingAskCustomer StrictMode DOM hardening (#10916)', () => {
     await render(<MeetingAskCustomer kind="party" targetId={PARTY_A} />);
     expect(container.querySelector('[data-testid="ask-customer-plain"]')).toBeNull();
     expect(container.textContent).not.toContain('Dữ liệu AI-off của Org B');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="ask-customer-starter-pricing"]'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="ask-customer-plain"]')?.textContent).toContain('Dữ liệu AI-off của Org C');
+    expect(container.textContent).not.toContain('Dữ liệu AI-off của Org B');
   });
 
   it('fails closed without rendering broken links or dispatching queries when org slug is missing or invalid', async () => {
@@ -622,9 +631,9 @@ describe('MeetingAskCustomer StrictMode DOM hardening (#10916)', () => {
     const textarea = container.querySelector('[data-testid="ask-customer-input"]');
     const form = container.querySelector('form');
 
-    // 1. Invisible/bidi/control/surrogate-only string must NOT trigger metered Vy.
+    // 1. Invisible/bidi/control/lone-surrogate-only string must NOT trigger metered Vy.
     await act(async () => {
-      typeTextarea(textarea, '\u200b\u200c\u200d\u202e\u2066\ufeff\u0000\ud800\udfff');
+      typeTextarea(textarea, '\u200b\u200c\u200d\u202e\u2066\ufeff\u0000\udfff\ud800');
     });
     await act(async () => {
       submitForm(form);

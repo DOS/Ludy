@@ -39,7 +39,7 @@ export function resolveOrgSlug(raw: unknown): string | null {
     trimmed === '..' ||
     trimmed === 'undefined' ||
     trimmed === 'null' ||
-    /[/?#\\\s]/.test(trimmed)
+    /[/?#\\\s\p{Cc}]/u.test(trimmed)
   ) {
     return null;
   }
