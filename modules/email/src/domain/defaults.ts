@@ -4,7 +4,9 @@ import {
   type EmailBlock,
   type EmailTemplateLocale,
   type EmailTemplateSlot,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
+import { resolveEmailDefaultPublicUrl } from './locale.ts';
 
 export interface BuiltinTemplateSpec {
   slot: EmailTemplateSlot;
@@ -580,14 +582,82 @@ export function allBuiltinTemplates(): BuiltinTemplateSpec[] {
   return list;
 }
 
-function trimTrailingSlashes(raw: string): string {
-  let end = raw.length;
-  while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1;
-  return end === raw.length ? raw : raw.slice(0, end);
+export interface SampleMergeFieldOptions {
+  locale?: EmailTemplateLocale | undefined;
+  localizationPack?: LocalizationPack | undefined;
 }
 
-export function sampleMergeFields(orgName: string, brandName: string, publicUrl: string): Record<string, string> {
-  const base = trimTrailingSlashes(publicUrl);
+export function sampleMergeFields(
+  orgName: string,
+  brandName: string,
+  publicUrl?: string | null,
+  options?: SampleMergeFieldOptions,
+): Record<string, string> {
+  const base = resolveEmailDefaultPublicUrl({
+    explicitPublicUrl: publicUrl,
+    localizationPack: options?.localizationPack,
+  });
+  const useGlobalEnglish =
+    options?.locale === 'en' ||
+    (options?.locale === undefined && options?.localizationPack === 'global');
+  if (useGlobalEnglish) {
+    return {
+      org_name: orgName,
+      brand_name: brandName,
+      inviter: 'Alex Morgan (alex@example.test)',
+      role_label: 'admin',
+      accept_url: `${base}/-/invite#sample-preview`,
+      recipient_email: 'customer@example.test',
+      recipient_name: 'Alex Morgan',
+      expires_at: '2026-10-22 16:30 UTC',
+      app_url: base,
+      pending_count: '3',
+      digest_date: '2026-10-22',
+      proposal_title: 'November budget approval',
+      limit_name: 'daily emails',
+      sender_name: 'Support Team',
+      reply_text: 'Thank you for reaching out. We have updated your order.',
+      period_label: '10/2026',
+      missing_count: '4',
+      portal_url: `${base}/finance`,
+      customer_name: 'Acme Co.',
+      invoice_number: 'INV-2026-0142',
+      amount_due: '$1,250',
+      due_date: '2026-10-30',
+      payment_url: `${base}/finance`,
+      notice_reason: 'Updated billing address',
+      guest_name: 'Jordan Lee',
+      event_title: '30-minute product consultation',
+      starts_at: '2026-10-25 09:30 UTC',
+      booking_url: `${base}/crm`,
+      quote_number: 'QT-2026-088',
+      total_amount: '$4,500',
+      quote_url: `${base}/crm`,
+      meeting_title: 'Week 43 team sync',
+      summary_url: `${base}/meetings`,
+      action_count: '5',
+      alert_url: `${base}/meetings`,
+      match_count: '2',
+      meeting_count: '4',
+      meetings_url: `${base}/meetings`,
+      project_name: 'Ludy Email Launch',
+      status_summary: 'Completed 8/10 milestones on schedule.',
+      project_url: `${base}/projects`,
+      otp_code: '482910',
+      expires_minutes: '10',
+      feature_title: 'Block email templates',
+      roadmap_url: `${base}/projects`,
+      document_title: 'Service Agreement 2026',
+      sign_url: `${base}/sign`,
+      document_url: `${base}/sign`,
+      delegate_name: 'Sam Rivera',
+      report_url: `${base}/social`,
+      summary_text: '2 new comments awaiting review.',
+      topic_name: 'Product Updates Newsletter',
+      unsubscribe_url: `${base}/email/unsubscribe?sample=1`,
+      preferences_url: `${base}/email/preferences?sample=1`,
+    };
+  }
   return {
     org_name: orgName,
     brand_name: brandName,

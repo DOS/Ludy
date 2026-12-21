@@ -15,6 +15,7 @@ import {
   zStageRemove,
   zStageRename,
   zStageReorder,
+  zStageSetProbability,
   type Board,
   type BoardColumn,
   type FilterAst,
@@ -25,6 +26,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext } from '@l
 import { filterCondition } from '@ludy/kernel';
 import { dealFields } from './deal-filter.ts';
 import { base, ensureStages, loadStages, mayDelete, view } from './deals.ts';
+import { loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -86,10 +88,17 @@ export const stageRename = defineCommand({
   target: (input) => ({ type: 'crm.stage', id: input.stageId }),
   handler: async (ctx, input): Promise<PipelineStage[]> => {
     const stages = await lockedStages(ctx);
-    if (!stages.some((s) => s.id === input.stageId)) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    const stage = stages.find((s) => s.id === input.stageId);
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
     const name = oneLine(input.name);
     if (!name) throw new DomainError('INVALID_STAGE_NAME', 422, 'Tên giai đoạn không được để trống');
-    await ctx.trx.updateTable('ludy_crm.pipeline_stage').set({ name, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.stageId).execute();
+    // An unset open stage counts the default of its name (#9551), so a rename keeps the percent it counted until now.
+    await ctx.trx
+      .updateTable('ludy_crm.pipeline_stage')
+      .set(stage.kind === 'open' ? { name, updated_at: ctx.now, win_probability: sql<number>`coalesce(win_probability, ${stage.winProbability}::smallint)` } : { name, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.stageId)
+      .execute();
     ctx.audit({ stageId: input.stageId });
     return loadStages(ctx);
   },
@@ -136,7 +145,32 @@ export const stageRemove = defineCommand({
   },
 });
 
-export const stageCommands = [stageAdd, stageRename, stageReorder, stageRemove];
+// An open stage's win probability (#9551), read by the weighted forecast on the board. Won and Lost keep 100 and 0, so
+// setting either is refused rather than stored and ignored.
+export const stageSetProbability = defineCommand({
+  name: 'crm.stage.set_probability',
+  input: zStageSetProbability,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.stage', id: input.stageId }),
+  handler: async (ctx, input): Promise<PipelineStage[]> => {
+    const stages = await lockedStages(ctx);
+    const stage = stages.find((s) => s.id === input.stageId);
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    if (stage.kind !== 'open') throw new DomainError('STAGE_CLOSING', 422, 'Giai đoạn Thắng luôn tính 100%, giai đoạn Thua luôn tính 0%');
+    await ctx.trx
+      .updateTable('ludy_crm.pipeline_stage')
+      .set({ win_probability: input.winProbability, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', stage.id)
+      .execute();
+    ctx.audit({ stageId: stage.id, from: stage.winProbability, to: input.winProbability });
+    return loadStages(ctx);
+  },
+});
+
+export const stageCommands = [stageAdd, stageRename, stageReorder, stageRemove, stageSetProbability];
 
 // The board: every open stage with its deals in order, Won and Lost with the deals closed in the last BOARD_CLOSED_DAYS
 // days. Counts and totals come from the database over the same deals, so a long column still adds up.
@@ -145,37 +179,52 @@ export const dealBoard = defineQuery({
   input: zBoardQuery,
   access: ALL,
   handler: async (ctx, input): Promise<Board> => {
-    const stages = await loadStages(ctx);
-    if (stages.length === 0) return { columns: [] };
+    const [baseCurrency, stages] = await Promise.all([loadOrgBaseCurrency(ctx), loadStages(ctx)]);
+    if (stages.length === 0) return { currency: baseCurrency, columns: [], otherCurrencyCount: 0, otherCurrencies: [] };
     // A saved view's filter (K3, #2227), the one crm.deal.list reads, over the deals the columns show and count.
     const now = new Date();
     const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const where = filterCondition('crm.deal', (input.filters as FilterAst | undefined) ?? { v: 1, all: [] }, dealFields(), { me, today: vietnamToday(now), now });
     // Closed deals count while they were closed within the window; the database's clock decides, as a query has none.
     const window = sql.raw(`now() - interval '${Math.trunc(BOARD_CLOSED_DAYS)} days'`);
-    const sums = await sql<{ stage_id: string; n: string; total: string }>`
-      SELECT d.stage_id, pg_catalog.count(*)::text AS n, pg_catalog.sum(d.amount)::text AS total
+    // Scope column totals to the org's base currency so deals in other currencies are never summed together (#11193).
+    const sums = await sql<{ stage_id: string; n: string; total: string; other_currency_count: number; other_currencies: string[] | null }>`
+      SELECT
+        d.stage_id,
+        pg_catalog.count(*)::text AS n,
+        COALESCE(pg_catalog.sum(d.amount) FILTER (WHERE d.currency = ${baseCurrency}), 0)::text AS total,
+        pg_catalog.count(*) FILTER (WHERE d.currency <> ${baseCurrency})::int AS other_currency_count,
+        pg_catalog.array_remove(pg_catalog.array_agg(DISTINCT CASE WHEN d.currency <> ${baseCurrency} THEN d.currency END), NULL) AS other_currencies
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
       WHERE d.org_id = ${ctx.orgId}::uuid AND (s.kind = 'open' OR d.closed_at >= ${window}) AND ${where}
       GROUP BY d.stage_id`.execute(ctx.trx);
     const byStage = new Map(sums.rows.map((r) => [r.stage_id, r]));
+    let otherCurrencyCount = 0;
+    const otherCurrencySet = new Set<string>();
     const columns: BoardColumn[] = [];
     for (const stage of stages) {
       let q = base(ctx).where('d.stage_id', '=', stage.id).where(where);
       if (stage.kind !== 'open') q = q.where(sql<boolean>`d.closed_at >= ${window}`);
       const rows = await q.orderBy('d.sort_key').orderBy('d.id').limit(BOARD_CARD_LIMIT + 1).execute();
       const sum = byStage.get(stage.id);
+      const colOther = sum ? sum.other_currency_count : 0;
+      otherCurrencyCount += colOther;
+      if (sum?.other_currencies) {
+        for (const cur of sum.other_currencies) otherCurrencySet.add(cur);
+      }
       columns.push({
         stage,
         count: sum ? Number(sum.n) : 0,
         total: sum ? sum.total : '0',
         cards: rows.slice(0, BOARD_CARD_LIMIT).map((r) => view(r, mayDelete(ctx, r.created_by))),
         truncated: rows.length > BOARD_CARD_LIMIT,
+        ...(colOther > 0 ? { otherCurrencyCount: colOther } : {}),
       });
     }
-    return { columns };
+    const otherCurrencies = [...otherCurrencySet].sort();
+    return { currency: baseCurrency, columns, otherCurrencyCount, otherCurrencies };
   },
 });
 

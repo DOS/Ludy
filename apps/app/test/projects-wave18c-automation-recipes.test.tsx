@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 18C Slice 2 (Refs #8595, Refs #8593): Mounted DOM tests for ProjectAutomationStudio UX v2:
 // - ARIA role="tablist" category filter with roving tabIndex and ArrowRight/ArrowLeft/Home/End keyboard nav
-// - 14 categorized SME recipes with KHI/NEU/THI summary chips and 1-click "Dùng công thức này" install
+// - 16 categorized SME recipes with KHI/NEU/THI summary chips and 1-click "Dùng công thức này" install
 // - Loading a recipe into the visual Rule Builder and live KHI/NEU/THI preview updates on trigger/condition/action edits
 // - Plain-language KHI/NEU/THI sentence on saved rule cards with resolved column/label/member/customField names
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -311,7 +311,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(allTab?.getAttribute('tabindex')).toBe('0');
     expect(slaTab?.getAttribute('aria-selected')).toBe('false');
     expect(slaTab?.getAttribute('tabindex')).toBe('-1');
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(14);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowRight moves from 'all' -> 'sla_alerts' and moves focus + roving tabIndex
     await pressKey(allTab, 'ArrowRight');
@@ -319,8 +319,10 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(slaTab?.getAttribute('tabindex')).toBe('0');
     expect(allTab?.getAttribute('tabindex')).toBe('-1');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(slaTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(4);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(6);
+    expect(byTestId(container, 'automation-template-card-budget_threshold_alert')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-overdue_2d_escalate')).not.toBeNull();
+    expect(byTestId(container, 'automation-template-card-due_soon_2d_high_priority_remind')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-urgent_unassigned_alert')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-pr_merged_done')).toBeNull();
 
@@ -342,7 +344,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     await pressKey(gitTab, 'Home');
     expect(allTab?.getAttribute('aria-selected')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(allTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(14);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowLeft from 'all' wraps around to 'software_git'
     await pressKey(allTab, 'ArrowLeft');
@@ -486,5 +488,103 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain(
       'đăng tin vào Thảo luận dự án',
     );
+  });
+
+  it('supports task.due_soon (daysBefore) and custom_field.changed (fieldId) triggerConfig controls and 1-click recipe install (#9408)', async () => {
+    const container = await mountStudio('vi');
+
+    const nameInput = byTestId(container, 'automations-rule-name-input');
+    const triggerSelect = byTestId(container, 'automations-rule-trigger-select');
+
+    // Select task.due_soon -> daysBefore select appears with 1..7 and defaults to 2
+    await selectOption(triggerSelect, 'task.due_soon');
+    const daysSelect = byTestId(container, 'automations-rule-days-before-select');
+    expect(daysSelect).not.toBeNull();
+    expect(byTestId(container, 'automations-rule-custom-field-select')).toBeNull();
+    expect(daysSelect?.options.map((o) => o.value)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+    expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain('trước hạn 2 ngày');
+
+    await selectOption(daysSelect, '4');
+    expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain('trước hạn 4 ngày');
+
+    const form = container.querySelector('form');
+    expect(form).not.toBeNull();
+    const submitForm = async () => {
+      await act(async () => {
+        form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+    };
+
+    const actionSelect = byTestId(container, 'automations-rule-action-select');
+    expect(actionSelect?.options.map((o) => o.value)).not.toContain('wake_mcp_agent');
+
+    await typeInto(nameInput, 'Nhắc trước hạn 4 ngày');
+    await submitForm();
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(1);
+    const dueSoonPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(dueSoonPayload.triggerEvent).toBe('task.due_soon');
+    expect(dueSoonPayload.triggerConfig).toEqual({ daysBefore: 4 });
+
+    // Select custom_field.changed -> fieldId select appears with active custom fields (and wake_mcp_agent stays disallowed)
+    await selectOption(triggerSelect, 'custom_field.changed');
+    expect(byTestId(container, 'automations-rule-days-before-select')).toBeNull();
+    expect(byTestId(container, 'automations-rule-action-select')?.options.map((o) => o.value)).not.toContain(
+      'wake_mcp_agent',
+    );
+    const cfSelect = byTestId(container, 'automations-rule-custom-field-select');
+    expect(cfSelect).not.toBeNull();
+    await selectOption(cfSelect, CUSTOM_FIELD_ID);
+    expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain('Mã hợp đồng');
+
+    await typeInto(nameInput, 'Báo khi đổi Mã hợp đồng');
+    await submitForm();
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(2);
+    const cfPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(cfPayload.triggerEvent).toBe('custom_field.changed');
+    expect(cfPayload.triggerConfig).toEqual({ fieldId: CUSTOM_FIELD_ID });
+
+    // 1-click install of due_soon_2d_high_priority_remind forwards triggerConfig: { daysBefore: 2 }
+    await clickNode(byTestId(container, 'automation-template-install-due_soon_2d_high_priority_remind'));
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(3);
+    const installPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(installPayload.triggerEvent).toBe('task.due_soon');
+    expect(installPayload.triggerConfig).toEqual({ daysBefore: 2 });
+  });
+
+  it('keeps budget_threshold_alert starter template manager-private by default and shows visibility note when create_task is opted into (#9584)', async () => {
+    const container = await mountStudio('vi');
+
+    // 1-click install sends manager-private notify_member (project_owner) only (no create_task)
+    await clickNode(byTestId(container, 'automation-template-install-budget_threshold_alert'));
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(1);
+    const installedPayload = apiState.ruleCreateMock.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(installedPayload.triggerEvent).toBe('budget.threshold_crossed');
+    expect(installedPayload.conditions).toEqual([]);
+    expect(installedPayload.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    // Customize loads only notify_member into builder without create_task or visibility warning
+    await clickNode(byTestId(container, 'automation-template-load-budget_threshold_alert'));
+    const triggerSelect = byTestId(container, 'automations-rule-trigger-select');
+    expect(triggerSelect?.options.find((opt) => opt.value === 'budget.threshold_crossed')?.selected).toBe(true);
+    expect(byTestId(container, 'automations-rule-action-select-1')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')).toBeNull();
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+
+    // Manager can still explicitly opt into create_task and sees the board-visibility note
+    const actionSelect = byTestId(container, 'automations-rule-action-select');
+    await selectOption(actionSelect, 'create_task');
+    const taskTitleInput = byTestId(container, 'automation-create-task-title-0');
+    expect(taskTitleInput).not.toBeNull();
+    const visibilityNote = byTestId(container, 'automation-budget-create-task-note-0');
+    expect(visibilityNote).not.toBeNull();
+    expect(visibilityNote?.textContent).toContain('hiển thị với mọi thành viên');
+    const noteId = visibilityNote?.getAttribute('id');
+    expect(noteId).toBeTruthy();
+    expect(taskTitleInput?.getAttribute('aria-describedby')).toBe(noteId);
+
+    // Switching trigger away from budget.threshold_crossed hides the budget-specific visibility note
+    await selectOption(triggerSelect, 'milestone.completed');
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')?.getAttribute('aria-describedby')).toBeNull();
   });
 });

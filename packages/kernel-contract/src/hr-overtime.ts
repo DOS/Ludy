@@ -10,8 +10,11 @@ export type HrOvertimeStatus = (typeof HR_OVERTIME_STATUSES)[number];
 export const HR_OVERTIME_DAY_TYPES = ['weekday', 'weekend', 'holiday'] as const;
 export type HrOvertimeDayType = (typeof HR_OVERTIME_DAY_TYPES)[number];
 
+// Vietnam Labor Code 2019 Art. 107(2)(b) combined normal shift + OT daily cap (12 hours/day).
+export const HR_OVERTIME_DAILY_COMBINED_CAP_HOURS = '12';
 // Vietnam Labor Code 2019 Art. 107(2)(b) ordinary monthly OT cap (40 hours/month warning threshold).
 export const HR_OVERTIME_MONTHLY_CAP_HOURS = '40';
+export const HR_OVERTIME_MONTHLY_NEAR_CAP_PERCENT = 80;
 // Physical single-day ceiling (24 hours/day): multi-request same-day totals above 24h are flagged to approvers.
 export const HR_OVERTIME_DAILY_MAX_HOURS = '24';
 // Vietnam Labor Code 2019 Art. 107(2)-(3) annual overtime cap options (200h standard / 300h special-sector opt-in).
@@ -20,6 +23,49 @@ export type HrOvertimeAnnualCapHours = (typeof HR_OVERTIME_ANNUAL_CAP_OPTIONS)[n
 export const HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS: HrOvertimeAnnualCapHours = 200;
 export const HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT = 80;
 export const zHrOvertimeAnnualCapHours = z.union([z.literal(200), z.literal(300)]);
+
+export const HR_OT_CAP_WARNING_CODES = [
+  'daily_combined_12h_exceeded',
+  'monthly_ot_near_cap',
+  'monthly_ot_exceeded',
+  'annual_ot_near_cap',
+  'annual_ot_exceeded',
+] as const;
+export type HrOtCapWarningCode = (typeof HR_OT_CAP_WARNING_CODES)[number];
+
+export const HR_OT_CAP_WARNING_SEVERITIES = ['warn', 'critical'] as const;
+export type HrOtCapWarningSeverity = (typeof HR_OT_CAP_WARNING_SEVERITIES)[number];
+
+export const zHrOtCapWarning = z.object({
+  code: z.enum(HR_OT_CAP_WARNING_CODES),
+  severity: z.enum(HR_OT_CAP_WARNING_SEVERITIES),
+  actualHours: z.string(),
+  limitHours: z.string(),
+  percentOfCap: z.number().nonnegative(),
+  ruleRef: z.string(),
+});
+export type HrOtCapWarning = z.infer<typeof zHrOtCapWarning>;
+
+export const zHrOtCapEvaluation = z.object({
+  dailyCombinedHours: z.string(),
+  dailyLimitHours: z.string(),
+  exceedsDailyCombinedCap: z.boolean(),
+  monthlyOtHours: z.string(),
+  monthlyLimitHours: z.string(),
+  monthlyRemainingHours: z.string(),
+  monthlyPercentOfCap: z.number().nonnegative(),
+  nearMonthlyCap: z.boolean(),
+  exceedsMonthlyCap: z.boolean(),
+  annualOtHours: z.string(),
+  annualLimitHours: zHrOvertimeAnnualCapHours,
+  annualRemainingHours: z.string(),
+  annualPercentOfCap: z.number().nonnegative(),
+  nearAnnualCap: z.boolean(),
+  exceedsAnnualCap: z.boolean(),
+  hasCritical: z.boolean(),
+  warnings: z.array(zHrOtCapWarning),
+});
+export type HrOtCapEvaluation = z.infer<typeof zHrOtCapEvaluation>;
 
 // Art. 98 multipliers explicitly marked commentary until accountant primary confirmation (#2535).
 export const HR_OVERTIME_COMMENTARY_RULES: Record<
@@ -76,6 +122,7 @@ export const zHrSelfOvertimeSubmitResult = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   nearAnnualCap: z.boolean().optional(),
   exceedsAnnualCap: z.boolean().optional(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrSelfOvertimeSubmitResult = z.infer<typeof zHrSelfOvertimeSubmitResult>;
 
@@ -115,6 +162,7 @@ export const zHrOvertimeRequestView = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   nearAnnualCap: z.boolean().optional(),
   exceedsAnnualCap: z.boolean().optional(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
   createdAt: z.string(),
 });
 export type HrOvertimeRequestView = z.infer<typeof zHrOvertimeRequestView>;
@@ -168,6 +216,7 @@ export const zHrOvertimeActionResult = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   nearAnnualCap: z.boolean().optional(),
   exceedsAnnualCap: z.boolean().optional(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrOvertimeActionResult = z.infer<typeof zHrOvertimeActionResult>;
 
@@ -214,6 +263,7 @@ export const zHrSelfOvertimePreviewResult = z.object({
   percentOfCap: z.number().nonnegative(),
   nearAnnualCap: z.boolean(),
   exceedsAnnualCap: z.boolean(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrSelfOvertimePreviewResult = z.infer<typeof zHrSelfOvertimePreviewResult>;
 

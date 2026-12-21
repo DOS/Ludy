@@ -34,6 +34,7 @@ import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { staleDays } from './next-steps.ts';
+import { DEFAULT_CRM_CURRENCY } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
@@ -236,6 +237,7 @@ export async function loadSalesWeekSummary(
       quotes_expired: number;
       deliveries_done: number;
       deliveries_failed: number;
+      base_currency: string | null;
     }>`
       SELECT
         (
@@ -297,26 +299,30 @@ export async function loadSalesWeekSummary(
             AND sh.status = ANY(${FAILED_SHIPMENT_STATUSES}::text[])
             AND COALESCE(sh.status_at, sh.created_at) >= ${fromInstant}::timestamptz
             AND COALESCE(sh.status_at, sh.created_at) < ${toInstant}::timestamptz
-        ) AS deliveries_failed
+        ) AS deliveries_failed,
+        (
+          SELECT t.base_currency
+          FROM ludy_kernel.tenant t
+          WHERE t.org_id = ${ctx.orgId}::uuid
+        ) AS base_currency
     `.execute(ctx.trx)
   ).rows[0];
 
-  // Query 3: Confirmed sales orders in the week, count + decimal total grouped by currency.
+  const baseCurrency = activityRow?.base_currency ?? DEFAULT_CRM_CURRENCY;
+
+  // Query 3: Confirmed sales orders in the week, count + decimal total grouped by order currency.
+  // Sales orders currently store amounts copied from VND quotes until #11194 adds per-order currency.
   const orderRows = await sql<{ currency: string; n: number; total: string }>`
     SELECT
-      COALESCE(d.currency, 'VND') AS currency,
+      'VND'::text AS currency,
       pg_catalog.count(*)::int AS n,
       COALESCE(pg_catalog.sum(o.total), 0)::text AS total
     FROM ludy_crm.sales_order o
-    INNER JOIN ludy_crm.deal d
-      ON d.org_id = o.org_id
-     AND d.id = o.deal_id
     WHERE o.org_id = ${ctx.orgId}::uuid
       AND o.status = 'confirmed'
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
-    GROUP BY COALESCE(d.currency, 'VND')
-    ORDER BY currency ASC
+    HAVING pg_catalog.count(*) > 0
   `.execute(ctx.trx);
 
   let ordersCount = 0;
@@ -368,7 +374,7 @@ export async function loadSalesWeekSummary(
     }
     if (row.n > 0) {
       entry.count += row.n;
-      const cur = row.currency ?? 'VND';
+      const cur = row.currency ?? baseCurrency;
       const prev = entry.valueByCurrency[cur] !== undefined ? money(entry.valueByCurrency[cur]) : money('0');
       entry.valueByCurrency[cur] = canonicalMoney(prev.plus(money(row.total)).toFixed());
     }
@@ -390,7 +396,7 @@ export async function loadSalesWeekSummary(
       d.id AS deal_id,
       d.stage_id,
       d.amount::text AS amount,
-      COALESCE(d.currency, 'VND') AS currency,
+      COALESCE(d.currency, ${baseCurrency}) AS currency,
       d.expected_close,
       d.updated_at
     FROM ludy_crm.deal d
@@ -420,6 +426,7 @@ export async function loadSalesWeekSummary(
   const base: Omit<SalesWeekSummary, 'figures' | 'tainted'> = {
     weekStart,
     weekEnd,
+    baseCurrency,
     newContacts: { total: newContactsTotal, bySource },
     newDeals: activityRow?.new_deals ?? 0,
     quotes: {

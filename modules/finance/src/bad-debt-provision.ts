@@ -12,6 +12,7 @@ import { BAD_DEBT_ROWS_MAX, zBadDebtProvisionInput, type BadDebtProvision, type 
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { buildBadDebtProvision, overrideProblem, ruleFor } from './domain/bad-debt-provision.ts';
 import { canonical } from './domain/money.ts';
 import { receivableReview } from './receivable-review.ts';
@@ -40,8 +41,11 @@ export async function badDebtProvision(ctx: QueryContext, input: BadDebtProvisio
   if (problem?.problem === 'unknown') {
     throw new DomainError('BAD_DEBT_OVERRIDE_UNKNOWN', 422, 'Tỷ lệ nhập tay cho một hóa đơn không nằm trong danh sách nợ quá hạn của ngày báo cáo', { documentId: problem.documentId });
   }
-  const existing = await provisionBalance(ctx, review.legalEntityId, review.asOf);
-  const built = buildBadDebtProvision(review.invoices, input.overrides, existing);
+  const [existing, bookCurrency] = await Promise.all([
+    provisionBalance(ctx, review.legalEntityId, review.asOf),
+    orgBookCurrency(ctx),
+  ]);
+  const built = buildBadDebtProvision(review.invoices, input.overrides, existing, bookCurrency);
   return {
     asOf: review.asOf,
     legalEntityId: review.legalEntityId,

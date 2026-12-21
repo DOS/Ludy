@@ -11,6 +11,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  deviceAudioPlayer,
   heldRecordingStore,
   meetingRecordingController,
   meetingRecordingSweeper,
@@ -18,9 +19,19 @@ import {
   queryClient,
   session,
   stepUp,
+  teamworkBriefCache,
+  teamworkCache,
+  teamworkCaptureQueue,
+  teamworkEodCache,
+  teamworkManagerApprovalsCache,
+  teamworkPhotoController,
+  teamworkProjectsCache,
+  teamworkSopCache,
+  teamworkTimeQueue,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
+import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
 
@@ -63,15 +74,33 @@ export default function App() {
   useEffect(() => {
     if (state.status !== 'active') {
       stepUp.reset();
+      void deviceAudioPlayer.dispose();
+      queryClient.removeQueries({ queryKey: ['hr'] });
+      queryClient.removeQueries({ queryKey: ['teamwork'] });
+      wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
       previousScope.current = null;
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
         activeRecordingStore.clear();
         void deviceAudioRecorder.dispose();
+        void deviceAudioPlayer.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
+        queryClient.removeQueries({ queryKey: ['hr'] });
+        queryClient.removeQueries({ queryKey: ['teamwork'] });
+        wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
         void meetingsCache.clear();
+        // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
+        void teamworkCache.clear();
+        void teamworkBriefCache.clear();
+        void teamworkEodCache.clear();
+        void teamworkProjectsCache.clear();
+        void teamworkManagerApprovalsCache.clear();
+        void teamworkSopCache.clear();
+        void teamworkCaptureQueue.clear();
+        void teamworkPhotoController.clearAll();
+        void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
     }
@@ -87,6 +116,15 @@ export default function App() {
         clearMeetingsCache: () => meetingsCache.clear(),
         clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
+        clearTeamworkCache: () => teamworkCache.clear(),
+        clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
+        clearTeamworkEodCache: () => teamworkEodCache.clear(),
+        clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
+        clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
+        clearTeamworkSopCache: () => teamworkSopCache.clear(),
+        clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+        clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+        clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
     }

@@ -69,6 +69,12 @@ export const zMeetingVisibleIdsInput = z.strictObject({
 });
 export type MeetingVisibleIdsInput = z.infer<typeof zMeetingVisibleIdsInput>;
 
+export const zMcpMeetingVisibleIdsInput = z.strictObject({
+  meetingIds: z.array(zId).max(200),
+  lockShare: z.boolean().optional(),
+});
+export type McpMeetingVisibleIdsInput = z.infer<typeof zMcpMeetingVisibleIdsInput>;
+
 // What the Ludy extension may read of a meeting its own token created (issue #2582): where it is in its life and whether
 // its audio and video arrived, never a title, a reader, a transcript or any media.
 export const zMeetingExtensionStatus = z.strictObject({

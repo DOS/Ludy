@@ -48,7 +48,7 @@ function render(ui: import('react').ReactElement): string {
   );
 }
 
-const stage = (id: string, name: string, kind: 'open' | 'won' | 'lost', position: number) => ({ id, name, kind, position });
+const stage = (id: string, name: string, kind: 'open' | 'won' | 'lost', position: number) => ({ id, name, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const T = viMessages.reports;
 
 describe('the report panels', () => {
@@ -171,6 +171,46 @@ describe('the report panels', () => {
     const empty90Html = render(<SalesPanel slug="acme" />);
     expect(empty90Html).toContain('data-testid="sales-analytics-period"');
     expect(empty90Html).toContain(T.sales.empty);
+  });
+
+  it('formats USD Global Mode board and analytics figures in org base currency with non-base currency notices (#11193)', () => {
+    client.current.setQueryData(['crm', 'deals', 'board', {}], {
+      currency: 'USD',
+      otherCurrencyCount: 1,
+      otherCurrencies: ['EUR'],
+      columns: [
+        { stage: stage('s1', 'New', 'open', 1), count: 2, total: '12500.50', otherCurrencyCount: 1, cards: [], truncated: false },
+        { stage: stage('s3', 'Won', 'won', 2), count: 1, total: '5000.00', cards: [], truncated: false },
+      ],
+    });
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], {
+      days: 90,
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR'],
+      totalDeals: 2,
+      totalAmount: '17500.5',
+      openCount: 1,
+      openAmount: '12500.5',
+      wonCount: 1,
+      wonAmount: '5000',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: 100,
+      avgCycleDays: 7,
+      funnel: [
+        { stageId: 's1', name: 'New', kind: 'open', position: 1, currentCount: 1, currentAmount: '12500.5', reachedCount: 2, reachedAmount: '17500.5', conversionFromPrevPct: 100, conversionFromTopPct: 100 },
+      ],
+      lostReasons: [],
+    });
+
+    const html = render(<SalesPanel slug="acme" />);
+    expect(html).toContain(formatMoney('12500.5', activeLocale(), 'USD'));
+    expect(html).toContain(formatMoney('5000', activeLocale(), 'USD'));
+    expect(html).not.toContain('₫');
+    expect(html).toContain('data-testid="sales-board-other-currency-notice"');
+    expect(html).toContain('data-testid="sales-analytics-other-currency-notice"');
+    expect(html).toContain('EUR');
   });
 
   it('holds all the post report output in one place, with the figures only once (#3658)', () => {

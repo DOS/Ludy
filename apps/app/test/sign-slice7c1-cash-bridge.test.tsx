@@ -589,9 +589,9 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
 
     expect(
       findWonPipelineStage([
-        { id: 's1', name: 'Moi', kind: 'open', position: 0 },
-        { id: 's2', name: 'Thang 2', kind: 'won', position: 5 },
-        { id: 's3', name: 'Thang', kind: 'won', position: 4 },
+        { id: 's1', name: 'Moi', kind: 'open', position: 0, winProbability: 0 },
+        { id: 's2', name: 'Thang 2', kind: 'won', position: 5, winProbability: 100 },
+        { id: 's3', name: 'Thang', kind: 'won', position: 4, winProbability: 100 },
       ])?.id,
     ).toBe('s3');
 

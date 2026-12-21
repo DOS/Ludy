@@ -2,7 +2,9 @@
 // Transparent Engage Ads pricing section for /engage and /en/engage (#7748, ADR-0027).
 // Pure Server Component using opaque semantic surface and accent tokens (zero client JS).
 import { Check } from 'lucide-react';
-import { DOCS_URL, SIGN_UP_URL } from '../../content/site';
+import { DOCS_URL } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
+import { getRequestEdition } from '../../lib/request-edition';
 import { ButtonLink, Section, SectionHead } from '../landing/ui';
 
 export interface EngagePricingTier {
@@ -34,8 +36,9 @@ export interface EngagePricingCopy {
   pilotNote: string;
 }
 
-export function EngagePricing({ copy }: { copy: EngagePricingCopy }) {
+export async function EngagePricing({ copy, edition }: { copy: EngagePricingCopy; edition?: Edition }) {
   const { cloud, selfHost } = copy;
+  const { signUpUrl } = appUrlsForEdition(edition ?? (await getRequestEdition()));
   return (
     <Section id={copy.id} labelledBy="engage-pricing-title" tinted>
       <SectionHead id="engage-pricing-title" title={copy.title} lead={copy.lead} />
@@ -66,7 +69,7 @@ export function EngagePricing({ copy }: { copy: EngagePricingCopy }) {
             ))}
           </ul>
           <div className="mt-8 pt-6 md:mt-auto">
-            <ButtonLink href={SIGN_UP_URL} className="min-h-11 w-full sm:w-auto">
+            <ButtonLink href={signUpUrl} className="min-h-11 w-full sm:w-auto">
               {cloud.cta}
             </ButtonLink>
           </div>

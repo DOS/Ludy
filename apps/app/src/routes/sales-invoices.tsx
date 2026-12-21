@@ -9,7 +9,8 @@ import { useTranslations } from 'use-intl';
 import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -23,6 +24,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
+import { InvoiceCollectionPanel, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -1369,6 +1371,22 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
+  const collectionAvailable = isPaymentCollectionConfigured();
+  const collectionIntents = useQuery({
+    ...orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }),
+    enabled: collectionAvailable,
+  });
+  const collectionIntentsComplete =
+    collectionIntents.data !== undefined && collectionIntents.data.length < 100;
+  const intentsByRef = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof collectionIntents.data>>();
+    for (const intent of collectionIntents.data ?? []) {
+      const bucket = map.get(intent.referenceId);
+      if (bucket) bucket.push(intent);
+      else map.set(intent.referenceId, [intent]);
+    }
+    return map;
+  }, [collectionIntents.data]);
   // An invoice on its way (being sent, waiting for the tax authority, or issued with its original still to store and no error yet)
   // is looked at again with stepped backoff until it settles. Keyset-paginated via listPage (#8507).
   const pollAttemptsRef = useRef(0);
@@ -1537,16 +1555,26 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          canWrite ? (
-            <>
-              <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
-                {t('quickRetail')}
-              </Button>
-              <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
-                {t('new')}
-              </Button>
-            </>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/sales-invoices/recurring"
+              params={{ slug }}
+              className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 min-w-11')}
+              data-testid="invoice-recurring-link"
+            >
+              {t('recurringLink')}
+            </Link>
+            {canWrite && (
+              <>
+                <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
+                  {t('quickRetail')}
+                </Button>
+                <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
+                  {t('new')}
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
       {series.length === 0 && !seriesQuery.isPending && (
@@ -1678,14 +1706,28 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 {canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
               </TableCell>
               <TableCell className="text-right">
-                {canWrite && d.state === 'draft' && (
-                  <span className="flex justify-end gap-1">
-                    <Button variant="ghost" size="sm" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
-                      {t('edit')}
-                    </Button>
-                    <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
-                  </span>
-                )}
+                <span className="flex flex-wrap items-center justify-end gap-1">
+                  {collectionAvailable && d.state === 'issued' && !d.replaced && (
+                    <InvoiceCollectionPanel
+                      referenceId={d.id}
+                      referenceLabel={d.issuedNumber ?? d.id}
+                      buyerName={d.buyerName}
+                      amount={d.total}
+                      canEdit={canWrite}
+                      preloadedIntents={
+                        intentsByRef.get(d.id) ?? (collectionIntentsComplete ? [] : undefined)
+                      }
+                    />
+                  )}
+                  {canWrite && d.state === 'draft' && (
+                    <>
+                      <Button variant="ghost" size="sm" className="min-h-11" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
+                        {t('edit')}
+                      </Button>
+                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
+                    </>
+                  )}
+                </span>
               </TableCell>
             </TableRow>
           ))}

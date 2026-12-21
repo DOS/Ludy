@@ -158,10 +158,33 @@ export const zIntakeReclassifyOutput = z.object({
   learnedRuleId: zId.nullable(),
 });
 
-export const zIntakeApproveBatchInput = z.object({
-  batchId: zId,
-  itemIds: z.array(zId).min(1).max(100).optional(),
+export const zIntakeBatchSpotCheck = z.object({
+  sampleItemIds: z.array(zId).min(1).max(100),
+  verifiedItemIds: z.array(zId).min(1).max(100),
+  sampleRate: z
+    .string()
+    .regex(/^(?:0\.\d{1,4}|1(?:\.0{1,4})?)$/, 'decimal rate string in (0, 1]')
+    .refine((v) => /[1-9]/.test(v), 'decimal rate string in (0, 1]'),
+  totalBatchCount: z.number().int().min(1).max(100),
 });
+export type IntakeBatchSpotCheckContract = z.infer<typeof zIntakeBatchSpotCheck>;
+
+export const zIntakeApproveBatchInput = z
+  .object({
+    batchId: zId,
+    itemIds: z.array(zId).min(1).max(100).optional(),
+    spotCheck: zIntakeBatchSpotCheck.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.spotCheck && (!val.itemIds || val.itemIds.length === 0)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['itemIds'],
+        message: 'itemIds must be provided when spotCheck metadata is supplied so the approved set is pinned',
+      });
+    }
+  });
+export type IntakeApproveBatchInputContract = z.infer<typeof zIntakeApproveBatchInput>;
 
 export const zIntakeApproveBatchOutput = z.object({
   batchId: zId,

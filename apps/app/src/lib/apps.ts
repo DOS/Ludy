@@ -44,7 +44,7 @@ const item = (module: ModuleId, screens: ModuleScreens, nav: { path: string; lab
   return { to: `/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
 };
 
-// The Apps in switcher order (#3225, #8777): Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
+// The Apps in switcher order (#3225, #8777, #10087): Tin nhắn, Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Phân tích, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
 // the bell and Settings is at the foot.
 export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAppId[];
 
@@ -178,12 +178,22 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
   // Liên hệ (lean nav F5, #4795): the people, then the companies they work at (the same parties, two kinds).
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
+  // Deals (#10657): the pipeline board/list, org-wide quotes, and org-wide sales orders.
+  { menu: 'deals', tabs: [{ path: 'deals', label: 'deals' }, { path: 'quotes', label: 'quotes' }, { path: 'orders', label: 'salesOrders' }] },
   // Bài đăng (lean nav F5, #4795): the posts, then their updates.
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
-  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
-  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
-  // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
-  { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },
+  // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
+  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }, { path: 'accounting/advances', label: 'staffAdvances' }] },
+  // Bán hàng (lean nav F2, #4792; Wave 5C-A2, #10101): sales invoices, customers, payment reminders, and recurring invoice schedules.
+  {
+    menu: 'sales-invoices',
+    tabs: [
+      { path: 'sales-invoices', label: 'salesInvoices' },
+      { path: 'customers', label: 'customers' },
+      { path: 'payment-reminders', label: 'paymentReminders' },
+      { path: 'sales-invoices/recurring', label: 'recurringSalesInvoices' },
+    ],
+  },
   // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
   { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }, { path: 'budgets', label: 'budgets' }] },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
@@ -268,6 +278,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   tax: 'thue vat gtgt tax to khai',
   // Tài chính (lean nav F2, #4792): the menu names the jobs (Bán hàng, Mua hàng, Ngân hàng, Sổ sách); what an owner typed before still finds the screen.
   salesInvoices: 'ban hang sell sales invoice hoa don ban ra',
+  recurringSalesInvoices: 'hoa don dinh ky dinh ky recurring sales invoice schedule lich xuat hoa don',
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
@@ -275,14 +286,27 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   riskControl: 'kiem soat rui ro hoa don trung thieu mst de xuat treo doi chieu thue risk control',
   voucherRecovery: 'phuc hoi chung tu da huy but toan dao recovery voided reversed',
   financeCosting: 'gia thanh bien lai gop loi nhuan mat hang sku khach hang kenh ban costing profitability margin',
+  staffAdvances: 'tam ung hoan ung quyet toan chi phi 141 advances expense claims reimbursement',
   // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
   tasks: 'ca nhom team tasks',
+  messenger: 'tin nhan chat kenh dm thao luan messenger channels',
   myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
+  // CRM (#10657): org-wide Quotes and Sales Orders tabs under Deals.
+  quotes: 'bao gia quote quotes proposal',
+  salesOrders: 'don ban don hang sales order orders',
+  // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
+  employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
+  hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
+  recruiting: 'tuyen dung ung vien phong van thu moi tiep nhan recruiting hiring candidates interviews offers hr',
+  payroll: 'bang luong ky luong tinh luong phieu luong chi luong payroll salary payslip run hr',
+  declarations: 'ke khai bhxh tncn d02 lt 05 kk c12 quyet toan thue declarations social insurance pit hr',
+  bankTemplates: 'mau file luong ngan hang chuyen khoan vietqr bank templates salary export hr',
+  hrMy: 'cong nhan vien cua toi xin nghi phep phieu luong cham cong ca nhan my hr self service payslips leave',
 };
 
 // Every screen of the menus, apps first, for the command palette (Ctrl K searches all of them, whatever the app): the overview, the apps' items, the bell, Settings, and the tabs and inner
@@ -296,13 +320,30 @@ export interface InstalledApp {
   groups: readonly { id: AppGroupId; items: readonly NavItem[] }[];
 }
 
+export const VN_ONLY_SHELL_ROUTES: ReadonlySet<string> = new Set([
+  '/$slug/vat',
+  '/$slug/accounting/tax-calendar',
+  '/$slug/accounting/fct',
+  '/$slug/accounting/form-01-tndn',
+  '/$slug/accounting/month-end',
+  '/$slug/portal-invoices',
+  '/$slug/household',
+  '/$slug/accounting/risk-control',
+  '/$slug/hr/declarations',
+  '/$slug/hr/bank-templates',
+]);
+
 export interface ShellVisibility {
   manager: boolean;
   hrMember: boolean;
   showAiConnections: boolean;
+  isGlobalPack?: boolean | undefined;
 }
 
 export function isShellItemHidden(item: NavItem, visibility: ShellVisibility): boolean {
+  if (visibility.isGlobalPack && VN_ONLY_SHELL_ROUTES.has(item.to)) {
+    return true;
+  }
   return (
     (item.module === 'hr' && (item.label === 'hrMy' ? !visibility.hrMember : !visibility.manager)) ||
     // Ngân sách AI and Kết nối AI are no menu items since lean nav F8 (#4798), but Ctrl K and the tab strip list them as screens: the same rules decide.

@@ -672,6 +672,7 @@ export function ProjectGithubSettingsDialog({
                           <Input
                             id={patTokenInputId}
                             type="password"
+                            autoComplete="new-password"
                             value={patToken}
                             onChange={(e) => setPatToken(e.target.value)}
                             placeholder={t('patTokenPlaceholder')}
@@ -684,6 +685,7 @@ export function ProjectGithubSettingsDialog({
                           <Input
                             id={patSecretInputId}
                             type="password"
+                            autoComplete="new-password"
                             value={patSecret}
                             onChange={(e) => setPatSecret(e.target.value)}
                             placeholder={t('patSecretPlaceholder')}
@@ -727,6 +729,7 @@ export function ProjectGithubSettingsDialog({
                       <Input
                         id={gitlabTokenInputId}
                         type="password"
+                        autoComplete="new-password"
                         value={gitlabToken}
                         onChange={(e) => setGitlabToken(e.target.value)}
                         placeholder={t('gitlabTokenPlaceholder')}
@@ -739,6 +742,7 @@ export function ProjectGithubSettingsDialog({
                       <Input
                         id={gitlabSecretInputId}
                         type="password"
+                        autoComplete="new-password"
                         value={gitlabSecret}
                         onChange={(e) => setGitlabSecret(e.target.value)}
                         placeholder={t('gitlabSecretPlaceholder')}
@@ -796,6 +800,7 @@ export function ProjectGithubSettingsDialog({
                       <Input
                         id={bitbucketTokenInputId}
                         type="password"
+                        autoComplete="new-password"
                         value={bitbucketToken}
                         onChange={(e) => setBitbucketToken(e.target.value)}
                         placeholder={t('bitbucketTokenPlaceholder')}
@@ -808,6 +813,7 @@ export function ProjectGithubSettingsDialog({
                       <Input
                         id={bitbucketSecretInputId}
                         type="password"
+                        autoComplete="new-password"
                         value={bitbucketSecret}
                         onChange={(e) => setBitbucketSecret(e.target.value)}
                         placeholder={t('bitbucketSecretPlaceholder')}
@@ -1104,6 +1110,7 @@ export function ProjectGithubSettingsDialog({
                       <Input
                         id={patRefreshInputId}
                         type="password"
+                        autoComplete="new-password"
                         value={patRefreshToken}
                         onChange={(e) => setPatRefreshToken(e.target.value)}
                         placeholder={t('patRefreshTokenPlaceholder')}

@@ -21,6 +21,8 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return (opts?: Record<string, unknown>) => ({ mutationFn: () => Promise.resolve({}), ...opts });
+        if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
     });

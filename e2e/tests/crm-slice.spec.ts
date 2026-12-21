@@ -16,7 +16,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Cả Luồng');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('imports three contacts from a CSV', async () => {
     await openApp(page, 'CRM');
@@ -57,14 +57,14 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   });
 
   await test.step('adds a deal for an imported contact and moves it to Won on the board', async () => {
-    await nav.getByRole('link', { name: 'Cơ hội' }).click();
-    await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-    const form = page.getByRole('form', { name: 'Thêm cơ hội' });
-    await form.getByLabel('Tên cơ hội').fill('Gói kế toán năm');
+    await nav.getByRole('link', { name: 'Deals' }).click();
+    await page.getByRole('button', { name: 'Thêm deal' }).click();
+    const form = page.getByRole('form', { name: 'Thêm deal' });
+    await form.getByLabel('Tên deal').fill('Gói kế toán năm');
     await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
     await page.getByRole('button', { name: 'Công ty ABC' }).click();
     await form.getByLabel('Số tiền (VND)').fill('15000000');
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
     const board = page.getByTestId('deal-board');
     await expect(board.getByRole('region', { name: 'Mới' }).getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' })).toBeVisible();
     // The card shows in its new column at once and carries the old version until the board is read again: the next move waits
@@ -72,26 +72,28 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     const moveTo = async (stage: string) => {
       const moved = page.waitForResponse((r) => r.url().includes('/crm/deals/move'));
       const refreshed = page.waitForResponse((r) => r.url().includes('/crm/deals/board'));
-      await page.getByRole('combobox', { name: 'Giai đoạn của cơ hội Gói kế toán năm' }).selectOption({ label: stage });
+      await page.getByRole('button', { name: 'Chuyển giai đoạn cho deal Gói kế toán năm' }).click();
+      await page.getByRole('menuitemradio', { name: stage, exact: true }).click();
       await moved;
       await refreshed;
     };
     await moveTo('Báo giá');
     await expect(board.getByRole('region', { name: 'Báo giá' }).getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' })).toBeVisible();
     await moveTo('Thắng');
+    await board.getByRole('region', { name: 'Thắng' }).scrollIntoViewIfNeeded();
     await expect(board.getByRole('region', { name: 'Thắng' }).getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' })).toBeVisible();
   });
 
-  await test.step("the contact's sheet shows the deal and a timeline of what happened", async () => {
-    // Công ty ABC has a tax code, so the import made it a company: it is on the Companies screen (#2438).
+  await test.step("the company's detail page shows the deal and a timeline of what happened", async () => {
+    // Công ty ABC has a tax code, so the import made it a company: it is on the Companies screen (#2438, #10566).
     await openCompanies(page);
-    await page.getByRole('button', { name: 'Mở Công ty ABC' }).click();
-    const sheet = page.getByTestId('contact-sheet');
-    await expect(sheet).toBeVisible();
-    await sheet.getByTestId('contact-tab-deals').click();
-    await expect(sheet.getByTestId('contact-deals')).toContainText('Gói kế toán năm');
-    await sheet.getByTestId('contact-tab-notes').click();
-    const timeline = sheet.getByTestId('contact-timeline');
+    await page.getByRole('link', { name: 'Mở Công ty ABC' }).click();
+    const detailPage = page.getByTestId('company-detail-page');
+    await expect(detailPage).toBeVisible();
+    await detailPage.getByTestId('party-tab-deals').click();
+    await expect(detailPage.getByTestId('contact-deals')).toContainText('Gói kế toán năm');
+    await detailPage.getByTestId('party-tab-all').click();
+    const timeline = detailPage.getByTestId('contact-timeline');
     await expect(timeline).toContainText('Nhập từ tệp');
     await expect(timeline).toContainText('Tạo cơ hội bán hàng');
     await expect(timeline).toContainText('Chuyển cơ hội sang giai đoạn khác');
@@ -106,7 +108,8 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     const sidewaysScroll = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     for (const [path, ready] of [
       ['contacts', page.getByRole('searchbox').first()],
-      ['deals', page.getByRole('button', { name: 'Thêm cơ hội' })],
+      ['companies', page.getByRole('searchbox').first()],
+      ['deals', page.getByRole('button', { name: 'Thêm deal' })],
       ['contacts/import', page.getByLabel('Tệp Excel hoặc CSV')],
     ] as const) {
       await page.goto(`/${slug}/${path}`);
@@ -127,9 +130,9 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     expect((await row.getByRole('button', { name: 'Sửa', exact: false }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
     // The keyboard alone: focus the button, press Enter, the form is there.
     await page.goto(`/${slug}/deals`);
-    await page.getByRole('button', { name: 'Thêm cơ hội' }).focus();
+    await page.getByRole('button', { name: 'Thêm deal' }).focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('form', { name: 'Thêm cơ hội' })).toBeVisible();
+    await expect(page.getByRole('form', { name: 'Thêm deal' })).toBeVisible();
   });
 });
 
@@ -139,35 +142,35 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Thêm Nhanh');
-  const dealForm = () => page.getByRole('form', { name: 'Thêm cơ hội' });
+  const dealForm = () => page.getByRole('form', { name: 'Thêm deal' });
   const group = () => page.getByRole('group', { name: 'Thêm liên hệ mới' });
   const openForm = async () => {
     await page.goto(`/${slug}/deals`);
-    await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
+    await page.getByRole('button', { name: 'Thêm deal' }).click();
     await expect(dealForm()).toBeVisible();
   };
 
   await test.step('a deal for a customer who is not yet a contact, without leaving the form', async () => {
     await openForm();
-    await dealForm().getByLabel('Tên cơ hội').fill('Gói tư vấn');
+    await dealForm().getByLabel('Tên deal').fill('Gói tư vấn');
     await dealForm().getByRole('searchbox', { name: 'Khách hàng' }).fill('Khách Mới');
     await expect(page.getByText('Không thấy khách hàng nào khớp.')).toBeVisible();
-    await page.getByRole('button', { name: 'Thêm liên hệ mới' }).click();
+    await page.getByTestId('party-picker-inline-add').click();
     await expect(group().getByLabel('Tên', { exact: true })).toHaveValue('Khách Mới');
     await group().getByLabel('Điện thoại').fill('0912 345 678');
     await group().getByRole('button', { name: 'Thêm liên hệ', exact: true }).click();
     await expect(group()).toHaveCount(0);
     await expect(dealForm().getByText('Khách Mới')).toBeVisible();
     await dealForm().getByLabel('Số tiền (VND)').fill('5000000');
-    await dealForm().getByRole('button', { name: 'Thêm', exact: true }).click();
+    await dealForm().getByRole('button', { name: 'Tạo deal', exact: true }).click();
     await expect(page.getByTestId('deal-board').getByTestId('deal-card').filter({ hasText: 'Gói tư vấn' })).toBeVisible();
   });
 
   await test.step('a tax code that already belongs to a contact is refused and names it; the deal is not created', async () => {
     await openForm();
-    await dealForm().getByLabel('Tên cơ hội').fill('Gói thuế');
+    await dealForm().getByLabel('Tên deal').fill('Gói thuế');
     await dealForm().getByRole('searchbox', { name: 'Khách hàng' }).fill('Công ty Thuế');
-    await page.getByRole('button', { name: 'Thêm liên hệ mới' }).click();
+    await page.getByTestId('party-picker-inline-add').click();
     await group().getByLabel('Loại').selectOption('organization');
     await group().getByLabel('Mã số thuế').fill('0123456780');
     await group().getByRole('button', { name: 'Thêm liên hệ', exact: true }).click();
@@ -175,7 +178,7 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await dealForm().getByRole('button', { name: 'Hủy' }).click();
     await openForm();
     await dealForm().getByRole('searchbox', { name: 'Khách hàng' }).fill('Công ty Trùng');
-    await page.getByRole('button', { name: 'Thêm liên hệ mới' }).click();
+    await page.getByTestId('party-picker-inline-add').click();
     await group().getByLabel('Loại').selectOption('organization');
     await group().getByLabel('Mã số thuế').fill('0123456780');
     await group().getByRole('button', { name: 'Thêm liên hệ', exact: true }).click();
@@ -188,7 +191,7 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
   await test.step('a phone number already on a contact offers that contact instead of making a second one', async () => {
     await openForm();
     await dealForm().getByRole('searchbox', { name: 'Khách hàng' }).fill('Người Khác');
-    await page.getByRole('button', { name: 'Thêm liên hệ mới' }).click();
+    await page.getByTestId('party-picker-inline-add').click();
     // The same number as "Khách Mới", written another way.
     await group().getByLabel('Điện thoại').fill('+84 912 345 678');
     await group().getByRole('button', { name: 'Thêm liên hệ', exact: true }).click();
@@ -200,22 +203,23 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await expect(page.getByText('Người Khác')).toHaveCount(0);
   });
 
-  await test.step("the contact's sheet adds a deal for that contact, owner defaulted to the member", async () => {
+  await test.step("the contact's detail page adds a deal for that contact, owner defaulted to the member", async () => {
     await page.goto(`/${slug}/contacts`);
-    await page.getByRole('button', { name: 'Mở Khách Mới' }).click();
-    const contactSheet = page.getByTestId('contact-sheet');
-    await contactSheet.getByTestId('contact-tab-deals').click();
-    const deals = contactSheet.getByTestId('contact-deals');
+    await page.getByRole('link', { name: 'Mở Khách Mới' }).click();
+    const detailPage = page.getByTestId('contact-detail-page');
+    await expect(detailPage).toBeVisible();
+    await detailPage.getByTestId('party-tab-deals').click();
+    const deals = detailPage.getByTestId('contact-deals');
     await expect(deals).toContainText('Gói tư vấn');
-    await contactSheet.getByRole('button', { name: 'Thêm cơ hội cho Khách Mới' }).click();
-    // #3648: the form opens in the deal's side sheet, with the contact chosen.
-    const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Thêm cơ hội' });
+    await detailPage.getByRole('button', { name: 'Thêm deal cho Khách Mới' }).click();
+    // #10329: the form opens in the 2-column Create Deal modal, with the contact chosen.
+    const form = page.getByTestId('deal-create-dialog').getByRole('form', { name: 'Thêm deal' });
     await expect(form.getByText('Khách Mới')).toBeVisible();
     await expect(form.getByRole('searchbox', { name: 'Khách hàng' })).toHaveCount(0);
     await expect(form.getByLabel('Người phụ trách')).toHaveValue('me');
-    await form.getByLabel('Tên cơ hội').fill('Gói gia hạn');
+    await form.getByLabel('Tên deal').fill('Gói gia hạn');
     await form.getByLabel('Số tiền (VND)').fill('2000000');
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
     await expect(form).toHaveCount(0);
     await expect(deals).toContainText('Gói gia hạn');
     await expect(deals).toContainText('Gói tư vấn');
@@ -225,7 +229,7 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await page.setViewportSize({ width: 375, height: 812 });
     await openForm();
     await dealForm().getByRole('searchbox', { name: 'Khách hàng' }).fill('Người Chưa Có');
-    await page.getByRole('button', { name: 'Thêm liên hệ mới' }).focus();
+    await page.getByTestId('party-picker-inline-add').focus();
     await page.keyboard.press('Enter');
     await expect(group()).toBeVisible();
     await group().getByLabel('Loại').selectOption('organization');

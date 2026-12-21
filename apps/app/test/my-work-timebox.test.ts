@@ -14,20 +14,24 @@ import {
   TIMEBOX_DURATION_PILLS,
   TIMEBOX_END_MIN,
   TIMEBOX_HOURS,
+  TIMEBOX_MIN_UNOBSCURED_TARGET_PX,
   TIMEBOX_SLOTS,
   TIMEBOX_START_MIN,
   TIMEBOX_TOTAL_MIN,
+  computeObscuredTimeboxSlotTimes,
   conflictKindOfCalendarItem,
   currentTimeIndicatorPosition,
   detectTimeboxConflicts,
   durationFromResizeDeltaPx,
   getVietnamHolidayForDay,
+  hasUnobscuredTargetArea,
   layoutDayTimeboxBlocks,
   parseTimeboxDragPayload,
   serializeTimeboxDragPayload,
   snapDurationMinutes,
   sumPlannedMinutes,
   vietnamHolidaysForDays,
+  type BoxRect,
 } from '../src/lib/my-work-timebox.ts';
 
 function makeCalendarItem(overrides: Partial<MyWorkCalendarItem> = {}): MyWorkCalendarItem {
@@ -264,5 +268,118 @@ describe('sumPlannedMinutes, VN holidays, current-time line, resize & drag helpe
     const viKeys = Object.keys(viMessages.myWork.calendar).sort();
     const enKeys = Object.keys(en.myWork.calendar).sort();
     expect(viKeys).toEqual(enKeys);
+  });
+});
+
+function makeBox(left: number, top: number, width: number, height: number): BoxRect {
+  return {
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  };
+}
+
+describe('computeObscuredTimeboxSlotTimes & hasUnobscuredTargetArea (#10941)', () => {
+  it('marks both direct slots and the next slot obscured for a 30-min interactive todo card (08:30-09:00 -> 09:00)', () => {
+    const { blocks } = layoutDayTimeboxBlocks([
+      makeCalendarItem({
+        id: 'todo:smart-30',
+        source: 'todo',
+        kind: 'todo',
+        day: '2026-12-21',
+        startTime: '08:30',
+        endTime: '09:00',
+        startMin: 8 * 60 + 30,
+        endMin: 9 * 60,
+        durationMinutes: 30,
+      }),
+    ]);
+
+    const obscured = computeObscuredTimeboxSlotTimes(blocks, { writer: true });
+    expect(obscured.has('08:00')).toBe(false);
+    expect(obscured.has('08:30')).toBe(true);
+    expect(obscured.has('09:00')).toBe(true);
+    expect(obscured.has('09:30')).toBe(false);
+  });
+
+  it('marks fractional :15/:45 overlapping slots obscured while keeping exact-boundary following slots open', () => {
+    const { blocks } = layoutDayTimeboxBlocks([
+      makeCalendarItem({
+        id: 'todo:exact-hour',
+        source: 'todo',
+        kind: 'todo',
+        day: '2026-12-22',
+        startTime: '08:00',
+        endTime: '09:00',
+        startMin: 8 * 60,
+        endMin: 9 * 60,
+        durationMinutes: 60,
+      }),
+      makeCalendarItem({
+        id: 'booking:mid-slot',
+        source: 'calendar',
+        kind: 'booking',
+        day: '2026-12-22',
+        startTime: '11:15',
+        endTime: '11:45',
+        startMin: 11 * 60 + 15,
+        endMin: 11 * 60 + 45,
+        durationMinutes: 30,
+      }),
+      makeCalendarItem({
+        id: 'todo:forty-five',
+        source: 'todo',
+        kind: 'todo',
+        day: '2026-12-22',
+        startTime: '15:00',
+        endTime: '15:45',
+        startMin: 15 * 60,
+        endMin: 15 * 60 + 45,
+        durationMinutes: 45,
+      }),
+    ]);
+
+    const obscured = computeObscuredTimeboxSlotTimes(blocks, { writer: true });
+    // Exact 08:00-09:00 does not falsely obscure 09:00.
+    expect(obscured.has('08:00')).toBe(true);
+    expect(obscured.has('08:30')).toBe(true);
+    expect(obscured.has('09:00')).toBe(false);
+    // Fractional 11:15-11:45 obscures both 11:00 and 11:30 (only 22px left in each).
+    expect(obscured.has('10:30')).toBe(false);
+    expect(obscured.has('11:00')).toBe(true);
+    expect(obscured.has('11:30')).toBe(true);
+    expect(obscured.has('12:00')).toBe(false);
+    // 15:00-15:45 obscures both 15:00 and 15:30 and leaves 16:00 open.
+    expect(obscured.has('14:30')).toBe(false);
+    expect(obscured.has('15:00')).toBe(true);
+    expect(obscured.has('15:30')).toBe(true);
+    expect(obscured.has('16:00')).toBe(false);
+  });
+
+  it('detects unobscured >= 24px target rectangles accurately across single, partial, and multi-lane overlays', () => {
+    const slot0900 = makeBox(0, 176, 160, 44);
+    expect(TIMEBOX_MIN_UNOBSCURED_TARGET_PX).toBe(24);
+
+    // No overlays: fully clear.
+    expect(hasUnobscuredTargetArea(slot0900, [])).toBe(true);
+
+    // Overflowing card covering top 30px (y=134..206) leaves only 14px below and 2px margins: obscured.
+    const overflowingCard = makeBox(2, 134, 156, 72);
+    expect(hasUnobscuredTargetArea(slot0900, [overflowingCard], 24)).toBe(false);
+
+    // Mild 15px overlap (y=134..191) leaves 29px height below: still meets >= 24px target size.
+    const mildOverlap = makeBox(2, 134, 156, 57);
+    expect(hasUnobscuredTargetArea(slot0900, [mildOverlap], 24)).toBe(true);
+
+    // Two side-by-side 50%-lane cards leave only 2px-4px horizontal gaps: obscured.
+    const leftLane = makeBox(2, 176, 76, 44);
+    const rightLane = makeBox(82, 176, 76, 44);
+    expect(hasUnobscuredTargetArea(slot0900, [leftLane, rightLane], 24)).toBe(false);
+
+    // Single half-width lane leaves 82px x 44px open on the right: clear.
+    expect(hasUnobscuredTargetArea(slot0900, [leftLane], 24)).toBe(true);
   });
 });

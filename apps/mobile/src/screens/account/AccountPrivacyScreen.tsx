@@ -18,6 +18,15 @@ import {
   meetingsCache,
   session,
   t,
+  teamworkBriefCache,
+  teamworkCache,
+  teamworkCaptureQueue,
+  teamworkEodCache,
+  teamworkManagerApprovalsCache,
+  teamworkPhotoController,
+  teamworkProjectsCache,
+  teamworkSopCache,
+  teamworkTimeQueue,
 } from '../../runtime.ts';
 import { deviceAudioRecorder } from '../../platform/audio-recorder.ts';
 import {
@@ -141,6 +150,15 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearMeetingsCache: () => meetingsCache.clear(),
           clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
           clearCaptureQueue: () => captureController.clearAll(),
+          clearTeamworkCache: () => teamworkCache.clear(),
+          clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
+          clearTeamworkEodCache: () => teamworkEodCache.clear(),
+          clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
+          clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
+          clearTeamworkSopCache: () => teamworkSopCache.clear(),
+          clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+          clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+          clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });
       }

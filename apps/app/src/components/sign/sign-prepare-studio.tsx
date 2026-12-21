@@ -16,6 +16,7 @@ import type {
 import {
   INITIAL_PAGE_SCOPES,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  SIGN_FIELD_PREFILL_MAX_CHARS,
   signerChipStyle,
   type DraftFieldPlacement,
   type InitialAllPosition,
@@ -25,17 +26,21 @@ import {
   type SignFieldType,
 } from '../../lib/sign-fields.ts';
 import {
+  STUDIO_CONTACT_PRESETS,
   STUDIO_DRAG_MIME,
   STUDIO_PALETTE_GROUPS,
   countFieldsBySigner,
+  encodeStudioContactPresetDragPayload,
   encodeStudioDragPayload,
+  filterStudioContactPresets,
   filterStudioPaletteGroups,
   isEditableEventTarget,
   matchStudioHistoryShortcut,
+  type StudioContactPresetId,
 } from '../../lib/sign-prepare-studio.ts';
 import { FieldOverlayLayer } from './field-placer.tsx';
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
-import { PdfPageThumbnailsRail } from './pdf-page-thumbnails-rail.tsx';
+import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
 
 function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
@@ -122,6 +127,54 @@ function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; cla
           <path d="M3 10h18M9 4v16" />
         </svg>
       );
+    case 'image':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="9" cy="10" r="1.5" />
+          <path d="m21 15-5-5-6 6-2-2-5 5" />
+        </svg>
+      );
+  }
+}
+
+function ContactPresetIcon({ presetId, className }: { presetId: StudioContactPresetId; className?: string }) {
+  const cls = cn('size-4 shrink-0', className);
+  switch (presetId) {
+    case 'full_name':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 20a8 8 0 0 1 16 0" />
+        </svg>
+      );
+    case 'email':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m3 7 9 6 9-6" />
+        </svg>
+      );
+    case 'company':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16" />
+          <path d="M16 11h4v10M2 21h20M8 7h2M8 11h2M8 15h2M12 7h2M12 11h2M12 15h2" />
+        </svg>
+      );
+    case 'title':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="7" width="18" height="13" rx="2" />
+          <path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+        </svg>
+      );
+    case 'phone':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+        </svg>
+      );
   }
 }
 
@@ -139,6 +192,7 @@ export interface SignFieldPalettePanelProps {
   fields: readonly DraftFieldPlacement[];
   editable: boolean;
   onAddField: (fieldType: SignFieldType, labelOverride?: string) => void;
+  onAddContactPreset?: (presetId: StudioContactPresetId) => void;
   onAddAttachmentPack: (packKey: SignAttachmentChecklistPackKey) => void;
   effectivePageCount: number;
   initialAllPosition: InitialAllPosition;
@@ -173,6 +227,7 @@ export function SignFieldPalettePanel({
   fields,
   editable,
   onAddField,
+  onAddContactPreset,
   onAddAttachmentPack,
   effectivePageCount,
   initialAllPosition,
@@ -217,12 +272,38 @@ export function SignFieldPalettePanel({
     [searchQuery, t],
   );
 
+  const visibleContactPresets = useMemo(
+    () =>
+      onAddContactPreset
+        ? filterStudioContactPresets(STUDIO_CONTACT_PRESETS, searchQuery, (presetId) =>
+            tStudio(`contactPresets.${presetId}`),
+          )
+        : [],
+    [onAddContactPreset, searchQuery, tStudio],
+  );
+
   const handleTileDragStart = (event: React.DragEvent<HTMLButtonElement>, fieldType: SignFieldType) => {
     if (!editable || !activeSignerId) {
       event.preventDefault();
       return;
     }
     const payload = encodeStudioDragPayload(fieldType);
+    if (event.dataTransfer) {
+      event.dataTransfer.setData(STUDIO_DRAG_MIME, payload);
+      event.dataTransfer.setData('text/plain', payload);
+      event.dataTransfer.effectAllowed = 'copy';
+    }
+  };
+
+  const handleContactPresetDragStart = (
+    event: React.DragEvent<HTMLButtonElement>,
+    presetId: StudioContactPresetId,
+  ) => {
+    if (!editable || !activeSignerId || !onAddContactPreset) {
+      event.preventDefault();
+      return;
+    }
+    const payload = encodeStudioContactPresetDragPayload(presetId);
     if (event.dataTransfer) {
       event.dataTransfer.setData(STUDIO_DRAG_MIME, payload);
       event.dataTransfer.setData('text/plain', payload);
@@ -322,44 +403,81 @@ export function SignFieldPalettePanel({
 
       {/* DocuSign-style 2-column grouped icon tiles (zero verbose helper text) */}
       <div className="space-y-3" data-testid="studio-palette-groups">
-        {visibleGroups.length === 0 ? (
+        {visibleGroups.length === 0 && visibleContactPresets.length === 0 ? (
           <p className="text-xs text-muted-foreground">{tStudio('noMatchingFields')}</p>
         ) : (
-          visibleGroups.map((group) => (
-            <section
-              key={group.id}
-              aria-label={tStudio(`groups.${group.id}`)}
-              className="space-y-1.5"
-              data-testid={`studio-palette-group-${group.id}`}
-            >
-              <h3 className="text-xs font-semibold text-muted-foreground">
-                {tStudio(`groups.${group.id}`)}
-              </h3>
-              <div className={cn('grid gap-1.5', compactInline ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4' : 'grid-cols-2')}>
-                {group.fieldTypes.map((fieldType) => {
-                  const tileDisabled = !editable || !activeSignerId;
-                  return (
-                    <button
-                      key={fieldType}
-                      type="button"
-                      draggable={!tileDisabled}
-                      disabled={tileDisabled}
-                      onDragStart={(event) => handleTileDragStart(event, fieldType)}
-                      onClick={() => onAddField(fieldType)}
-                      data-testid={`palette-add-${fieldType}`}
-                      className={cn(
-                        'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
-                        !tileDisabled && 'cursor-grab active:cursor-grabbing',
-                      )}
-                    >
-                      <FieldTypeIcon fieldType={fieldType} className={activeSigner ? activePalette.text : 'text-muted-foreground'} />
-                      <span className="truncate">{t(`fields.types.${fieldType}`)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))
+          <>
+            {visibleGroups.map((group) => (
+              <section
+                key={group.id}
+                aria-label={tStudio(`groups.${group.id}`)}
+                className="space-y-1.5"
+                data-testid={`studio-palette-group-${group.id}`}
+              >
+                <h3 className="text-xs font-semibold text-muted-foreground">
+                  {tStudio(`groups.${group.id}`)}
+                </h3>
+                <div className={cn('grid gap-1.5', compactInline ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4' : 'grid-cols-2')}>
+                  {group.fieldTypes.map((fieldType) => {
+                    const tileDisabled = !editable || !activeSignerId;
+                    return (
+                      <button
+                        key={fieldType}
+                        type="button"
+                        draggable={!tileDisabled}
+                        disabled={tileDisabled}
+                        onDragStart={(event) => handleTileDragStart(event, fieldType)}
+                        onClick={() => onAddField(fieldType)}
+                        data-testid={`palette-add-${fieldType}`}
+                        className={cn(
+                          'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                          !tileDisabled && 'cursor-grab active:cursor-grabbing',
+                        )}
+                      >
+                        <FieldTypeIcon fieldType={fieldType} className={activeSigner ? activePalette.text : 'text-muted-foreground'} />
+                        <span className="truncate">{t(`fields.types.${fieldType}`)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+
+            {onAddContactPreset && visibleContactPresets.length > 0 ? (
+              <section
+                aria-label={tStudio('groups.contact')}
+                className="space-y-1.5"
+                data-testid="studio-palette-group-contact"
+              >
+                <h3 className="text-xs font-semibold text-muted-foreground">
+                  {tStudio('groups.contact')}
+                </h3>
+                <div className={cn('grid gap-1.5', compactInline ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4' : 'grid-cols-2')}>
+                  {visibleContactPresets.map((preset) => {
+                    const tileDisabled = !editable || !activeSignerId;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        draggable={!tileDisabled}
+                        disabled={tileDisabled}
+                        onDragStart={(event) => handleContactPresetDragStart(event, preset.id)}
+                        onClick={() => onAddContactPreset(preset.id)}
+                        data-testid={`palette-contact-${preset.id}`}
+                        className={cn(
+                          'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                          !tileDisabled && 'cursor-grab active:cursor-grabbing',
+                        )}
+                      >
+                        <ContactPresetIcon presetId={preset.id} className={activeSigner ? activePalette.text : 'text-muted-foreground'} />
+                        <span className="truncate">{tStudio(`contactPresets.${preset.id}`)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+          </>
         )}
       </div>
 
@@ -546,6 +664,11 @@ export interface SignPrepareStudioProps {
     coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
     labelOverride?: string,
   ) => void;
+  onAddContactPreset?: (
+    presetId: StudioContactPresetId,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+  ) => void;
+  onUpdateFieldPrefill?: (fieldId: string, prefillValue: string | null) => void;
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   onDeleteField: (fieldId: string) => void;
@@ -594,10 +717,61 @@ export interface SignPrepareStudioProps {
   primaryActionLoading?: boolean;
   hidePrimaryAction?: boolean;
   externalAnnouncement?: string;
+  canPrepPages?: boolean;
+  preppingPages?: boolean;
+  onApplyPagePrep?: (pages: PdfPagePrepOp[], confirmDropAffectedFields: boolean) => Promise<void> | void;
 }
 
 const MIN_STUDIO_SCALE = 0.4;
 const MAX_STUDIO_SCALE = 2.0;
+
+function isFocusableStudioElement(el: HTMLElement): boolean {
+  if (el.hasAttribute?.('disabled') || el.hasAttribute?.('hidden') || el.hasAttribute?.('inert')) {
+    return false;
+  }
+  const ariaHidden = el.getAttribute?.('aria-hidden');
+  if (ariaHidden === 'true') return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && el instanceof Element) {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  const tabIndexAttr = el.getAttribute?.('tabindex');
+  if (tabIndexAttr !== null && tabIndexAttr !== undefined) {
+    const parsed = Number.parseInt(tabIndexAttr, 10);
+    return Number.isFinite(parsed) && parsed >= 0;
+  }
+  const tag = (el.tagName ?? '').toLowerCase();
+  if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea') {
+    return true;
+  }
+  if (tag === 'a' && el.hasAttribute?.('href')) {
+    return true;
+  }
+  return false;
+}
+
+function getStudioFocusableElements(container: HTMLElement): HTMLElement[] {
+  const result: HTMLElement[] = [];
+  const canReadStyle = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function';
+  const visit = (node: HTMLElement) => {
+    const children = Array.from((node.childNodes ?? []) as ArrayLike<Node>);
+    for (const child of children) {
+      if (child.nodeType !== 1) continue;
+      const el = child as HTMLElement;
+      if (el.hasAttribute?.('hidden') || el.hasAttribute?.('inert')) continue;
+      if (canReadStyle && typeof Element !== 'undefined' && el instanceof Element) {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+      }
+      if (isFocusableStudioElement(el)) {
+        result.push(el);
+      }
+      visit(el);
+    }
+  };
+  visit(container);
+  return result;
+}
 
 export function SignPrepareStudio({
   open,
@@ -628,6 +802,8 @@ export function SignPrepareStudio({
   selectedFieldId,
   onSelectField,
   onAddField,
+  onAddContactPreset,
+  onUpdateFieldPrefill,
   onUpdateFieldBox,
   onCommitFieldBox,
   onDeleteField,
@@ -676,15 +852,33 @@ export function SignPrepareStudio({
   primaryActionLoading = false,
   hidePrimaryAction = false,
   externalAnnouncement,
+  canPrepPages = false,
+  preppingPages = false,
+  onApplyPagePrep,
 }: SignPrepareStudioProps) {
   const t = useTranslations('sign');
   const tStudio = useTranslations('sign.prepareStudio');
   const headingId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const wasOpenRef = useRef(false);
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
   const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
+  const [senderPrefillMode, setSenderPrefillMode] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+
+  const textFieldsOnDoc = useMemo(
+    () => fieldsOnDoc.filter((field) => field.fieldType === 'text'),
+    [fieldsOnDoc],
+  );
+  const prefilledFieldsCount = useMemo(
+    () => fields.filter((field) => field.fieldType === 'text' && Boolean(field.prefillValue?.trim())).length,
+    [fields],
+  );
+  const signerNameById = useMemo(
+    () => new Map(signers.map((signer) => [signer.id, signer.name])),
+    [signers],
+  );
 
   // Sync external adapter announcements (e.g. Vy apply-all, quick role save) into the single live region.
   useEffect(() => {
@@ -714,11 +908,61 @@ export function SignPrepareStudio({
     }
   }, [open, triggerRef]);
 
-  // Global keyboard shortcuts inside Studio: Undo/Redo + Escape to close.
+  // Background inert handling: prevent focus/interaction behind Studio while open,
+  // releasing immediately whenever a nested modal dialog (e.g. Send/Preview) opens.
+  useEffect(() => {
+    if (!open || nestedDialogOpen || !dialogRef.current) return;
+    const modified: HTMLElement[] = [];
+    let current: HTMLElement | null = dialogRef.current;
+    while (current && current.parentElement) {
+      const parent: HTMLElement = current.parentElement;
+      const siblings = Array.from((parent.childNodes ?? []) as ArrayLike<Node>);
+      for (const node of siblings) {
+        if (node.nodeType !== 1 || node === current) continue;
+        const sibling = node as HTMLElement;
+        const tag = (sibling.tagName ?? '').toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'link') continue;
+        if (sibling.hasAttribute?.('inert')) continue;
+        sibling.setAttribute('inert', '');
+        modified.push(sibling);
+      }
+      if ((parent.tagName ?? '').toLowerCase() === 'body') break;
+      current = parent;
+    }
+    return () => {
+      for (const el of modified) {
+        el.removeAttribute('inert');
+      }
+    };
+  }, [open, nestedDialogOpen]);
+
+  // Global keyboard shortcuts inside Studio: Focus trap (Tab), Undo/Redo, and Escape to close.
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || nestedDialogOpen) return;
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusables = getStudioFocusableElements(dialogRef.current);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          headingRef.current?.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const insideDialog = active !== null && dialogRef.current.contains(active as Node);
+        if (event.shiftKey) {
+          if (!insideDialog || active === first || active === headingRef.current) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!insideDialog || active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key === 'Escape') {
         if (isEditableEventTarget(event.target)) return;
         event.preventDefault();
@@ -782,8 +1026,31 @@ export function SignPrepareStudio({
     );
   };
 
+  const handleStudioContactPresetDrop = (
+    presetId: StudioContactPresetId,
+    targetPage: number,
+    xNorm: number,
+    yNorm: number,
+  ) => {
+    if (!activeSignerId || !onAddContactPreset) return;
+    onAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
+    setAnnouncement(
+      tStudio('senderPrefill.announceContactDropped', {
+        preset: tStudio(`contactPresets.${presetId}`),
+        page: String(targetPage),
+      }),
+    );
+  };
+
+  const handleToggleSenderPrefillMode = () => {
+    const next = !senderPrefillMode;
+    setSenderPrefillMode(next);
+    setAnnouncement(next ? tStudio('senderPrefill.announceModeOn') : tStudio('senderPrefill.announceModeOff'));
+  };
+
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby={headingId}
@@ -795,46 +1062,89 @@ export function SignPrepareStudio({
         {announcement}
       </div>
 
-      {/* Top Studio Bar */}
+      {/* Top Studio Bar: compact Back + Title + Save/Send row on < lg, secondary tools in a single horizontal scroll strip */}
       <header
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-2"
+        className="flex shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:items-center lg:justify-between lg:gap-2 lg:px-3 lg:py-2"
         data-testid="studio-top-bar"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="min-h-11 shrink-0 text-xs"
-            onClick={onClose}
-            data-testid="studio-close-btn"
-          >
-            &lt; {tStudio('backButton')}
-          </Button>
-          <div className="min-w-0">
-            <h2
-              id={headingId}
-              ref={headingRef}
-              tabIndex={-1}
-              className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
-              data-testid="studio-heading"
+        <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2 lg:contents">
+          <div className="flex min-w-0 flex-1 items-center gap-2 lg:flex-initial">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 shrink-0 text-xs"
+              onClick={onClose}
+              data-testid="studio-close-btn"
             >
-              {envelopeTitle}
-            </h2>
-            <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
-              {breadcrumbText ?? tStudio('stepBreadcrumb')}
-            </p>
+              &lt; {tStudio('backButton')}
+            </Button>
+            <div className="min-w-0">
+              <h2
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
+                data-testid="studio-heading"
+              >
+                {envelopeTitle}
+              </h2>
+              <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
+                {breadcrumbText ?? tStudio('stepBreadcrumb')}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Undo / Redo */}
-          <div role="group" aria-label={tStudio('historyGroupLabel')} className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5 lg:order-3">
+            {/* Save draft */}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              focusableWhenDisabled
+              aria-disabled={!fieldsDirty || savingFields || undefined}
+              loading={savingFields}
+              onClick={() => {
+                if (!fieldsDirty || savingFields) return;
+                onSaveDraft();
+              }}
+              data-testid={saveButtonTestId}
+            >
+              {saveButtonLabel ?? tStudio('saveDraftButton')}
+            </Button>
+
+            {!hidePrimaryAction ? (
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                focusableWhenDisabled
+                aria-disabled={!canSend || primaryActionLoading || undefined}
+                loading={primaryActionLoading}
+                onClick={() => {
+                  if (!canSend || primaryActionLoading) return;
+                  onOpenSend();
+                }}
+                data-testid={primaryActionTestId}
+              >
+                {primaryActionLabel ?? tStudio('sendButton')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        <div
+          className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-border/70 px-3 py-1.5 lg:order-2 lg:ml-auto lg:overflow-visible lg:border-t-0 lg:p-0"
+          data-testid="studio-secondary-toolbar"
+        >
+          {/* Undo / Redo */}
+          <div role="group" aria-label={tStudio('historyGroupLabel')} className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0 text-xs"
               aria-disabled={!canUndo || undefined}
               onClick={handleStudioUndo}
               data-testid="studio-undo-btn"
@@ -845,7 +1155,7 @@ export function SignPrepareStudio({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 text-xs"
               aria-disabled={!canRedo || undefined}
               onClick={handleStudioRedo}
               data-testid="studio-redo-btn"
@@ -855,12 +1165,12 @@ export function SignPrepareStudio({
           </div>
 
           {/* Zoom */}
-          <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex items-center gap-1">
+          <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 min-w-11 text-xs"
+              className="min-h-11 min-w-11 shrink-0 text-xs"
               disabled={scale <= MIN_STUDIO_SCALE}
               onClick={() => onScaleChange(Math.max(MIN_STUDIO_SCALE, Math.round((scale - 0.15) * 100) / 100))}
               aria-label={t('fields.zoomOut')}
@@ -868,14 +1178,14 @@ export function SignPrepareStudio({
             >
               -
             </Button>
-            <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground" data-testid="studio-zoom-value">
+            <span className="min-w-12 shrink-0 text-center text-xs tabular-nums text-muted-foreground" data-testid="studio-zoom-value">
               {Math.round(scale * 100)}%
             </span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 min-w-11 text-xs"
+              className="min-h-11 min-w-11 shrink-0 text-xs"
               disabled={scale >= MAX_STUDIO_SCALE}
               onClick={() => onScaleChange(Math.min(MAX_STUDIO_SCALE, Math.round((scale + 0.15) * 100) / 100))}
               aria-label={t('fields.zoomIn')}
@@ -890,7 +1200,7 @@ export function SignPrepareStudio({
             type="button"
             variant={snappingEnabled ? 'secondary' : 'outline'}
             size="sm"
-            className="min-h-11 text-xs"
+            className="min-h-11 shrink-0 whitespace-nowrap text-xs"
             aria-pressed={snappingEnabled}
             onClick={handleStudioToggleSnapping}
             data-testid="studio-snapping-toggle"
@@ -898,13 +1208,33 @@ export function SignPrepareStudio({
             {tStudio('snappingToggle')}
           </Button>
 
+          {/* Sender Pre-Fill mode toggle (Slice 96, #9614) */}
+          {onUpdateFieldPrefill ? (
+            <Button
+              type="button"
+              variant={senderPrefillMode ? 'secondary' : 'outline'}
+              size="sm"
+              className="min-h-11 shrink-0 gap-1.5 whitespace-nowrap text-xs"
+              aria-pressed={senderPrefillMode}
+              onClick={handleToggleSenderPrefillMode}
+              data-testid="studio-prefill-mode-toggle"
+            >
+              <span>{tStudio('senderPrefill.modeToggle')}</span>
+              {prefilledFieldsCount > 0 ? (
+                <Badge variant="default" className="px-1.5 py-0 text-xs tabular-nums">
+                  {prefilledFieldsCount}
+                </Badge>
+              ) : null}
+            </Button>
+          ) : null}
+
           {/* Preview (Slice 83 Dry-Run) */}
           {canPreview && onOpenPreview ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 whitespace-nowrap text-xs"
               onClick={onOpenPreview}
               data-testid="studio-preview-btn"
             >
@@ -912,53 +1242,17 @@ export function SignPrepareStudio({
             </Button>
           ) : null}
 
-          {/* Save draft */}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            focusableWhenDisabled
-            aria-disabled={!fieldsDirty || savingFields || undefined}
-            loading={savingFields}
-            onClick={() => {
-              if (!fieldsDirty || savingFields) return;
-              onSaveDraft();
-            }}
-            data-testid={saveButtonTestId}
-          >
-            {saveButtonLabel ?? tStudio('saveDraftButton')}
-          </Button>
-
-          {/* Send / Schedule / Primary action */}
+          {/* Schedule send */}
           {canScheduleSend && onOpenSendLater ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 whitespace-nowrap text-xs"
               onClick={onOpenSendLater}
               data-testid="studio-schedule-send-btn"
             >
               {t('sendLater.openButton')}
-            </Button>
-          ) : null}
-
-          {!hidePrimaryAction ? (
-            <Button
-              type="button"
-              size="sm"
-              className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-              focusableWhenDisabled
-              aria-disabled={!canSend || primaryActionLoading || undefined}
-              loading={primaryActionLoading}
-              onClick={() => {
-                if (!canSend || primaryActionLoading) return;
-                onOpenSend();
-              }}
-              data-testid={primaryActionTestId}
-            >
-              {primaryActionLabel ?? tStudio('sendButton')}
             </Button>
           ) : null}
         </div>
@@ -1028,6 +1322,18 @@ export function SignPrepareStudio({
                 tStudio('announceFieldAdded', { field: t(`fields.types.${fieldType}`) }),
               );
             }}
+            {...(onAddContactPreset
+              ? {
+                  onAddContactPreset: (presetId: StudioContactPresetId) => {
+                    onAddContactPreset(presetId);
+                    setAnnouncement(
+                      tStudio('senderPrefill.announceContactAdded', {
+                        preset: tStudio(`contactPresets.${presetId}`),
+                      }),
+                    );
+                  },
+                }
+              : {})}
             onAddAttachmentPack={onAddAttachmentPack}
             effectivePageCount={pageCount}
             initialAllPosition={initialAllPosition}
@@ -1057,6 +1363,99 @@ export function SignPrepareStudio({
         >
           <SignStudioCoachmark orgKey={orgKey} />
           {canvasBanner}
+          {senderPrefillMode && onUpdateFieldPrefill ? (
+            <section
+              aria-label={tStudio('senderPrefill.panelTitle')}
+              className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3 shadow-xs"
+              data-testid="studio-sender-prefill-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-foreground">{tStudio('senderPrefill.panelTitle')}</h3>
+                  <p className="text-xs text-muted-foreground">{tStudio('senderPrefill.panelHint')}</p>
+                </div>
+                {prefilledFieldsCount > 0 ? (
+                  <Badge variant="secondary" className="shrink-0 text-xs tabular-nums">
+                    {tStudio('senderPrefill.modeBadge', { count: String(prefilledFieldsCount) })}
+                  </Badge>
+                ) : null}
+              </div>
+              {textFieldsOnDoc.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{tStudio('senderPrefill.emptyHint')}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 text-xs"
+                    disabled={!activeSignerId}
+                    onClick={() => onAddField('text')}
+                    data-testid="studio-prefill-add-text-btn"
+                  >
+                    {tStudio('senderPrefill.addQuickTextButton')}
+                  </Button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {textFieldsOnDoc.map((field) => {
+                    const fieldLabel = field.label?.trim() || t('fields.types.text');
+                    const ownerName = signerNameById.get(field.signerId) ?? '';
+                    const val = field.prefillValue ?? '';
+                    return (
+                      <div
+                        key={field.localId}
+                        className="flex flex-col gap-1 rounded-md border border-border bg-background p-2"
+                        data-testid={`studio-prefill-row-${field.localId}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            className="min-h-11 truncate text-left font-medium text-foreground underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            onClick={() => {
+                              onPageChange(field.pageNumber);
+                              onSelectField(field.localId);
+                            }}
+                          >
+                            {fieldLabel}
+                          </button>
+                          <span className="shrink-0 text-muted-foreground">
+                            {tStudio('pageNumberLabel', { page: String(field.pageNumber) })}
+                            {ownerName ? ` - ${ownerName}` : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            value={val}
+                            maxLength={SIGN_FIELD_PREFILL_MAX_CHARS}
+                            aria-label={`${fieldLabel} (${tStudio('senderPrefill.inspectorLabel')})`}
+                            placeholder={tStudio('senderPrefill.inspectorPlaceholder')}
+                            className="min-h-11 text-xs"
+                            data-testid={`studio-prefill-input-${field.localId}`}
+                            onChange={(event) => {
+                              const next = event.target.value;
+                              onUpdateFieldPrefill(field.localId, next.length > 0 ? next : null);
+                            }}
+                          />
+                          {val.length > 0 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-11 shrink-0 px-2 text-xs"
+                              data-testid={`studio-prefill-clear-${field.localId}`}
+                              onClick={() => onUpdateFieldPrefill(field.localId, null)}
+                            >
+                              {tStudio('senderPrefill.clearButton')}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
           <PdfCanvasViewer
             pdfBytes={pdfBytes}
             pageNumber={pageNumber}
@@ -1066,6 +1465,7 @@ export function SignPrepareStudio({
             onScaleChange={onScaleChange}
             {...(onPageCountDetected ? { onPageCountDetected } : {})}
             onPaletteDrop={handleStudioPaletteDrop}
+            {...(onAddContactPreset ? { onContactPresetDrop: handleStudioContactPresetDrop } : {})}
             renderOverlay={(page) => (
               <FieldOverlayLayer
                 pageNumber={page}
@@ -1130,6 +1530,9 @@ export function SignPrepareStudio({
                 activeDocKey={activeDocKey}
                 onSelectDocument={onSelectDocument}
                 onSelectPage={onPageChange}
+                canPrepPages={canPrepPages}
+                preppingPages={preppingPages}
+                {...(onApplyPagePrep ? { onApplyPagePrep } : {})}
               />
             ) : selectedFieldId ? (
               inspectorContent

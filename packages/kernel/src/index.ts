@@ -3,6 +3,7 @@ export * from './external-org-sync.ts';
 export * from './commands.ts';
 export * from './queries.ts';
 export { buildHrMinutesAttachCommands, buildHrMinutesAttachQueries, readHrMinutesAttach } from './hr-minutes-attach.ts';
+export { orgApiKeyCommands, orgApiKeyQueries } from './api-keys.ts';
 export * from './overview.ts';
 export * from './signals.ts';
 export { MCP_CONVERSATION_UNANSWERED_SIGNALS_READ, mcpConversationUnansweredSignals } from './conversation-signals.ts';
@@ -11,7 +12,8 @@ export { defaultCoworkers } from './coworker-names.ts';
 export * from './today-since.ts';
 export * from './invites.ts';
 export * from './mail.ts';
-export { resolvePartyZnsConsents } from './zns-consent.ts';
+export { resolvePartyZnsConsents, znsPhoneHashInput } from './zns-consent.ts';
+export { resolvePartyWhatsAppConsents, whatsappPhoneHashInput } from './whatsapp-consent.ts';
 export { resolvePartyReferralCounts, ZERO_REFERRAL_COUNTS } from './referral-counts.ts';
 export * from './notifications.ts';
 export * from './push.ts';
@@ -19,6 +21,7 @@ export * from './native-push.ts';
 export * from './inbox-items.ts';
 export * from './saved-views.ts';
 export * from './today-mail.ts';
+export * from './onboarding-welcome-mail.ts';
 export * from './home-layout.ts';
 export * from './today-weekly.ts';
 export * from './saved-view-filter.ts';
@@ -57,7 +60,16 @@ export { captureCallKey, setMeetingPlatformVideoImport, zMeetingPlatformConnect,
 export * from './numbering.ts';
 export * from './manifest.ts';
 export { zMcpPartiesInput } from './mcp.ts';
-export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
+export { zMcpConversationsInput, zMcpConversationInput, type McpConversationContext } from './mcp-conversations.ts';
+export {
+  computeInboundSourceVersion,
+  computeMcpSourceSnapshotToken,
+  computeMeetingMinutesVersion,
+  loadMcpInboundSnapshot,
+  parseMeetingActionPairs,
+  qualifyingInboundCustomerWhere,
+  snapshotTokensEqual,
+} from './dy-bundle-snapshot.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
 export type { McpMyTasks } from './mcp-my-tasks.ts';

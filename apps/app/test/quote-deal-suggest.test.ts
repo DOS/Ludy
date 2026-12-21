@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Deal, PipelineStage, QuoteSummary } from '@ludy/kernel-contract';
 import { sameAmount, suggestDealOffers } from '../src/lib/quote-deal-suggest.ts';
 
-const stage = (n: number, name: string, kind: PipelineStage['kind']): PipelineStage => ({ id: `00000000-0000-4000-8000-0000000002${n}0`, name, kind, position: n });
+const stage = (n: number, name: string, kind: PipelineStage['kind']): PipelineStage => ({ id: `00000000-0000-4000-8000-0000000002${n}0`, name, kind, position: n, winProbability: kind === 'won' ? 100 : 0 });
 const DEFAULT = [stage(1, 'Mới', 'open'), stage(2, 'Đã liên hệ', 'open'), stage(3, 'Báo giá', 'open'), stage(4, 'Thương lượng', 'open'), stage(5, 'Thắng', 'won'), stage(6, 'Thua', 'lost')];
 const deal = (over: Partial<Deal> = {}): Deal => ({ id: 'deal-1', stageId: DEFAULT[0]!.id, stageKind: 'open', amount: '1500000', ...over }) as Deal;
 const quote = (over: Partial<QuoteSummary> = {}): QuoteSummary =>
@@ -80,6 +80,12 @@ describe('the offers after a quote is accepted (#3420)', () => {
 
   it('still offers after the quote lapsed: the customer said yes', () => {
     expect(suggestDealOffers({ deal: deal(), stages: DEFAULT, quotes: [quote({ status: 'accepted', expired: true })] }).move).toMatchObject({ to: 'won' });
+  });
+
+  it('does not offer overwriting a USD deal amount with a VND quote total (#11193)', () => {
+    const offers = suggestDealOffers({ deal: deal({ currency: 'USD', amount: '1250.50' }), stages: DEFAULT, quotes: [accepted] });
+    expect(offers.move).toMatchObject({ to: 'won' });
+    expect(offers.amount).toBeNull();
   });
 });
 

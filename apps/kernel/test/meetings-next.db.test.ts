@@ -40,6 +40,11 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
   const exec = <O = unknown>(who: string, name: string, input: unknown, targetOrg = orgId) => runtime.execute<O>(name, input, { actor: asUser(who), orgId: targetOrg });
   const query = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) => runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  const refusesDetail = (promise: Promise<unknown>) =>
+    promise.then(
+      () => null,
+      (error: unknown) => ({ code: (error as { code?: string }).code ?? 'ERR', status: (error as { status?: number }).status ?? null }),
+    );
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: adminUrl });
     await c.connect();
@@ -50,6 +55,16 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     }
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  async function waitForLockWaiters(expected: number): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { rows } = await sqlAdmin<{ count: string }>(
+        `SELECT count(*)::text AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+      );
+      if (Number(rows[0]?.count ?? 0) >= expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out waiting for ${expected} lock waiter(s)`);
+  }
   async function asMember<T>(who: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: appUrl });
     await c.connect();
@@ -81,12 +96,19 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     return id;
   }
   // An action item with the day its words gave (or none), published or still a draft.
-  async function item(meetingId: string, title: string, whenDate: string | null, over: { stage?: 'draft' | 'published'; when?: string } = {}): Promise<string> {
+  async function item(
+    meetingId: string,
+    title: string,
+    whenDate: string | null,
+    over: { stage?: 'draft' | 'published'; when?: string; status?: 'suggested' | 'accepted' | 'dismissed'; taskId?: string | null } = {},
+  ): Promise<string> {
     const id = randomUUID();
+    const itemStatus = over.status ?? 'suggested';
+    const dismissedBy = itemStatus === 'dismissed' ? users.rec : null;
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, stage, status, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, 'Lan', $5, $6::date, $7, 'suggested', false, 10)`,
-      [orgId, id, meetingId, title, over.when ?? 'tuần sau', whenDate, over.stage ?? 'published'],
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, stage, status, task_id, dismissed_by, dismissed_at, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, 'Lan', $5, $6::date, $7, $8, $9, $10, CASE WHEN $8 = 'dismissed' THEN now() END, false, 10)`,
+      [orgId, id, meetingId, title, over.when ?? 'tuần sau', whenDate, over.stage ?? 'published', itemStatus, over.taskId ?? null, dismissedBy],
     );
     return id;
   }
@@ -133,6 +155,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
+    await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
   });
 
   afterAll(async () => {
@@ -763,5 +786,250 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     // A published minute is needed here too.
     await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`, [orgId, id]);
     expect(await refuses(confirm('rec', id, days[2] as string))).toBe('NEXT_MEETING_NO_MINUTES');
+  });
+
+  it('returns MEETING_NOT_FOUND (404) when a meeting is deleted or its text retention expires against ctx.now while waiting on lockMeeting (#10319)', async () => {
+    // (a) Meeting deleted while confirm waits on the meeting row lock.
+    const deletedId = await meeting('attendees');
+    const day = vnDay(7);
+    await item(deletedId, 'Họp lại với khách A', day);
+    const deleteHolder = new pg.Client({ connectionString: adminUrl });
+    await deleteHolder.connect();
+    try {
+      await deleteHolder.query('BEGIN');
+      await deleteHolder.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, deletedId]);
+      let answered = false;
+      const click = confirm('rec', deletedId, day).then(
+        (done) => {
+          answered = true;
+          return done;
+        },
+        (error: unknown) => {
+          answered = true;
+          throw error;
+        },
+      );
+      await waitForLockWaiters(1);
+      expect(answered).toBe(false);
+      await deleteHolder.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
+      await deleteHolder.query('COMMIT');
+      expect(await refusesDetail(click)).toEqual({ code: 'MEETING_NOT_FOUND', status: 404 });
+    } finally {
+      await deleteHolder.query('ROLLBACK').catch(() => undefined);
+      await deleteHolder.end();
+    }
+    expect(await blocks('rec')).toEqual([]);
+
+    // (b) Text retention expires at the Vietnam day boundary of ctx.now while confirm waits on lockMeeting.
+    const expiredId = await meeting('attendees');
+    await item(expiredId, 'Họp lại ngày mai', '2026-12-10');
+    await sqlAdmin("UPDATE ludy_meetings.meeting SET text_retention_date = '2026-12-10' WHERE org_id = $1 AND id = $2", [orgId, expiredId]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 17:30 UTC on 8 Dec is 00:30 on 9 Dec in Vietnam, so text_retention_date = 2026-12-09 is <= vnDay(ctx.now).
+    vi.setSystemTime(new Date('2026-12-08T17:30:00Z'));
+    const retentionHolder = new pg.Client({ connectionString: adminUrl });
+    await retentionHolder.connect();
+    try {
+      await retentionHolder.query('BEGIN');
+      await retentionHolder.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, expiredId]);
+      let answered = false;
+      const click = confirm('rec', expiredId, '2026-12-10').then(
+        (done) => {
+          answered = true;
+          return done;
+        },
+        (error: unknown) => {
+          answered = true;
+          throw error;
+        },
+      );
+      await waitForLockWaiters(1);
+      expect(answered).toBe(false);
+      await retentionHolder.query("UPDATE ludy_meetings.meeting SET text_retention_date = '2026-12-09' WHERE org_id = $1 AND id = $2", [orgId, expiredId]);
+      await retentionHolder.query('COMMIT');
+      expect(await refusesDetail(click)).toEqual({ code: 'MEETING_NOT_FOUND', status: 404 });
+    } finally {
+      await retentionHolder.query('ROLLBACK').catch(() => undefined);
+      await retentionHolder.end();
+      vi.useRealTimers();
+    }
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('excludes dismissed published action items from candidates and confirm while keeping accepted items whose linked task is done (#10319)', async () => {
+    const id = await meeting('attendees');
+    const dDismissed = vnDay(6);
+    const dAccepted = vnDay(8);
+    await item(id, 'Họp lại bị bỏ qua', dDismissed, { status: 'dismissed' });
+    const doneTaskId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, 'Việc đã xong', 'human', 'system', 'done')`,
+      [orgId, doneTaskId],
+    );
+    await item(id, 'Họp lại đã chốt xong việc', dAccepted, { status: 'accepted', taskId: doneTaskId });
+
+    const s = await status('rec', id);
+    expect(s.candidates).toEqual([{ day: dAccepted, itemTitle: 'Họp lại đã chốt xong việc', added: false }]);
+    expect(s.agenda).toEqual([]);
+    expect(await refusesDetail(confirm('rec', id, dDismissed))).toEqual({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
+    const confirmed = await confirm('rec', id, dAccepted);
+    expect(confirmed.alreadyAdded).toBe(false);
+
+    // A meeting whose only published items are dismissed offers no calendar suggestions and fails confirm with NEXT_MEETING_NO_MINUTES.
+    await setUp('rec');
+    const dismissedOnly = await meeting('attendees');
+    await item(dismissedOnly, 'Họp lại duy nhất bị bỏ qua', vnDay(9), { status: 'dismissed' });
+    expect(await status('rec', dismissedOnly)).toMatchObject({ candidates: [], suggestions: [], agenda: [] });
+    expect(await refusesDetail(confirm('rec', dismissedOnly, workDays()[0] as string))).toEqual({ code: 'NEXT_MEETING_NO_MINUTES', status: 409 });
+  });
+
+  it('rejects calendar free-day confirms outside saved working hours or crossing midnight with 422 while keeping 409 for busy overlaps (#10319)', async () => {
+    const id = await minutesWithoutDay();
+    await setUp('rec');
+    const [first, second] = workDays() as [string, string];
+
+    // Before 08:00, at 18:00, and 17:30+45m ending past 18:00 are all outside 08:00-18:00 working hours.
+    expect(await refusesDetail(confirm('rec', id, first, { startMinute: 7 * 60, lengthMinutes: 45 }))).toEqual({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
+    expect(await refusesDetail(confirm('rec', id, first, { startMinute: 18 * 60, lengthMinutes: 45 }))).toEqual({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
+    expect(await refusesDetail(confirm('rec', id, first, { startMinute: 17 * 60 + 30, lengthMinutes: 45 }))).toEqual({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
+
+    // Busy event overlap inside working hours still returns NEXT_MEETING_SLOT_BUSY (409).
+    await busy('rec', second, 10 * 60 + 15, 11 * 60);
+    expect(await refusesDetail(confirm('rec', id, second, { startMinute: 10 * 60, lengthMinutes: 45 }))).toEqual({ code: 'NEXT_MEETING_SLOT_BUSY', status: 409 });
+
+    // Even when working hours run until midnight (24:00), a meeting crossing midnight (23:30 + 60m) is rejected with 422.
+    await exec('rec', 'kernel.calendar.hours.save', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 8 * 60, end: 24 * 60 })),
+    });
+    expect(await refusesDetail(confirm('rec', id, first, { startMinute: 23 * 60 + 30, lengthMinutes: 60 }))).toEqual({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
+
+    // A clear slot inside saved working hours succeeds.
+    expect((await confirm('rec', id, first, { startMinute: 12 * 60, lengthMinutes: 45 })).alreadyAdded).toBe(false);
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toHaveLength(1);
+  });
+
+  it('batches added-day lookups across candidate and suggestion days and scopes calendar_event by e.user_id (#10319)', async () => {
+    const id = await meeting('attendees');
+    const d1 = vnDay(3);
+    const d2 = vnDay(7);
+    const d3 = vnDay(14);
+    await item(id, 'Họp lần 1', d1);
+    await item(id, 'Họp lần 2', d2);
+    await item(id, 'Họp lần 3', d3);
+    await confirm('rec', id, d1);
+    await confirm('rec', id, d3);
+
+    // Seed a cross-user event on d2 linked via admin SQL to verify defense-in-depth e.user_id = userId filtering, plus an intermediate block on vnDay(5) outside the candidate set.
+    const otherEventId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+       VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', 'Họp tiếp', 'manual', 'active', $3)`,
+      [orgId, otherEventId, users.other, vnInstant(d2, 10 * 60), vnInstant(d2, 10 * 60 + 45)],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi')`,
+      [orgId, randomUUID(), id, otherEventId, users.rec],
+    );
+    const midEventId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+       VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', 'Họp tiếp', 'manual', 'active', $3)`,
+      [orgId, midEventId, users.rec, vnInstant(vnDay(5), 10 * 60), vnInstant(vnDay(5), 10 * 60 + 45)],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi')`,
+      [orgId, randomUUID(), id, midEventId, users.rec],
+    );
+
+    expect((await status('rec', id)).candidates).toEqual([
+      { day: d1, itemTitle: 'Họp lần 1', added: true },
+      { day: d2, itemTitle: 'Họp lần 2', added: false },
+      { day: d3, itemTitle: 'Họp lần 3', added: true },
+    ]);
+
+    // Batched added flags on calendar free-day suggestions as well.
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgId]);
+    const freeId = await minutesWithoutDay();
+    await setUp('rec');
+    const [s1, s2, s3] = workDays() as [string, string, string];
+    await confirm('rec', freeId, s1, { startMinute: 12 * 60, lengthMinutes: 45 });
+    await confirm('rec', freeId, s3, { startMinute: 12 * 60, lengthMinutes: 45 });
+    expect((await status('rec', freeId)).suggestions).toEqual([
+      { day: s1, startMinute: 540, added: true },
+      { day: s2, startMinute: 540, added: false },
+      { day: s3, startMinute: 540, added: true },
+    ]);
+  });
+
+  it('serializes concurrent free-slot confirms across two meetings by the same recorder without double-booking (#10319)', async () => {
+    const m1 = await minutesWithoutDay();
+    const m2 = await minutesWithoutDay();
+    await setUp('rec');
+    const [day1, day2] = workDays() as [string, string];
+
+    // (a) Verify confirm waits on the per-(orgId, userId) advisory lock and re-reads busy time committed by the lock holder.
+    const lockKey = `meetings.next.confirm:${orgId.toLowerCase()}:${(users.rec as string).toLowerCase()}`;
+    const lockHolder = new pg.Client({ connectionString: adminUrl });
+    await lockHolder.connect();
+    try {
+      await lockHolder.query('BEGIN');
+      await lockHolder.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+      let answered = false;
+      const blocked = confirm('rec', m1, day1, { startMinute: 10 * 60, lengthMinutes: 60 }).then(
+        (done) => {
+          answered = true;
+          return done;
+        },
+        (error: unknown) => {
+          answered = true;
+          throw error;
+        },
+      );
+      await waitForLockWaiters(1);
+      expect(answered).toBe(false);
+      await lockHolder.query(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', 'Họp tiếp', 'manual', 'active', $3)`,
+        [orgId, randomUUID(), users.rec, vnInstant(day1, 10 * 60), vnInstant(day1, 11 * 60)],
+      );
+      await lockHolder.query('COMMIT');
+      expect(await refusesDetail(blocked)).toEqual({ code: 'NEXT_MEETING_SLOT_BUSY', status: 409 });
+    } finally {
+      await lockHolder.query('ROLLBACK').catch(() => undefined);
+      await lockHolder.end();
+    }
+
+    // (b) Two concurrent confirms on distinct meetings for the exact same free slot serialize so only one block is created.
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgId]);
+    const h1 = new pg.Client({ connectionString: adminUrl });
+    const h2 = new pg.Client({ connectionString: adminUrl });
+    await Promise.all([h1.connect(), h2.connect()]);
+    try {
+      await Promise.all([h1.query('BEGIN'), h2.query('BEGIN')]);
+      await Promise.all([
+        h1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, m1]),
+        h2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, m2]),
+      ]);
+      const c1 = confirm('rec', m1, day2, { startMinute: 10 * 60, lengthMinutes: 60 });
+      const c2 = confirm('rec', m2, day2, { startMinute: 10 * 60, lengthMinutes: 60 });
+      await waitForLockWaiters(2);
+      await Promise.all([h1.query('COMMIT'), h2.query('COMMIT')]);
+      const settled = await Promise.allSettled([c1, c2]);
+      const fulfilled = settled.filter((r): r is PromiseFulfilledResult<NextMeetingConfirmed> => r.status === 'fulfilled');
+      const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(fulfilled[0]!.value.alreadyAdded).toBe(false);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0]!.reason as { code?: string; status?: number })).toMatchObject({ code: 'NEXT_MEETING_SLOT_BUSY', status: 409 });
+    } finally {
+      await Promise.all([
+        h1.query('ROLLBACK').catch(() => undefined).finally(() => h1.end()),
+        h2.query('ROLLBACK').catch(() => undefined).finally(() => h2.end()),
+      ]);
+    }
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toHaveLength(1);
   });
 });

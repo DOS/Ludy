@@ -1,5 +1,25 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* AI Meeting Notes Web UI/UX Overhaul M2b: 2-column workspace, sticky synced mini-player slider, smooth disclosures, and Vietnamese typography. */
+/* AI Meeting Notes Web UI/UX Overhaul M2b/#9854: 2-column workspace, sticky synced mini-player slider, smooth disclosures, @starting-style reveals, gentle shimmer, and Vietnamese typography. */
+
+@keyframes meetings-shimmer {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.meetings-shimmer [data-slot="skeleton"] {
+  animation: meetings-shimmer 2s infinite ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .meetings-shimmer [data-slot="skeleton"] {
+    animation: none;
+  }
+}
 
 .meetings-detail-root,
 .meetings-agenda-root {
@@ -59,6 +79,30 @@
     transition: transform 150ms ease-out;
   }
 
+  .meetings-detail-loaded {
+    transition: opacity 180ms ease-out;
+  }
+
+  .meetings-mini-player-surface {
+    transition:
+      opacity 180ms ease-out,
+      border-color 160ms ease-out,
+      box-shadow 160ms ease-out;
+  }
+
+  .meetings-detail-root [data-testid^="meeting-detail-panel-"]:not([hidden]) {
+    transition:
+      opacity 170ms ease-out,
+      transform 170ms ease-out;
+  }
+
+  .meetings-detail-root [data-testid="mini-player-shortcuts-legend"],
+  .meetings-detail-root [data-testid="mini-player-active-chapter"] {
+    transition:
+      opacity 160ms ease-out,
+      transform 160ms ease-out;
+  }
+
   .meetings-detail-root [data-testid="template-suggest"],
   .meetings-detail-root [data-testid="title-candidates"],
   .meetings-detail-root [data-testid="label-suggest-chips"],
@@ -74,6 +118,14 @@
   }
 
   @starting-style {
+    .meetings-detail-loaded,
+    .meetings-mini-player-surface {
+      opacity: 0;
+    }
+
+    .meetings-detail-root [data-testid^="meeting-detail-panel-"]:not([hidden]),
+    .meetings-detail-root [data-testid="mini-player-shortcuts-legend"],
+    .meetings-detail-root [data-testid="mini-player-active-chapter"],
     .meetings-detail-root [data-testid="template-suggest"],
     .meetings-detail-root [data-testid="title-candidates"],
     .meetings-detail-root [data-testid="label-suggest-chips"],
@@ -87,6 +139,10 @@
       transform: translateY(4px);
     }
   }
+}
+
+.meetings-mini-player-surface[data-playing="true"] {
+  border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
 }
 
 .meetings-mini-player-slider {
@@ -170,4 +226,150 @@
   border: 2px solid var(--card);
   border-radius: var(--slider-thumb-radius);
   background: var(--primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meetings-mini-player-slider:not(:disabled):hover::-webkit-slider-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+
+  .meetings-mini-player-slider:not(:disabled):hover::-moz-range-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .meetings-mini-player-slider:not(:disabled):hover::-webkit-slider-thumb {
+      transform: scale(1.15);
+    }
+
+    .meetings-mini-player-slider:not(:disabled):hover::-moz-range-thumb {
+      transform: scale(1.15);
+    }
+  }
+}
+
+.meetings-mini-player-slider:not(:disabled):active::-webkit-slider-thumb {
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+.meetings-mini-player-slider:not(:disabled):active::-moz-range-thumb {
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-mini-player-slider::-webkit-slider-thumb {
+    transition:
+      transform 140ms ease-out,
+      box-shadow 140ms ease-out,
+      background-color 140ms ease-out;
+  }
+
+  .meetings-mini-player-slider::-moz-range-thumb {
+    transition:
+      transform 140ms ease-out,
+      box-shadow 140ms ease-out,
+      background-color 140ms ease-out;
+  }
+
+  .meetings-mini-player-slider:not(:disabled):active::-webkit-slider-thumb {
+    transform: scale(1.22);
+  }
+
+  .meetings-mini-player-slider:not(:disabled):active::-moz-range-thumb {
+    transform: scale(1.22);
+  }
+}
+
+.meetings-mini-player-scrub {
+  position: relative;
+}
+
+.meetings-mini-player-markers {
+  position: relative;
+  block-size: 0.875rem;
+  margin-inline: calc(1rem / 2);
+  margin-block-start: -0.25rem;
+  pointer-events: none;
+}
+
+@media (width < 48rem) {
+  .meetings-mini-player-markers {
+    block-size: 1.125rem;
+    margin-inline: calc(1.25rem / 2);
+    margin-block-start: -0.5rem;
+  }
+}
+
+.meetings-mini-player-chapter-marker {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--marker-percent, 0%);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 0.75rem;
+  block-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.meetings-mini-player-chapter-marker:dir(rtl) {
+  transform: translateX(50%);
+}
+
+.meetings-mini-player-chapter-marker:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-xs, 0.25rem);
+}
+
+.meetings-mini-player-chapter-tick {
+  display: block;
+  inline-size: 0.1875rem;
+  block-size: 0.5rem;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+  opacity: 0.65;
+}
+
+.meetings-mini-player-chapter-marker:hover .meetings-mini-player-chapter-tick,
+.meetings-mini-player-chapter-marker:focus-visible .meetings-mini-player-chapter-tick {
+  opacity: 1;
+  background: var(--primary);
+  transform: scaleY(1.25);
+}
+
+.meetings-mini-player-chapter-marker[data-active="true"] .meetings-mini-player-chapter-tick {
+  opacity: 1;
+  background: var(--primary);
+  block-size: 0.625rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-mini-player-chapter-tick {
+    transition:
+      opacity 120ms ease-out,
+      background-color 120ms ease-out,
+      transform 120ms ease-out;
+  }
+}
+
+.meetings-mini-player-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.375rem;
+  padding-inline: 0.3125rem;
+  padding-block: 0.0625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 0.25rem);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.6875rem;
+  line-height: 1.25;
 }

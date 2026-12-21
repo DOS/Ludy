@@ -122,7 +122,7 @@ function normalizeTemplateTask(item: ProjectTemplateTaskItem): ProjectTemplateTa
   };
 }
 
-function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
+export function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
   const parsed = z.array(zProjectTemplateTaskItem).safeParse(raw);
   return parsed.success ? parsed.data.map(normalizeTemplateTask) : [];
 }
@@ -366,10 +366,28 @@ export const projectTemplateArchive = defineCommand({
         'budget_amount',
         'budget_currency',
         'budget_hours',
+        'default_hourly_cost_rate',
+        'cost_alert_tier',
+        'margin_negative_alerted',
         'client_party_id',
+        'crm_quote_id',
+        'crm_deal_id',
+        'crm_sales_order_id',
         'start_on',
         'target_on',
         'health_status',
+        'hr_okr_objective_id',
+        'hr_okr_key_result_id',
+        'retainer_cadence',
+        'retainer_hours_cap',
+        'retainer_fee_amount',
+        'retainer_fee_currency',
+        'retainer_rollover_mode',
+        'retainer_rollover_cap_hours',
+        'retainer_auto_rollover',
+        'retainer_next_cycle_on',
+        'retainer_renewal_on',
+        'retainer_template_ids',
         'created_by',
         'created_at',
         'updated_at',

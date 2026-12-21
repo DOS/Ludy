@@ -2,30 +2,106 @@
 // The features of the shell. A feature shows only when the signed-in org runs its module and the token carries its scope
 // (the kernel answers both in /api/extension/me), and it asks the browser for its permissions only when the member turns
 // it on. Meetings is the first and, for now, the only one.
-import { MEETINGS_OPTIONAL_PERMISSIONS, WEB_CLIPPER_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
+import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS, WEB_CLIPPER_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
 
 export type FeatureId = 'meetings' | 'notes';
+
+// Core capture permissions required to record via activeTab (preserved for seamless upgrades of existing users).
+export const MEETINGS_CORE_PERMISSIONS = Object.freeze(['offscreen', 'tabCapture', 'activeTab'] as const);
 
 export interface Feature {
   id: FeatureId;
   scope: FeatureId;
   // The browser permissions asked when the feature itself turns on; Quick Capture needs none (Web Clipper opts in separately).
   permissions: readonly string[];
+  // Optional host origins asked only when the feature turns on, and revoked when turned off.
+  origins?: readonly string[];
 }
 
-export const FEATURES: readonly Feature[] = [
-  { id: 'meetings', scope: 'meetings', permissions: MEETINGS_OPTIONAL_PERMISSIONS },
-  { id: 'notes', scope: 'notes', permissions: [] },
-];
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (Array.isArray(value)) return false;
+    return Object.prototype.toString.call(value) === '[object Object]';
+  } catch {
+    return false;
+  }
+}
 
-// Permissions to hand back when turning a feature off: keep `activeTab` if the other feature using it is still on.
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function hasOwnTrue(record: Record<string, unknown>, key: string, fallbackOnThrow = false): boolean {
+  try {
+    return Object.hasOwn(record, key) && record[key] === true;
+  } catch {
+    return fallbackOnThrow;
+  }
+}
+
+function uniqueFiltered(items: readonly string[], exclude?: ReadonlySet<string>): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item) || exclude?.has(item)) continue;
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
+
+const MEETINGS_PERMISSIONS_SNAPSHOT: readonly string[] = Object.freeze(uniqueFiltered(MEETINGS_OPTIONAL_PERMISSIONS));
+const WEB_CLIPPER_PERMISSIONS_SNAPSHOT: readonly string[] = Object.freeze(uniqueFiltered(WEB_CLIPPER_OPTIONAL_PERMISSIONS));
+const MEETINGS_ORIGINS_SNAPSHOT: readonly string[] = Object.freeze(uniqueFiltered(MEETINGS_OPTIONAL_HOST_PERMISSIONS));
+const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([]);
+const MEETINGS_PERMISSION_SET: ReadonlySet<string> = new Set(MEETINGS_PERMISSIONS_SNAPSHOT);
+const WEB_CLIPPER_PERMISSION_SET: ReadonlySet<string> = new Set(WEB_CLIPPER_PERMISSIONS_SNAPSHOT);
+
+const MEETINGS_FEATURE: Feature = Object.freeze<Feature>({
+  id: 'meetings',
+  scope: 'meetings',
+  permissions: MEETINGS_PERMISSIONS_SNAPSHOT,
+  origins: MEETINGS_ORIGINS_SNAPSHOT,
+});
+
+const NOTES_FEATURE: Feature = Object.freeze<Feature>({
+  id: 'notes',
+  scope: 'notes',
+  permissions: EMPTY_PERMISSIONS,
+});
+
+export const FEATURES: readonly Feature[] = Object.freeze([MEETINGS_FEATURE, NOTES_FEATURE]);
+
+// Permissions to hand back when turning a feature off: keep shared permissions if the other feature using them is still on.
 export function permissionsToRemove(turningOff: 'meetings' | 'clipper', enabled: Record<string, boolean>): string[] {
-  const dropping = turningOff === 'meetings' ? MEETINGS_OPTIONAL_PERMISSIONS : WEB_CLIPPER_OPTIONAL_PERMISSIONS;
-  const kept = turningOff === 'meetings'
-    ? (enabled.clipper === true ? WEB_CLIPPER_OPTIONAL_PERMISSIONS : [])
-    : (enabled.meetings === true ? MEETINGS_OPTIONAL_PERMISSIONS : []);
-  const keep = new Set<string>(kept);
-  return dropping.filter((p) => !keep.has(p));
+  if (turningOff === 'meetings') {
+    // When enabled state is malformed or unreadable, preserve shared clipper permissions and only drop unshared meetings ones.
+    const keepClipper = !isPlainRecord(enabled) || hasOwnTrue(enabled, 'clipper', true);
+    return uniqueFiltered(MEETINGS_PERMISSIONS_SNAPSHOT, keepClipper ? WEB_CLIPPER_PERMISSION_SET : undefined);
+  }
+  if (turningOff === 'clipper') {
+    // Fail closed without dropping shared permissions when enabled state is malformed or unreadable.
+    const keepMeetings = !isPlainRecord(enabled) || hasOwnTrue(enabled, 'meetings', true);
+    return uniqueFiltered(WEB_CLIPPER_PERMISSIONS_SNAPSHOT, keepMeetings ? MEETINGS_PERMISSION_SET : undefined);
+  }
+  return [];
+}
+
+// Optional host origins to revoke when turning a feature off (only Meetings requests the 4 pinned call origins).
+export function originsToRemove(turningOff: 'meetings' | 'clipper', enabled?: Record<string, boolean>): string[] {
+  if (turningOff !== 'meetings') return [];
+  const keep = new Set<string>();
+  if (enabled !== undefined) {
+    const validEnabled = isPlainRecord(enabled);
+    for (const feature of FEATURES) {
+      if (feature.id === turningOff || !feature.origins) continue;
+      if (!validEnabled || hasOwnTrue(enabled, feature.id, true)) {
+        for (const origin of feature.origins) keep.add(origin);
+      }
+    }
+  }
+  return uniqueFiltered(MEETINGS_ORIGINS_SNAPSHOT, keep);
 }
 
 export interface Me {
@@ -40,6 +116,20 @@ export interface Me {
 
 // The features the member sees: the org runs the module and the token holds the scope.
 export function visibleFeatures(me: Pick<Me, 'scopes' | 'features'> | null): Feature[] {
-  if (!me) return [];
-  return FEATURES.filter((f) => me.scopes.includes(f.scope) && me.features[f.id] === true);
+  const rawMe: unknown = me;
+  if (!isPlainRecord(rawMe)) return [];
+  try {
+    const rawScopes = readOwn(rawMe, 'scopes');
+    const rawFeatures = readOwn(rawMe, 'features');
+    if (!Array.isArray(rawScopes) || !isPlainRecord(rawFeatures)) return [];
+    const scopeSet = new Set<string>();
+    for (let i = 0; i < rawScopes.length; i += 1) {
+      if (!Object.hasOwn(rawScopes, i)) continue;
+      const scope: unknown = rawScopes[i];
+      if (typeof scope === 'string') scopeSet.add(scope);
+    }
+    return FEATURES.filter((f) => hasOwnTrue(rawFeatures, f.id, false) && scopeSet.has(f.scope));
+  } catch {
+    return [];
+  }
 }

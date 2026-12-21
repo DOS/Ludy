@@ -11,6 +11,7 @@ import {
   type ProjectColumnColor,
   type ProjectHealthStatus,
   type ProjectLabelColorToken,
+  type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
   type ProjectStatus,
   type ProjectSummary,
@@ -19,6 +20,7 @@ import {
   type ProjectTaskPriority,
   type ProjectTaskProjectEntry,
   type ProjectTaskRef,
+  type ProjectWeeklyStatusAudience,
 } from '@ludy/kernel-contract';
 import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
@@ -104,6 +106,20 @@ export const MILESTONE_STATUS_VARIANT: Record<ProjectMilestoneStatus, 'default' 
   archived: 'outline',
 };
 
+export const MILESTONE_BILLING_STATUS_VARIANT: Record<
+  ProjectMilestoneBillingStatus,
+  'outline' | 'brand' | 'warning' | 'success'
+> = {
+  none: 'outline',
+  ready_for_acceptance: 'brand',
+  acceptance_sent: 'warning',
+  accepted: 'brand',
+  invoice_proposed: 'warning',
+  invoiced: 'warning',
+  partially_collected: 'warning',
+  collected: 'success',
+};
+
 export function normalizeStringSet(values: readonly string[]): string[] {
   return [...new Set(values)].sort();
 }
@@ -124,8 +140,9 @@ export function projectWeeklyStatusQueryKey(
   slug: string,
   projectId: string,
   language: 'vi' | 'en',
-): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en'] {
-  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language];
+  audience: ProjectWeeklyStatusAudience = 'executive',
+): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en', ProjectWeeklyStatusAudience] {
+  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language, audience];
 }
 
 export function projectCycleSummaryQueryKey(

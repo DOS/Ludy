@@ -17,3 +17,7 @@ export function useSignViewerRole(slug: string, enabled: boolean): string | null
   if (!slug) return null;
   return meQuery.data?.orgs.find((org) => org.slug === slug)?.role ?? null;
 }
+
+export function canManageSignCa(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}

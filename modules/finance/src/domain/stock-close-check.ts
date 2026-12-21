@@ -3,14 +3,16 @@
 // resolved: a count's shortage beyond the norm) with no evidence of its cause is expensed at the reporting date, so closing a month with such a balance deserves a warning. Under Circular 133
 // the research names no such rule. Pure, decimal.js; the warning never blocks a close.
 import { money } from '@ludy/l10n-vn';
+import { minorUnits } from './money.ts';
 
 export const WAITING_SHORTAGE_ACCOUNT = '1381';
 
-// Debit minus credit of the account's lines, whole dong as a plain decimal string ('0' for none or a credit balance's absolute zero).
-export function balanceOf(lines: ReadonlyArray<{ debit: string; credit: string }>): string {
+// Debit minus credit of the account's lines, rounded to the book currency's minor units as a plain decimal string ('0' for none or a credit balance's absolute zero).
+export function balanceOf(lines: ReadonlyArray<{ debit: string; credit: string }>, bookCurrency = 'VND'): string {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   let sum = money(0);
   for (const l of lines) sum = sum.plus(money(l.debit)).minus(money(l.credit));
-  const text = sum.toDecimalPlaces(0).toFixed();
+  const text = sum.toDecimalPlaces(scale).toFixed();
   return text === '-0' ? '0' : text;
 }
 

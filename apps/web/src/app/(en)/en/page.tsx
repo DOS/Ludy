@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { Landing } from '../../../components/landing/landing';
-import { en } from '../../../content/en';
+import { getDictionary } from '../../../content/global-en';
+import { getRequestEdition } from '../../../lib/request-edition';
 
-export default function EnglishPage() {
-  return <Landing dict={en} />;
+export default async function EnglishPage() {
+  const edition = await getRequestEdition();
+  return <Landing dict={getDictionary('en', edition)} edition={edition} />;
 }

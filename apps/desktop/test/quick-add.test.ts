@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import type { FetchLike } from '../src/exchange.ts';
-import { parseQuickAddTags, submitQuickAdd, validateQuickAddDraft } from '../src/quick-add.ts';
+import {
+  QUICK_ADD_BODY_MAX,
+  QUICK_ADD_DETAILS_MAX,
+  QUICK_ADD_TAG_MAX,
+  QUICK_ADD_TITLE_MAX,
+  parseQuickAddTags,
+  submitQuickAdd,
+  validateQuickAddDraft,
+} from '../src/quick-add.ts';
 
 const LUDY = 'https://ludy.example.vn';
 const json = (status: number, body: unknown): Response =>
@@ -118,5 +126,231 @@ describe('Quick Add validation and parsing', () => {
       'https://api.ludy.vn/api/rpc/notes/clip',
       'https://api.ludy.vn/api/rpc/notes/todos/quickCapture',
     ]);
+  });
+
+  it('rejects impossible Gregorian dates and accepts valid leap dates (#10425)', () => {
+    for (const badDate of [
+      '2026-02-31',
+      '2026-13-45',
+      '2025-02-29',
+      '1900-02-29',
+      '2026-04-31',
+      '0000-00-00',
+      '0000-01-01',
+      '2026-00-10',
+      '2026-01-00',
+      '2026-11-30\r\n',
+    ]) {
+      expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', dueOn: badDate }), badDate).toMatchObject({ ok: false });
+    }
+
+    for (const goodDate of ['2024-02-29', '2000-02-29', '2026-12-31', ' 2024-02-29 ']) {
+      const res = validateQuickAddDraft({ kind: 'todo', title: 'Call', dueOn: goodDate });
+      expect(res, goodDate).toMatchObject({ ok: true, kind: 'todo', dueOn: goodDate.trim() });
+    }
+
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', dueOn: '2026-11-30', dueTime: '09:30\r\n' }).ok).toBe(false);
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', dueOn: '2026-11-30', dueTime: '24:00' }).ok).toBe(false);
+  });
+
+  it('validates IANA timeZone strictly and rejects control or whitespace characters (#10425)', () => {
+    for (const badTz of [
+      'Invalid/Zone',
+      'Asia/Ho_Chi_Minh\r\n',
+      'Asia/Ho_Chi_Minh\n',
+      'Asia/Ho_Chi_Minh\t',
+      'Asia/Ho Chi Minh',
+      'Asia/\u202eHo_Chi_Minh',
+      '\u200bAsia/Ho_Chi_Minh',
+      'Asia/Ho_Chi_Minh\u0000',
+    ]) {
+      expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: badTz }), JSON.stringify(badTz)).toMatchObject({ ok: false });
+    }
+
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: '  Asia/Ho_Chi_Minh  ' })).toMatchObject({
+      ok: true,
+      kind: 'todo',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: 'UTC' })).toMatchObject({
+      ok: true,
+      kind: 'todo',
+      timeZone: 'UTC',
+    });
+
+    const blankTz = validateQuickAddDraft({ kind: 'todo', title: 'Call', timeZone: '   ' });
+    expect(blankTz).toEqual({
+      ok: true,
+      kind: 'todo',
+      title: 'Call',
+      details: '',
+      dueOn: null,
+      dueTime: null,
+    });
+  });
+
+  it('validates session URLs, tokens, and strict notesEnabled before calling fetch (#10425)', async () => {
+    const called: Array<{ url: string; auth: string | null }> = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      const headers = new Headers(init?.headers);
+      called.push({ url: String(url), auth: headers.get('authorization') });
+      return json(200, { json: { noteId: 'n-ok' } });
+    };
+
+    // Blank/whitespace apiUrl falls back to ludyUrl and strips trailing slashes.
+    const fallbackRes = await submitQuickAdd(
+      fetchImpl,
+      { ludyUrl: 'https://ludy.example.vn///', apiUrl: '   ', token: '  crx_tok  ', notesEnabled: true },
+      { kind: 'note', title: 'Fallback' },
+    );
+    expect(fallbackRes).toEqual({ ok: true, kind: 'note', id: 'n-ok' });
+    expect(called[0]).toEqual({ url: 'https://ludy.example.vn/api/rpc/notes/clip', auth: 'Bearer crx_tok' });
+
+    // apiUrl trailing slashes are stripped; local http origin is accepted.
+    const localRes = await submitQuickAdd(
+      fetchImpl,
+      { ludyUrl: 'https://app.ludy.vn', apiUrl: 'http://127.0.0.1:3000///', token: 'crx_tok', notesEnabled: true },
+      { kind: 'note', title: 'Local' },
+    );
+    expect(localRes).toEqual({ ok: true, kind: 'note', id: 'n-ok' });
+    expect(called[1]).toEqual({ url: 'http://127.0.0.1:3000/api/rpc/notes/clip', auth: 'Bearer crx_tok' });
+
+    let blockedFetchCount = 0;
+    const neverFetch: FetchLike = async () => {
+      blockedFetchCount += 1;
+      return json(200, { json: { noteId: 'should-not-run' } });
+    };
+
+    for (const badUrl of [
+      '',
+      '   ',
+      'not-a-url',
+      'ftp://ludy.example.vn',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://user:pass@example.com',
+      'https://user@example.com',
+      'https://ludy.example.vn?x=1',
+      'https://ludy.example.vn?',
+      'https://ludy.example.vn#frag',
+      'https://ludy.example.vn#',
+      'https://ludy.example.vn\r\n',
+      'https://ludy.example.vn\u0000',
+    ]) {
+      const res = await submitQuickAdd(
+        neverFetch,
+        { ludyUrl: badUrl, token: 'crx_tok', notesEnabled: true },
+        { kind: 'note', title: 'x' },
+      );
+      expect(res, `ludyUrl=${JSON.stringify(badUrl)}`).toMatchObject({ ok: false });
+    }
+
+    // Non-blank invalid apiUrl must fail rather than silently falling back to ludyUrl.
+    expect(
+      await submitQuickAdd(
+        neverFetch,
+        { ludyUrl: LUDY, apiUrl: 'https://user:pass@example.com', token: 'crx_tok', notesEnabled: true },
+        { kind: 'note', title: 'x' },
+      ),
+    ).toMatchObject({ ok: false });
+    expect(
+      await submitQuickAdd(
+        neverFetch,
+        { ludyUrl: LUDY, apiUrl: 123 as unknown as string, token: 'crx_tok', notesEnabled: true },
+        { kind: 'note', title: 'x' },
+      ),
+    ).toMatchObject({ ok: false });
+
+    for (const badToken of [
+      '',
+      '   ',
+      'crx_tok\r\nX-Injected: 1',
+      'crx_tok\n',
+      'crx_tok\u0000',
+      'crx tok',
+      'crx_t\u00f6k',
+      'crx_\ud83d\ude80',
+      123 as unknown as string,
+      null as unknown as string,
+    ]) {
+      const res = await submitQuickAdd(
+        neverFetch,
+        { ludyUrl: LUDY, token: badToken, notesEnabled: true },
+        { kind: 'note', title: 'x' },
+      );
+      expect(res, `token=${JSON.stringify(badToken)}`).toMatchObject({ ok: false });
+      expect('unauthorized' in res ? res.unauthorized : undefined).toBeUndefined();
+    }
+
+    for (const badEnabled of [false, 'yes', 1, {}, undefined] as unknown as boolean[]) {
+      expect(
+        await submitQuickAdd(
+          neverFetch,
+          { ludyUrl: LUDY, token: 'crx_tok', notesEnabled: badEnabled },
+          { kind: 'note', title: 'x' },
+        ),
+      ).toMatchObject({ ok: false });
+    }
+
+    expect(
+      await submitQuickAdd(neverFetch, [] as unknown as Parameters<typeof submitQuickAdd>[1], { kind: 'note', title: 'x' }),
+    ).toMatchObject({ ok: false });
+
+    expect(blockedFetchCount).toBe(0);
+  });
+
+  it('hardens parseQuickAddTags for non-strings, control/zero-width/bidi chars, NFC dedupe, and code-point max (#10425)', () => {
+    expect(parseQuickAddTags(null as unknown as string)).toEqual([]);
+    expect(parseQuickAddTags(undefined as unknown as string)).toEqual([]);
+    expect(parseQuickAddTags(123 as unknown as string)).toEqual([]);
+    expect(parseQuickAddTags({} as unknown as string)).toEqual([]);
+
+    // NFC and NFD forms of "họp" collapse to one NFC tag; control, zero-width, and bidi chars are stripped.
+    expect(parseQuickAddTags('họp, ho\u0323p, #HỌP, \u200b\u202e#sales\u0000\u0007\u0085\ufeff, \u2066vip\u2069')).toEqual([
+      'họp',
+      'sales',
+      'vip',
+    ]);
+
+    const exactTag = '🔥'.repeat(QUICK_ADD_TAG_MAX);
+    const overTag = '🔥'.repeat(QUICK_ADD_TAG_MAX + 1);
+    expect(parseQuickAddTags(`${exactTag}, ${overTag}`)).toEqual([exactTag]);
+  });
+
+  it('strips control/bidi characters and enforces code-point bounds on title and body/details (#10425)', () => {
+    const noteRes = validateQuickAddDraft({
+      kind: 'note',
+      title: '  \u0000Báo\u0007 giá\u202e \n khách\u007f\u0085\u2066A\u2069  ',
+      body: 'Dòng 1\r\n\tDòng 2\u0000\u0008\u000b\u000c\u001b\u007f\u009f\u202e\u2066\u2069',
+      tags: 'họp, ho\u0323p',
+    });
+    expect(noteRes).toEqual({
+      ok: true,
+      kind: 'note',
+      title: 'Báo giá kháchA',
+      body: 'Dòng 1\n\tDòng 2',
+      tags: ['họp'],
+    });
+
+    // Title containing only control/bidi characters is rejected as empty.
+    expect(validateQuickAddDraft({ kind: 'note', title: '\u0000\u0007\u202e\u2066' }).ok).toBe(false);
+
+    // Unicode code-point bounds allow astral emoji up to exact max and reject max + 1.
+    expect(validateQuickAddDraft({ kind: 'note', title: '🚀'.repeat(QUICK_ADD_TITLE_MAX) }).ok).toBe(true);
+    expect(validateQuickAddDraft({ kind: 'note', title: '🚀'.repeat(QUICK_ADD_TITLE_MAX + 1) }).ok).toBe(false);
+
+    expect(
+      validateQuickAddDraft({ kind: 'todo', title: 'Todo', body: '🚀'.repeat(QUICK_ADD_DETAILS_MAX) }).ok,
+    ).toBe(true);
+    expect(
+      validateQuickAddDraft({ kind: 'todo', title: 'Todo', body: '🚀'.repeat(QUICK_ADD_DETAILS_MAX + 1) }).ok,
+    ).toBe(false);
+
+    expect(
+      validateQuickAddDraft({ kind: 'note', title: 'Note', body: '🚀'.repeat(QUICK_ADD_BODY_MAX) }).ok,
+    ).toBe(true);
+    expect(
+      validateQuickAddDraft({ kind: 'note', title: 'Note', body: '🚀'.repeat(QUICK_ADD_BODY_MAX + 1) }).ok,
+    ).toBe(false);
   });
 });

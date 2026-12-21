@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
+import { ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -334,7 +334,15 @@ export function InboxPage() {
   const books = useLegalEntity(slug);
   const showEntity = books.entities.length > 1;
   const entityOf = (item: InboxItem) =>
-    listedEntity(books.entities, item.legalEntityId, item.direction !== null || item.kind === VOUCHER_KIND || item.kind === JOURNAL_VOUCHER_KIND)?.name ?? '';
+    listedEntity(
+      books.entities,
+      item.legalEntityId,
+      item.direction !== null ||
+        item.kind === VOUCHER_KIND ||
+        item.kind === JOURNAL_VOUCHER_KIND ||
+        item.kind === ADVANCE_REQUEST_KIND ||
+        item.kind === EXPENSE_CLAIM_KIND,
+    )?.name ?? '';
   // J and K (or N and P) move the focus through the list's proposals; Enter opens the focused one as any link does
   // (DESIGN.md §5.2, #1405). On xl screens, stepping also updates the inline split preview selection (#4520).
   const moveFocus = (step: 1 | -1) => {

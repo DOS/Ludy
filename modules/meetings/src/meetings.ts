@@ -92,8 +92,10 @@ import { portalUpdateQueries } from './portal-update.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
-import { dropFollowupPayloads } from './followup-erase.ts';
+import { dropFollowupPayloads, lockDyBundleMeeting } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
+import { dyBundleSourceQueries } from './dy-bundle-source.ts';
+import { preMeetingBriefSourceQueries } from './pre-meeting-brief-source.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
@@ -561,6 +563,7 @@ export const meetingDelete = defineCommand({
     await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
     // The follow-up mails hold a copy of the shared text: it goes with the meeting (#3016).
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     await ctx.trx
       .deleteFrom('ludy_meetings.meeting')
       .where('org_id', '=', ctx.orgId)
@@ -585,6 +588,7 @@ export const meetingOwnerDelete = defineCommand({
     await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
     // The follow-up mails hold a copy of the shared text: it goes with the meeting (#3016). A meeting that does not exist has none, and the delete below then says so.
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
 
     const { rows } = await sql<{ deleted: boolean }>`
       SELECT ludy_meetings.meeting_owner_delete(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS deleted
@@ -1504,6 +1508,8 @@ export const meetingsQueries = [
   ...followupReplyQueries,
   ...quoteCheckQueries,
   ...dealUpdateQueries,
+  ...dyBundleSourceQueries,
+  ...preMeetingBriefSourceQueries,
   ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,

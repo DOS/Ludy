@@ -2,6 +2,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
+import { zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
   zPartyTaxLookupInput,
   zPartyTaxLookupResult,
@@ -131,6 +132,9 @@ import {
   zConversationSandboxComment,
   zConversationSandboxQueued,
   zConversationSettle,
+  zConversationAutoAttachmentAi,
+  zConversationAutoAttachmentAiSet,
+  zConversationAttachmentAiRequest,
   zConversationAutoDraft,
   zConversationAutoDraftSet,
   zConversationAwayReply,
@@ -168,6 +172,7 @@ import {
   zCitProposalRequest,
   zCitTrueUpRequest,
   zCarryResultProposalRequest,
+  zAdInvoicePostingRequest,
   zVatOffsetProposalRequest,
   zFctProposalRequest,
   zYearClosingRequest,
@@ -286,7 +291,7 @@ export const inboxContractParts = {
           z.object({ command: z.literal('finance.voucher.record'), input: zCashVoucherRequest, idempotencyKey: zId }),
           // A general journal voucher (NVK, #888) entered by hand.
           // A voucher as entered, or the resolution of a count's surplus (#3712 slice 2a): a count and an account, the lines and the amount come from the books; or the year-end CIT entry (#6710) or prior-year CIT true-up (#6774); or carrying last year's retained earnings from 4212 to 4211 (#6765); or the period-end offset of the input VAT against the output VAT (#6766), a filed period.
-          z.object({ command: z.literal('finance.journal_voucher.record'), input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest, zCarryResultProposalRequest, zVatOffsetProposalRequest, zFctProposalRequest]), idempotencyKey: zId }),
+          z.object({ command: z.literal('finance.journal_voucher.record'), input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest, zCarryResultProposalRequest, zVatOffsetProposalRequest, zFctProposalRequest, zAdInvoicePostingRequest]), idempotencyKey: zId }),
           // The year-end closing (#889): the server builds the lines from the ledger.
           z.object({ command: z.literal('finance.closing.record'), input: zYearClosingRequest, idempotencyKey: zId }),
           // A month's depreciation and allocation (#919): the server builds the lines from the register.
@@ -321,6 +326,10 @@ export const inboxContractParts = {
           // The clearing of the fees on 1388 by the platform's fee invoice (#2516): one journal voucher Dr 331 / Cr 1388 built from a posted purchase document; an owner or an admin approves. Refused until the
           // accountant has confirmed the account map. MARKETPLACE_FEE_DOCUMENT (422), MARKETPLACE_FEE_NOTHING_TO_CLEAR (409), PERIOD_LOCKED (409).
           z.object({ command: z.literal('finance.marketplace_fee_clearing.record'), input: zMarketplaceFeeClearingRequest, idempotencyKey: zId }),
+          // Standalone TK 141 employee advance disbursement (#10102, Wave 5C-B1): posts Nợ 141 / Có 111* or 112* cash/bank voucher under lockBooks.
+          z.object({ command: z.literal('finance.advance_request.approve'), input: zAdvanceRequestPrepareInput, idempotencyKey: zId }),
+          // Standalone expense claim / advance settlement or direct reimbursement (#10102, Wave 5C-B1): posts expense/VAT/141/331 ledger + optional delta cash/bank voucher with 5M VND non-cash VAT gate.
+          z.object({ command: z.literal('finance.expense_claim.approve'), input: zExpenseClaimPrepareInput, idempotencyKey: zId }),
         ]),
       )
       .output(z.object({ proposalId: zId })),
@@ -526,6 +535,10 @@ export const inboxContractParts = {
     draftOutcomes: oc.input(zConversationDraftOutcomesInput).output(zConversationDraftOutcomes),
     autoDraft: oc.input(z.strictObject({})).output(zConversationAutoDraft),
     setAutoDraft: oc.input(zConversationAutoDraftSet).output(zConversationAutoDraft),
+    // Dy voice-note transcript and PDF/Office file summary (#9833): member on-demand trigger and owner/admin auto-run switch.
+    attachmentAiRequest: oc.input(zConversationAttachmentAiRequest).output(z.object({ attachmentId: zId, queued: z.boolean() })),
+    autoAttachmentAi: oc.input(z.strictObject({})).output(zConversationAutoAttachmentAi),
+    setAutoAttachmentAi: oc.input(zConversationAutoAttachmentAiSet).output(zConversationAutoAttachmentAi),
     // Fixed away message outside working hours (#6830): Messenger & Zalo OA only; text approved once by owner/admin; any edit resets approval.
     awayReply: oc.input(z.strictObject({})).output(zConversationAwayReply),
     setAwayReply: oc.input(zConversationAwayReplySet).output(zConversationAwayReply),

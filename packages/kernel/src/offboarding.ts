@@ -9,8 +9,9 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { FOLLOWUP_MAIL_SOURCE, MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, TRACKER_ALERT_MAIL_SOURCE, WEEKLY_MAIL_SOURCE } from '@ludy/kernel-contract';
+import { DY_BUNDLE_SENTINEL_ITEMS_JSON, FOLLOWUP_MAIL_SOURCE, MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, TRACKER_ALERT_MAIL_SOURCE, WEEKLY_MAIL_SOURCE } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, exportKey, GENERATION_PATTERN, type QueryContext } from '@ludy/kernel-runtime';
+import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 
 const OWNERS: readonly MemberRole[] = ['owner'];
 const MAIL_SOURCE_NAME = /^[a-z0-9._]+$/;
@@ -146,6 +147,7 @@ export const EXPORT_TABLES = {
   'finance.cash_voucher': { from: 'ludy_finance.cash_voucher', omit: [] },
   // General journal vouchers (#888): their journal entries name them.
   'finance.journal_voucher': { from: 'ludy_finance.journal_voucher', omit: [] },
+  'finance.ad_invoice_posting': { from: 'ludy_finance.ad_invoice_posting', omit: [] },
   // The tax portal's purchase lists and their rows (#465), kept like the ledger; the files are in kernel.file.
   'finance.portal_invoice_list': { from: 'ludy_finance.portal_invoice_list', omit: [] },
   'finance.portal_invoice_row': { from: 'ludy_finance.portal_invoice_row', omit: [] },
@@ -155,6 +157,12 @@ export const EXPORT_TABLES = {
   // representative's name is kept_legal and belongs to the owner's copy). Sync cursors and the e-invoice idempotency key are machinery and stay out.
   'finance.bank_line': { from: 'ludy_finance.bank_line', omit: [] },
   'finance.bank_line_voucher_link': { from: 'ludy_finance.bank_line_voucher_link', omit: [] },
+  'finance.balance_confirmation_request': { from: 'ludy_finance.balance_confirmation_request', omit: ['link_token_hash'] },
+  'finance.employee_advance': { from: 'ludy_finance.employee_advance', omit: [] },
+  'finance.expense_claim': { from: 'ludy_finance.expense_claim', omit: [] },
+  'finance.expense_claim_line': { from: 'ludy_finance.expense_claim_line', omit: [] },
+  'finance.document_request': { from: 'ludy_finance.document_request', omit: [] },
+  'finance.document_request_item': { from: 'ludy_finance.document_request_item', omit: [] },
   'finance.bank_feed_account': { from: 'ludy_finance.bank_feed_account', omit: ['cursor'] },
   'finance.bank_feed_listed_account': { from: 'ludy_finance.bank_feed_listed_account', omit: [] },
   'finance.bank_account_number': { from: 'ludy_finance.bank_account_number', omit: [] },
@@ -207,6 +215,9 @@ export const EXPORT_TABLES = {
   'finance.export_template': { from: 'ludy_finance.export_template', omit: [] },
   'finance.einvoice_draft': { from: 'ludy_finance.einvoice_draft', omit: ['idempotency_key'] },
   'finance.einvoice_draft_line': { from: 'ludy_finance.einvoice_draft_line', omit: [] },
+  // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
+  'finance.recurring_sales_invoice': { from: 'ludy_finance.recurring_sales_invoice', omit: [] },
+  'finance.recurring_sales_invoice_run': { from: 'ludy_finance.recurring_sales_invoice_run', omit: [] },
   'finance.input_vat_check': { from: 'ludy_finance.input_vat_check', omit: [] },
   'finance.entry_review_mark': { from: 'ludy_finance.entry_review_mark', omit: [] },
   'finance.fct_assessment': { from: 'ludy_finance.fct_assessment', omit: [] },
@@ -238,6 +249,10 @@ export const EXPORT_TABLES = {
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
   'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
+  // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log (omitting signature hash).
+  'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
+  'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
+  'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
@@ -245,13 +260,33 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
+  'crm.party_whatsapp_consent': { from: 'ludy_crm.party_whatsapp_consent', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
+  'crm.whatsapp_template': { from: 'ludy_crm.whatsapp_template', omit: [] },
+  'crm.whatsapp_template_config': { from: 'ludy_crm.whatsapp_template_config', omit: [] },
+  'crm.whatsapp_template_send': { from: 'ludy_crm.whatsapp_template_send', omit: [] },
+  'crm.rep_style_profile': { from: 'ludy_crm.rep_style_profile', omit: [] },
+  'crm.sales_target': { from: 'ludy_crm.sales_target', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
+  'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
+  'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
+  'crm.deal_stage_history': { from: 'ludy_crm.deal_stage_history', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.dy_action_bundle': {
+    from: "(SELECT dab.* FROM ludy_crm.dy_action_bundle dab WHERE dab.source_kind <> 'meeting_published' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = dab.org_id AND m.id = dab.source_id))",
+    omit: ['idempotency_key', 'agent_run_ref', 'wake_event_id', 'ai_grant_id', 'source_version', 'context_message_ids'],
+  },
+  'crm.pre_meeting_brief': {
+    from: "(SELECT pmb.* FROM ludy_crm.pre_meeting_brief pmb WHERE pmb.target_kind <> 'meeting' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = pmb.org_id AND m.id = pmb.target_id))",
+    omit: [],
+  },
+  'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
+  'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
@@ -265,6 +300,9 @@ export const EXPORT_TABLES = {
   'crm.import_batch': { from: 'ludy_crm.import_batch', omit: [] },
   // Import rows are temporary staging (a commit, a cancel or the 7-day expiry deletes them): an org that offboards with a staged import carries that file's names and contacts in its copy.
   'crm.import_row': { from: 'ludy_crm.import_row', omit: [] },
+  // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548); sealed keys stay in ludy_crm.enrichment_connector_secret.
+  'crm.enrichment_connector': { from: 'ludy_crm.enrichment_connector', omit: [] },
+  'crm.enrichment_external_proposal': { from: 'ludy_crm.enrichment_external_proposal', omit: [] },
   // Ads (#2217, ADR-0040): the org's ad accounts, the daily figures their platforms reported and the sync runs. They hold
   // no credential (that is ludy_kernel.credential, which no export reads) and no personal data; the keyed hashes of the Meta user who granted a connection (granted_by_hash, write_granted_by_hash) are
   // the deployment's, not the org's, and stay out.
@@ -306,6 +344,10 @@ export const EXPORT_TABLES = {
   'notes.note_comment': { from: 'ludy_notes.note_comment', omit: [] },
   'notes.note_read_ack': { from: 'ludy_notes.note_read_ack', omit: [] },
   'notes.note_share_link': { from: 'ludy_notes.note_share_link', omit: ['token_hash'] },
+  'notes.notebook_share_link': { from: 'ludy_notes.notebook_share_link', omit: ['token_hash'] },
+  'notes.sop_onboarding_pack': { from: 'ludy_notes.sop_onboarding_pack', omit: [] },
+  'notes.sop_onboarding_pack_item': { from: 'ludy_notes.sop_onboarding_pack_item', omit: [] },
+  'notes.sop_onboarding_assignment': { from: 'ludy_notes.sop_onboarding_assignment', omit: [] },
   'notes.note_template': { from: 'ludy_notes.note_template', omit: [] },
   'notes.private_count': { from: 'ludy_notes.private_counts()', omit: [] },
   'notes.private_notebook_count': { from: 'ludy_notes.private_notebook_counts()', omit: [] },
@@ -358,6 +400,8 @@ export const EXPORT_TABLES = {
   'social.idea': { from: 'ludy_social.idea', omit: [] },
   'social.idea_label': { from: 'ludy_social.idea_label', omit: [] },
   'social.label': { from: 'ludy_social.label', omit: [] },
+  'social.listening_item': { from: 'ludy_social.listening_item', omit: [] },
+  'social.listening_source': { from: 'ludy_social.listening_source', omit: ['hook_key_hash'] },
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },
@@ -392,6 +436,7 @@ export const EXPORT_TABLES = {
   'ads.ad_object': { from: 'ludy_ads.ad_object', omit: [] },
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
+  'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.
@@ -403,12 +448,18 @@ export const EXPORT_TABLES = {
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
   'projects.project_intake_form': { from: 'ludy_projects.project_intake_form', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
+  'projects.portal_csat_rating': { from: 'ludy_projects.portal_csat_rating', omit: ['submitter_email_hash'] },
+  'projects.portal_document_request': { from: 'ludy_projects.portal_document_request', omit: ['uploader_email_hash'] },
   'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
+  'projects.portal_messaging_settings': { from: 'ludy_projects.portal_messaging_settings', omit: [] },
+  'projects.portal_notification': { from: 'ludy_projects.portal_notification', omit: ['recipient_hash'] },
   'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
+  'projects.portal_zns_consent': { from: 'ludy_projects.portal_zns_consent', omit: ['phone_hash'] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_automation_proposal': { from: 'ludy_projects.project_automation_proposal', omit: [] },
   'projects.project_automation_rule': { from: 'ludy_projects.project_automation_rule', omit: [] },
   'projects.project_automation_run': { from: 'ludy_projects.project_automation_run', omit: [] },
+  'projects.project_change_order': { from: 'ludy_projects.project_change_order', omit: ['decided_by_email_hash'] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
   'projects.project_comms_thread': { from: 'ludy_projects.project_comms_thread', omit: [] },
@@ -426,16 +477,23 @@ export const EXPORT_TABLES = {
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },
   'projects.project_cycle_task_history': { from: 'ludy_projects.project_cycle_task_history', omit: [] },
+  'projects.project_expense': { from: 'ludy_projects.project_expense', omit: [] },
   'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
+  'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
+  'projects.project_meta_field': { from: 'ludy_projects.project_meta_field', omit: [] },
+  'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
   'projects.project_task_field_value': { from: 'ludy_projects.project_task_field_value', omit: [] },
   'projects.project_task_label': { from: 'ludy_projects.project_task_label', omit: [] },
+  'projects.project_work_order': { from: 'ludy_projects.project_work_order', omit: ['token_hash'] },
+  'projects.project_work_order_attachment': { from: 'ludy_projects.project_work_order_attachment', omit: ['uploader_ip_hash'] },
+  'projects.project_work_order_submission': { from: 'ludy_projects.project_work_order_submission', omit: ['ip_hash'] },
   'projects.task_attachment': { from: 'ludy_projects.task_attachment', omit: [] },
   'projects.github_project_binding': { from: 'ludy_projects.github_project_binding', omit: [] },
   'projects.github_project_repo': { from: 'ludy_projects.github_project_repo', omit: [] },
@@ -445,6 +503,8 @@ export const EXPORT_TABLES = {
   'projects.roadmap_signal': { from: 'ludy_projects.roadmap_signal', omit: [] },
   'projects.roadmap_announcement': { from: 'ludy_projects.roadmap_announcement', omit: [] },
   'projects.roadmap_vote': { from: 'ludy_projects.roadmap_vote', omit: ['voter_email_hash'] },
+  'projects.sop_playbook': { from: 'ludy_projects.sop_playbook', omit: [] },
+  'projects.sop_playbook_run': { from: 'ludy_projects.sop_playbook_run', omit: [] },
   'projects.task_dependency': { from: 'ludy_projects.task_dependency', omit: [] },
   'projects.time_entry': { from: 'ludy_projects.time_entry', omit: [] },
   // ADR-0047 points 2 and 7: exclude attendees-only or expired meeting triage rows because system export bypasses ludy_meetings RLS.
@@ -454,6 +514,8 @@ export const EXPORT_TABLES = {
   },
   // eSign (#3323, #3526, #3554, #3811, #3821): envelopes, post-signature obligations, signers (omitting deployment-keyed signer_ip_hash), fields, AI analysis summaries, hash-chained signing events, reusable templates, and CA PAdES signing requests (omitting idempotency_key); credential-bearing ca_connection, signing_token, signing_otp, and template_direct_link tables stay out, and attendees-only meeting_minutes envelopes stay out under ADR-0047 point 7.
   'sign.brand_settings': { from: 'ludy_sign.brand_settings', omit: [] },
+  'sign.messaging_delivery': { from: 'ludy_sign.messaging_delivery', omit: [] },
+  'sign.messaging_settings': { from: 'ludy_sign.messaging_settings', omit: ['sms_credential_ciphertext'] },
   'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {
@@ -693,14 +755,79 @@ export const exportSnapshot = defineQuery({
       // a host or pod name, left out of the org's copy as the audit log leaves it out (auditDetailLine).
       // Legacy meetings.morning.notice audit rows written before #5018 carried detail.count (a member's private calendar count): strip count here as well as in auditDetailLine without mutating audit_event.
       // For projects.roadmap_signal (#4492, #4601, ADR-0047), omit quote_excerpt on attendees-only, expired, or deleted meetings not exported by meeting_export_rows().
+      // For crm.dy_action_bundle (#9313), exclude un-scrubbed meeting_published bundles unless their meeting has published minutes in meeting_export_rows() + meeting_result_export_rows() whose canonical minutesVersion matches source_version (closing V1 leakage before worker invalidation or when CRM is off).
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
+      // For projects.project_handover_pack (#10093), saved_wiki_note_id is nulled unless it names an org-visible note in ludy_notes.note so private-project author notes never leak their UUID into the org export.
+      // For projects.portal_link (#10619), wiki_notebook_id is nulled unless it names an org-visible notebook in ludy_notes.notebook so a flipped/deleted private notebook UUID never leaks into the org export.
+      // For projects.sop_playbook (#10092), source_note_id and source_note_revision are nulled when the linked note is private (hidden from notes.note export) or missing, so org offboarding export never leaks private note UUIDs/revisions stored on private-project playbooks.
+      const liveMeetingIds: string[] = [];
+      const liveMeetingVersions: string[] = [];
+      if (table === 'crm.dy_action_bundle') {
+        const { rows: pendingMeetingRefs } = await sql<{ source_id: string }>`
+          SELECT DISTINCT t.source_id
+          FROM ludy_crm.dy_action_bundle t
+          WHERE t.org_id = ${ctx.orgId}::uuid
+            AND t.source_kind = 'meeting_published'
+            AND t.items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb`.execute(ctx.trx);
+        const bundleMeetingIds = pendingMeetingRefs.map((r) => r.source_id);
+        if (bundleMeetingIds.length > 0) {
+          const { rows: mRows } = await sql<{
+            meeting_id: string;
+            meeting_title: string;
+            meeting_updated_at: string;
+            result_id: string;
+            result_updated_at: string;
+            action_items: unknown;
+          }>`
+            SELECT m.id AS meeting_id,
+                   m.title AS meeting_title,
+                   pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
+                   r.id AS result_id,
+                   pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+                   COALESCE((
+                     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text COLLATE "C")
+                     FROM ludy_kernel.meeting_action_item_export_rows() a
+                     WHERE a.org_id = m.org_id
+                       AND a.meeting_id = m.id
+                       AND a.flags = '[]'::jsonb
+                   ), '[]'::jsonb) AS action_items
+            FROM ludy_kernel.meeting_export_rows() m
+            JOIN ludy_kernel.meeting_result_export_rows() r
+              ON r.org_id = m.org_id AND r.meeting_id = m.id
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.id = ANY(${bundleMeetingIds}::uuid[])`.execute(ctx.trx);
+          for (const mr of mRows) {
+            liveMeetingIds.push(mr.meeting_id);
+            liveMeetingVersions.push(
+              computeMeetingMinutesVersion({
+                meetingId: mr.meeting_id,
+                meetingTitle: mr.meeting_title,
+                meetingUpdatedAt: mr.meeting_updated_at,
+                resultId: mr.result_id,
+                resultUpdatedAt: mr.result_updated_at,
+                publishedActionItems: parseMeetingActionPairs(mr.action_items),
+              }),
+            );
+          }
+        }
+      }
       const withClause =
         table === 'projects.roadmap_signal'
           ? sql`WITH visible_meetings AS MATERIALIZED (SELECT m.org_id, m.id FROM ludy_kernel.meeting_export_rows() m)`
-          : sql``;
+          : table === 'crm.dy_action_bundle'
+            ? liveMeetingIds.length > 0
+              ? sql`WITH live_meeting_versions AS MATERIALIZED (SELECT u.meeting_id, u.live_version FROM ROWS FROM (pg_catalog.unnest(${sql.val(liveMeetingIds)}::uuid[]), pg_catalog.unnest(${sql.val(liveMeetingVersions)}::text[])) AS u(meeting_id, live_version))`
+              : sql`WITH live_meeting_versions AS MATERIALIZED (SELECT NULL::uuid AS meeting_id, NULL::text AS live_version WHERE FALSE)`
+            : sql``;
       const joinClause =
         table === 'projects.roadmap_signal'
           ? sql`LEFT JOIN visible_meetings vis ON vis.org_id = t.org_id AND vis.id = t.source_id`
+          : table === 'crm.dy_action_bundle'
+            ? sql`LEFT JOIN live_meeting_versions vis ON t.source_kind = 'meeting_published' AND vis.meeting_id = t.source_id`
+            : sql``;
+      const whereExtra =
+        table === 'crm.dy_action_bundle'
+          ? sql`AND (t.source_kind <> 'meeting_published' OR t.items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb OR (vis.meeting_id IS NOT NULL AND t.source_version = vis.live_version))`
           : sql``;
       const scrub =
         table === 'kernel.audit_event'
@@ -709,7 +836,13 @@ export const exportSnapshot = defineQuery({
             ? sql`|| CASE WHEN t.source_message_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_kernel.mail_message m WHERE m.org_id = t.org_id AND m.id = t.source_message_id AND m.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)})) THEN pg_catalog.jsonb_build_object('source_message_id', NULL) ELSE '{}'::jsonb END`
             : table === 'projects.roadmap_signal'
               ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND vis.id IS NULL THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
-              : sql``;
+              : table === 'projects.project_handover_pack'
+                ? sql`|| CASE WHEN t.saved_wiki_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.saved_wiki_note_id AND n.visibility = 'org') THEN pg_catalog.jsonb_build_object('saved_wiki_note_id', NULL) ELSE '{}'::jsonb END`
+                : table === 'projects.portal_link'
+                  ? sql`|| CASE WHEN t.wiki_notebook_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.notebook nb WHERE nb.org_id = t.org_id AND nb.id = t.wiki_notebook_id AND nb.visibility = 'org') THEN pg_catalog.jsonb_build_object('wiki_notebook_id', NULL) ELSE '{}'::jsonb END`
+                  : table === 'projects.sop_playbook'
+                  ? sql`|| CASE WHEN t.source_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.source_note_id AND n.visibility <> 'private') THEN pg_catalog.jsonb_build_object('source_note_id', NULL, 'source_note_revision', NULL) ELSE '{}'::jsonb END`
+                : sql``;
       // spec.from is one of the constant names above, never input.
       await sql`
         DECLARE crove_org_export NO SCROLL CURSOR FOR
@@ -717,7 +850,7 @@ export const exportSnapshot = defineQuery({
         SELECT ((to_jsonb(t) - ${sql.val([...omit])}::text[]) ${scrub})::text AS line
         FROM ${sql.raw(spec.from)} t
         ${joinClause}
-        WHERE t.org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+        WHERE t.org_id = ${ctx.orgId}::uuid ${whereExtra}`.execute(ctx.trx);
       for (;;) {
         const batch = await sql<{ line: string }>`FETCH ${sql.raw(String(EXPORT_FETCH_ROWS))} FROM crove_org_export`.execute(ctx.trx);
         const last = batch.rows.length < EXPORT_FETCH_ROWS;
@@ -769,6 +902,10 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_adjustment_item': { from: 'ludy_hr.payroll_adjustment_item', omit: [] },
   'hr.business_trip_request': { from: 'ludy_hr.business_trip_request', omit: [] },
   'hr.business_trip_expense': { from: 'ludy_hr.business_trip_expense', omit: [] },
+  'hr.staff_expense_policy': { from: 'ludy_hr.staff_expense_policy', omit: [] },
+  'hr.staff_expense_claim': { from: 'ludy_hr.staff_expense_claim', omit: [] },
+  'hr.commission_plan': { from: 'ludy_hr.commission_plan', omit: [] },
+  'hr.commission_statement_line': { from: 'ludy_hr.commission_statement_line', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
@@ -782,6 +919,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_assignment': { from: 'ludy_hr.shift_assignment', omit: [] },
   'hr.shift_open_slot': { from: 'ludy_hr.shift_open_slot', omit: [] },
   'hr.shift_open_claim': { from: 'ludy_hr.shift_open_claim', omit: [] },
+  'hr.shift_staffing_target': { from: 'ludy_hr.shift_staffing_target', omit: [] },
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.timesheet_period': { from: 'ludy_hr.timesheet_period', omit: [] },
   'hr.timesheet_confirmation': { from: 'ludy_hr.timesheet_confirmation', omit: [] },
@@ -789,9 +927,14 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.pit_finalization_item': { from: 'ludy_hr.pit_finalization_item', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
+  'hr.work_location': { from: 'ludy_hr.work_location', omit: [] },
+  'hr.kiosk_device': { from: 'ludy_hr.kiosk_device', omit: ['token_sha256'] },
+  'hr.kiosk_offline_punch': { from: 'ludy_hr.kiosk_offline_punch', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
   'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
+  'hr.attendance_bonus_policy': { from: 'ludy_hr.attendance_bonus_policy', omit: [] },
+  'hr.payroll_branch_allocation': { from: 'ludy_hr.payroll_branch_allocation', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },

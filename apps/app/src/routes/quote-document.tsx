@@ -2,24 +2,50 @@
 // A sent quote's page (#2694, docs/plan/crm-quotes.md Q2): /-/quote#<token>, opened from a link the seller sent, with no account. It shows one quote in Vietnamese
 // with the seller's letterhead, the buyer as they were when the quote was sent, the lines, the totals, the notes and the terms, and prints on A4 (the browser's
 // "Save as PDF" is the PDF until the server one of Q3). The token stays after the # and goes to the API in a POST body only. Every text is shown as text.
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type QuoteDocument } from '@ludy/kernel-contract';
+import { isSafeHttpsUrl, QUOTE_ACCEPTED_BY_NAME_MAX, QUOTE_ACCEPTED_NOTE_MAX, vietnamToday, type QuoteDocument, type QuotePublicAcceptResult } from '@ludy/kernel-contract';
+import { money as decMoney, sumLineTotals } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { ErrorText, isEmailAddress, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { ErrorText, Field, isEmailAddress, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
-import { errorMessage } from '../lib/api.ts';
+import { errorMessage, queryClient } from '../lib/api.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
 import { usePrintInLight } from '../lib/print.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { quoteTokenOfHash, subscribeToHash } from '../lib/quote-hash.ts';
+import { copyTextToClipboard } from '../lib/sign-hash.ts';
 
 async function load(token: string): Promise<QuoteDocument | null> {
   const res = await fetch(apiUrl('/api/quote/view'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }), credentials: 'omit', referrerPolicy: 'no-referrer' });
   if (res.status === 404) return null;
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as QuoteDocument;
+}
+
+async function submitSelfAccept(
+  input: { token: string; selectedLineNos: number[]; acceptedByName: string; acceptedNote: string | null },
+  idempotencyKey: string,
+): Promise<QuotePublicAcceptResult> {
+  const res = await fetch(apiUrl('/api/quote/accept'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+    body: JSON.stringify(input),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as QuotePublicAcceptResult;
+}
+
+function defaultSelectedLines(lines: QuoteDocument['lines']): number[] {
+  return lines.filter((l) => l.kind === 'item' && l.selected !== false).map((l) => l.lineNo);
 }
 
 // The logo of the letterhead (#2814), asked for apart by the same token in a POST body (never the URL) and shown from an object URL; null when there is none or it cannot be read,
@@ -74,20 +100,106 @@ const hasPercent = (value: string): boolean => !/^0*(\.0*)?$/.test(value);
 const contactLink = 'text-foreground underline underline-offset-4 print:no-underline';
 
 export function QuoteDocumentPage() {
+  // The token follows the address: a hash-only change in this tab shows the other quote and remounts with fresh per-quote state.
+  const token = useSyncExternalStore(subscribeToHash, quoteTokenOfHash, quoteTokenOfHash);
+  return <QuoteDocumentView key={token ?? 'empty'} token={token} />;
+}
+
+function QuoteDocumentView({ token }: { token: string | null }) {
   const t = useTranslations('quoteDocument');
   const f = useFormat();
-  // The token follows the address: a hash-only change in this tab shows the other quote (the query is keyed by the token).
-  const token = useSyncExternalStore(subscribeToHash, quoteTokenOfHash, quoteTokenOfHash);
   const page = useQuery({ queryKey: ['quote-document', token], queryFn: () => load(token as string), enabled: token !== null, retry: false });
   usePrintInLight();
   const doc = page.data;
   const logoUrl = useLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
+  const [vaCopyStatus, setVaCopyStatus] = useState('');
+  const [selectedOverride, setSelectedOverride] = useState<{ key: string; lineNos: number[] } | null>(null);
+  const [acceptedByName, setAcceptedByName] = useState('');
+  const [acceptedNote, setAcceptedNote] = useState('');
+  const [nameMissing, setNameMissing] = useState(false);
+  const [confirmed, setConfirmed] = useState<QuotePublicAcceptResult | null>(null);
+  const [submitKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qa_${Date.now()}`));
   const money = (value: string) => f.money(value, 'VND');
+  const pc = doc?.paymentCollection ?? null;
+  const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
+  const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+  const handleCopyVa = async (va: string) => {
+    const ok = await copyTextToClipboard(va);
+    setVaCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+  };
   // Discount and tax columns only when some line has one (#3644); the text lines span what is left.
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
   const hasVat = items.some((l) => l.vatRate !== null);
+  const hasOptional = items.some((l) => l.optional === true);
+  const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed);
+  const docKey = doc ? `${token ?? ''}:${doc.number}:${doc.revision}:${doc.status}` : '';
+  const selectedLineNos =
+    canSelfAccept && selectedOverride && selectedOverride.key === docKey
+      ? selectedOverride.lineNos
+      : doc
+        ? defaultSelectedLines(doc.lines)
+        : [];
+  const selectedSet = new Set(selectedLineNos);
+  const toggleOptionalLine = (lineNo: number) => {
+    if (!canSelfAccept) return;
+    const next = new Set(selectedSet);
+    if (next.has(lineNo)) next.delete(lineNo);
+    else next.add(lineNo);
+    setSelectedOverride({ key: docKey, lineNos: [...next].sort((a, b) => a - b) });
+  };
+  // Live totals recalculated strictly via decimal.js (@ludy/l10n-vn) over selected item lines only (zero JS float math).
+  const displayTotals =
+    doc && canSelfAccept && hasOptional
+      ? sumLineTotals(items.filter((l) => selectedSet.has(l.lineNo)).map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })))
+      : doc
+        ? { subtotal: doc.subtotal, vatAmount: doc.vatAmount, total: doc.total }
+        : { subtotal: '0', vatAmount: '0', total: '0' };
+  const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
+  const pendingPcMatchesTotal = pc?.status !== 'pending' || decMoney(displayTotals.total).equals(decMoney(pc.amount));
+  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
+
+  const acceptMutation = useMutation({
+    mutationFn: (payload: { token: string; selectedLineNos: number[]; acceptedByName: string; acceptedNote: string | null }) =>
+      submitSelfAccept(payload, submitKey),
+    onSuccess: (result) => {
+      setConfirmed(result);
+      if (token && doc) {
+        const locked = new Set(result.selectedLineNos);
+        queryClient.setQueryData<QuoteDocument>(['quote-document', token], {
+          ...doc,
+          status: 'accepted',
+          canSelfAccept: false,
+          subtotal: result.subtotal,
+          vatAmount: result.vatAmount,
+          total: result.total,
+          acceptedByName: result.acceptedByName,
+          acceptedNote: result.acceptedNote,
+          acceptedAt: result.acceptedAt,
+          lines: doc.lines.map((l) => ({ ...l, selected: l.kind === 'text' || locked.has(l.lineNo) })),
+        });
+      }
+    },
+  });
+
+  const handleSelfAcceptSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!token || !canSelfAccept) return;
+    const trimmedName = acceptedByName.trim();
+    if (!trimmedName) {
+      setNameMissing(true);
+      return;
+    }
+    setNameMissing(false);
+    if (!hasPositiveSelection) return;
+    acceptMutation.mutate({
+      token,
+      selectedLineNos,
+      acceptedByName: trimmedName,
+      acceptedNote: acceptedNote.trim() || null,
+    });
+  };
   // "2 gói × 1.500.000": the quantity with its unit, times the unit price, whichever of them the line has.
   const sum = (l: QuoteDocument['lines'][number]): string =>
     [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)].filter(Boolean).join(' × ');
@@ -165,6 +277,11 @@ export function QuoteDocumentPage() {
             {doc.buyer.address && <p className="text-muted-foreground">{doc.buyer.address}</p>}
           </section>
 
+          {canSelfAccept && hasOptional && (
+            <p className="text-xs text-muted-foreground print:hidden" data-testid="quote-optional-hint">
+              {t('optional.hint')}
+            </p>
+          )}
           {/* Eight columns do not fit a phone, where most customers open the link from Zalo (#3644): from `sm` up and in print the table stays, below it each line is a card
               (name, quantity times price, amount at the right). The table comes first in the page, the cards after it. A discount or tax column shows only when a line has one. */}
           <div className="hidden overflow-x-auto sm:block print:block">
@@ -182,8 +299,9 @@ export function QuoteDocumentPage() {
                 </tr>
               </thead>
               <tbody>
-                {doc.lines.map((l) =>
-                  l.kind === 'text' ? (
+                {doc.lines.map((l) => {
+                  const isSelected = l.kind === 'text' || selectedSet.has(l.lineNo);
+                  return l.kind === 'text' ? (
                     <tr key={l.lineNo} className="border-b border-border">
                       <td className="py-2 pr-2 align-top tabular-nums">{l.lineNo}</td>
                       <td colSpan={columns - 1} className="py-2 italic text-muted-foreground break-words whitespace-pre-line">
@@ -191,34 +309,90 @@ export function QuoteDocumentPage() {
                       </td>
                     </tr>
                   ) : (
-                    <tr key={l.lineNo} className="border-b border-border print:break-inside-avoid">
+                    <tr key={l.lineNo} className={`border-b border-border print:break-inside-avoid ${!isSelected ? 'text-muted-foreground opacity-60' : ''}`}>
                       <td className="py-2 pr-2 align-top tabular-nums">{l.lineNo}</td>
-                      <td className="py-2 pr-2 align-top break-words">{l.description}</td>
+                      <td className="py-2 pr-2 align-top break-words">
+                        {l.optional ? (
+                          canSelfAccept ? (
+                            <label className="inline-flex min-h-11 sm:min-h-8 cursor-pointer items-start gap-2">
+                              <Checkbox
+                                className="mt-1 print:hidden"
+                                checked={isSelected}
+                                onCheckedChange={() => toggleOptionalLine(l.lineNo)}
+                                aria-label={t('optional.toggleAria', { description: l.description })}
+                                data-testid={`quote-optional-toggle-${l.lineNo}`}
+                              />
+                              <span className="space-x-1.5">
+                                <span>{l.description}</span>
+                                <Badge variant="outline">{t('optional.badge')}</Badge>
+                              </span>
+                            </label>
+                          ) : (
+                            <span className="space-x-1.5">
+                              <span>{l.description}</span>
+                              <Badge variant="outline">{t('optional.badge')}</Badge>
+                              <Badge variant={isSelected ? 'secondary' : 'outline'}>
+                                {isSelected ? t('optional.selected') : t('optional.notSelected')}
+                              </Badge>
+                            </span>
+                          )
+                        ) : (
+                          l.description
+                        )}
+                      </td>
                       <td className="py-2 pr-2 text-right align-top tabular-nums">{plain(l.quantity)}</td>
                       <td className="py-2 pr-2 align-top">{l.unit ?? ''}</td>
                       <td className="py-2 pr-2 text-right align-top tabular-nums">{l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)}</td>
                       {hasDiscount && <td className="py-2 pr-2 text-right align-top tabular-nums">{hasPercent(l.discountPercent) ? `${plain(l.discountPercent)}%` : ''}</td>}
                       {hasVat && <td className="py-2 pr-2 text-right align-top tabular-nums">{l.vatRate ?? ''}</td>}
-                      <td className="py-2 text-right align-top tabular-nums">{money(l.amount)}</td>
+                      <td className={`py-2 text-right align-top tabular-nums ${!isSelected ? 'line-through' : ''}`}>{money(l.amount)}</td>
                     </tr>
-                  ),
-                )}
+                  );
+                })}
               </tbody>
             </table>
           </div>
           <ol role="list" className="divide-y divide-border border-y border-border sm:hidden print:hidden" aria-label={t('lines')} data-testid="quote-line-cards">
-            {doc.lines.map((l) =>
-              l.kind === 'text' ? (
+            {doc.lines.map((l) => {
+              const isSelected = l.kind === 'text' || selectedSet.has(l.lineNo);
+              return l.kind === 'text' ? (
                 <li key={l.lineNo} className="py-3 italic text-muted-foreground break-words whitespace-pre-line">
                   {l.description}
                 </li>
               ) : (
-                <li key={l.lineNo} className="space-y-0.5 py-3" data-testid="quote-line-card">
+                <li key={l.lineNo} className={`space-y-0.5 py-3 ${!isSelected ? 'opacity-60' : ''}`} data-testid="quote-line-card">
                   <div className="flex items-start justify-between gap-3">
-                    <p className="min-w-0 break-words font-medium text-foreground">
-                      <span className="tabular-nums text-muted-foreground">{l.lineNo}.</span> {l.description}
+                    {l.optional && canSelfAccept ? (
+                      <label className="inline-flex min-h-11 min-w-0 cursor-pointer items-start gap-2">
+                        <Checkbox
+                          className="mt-1"
+                          checked={isSelected}
+                          onCheckedChange={() => toggleOptionalLine(l.lineNo)}
+                          aria-label={t('optional.toggleAria', { description: l.description })}
+                          data-testid={`quote-optional-card-toggle-${l.lineNo}`}
+                        />
+                        <span className="min-w-0 break-words font-medium text-foreground">
+                          <span className="tabular-nums text-muted-foreground">{l.lineNo}.</span> {l.description}{' '}
+                          <Badge variant="outline">{t('optional.badge')}</Badge>
+                        </span>
+                      </label>
+                    ) : (
+                      <p className="min-w-0 break-words font-medium text-foreground">
+                        <span className="tabular-nums text-muted-foreground">{l.lineNo}.</span> {l.description}
+                        {l.optional && (
+                          <>
+                            {' '}
+                            <Badge variant="outline">{t('optional.badge')}</Badge>{' '}
+                            <Badge variant={isSelected ? 'secondary' : 'outline'}>
+                              {isSelected ? t('optional.selected') : t('optional.notSelected')}
+                            </Badge>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    <p className={`shrink-0 font-medium tabular-nums text-foreground ${!isSelected ? 'line-through' : ''}`} data-testid="quote-line-amount">
+                      {money(l.amount)}
                     </p>
-                    <p className="shrink-0 font-medium tabular-nums text-foreground" data-testid="quote-line-amount">{money(l.amount)}</p>
                   </div>
                   {sum(l) !== '' && <p className="tabular-nums text-muted-foreground">{sum(l)}</p>}
                   {(hasPercent(l.discountPercent) || l.vatRate) && (
@@ -227,18 +401,105 @@ export function QuoteDocumentPage() {
                     </p>
                   )}
                 </li>
-              ),
-            )}
+              );
+            })}
           </ol>
 
           <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-x-4 gap-y-1 tabular-nums print:break-inside-avoid" data-testid="quote-document-totals">
             <dt className="text-muted-foreground">{t('subtotal')}</dt>
-            <dd className="text-right">{money(doc.subtotal)}</dd>
+            <dd className="text-right">{money(displayTotals.subtotal)}</dd>
             <dt className="text-muted-foreground">{t('vatAmount')}</dt>
-            <dd className="text-right">{money(doc.vatAmount)}</dd>
+            <dd className="text-right">{money(displayTotals.vatAmount)}</dd>
             <dt className="font-semibold text-foreground">{t('total')}</dt>
-            <dd className="text-right font-semibold text-foreground">{money(doc.total)}</dd>
+            <dd className="text-right font-semibold text-foreground" data-testid="quote-document-grand-total">{money(displayTotals.total)}</dd>
           </dl>
+
+          {doc.status === 'accepted' && (confirmed || doc.acceptedByName) && (
+            <section
+              className="space-y-1 rounded-md border border-border bg-muted/40 p-4 print:break-inside-avoid"
+              aria-label={t('selfAccept.confirmedTitle')}
+              data-testid="quote-self-accepted-banner"
+            >
+              <h3 className="text-sm font-semibold text-foreground">{t('selfAccept.confirmedTitle')}</h3>
+              {confirmed?.orderNumber && (
+                <p className="text-sm font-medium text-foreground">{t('selfAccept.confirmedOrder', { number: confirmed.orderNumber })}</p>
+              )}
+              {(confirmed?.acceptedByName ?? doc.acceptedByName) && (
+                <p className="text-sm text-muted-foreground">
+                  {t('selfAccept.confirmedBy', { name: (confirmed?.acceptedByName ?? doc.acceptedByName) as string })}
+                </p>
+              )}
+              {(confirmed?.acceptedAt ?? doc.acceptedAt) && (
+                <p className="text-sm text-muted-foreground">
+                  {t('selfAccept.confirmedAt', { date: f.date(vietnamToday(new Date((confirmed?.acceptedAt ?? doc.acceptedAt) as string))) })}
+                </p>
+              )}
+              {(confirmed?.acceptedNote ?? doc.acceptedNote) && (
+                <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
+                  {t('selfAccept.confirmedNote', { note: (confirmed?.acceptedNote ?? doc.acceptedNote) as string })}
+                </p>
+              )}
+            </section>
+          )}
+
+          {canSelfAccept && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:hidden"
+              aria-labelledby="quote-self-accept-title"
+              data-testid="quote-self-accept"
+            >
+              <h3 id="quote-self-accept-title" className="text-sm font-semibold text-foreground">
+                {t('selfAccept.title')}
+              </h3>
+              <p className="text-sm text-muted-foreground">{t('selfAccept.hint')}</p>
+              <form onSubmit={handleSelfAcceptSubmit} noValidate className="space-y-3">
+                <Field label={t('selfAccept.nameLabel')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      required
+                      maxLength={QUOTE_ACCEPTED_BY_NAME_MAX}
+                      placeholder={t('selfAccept.namePlaceholder')}
+                      value={acceptedByName}
+                      onChange={(e) => {
+                        setAcceptedByName(e.target.value);
+                        if (nameMissing) setNameMissing(false);
+                      }}
+                      data-testid="quote-self-accept-name"
+                    />
+                  )}
+                </Field>
+                <Field label={t('selfAccept.noteLabel')}>
+                  {(c) => (
+                    <Textarea
+                      {...c}
+                      rows={2}
+                      maxLength={QUOTE_ACCEPTED_NOTE_MAX}
+                      placeholder={t('selfAccept.notePlaceholder')}
+                      value={acceptedNote}
+                      onChange={(e) => setAcceptedNote(e.target.value)}
+                      data-testid="quote-self-accept-note"
+                    />
+                  )}
+                </Field>
+                <p className="text-sm font-medium tabular-nums text-foreground" data-testid="quote-self-accept-total">
+                  {t('selfAccept.summaryTotal', { total: money(displayTotals.total) })}
+                </p>
+                {!hasPositiveSelection && <ErrorText>{t('selfAccept.emptySelection')}</ErrorText>}
+                {nameMissing && <ErrorText>{t('selfAccept.nameRequired')}</ErrorText>}
+                {acceptMutation.error && <ErrorText>{errorMessage(acceptMutation.error)}</ErrorText>}
+                <Button
+                  type="submit"
+                  className="max-md:min-h-11"
+                  loading={acceptMutation.isPending}
+                  disabled={acceptMutation.isPending || !hasPositiveSelection}
+                  data-testid="quote-self-accept-submit"
+                >
+                  {acceptMutation.isPending ? t('selfAccept.submitting') : t('selfAccept.submit')}
+                </Button>
+              </form>
+            </section>
+          )}
 
           {/* How the customer answers (#3644): there is no accept button here, the seller records the yes, so the seller's phone, Zalo and email are the way to reply. */}
           {doc.status === 'sent' && (dialOf(doc.seller.phone ?? '') || mailOf(doc.seller.email ?? '')) && (
@@ -280,6 +541,95 @@ export function QuoteDocumentPage() {
             <section className="space-y-1 print:break-inside-avoid">
               <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('terms')}</h3>
               <p className="break-words whitespace-pre-line">{doc.terms}</p>
+            </section>
+          )}
+          {showPaymentCollection && pc && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:break-inside-avoid"
+              aria-labelledby="quote-payment-collection-title"
+              data-testid="quote-payment-collection"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="quote-payment-collection-title" className="text-sm font-medium text-foreground">
+                  {t('paymentCollection.title')}
+                </h3>
+                <Badge
+                  variant={pc.status === 'paid' ? 'default' : 'secondary'}
+                  data-testid="quote-payment-collection-status"
+                >
+                  {pc.status === 'paid' ? t('paymentCollection.paidBadge') : t('paymentCollection.pendingBadge')}
+                </Badge>
+              </div>
+              {pc.status === 'paid' && pc.paidAt && (
+                <p className="text-xs text-muted-foreground" data-testid="quote-payment-collection-paid-at">
+                  {t('paymentCollection.paidOn', { date: f.date(vietnamToday(new Date(pc.paidAt))) })}
+                </p>
+              )}
+              {pcQrSvg && pcQrSvg.ok && (
+                <div className="flex flex-col items-center gap-1.5 pt-1">
+                  <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                    <svg
+                      viewBox={pcQrSvg.viewBox}
+                      className="h-48 w-48"
+                      role="img"
+                      aria-label={t('paymentCollection.qrAlt', { number: doc.number })}
+                      shapeRendering="crispEdges"
+                      data-testid="quote-payment-collection-qr"
+                    >
+                      <path d={pcQrSvg.d} fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">{t('paymentCollection.scanHint')}</p>
+                </div>
+              )}
+              <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('paymentCollection.amountLabel')}</dt>
+                  <dd className="font-semibold tabular-nums text-foreground">{money(pc.amount)}</dd>
+                </div>
+                {pc.bankCode && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('paymentCollection.bankCodeLabel')}</dt>
+                    <dd className="font-medium text-foreground">{pc.bankCode}</dd>
+                  </div>
+                )}
+                {pc.virtualAccountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('paymentCollection.vaLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-payment-collection-va">
+                        {pc.virtualAccountNumber}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('paymentCollection.copyVaAria')}
+                        onClick={() => void handleCopyVa(pc.virtualAccountNumber as string)}
+                      >
+                        {t('paymentCollection.copyVaButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {pcPayUrl && (
+                <div className="print:hidden">
+                  <a
+                    href={pcPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${buttonVariants({ size: 'sm' })} min-h-11 sm:min-h-9 motion-reduce:transition-none`}
+                    data-testid="quote-payment-collection-link"
+                  >
+                    {t('paymentCollection.payOnlineButton')}
+                  </a>
+                </div>
+              )}
+              <div role="status" aria-live="polite" className="sr-only" data-testid="quote-payment-collection-copy-status">
+                {vaCopyStatus}
+              </div>
             </section>
           )}
           {doc.seller.bankNote && (

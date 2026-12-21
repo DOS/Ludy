@@ -9,10 +9,11 @@ import type { HrCandidateScreenResult } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 function clampPctWidth(scorePct: string): number {
   const num = Number.parseFloat(scorePct);
@@ -32,6 +33,7 @@ export function CandidateScreenPanel({
 }) {
   const t = useTranslations('hrRecruiting.stage14b');
   const tLy = useTranslations('hrRecruiting.ly');
+  const tRecruit = useTranslations('hrRecruiting');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [includeNotes, setIncludeNotes] = useState(false);
   const [result, setResult] = useState<HrCandidateScreenResult | null>(initialResult ?? null);
@@ -50,17 +52,26 @@ export function CandidateScreenPanel({
   }, [currentKey, lastKey, initialResult]);
 
   const run = useMutation({
-    mutationFn: (vars: { requestedKey: string; requestId: number; sendNotes: boolean }) =>
+    mutationFn: (vars: { requestedKey: string; requestId: number; sendNotes: boolean; startedOrg: string | null }) =>
       client.hr.recruiting.screenDraft({
         candidateId,
         lang: locale,
         includeNotes: vars.sendNotes,
       }),
     onSuccess: (data, vars) => {
+      if (vars.startedOrg !== getCurrentOrg()) return;
       if (vars.requestedKey !== promptKey || vars.requestId !== requestSeqRef.current) {
         return;
       }
       setResult(data);
+      toast(tRecruit('toast.screenReady'), 'success');
+    },
+    onError: (err, vars) => {
+      if (vars.startedOrg !== getCurrentOrg()) return;
+      if (vars.requestedKey !== promptKey || vars.requestId !== requestSeqRef.current) {
+        return;
+      }
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -87,6 +98,7 @@ export function CandidateScreenPanel({
               requestedKey: promptKey,
               requestId: (requestSeqRef.current += 1),
               sendNotes: includeNotes,
+              startedOrg: getCurrentOrg(),
             })
           }
           data-testid="hr-candidate-screen-run"
@@ -110,7 +122,7 @@ export function CandidateScreenPanel({
       {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
 
       {result && (
-        <Card className="mt-3 block space-y-3 p-3" data-testid="hr-candidate-screen-result">
+        <div className="mt-3 space-y-3 rounded-md bg-muted/30 p-3" data-testid="hr-candidate-screen-result">
           <Alert data-testid="hr-candidate-screen-human-notice">
             {t('humanNotice')}
           </Alert>
@@ -195,7 +207,7 @@ export function CandidateScreenPanel({
           <p className="text-xs text-muted-foreground" data-testid="hr-candidate-screen-ai-status">
             {t(`aiStatus.${result.ai.reason}`)}
           </p>
-        </Card>
+        </div>
       )}
     </section>
   );

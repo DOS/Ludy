@@ -53,8 +53,8 @@ export const zPartyAttentionSeen = z.strictObject({
 });
 export type PartyAttentionSeen = z.infer<typeof zPartyAttentionSeen>;
 
-// Quiet past customers for the CRM screen (#6831): works with AI off.
-// Won deal, last contact older than 60 days, active email or Telegram thread, customer has not opted out.
+// Quiet past customers for the CRM screen (#6831, configurable 7..90 days in #9751): works with AI off.
+// Won deal, last contact older than configured quiet_customer_days (default 60), active email or Telegram thread, customer has not opted out.
 export const zQuietCustomerItem = z.strictObject({
   partyId: zId,
   partyName: z.string(),
@@ -66,7 +66,7 @@ export const zQuietCustomerItem = z.strictObject({
   conversationId: zId,
   channel: z.enum(['email', 'telegram']),
   lastContactOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  daysQuiet: z.number().int().min(60),
+  daysQuiet: z.number().int().min(7),
 });
 export type QuietCustomerItem = z.infer<typeof zQuietCustomerItem>;
 

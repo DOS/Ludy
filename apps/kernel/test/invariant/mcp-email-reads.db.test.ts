@@ -63,6 +63,9 @@ const CAMPAIGN_KEYS = [
 const CAMPAIGNS_TOP_KEYS = ['campaigns', 'clickTrackingEnabled', 'guard', 'total', 'truncated'];
 const RESULTS_KEYS = ['campaignId', 'clickTrackingEnabled', 'name', 'recipients', 'skippedByReason', 'status', 'totalClicks', 'unsubscribed'];
 const RECIPIENT_KEYS = ['ambiguous', 'bounced', 'complained', 'delivered', 'failed', 'sent', 'skipped', 'total'];
+const SEQUENCE_KEYS = ['activeEnrollmentCount', 'id', 'name', 'status', 'stepCount', 'topicId', 'triggerKind', 'updatedAt'];
+const API_MSG_COUNTS_KEYS = ['ambiguous', 'bounced', 'complained', 'delivered', 'failed', 'queued', 'sending', 'sent', 'suppressed', 'total'];
+const API_MSG_ITEM_KEYS = ['createdAt', 'errorCode', 'id', 'sentAt', 'status', 'templateKey', 'updatedAt'];
 
 type Row = Record<string, unknown>;
 
@@ -238,6 +241,84 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key) VALUES ($1, 'mail.example-b.test', 'pending', $2, 'b-selector', $3)`,
       [orgB, B_TOKEN, DKIM_KEY],
     );
+
+    // Email drip sequences (#10369): one active approved sequence with 2 steps & 1 active enrollment in org A,
+    // one draft sequence in org A, and one sequence in org B. Step bodies carry CANARY to prove zero body leakage.
+    const seqA = await exec<{ id: string }>(orgA, 'owner', 'email.sequence.create', {
+      name: `Chuỗi A${ZWSP} chào mừng`,
+      topicId: a.topic,
+      triggerKind: 'topic_subscribed',
+      steps: [
+        { stepOrder: 1, delayHours: 0, locale: 'vi', subject: `Bước 1 ${CANARY}`, blocks: [{ type: 'text', text: `Nội dung bước 1 ${CANARY}` }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: `Bước 2 ${CANARY}`, blocks: [{ type: 'text', text: `Nội dung bước 2 ${CANARY}` }] },
+      ],
+    });
+    const seqASubmitted = await exec<{ currentContentHash: string }>(orgA, 'owner', 'email.sequence.submit', { id: seqA.id });
+    await exec(orgA, 'owner', 'email.sequence.decide', { id: seqA.id, decision: 'approve', expectedContentHash: seqASubmitted.currentContentHash });
+    await sqlAdmin(
+      `INSERT INTO ludy_email.sequence_enrollment (org_id, sequence_id, contact_point_id, status, current_step, next_send_at)
+       VALUES ($1, $2, $3, 'active', 0, now() + interval '1 hour')`,
+      [orgA, seqA.id, a.contacts[0]],
+    );
+
+    const seqADraft = await exec<{ id: string }>(orgA, 'owner', 'email.sequence.create', {
+      name: 'Chuỗi nháp A',
+      topicId: a.topic,
+      triggerKind: 'topic_subscribed',
+      steps: [{ stepOrder: 1, delayHours: 1, locale: 'vi', subject: 'Nháp', blocks: [{ type: 'text', text: `Thân nháp ${CANARY}` }] }],
+    });
+
+    const seqB = await exec<{ id: string }>(orgB, 'foreign', 'email.sequence.create', {
+      name: 'Chuỗi ORG-B-CANARY',
+      topicId: b.topic,
+      triggerKind: 'topic_subscribed',
+      steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'B1', blocks: [{ type: 'text', text: 'Nội dung B' }] }],
+    });
+    Object.assign(ids, { seqA: seqA.id, seqADraft: seqADraft.id, seqB: seqB.id });
+
+    // External Email API v1 mail rows vs internal HR/eSign/Finance/DOI/Org B rows (#10369).
+    const apiMsgQueued = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'email.api_v1', 'email.api_v1', $2, $3, $4, $5::jsonb, $6, 'queued') RETURNING id`,
+      [orgA, `api-queued-${CANARY.toLowerCase()}@example.test`, '1'.repeat(64), `API Subject ${CANARY}`, JSON.stringify({ secret: CANARY }), `<api-q-${randomUUID()}@test>`],
+    );
+    const apiMsgSent = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'email.api_v1', 'email.api_v1', $2, $3, $4, $5::jsonb, $6, 'queued') RETURNING id`,
+      [orgA, `api-sent-${CANARY.toLowerCase()}@example.test`, '2'.repeat(64), `API Sent ${CANARY}`, JSON.stringify({ secret: CANARY }), `<api-s-${randomUUID()}@test>`],
+    );
+    await sqlAdmin(`UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND id = $2`, [orgA, apiMsgSent.rows[0]!.id]);
+    await sqlAdmin(`UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider_message_id = $3 WHERE org_id = $1 AND id = $2`, [orgA, apiMsgSent.rows[0]!.id, 'prov-' + randomUUID()]);
+
+    // Non-API rows in org A (must NEVER appear in ludy_email_api_messages) + API row in org B.
+    const hrMail = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'hr.payslip.send', 'hr.payslip', 'employee@example.test', $2, 'Payslip secret', '{}'::jsonb, $3, 'queued') RETURNING id`,
+      [orgA, '3'.repeat(64), `<hr-${randomUUID()}@test>`],
+    );
+    const signMail = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'sign.otp', 'sign.otp', 'signer@example.test', $2, 'OTP 123456', '{}'::jsonb, $3, 'queued') RETURNING id`,
+      [orgA, '4'.repeat(64), `<sign-${randomUUID()}@test>`],
+    );
+    const finMail = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'finance.invoice.send', 'finance.invoice', 'billing@example.test', $2, 'Invoice #99', '{}'::jsonb, $3, 'queued') RETURNING id`,
+      [orgA, '5'.repeat(64), `<fin-${randomUUID()}@test>`],
+    );
+    const orgBApiMail = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+       VALUES ($1, 'transactional', 'email.api_v1', 'email.api_v1', 'orgb@example.test', $2, 'Org B API', '{}'::jsonb, $3, 'queued') RETURNING id`,
+      [orgB, '6'.repeat(64), `<orgb-${randomUUID()}@test>`],
+    );
+    Object.assign(ids, {
+      apiMsgQueued: apiMsgQueued.rows[0]!.id,
+      apiMsgSent: apiMsgSent.rows[0]!.id,
+      hrMail: hrMail.rows[0]!.id,
+      signMail: signMail.rows[0]!.id,
+      finMail: finMail.rows[0]!.id,
+      orgBApiMail: orgBApiMail.rows[0]!.id,
+    });
   });
 
   afterAll(async () => {
@@ -258,6 +339,8 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       await read('email.mcp.audiences'),
       await read('email.mcp.campaigns'),
       await read('email.mcp.campaign_results', { campaignId: ids.campaignA }),
+      await read('email.mcp.sequences'),
+      await read('email.mcp.api_messages'),
     ]);
 
   it('answers the senders with exactly the allowlisted keys, and never the token, selector, key or an error text', async () => {
@@ -356,6 +439,118 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     await sqlAdmin('UPDATE ludy_email.marketing_setting SET click_tracking_enabled = false WHERE org_id = $1', [orgA]);
   });
 
+  it('answers email.mcp.sequences and email.mcp.api_messages with exact allowlisted keys, zero PII, and strict email.api_v1 isolation (#10369)', async () => {
+    const seqOut = await read<{ sequences: Row[]; total: number; truncated: boolean }>('email.mcp.sequences');
+    expect(sorted(seqOut)).toEqual(['sequences', 'total', 'truncated']);
+    expect(seqOut.total).toBe(2);
+    expect(seqOut.truncated).toBe(false);
+    for (const s of seqOut.sequences) expect(sorted(s)).toEqual(SEQUENCE_KEYS);
+    const activeSeq = seqOut.sequences.find((s) => s.id === ids.seqA)!;
+    expect(activeSeq).toMatchObject({
+      id: ids.seqA,
+      name: 'Chuỗi A chào mừng',
+      status: 'active',
+      triggerKind: 'topic_subscribed',
+      topicId: ids.topicA,
+      stepCount: 2,
+      activeEnrollmentCount: 1,
+    });
+    const activeOnly = await read<{ sequences: Row[]; total: number }>('email.mcp.sequences', { status: 'active' });
+    expect(activeOnly.total).toBe(1);
+    expect(activeOnly.sequences.map((s) => s.id)).toEqual([ids.seqA]);
+    expect(JSON.stringify(seqOut)).not.toContain(ids.seqB!);
+
+    const apiOut = await read<{ counts: Row; messages: Row[] }>('email.mcp.api_messages');
+    expect(sorted(apiOut)).toEqual(['counts', 'messages']);
+    expect(sorted(apiOut.counts)).toEqual(API_MSG_COUNTS_KEYS);
+    expect(apiOut.counts).toEqual({
+      total: 2,
+      queued: 1,
+      sending: 0,
+      sent: 1,
+      delivered: 0,
+      bounced: 0,
+      complained: 0,
+      failed: 0,
+      suppressed: 0,
+      ambiguous: 0,
+    });
+    expect(apiOut.messages).toHaveLength(2);
+    for (const m of apiOut.messages) expect(sorted(m)).toEqual(API_MSG_ITEM_KEYS);
+    const returnedIds = new Set(apiOut.messages.map((m) => m.id));
+    expect(returnedIds.has(ids.apiMsgQueued)).toBe(true);
+    expect(returnedIds.has(ids.apiMsgSent)).toBe(true);
+    // Must strictly exclude HR payslips, eSign OTPs, Finance invoices, and Org B API rows.
+    for (const excluded of [ids.hrMail!, ids.signMail!, ids.finMail!, ids.orgBApiMail!]) {
+      expect(returnedIds.has(excluded)).toBe(false);
+    }
+    const apiText = JSON.stringify(apiOut);
+    for (const forbidden of [CANARY, '@example.test', 'Payslip', 'OTP 123456', 'Invoice #99', 'hr.payslip', 'sign.otp', 'finance.invoice']) {
+      expect(apiText).not.toContain(forbidden);
+    }
+
+    const sentOnly = await read<{ counts: Row; messages: Row[] }>('email.mcp.api_messages', { status: 'sent' });
+    expect(sentOnly.counts).toEqual({
+      total: 2,
+      queued: 1,
+      sending: 0,
+      sent: 1,
+      delivered: 0,
+      bounced: 0,
+      complained: 0,
+      failed: 0,
+      suppressed: 0,
+      ambiguous: 0,
+    });
+    expect(sentOnly.messages.map((m) => m.id)).toEqual([ids.apiMsgSent]);
+
+    // Org B sees only its own 1 email.api_v1 row and 1 sequence.
+    const orgBMsgs = await read<{ counts: Row; messages: Row[] }>('email.mcp.api_messages', {}, 'foreign', orgB);
+    expect(orgBMsgs.counts).toMatchObject({ total: 1, queued: 1 });
+    expect(orgBMsgs.messages.map((m) => m.id)).toEqual([ids.orgBApiMail]);
+
+    const orgBSeqs = await read<{ sequences: Row[]; total: number }>('email.mcp.sequences', {}, 'foreign', orgB);
+    expect(orgBSeqs.total).toBe(1);
+    expect(orgBSeqs.sequences.map((s) => s.id)).toEqual([ids.seqB]);
+
+    // Direct definer call without a valid sealed MCP company context returns empty.
+    const unsealed = await sqlAdmin<{ res: { counts: { total: number }; messages: unknown[] } }>(
+      'SELECT ludy_email.mcp_api_v1_messages(20, NULL) AS res',
+    );
+    expect(unsealed.rows[0]!.res).toEqual({
+      counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
+      messages: [],
+    });
+
+    // Hardened definer metadata: SECURITY DEFINER with search_path = pg_catalog, pg_temp.
+    const procMeta = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(
+      `SELECT p.prosecdef, p.proconfig
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'ludy_email' AND p.proname = 'mcp_api_v1_messages'`,
+    );
+    expect(procMeta.rows).toHaveLength(1);
+    expect(procMeta.rows[0]!.prosecdef).toBe(true);
+    expect(procMeta.rows[0]!.proconfig).toContain('search_path=pg_catalog, pg_temp');
+
+    // Revoked company grant fails closed inside ludy_email.mcp_api_v1_messages even if replayed.
+    const revokedGrantId = await insertGrant(orgA, users.owner!, 'company');
+    await sqlAdmin('UPDATE ludy_kernel.agent_grant SET revoked_at = clock_timestamp() WHERE org_id = $1 AND id = $2', [orgA, revokedGrantId]);
+    const revokedRes = await runtime.query<{ counts: { total: number }; messages: unknown[] }>(
+      'email.mcp.api_messages',
+      {},
+      { actor: mcpActor(users.owner!, revokedGrantId, 'company'), orgId: orgA },
+    ).catch((err) => err);
+    if (revokedRes instanceof DomainError) {
+      expect(['FORBIDDEN', 'UNAUTHENTICATED', 'MCP_GRANT_INVALID', 'MCP_GRANT_REVOKED']).toContain(revokedRes.code);
+    } else {
+      expect(revokedRes).toEqual({
+        counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
+        messages: [],
+      });
+    }
+  });
+
   it('never lets a canary or a person leave: no address, block, reply-to, preference text, typed search, link target or other org', async () => {
     const text = await everything();
     expect(text).not.toContain(CANARY);
@@ -400,6 +595,8 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       ['email.mcp.audiences', {}],
       ['email.mcp.campaigns', {}],
       ['email.mcp.campaign_results', { campaignId: ids.campaignA }],
+      ['email.mcp.sequences', {}],
+      ['email.mcp.api_messages', {}],
     ];
     for (const [name, input] of queries) {
       expect((await refusal(runtime.query(name, input, asMember))).code, `member grant ${name}`).toBe('FORBIDDEN');
@@ -407,12 +604,23 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       expect((await refusal(runtime.query(name, input, { actor: mcpActor(users.owner!, ownerGrant, 'company', []), orgId: orgA }))).code, `no scope ${name}`).toBe('FORBIDDEN');
     }
     // Input outside the schema is refused, not passed to the query.
-    for (const [name, input] of [['email.mcp.senders', { smuggled: 1 }], ['email.mcp.campaigns', { limit: 51 }], ['email.mcp.campaigns', { status: 'bogus' }], ['email.mcp.campaign_results', { campaignId: 'x' }]] as const) {
+    for (const [name, input] of [
+      ['email.mcp.senders', { smuggled: 1 }],
+      ['email.mcp.campaigns', { limit: 51 }],
+      ['email.mcp.campaigns', { status: 'bogus' }],
+      ['email.mcp.campaign_results', { campaignId: 'x' }],
+      ['email.mcp.sequences', { limit: 51 }],
+      ['email.mcp.sequences', { status: 'bogus' }],
+      ['email.mcp.api_messages', { limit: 51 }],
+      ['email.mcp.api_messages', { status: 'bogus' }],
+    ] as const) {
       await refusal(runtime.query(name, input, asOwner));
     }
     await runtime.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asMfa('owner'), orgId: orgA });
     try {
       expect((await refusal(runtime.query('email.mcp.campaigns', {}, asOwner))).code).toBe('MODULE_OFF');
+      expect((await refusal(runtime.query('email.mcp.sequences', {}, asOwner))).code).toBe('MODULE_OFF');
+      expect((await refusal(runtime.query('email.mcp.api_messages', {}, asOwner))).code).toBe('MODULE_OFF');
     } finally {
       await runtime.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asMfa('owner'), orgId: orgA });
     }

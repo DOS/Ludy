@@ -39,12 +39,13 @@ function addCurrencyAmount(totals: Map<string, DecimalValue>, currency: string, 
   totals.set(currency, prev.plus(money(amount)));
 }
 
-function sortCurrencyTotals(totals: Map<string, DecimalValue>): BriefSupplierPayableTotal[] {
+function sortCurrencyTotals(totals: Map<string, DecimalValue>, primaryCurrency = 'VND'): BriefSupplierPayableTotal[] {
+  const primary = primaryCurrency.trim().toUpperCase();
   return [...totals.entries()]
     .filter(([, amount]) => amount.greaterThan(0))
     .sort(([a], [b]) => {
-      if (a === 'VND' && b !== 'VND') return -1;
-      if (b === 'VND' && a !== 'VND') return 1;
+      if (a === primary && b !== primary) return -1;
+      if (b === primary && a !== primary) return 1;
       return a < b ? -1 : a > b ? 1 : 0;
     })
     .map(([currency, amount]) => ({ currency, amount: canonical(amount) }));
@@ -97,14 +98,15 @@ export const customerBriefSummaryQuery = defineQuery({
       return zBriefCustomerSummaryOutput.parse({ receivable: null });
     }
 
+    const book = (await bookCurrency(ctx)).trim().toUpperCase();
     const notVoided = sql<boolean>`NOT EXISTS (
       SELECT 1
         FROM ludy_finance.purchase_document_void v
        WHERE v.org_id = d.org_id
          AND v.document_id = d.id
     )`;
-    const effectiveCurrency = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND' AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN pg_catalog.upper(pg_catalog.btrim(d.currency)) ELSE 'VND' END`;
-    const effectiveAmount = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND' AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN d.foreign_total ELSE d.total END`;
+    const effectiveCurrency = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${book} AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN pg_catalog.upper(pg_catalog.btrim(d.currency)) ELSE ${book} END`;
+    const effectiveAmount = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${book} AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN d.foreign_total ELSE d.total END`;
 
     const { rows: recentRows } = await sql<RecentSalesInvoiceRow>`
       SELECT d.id::text AS id,
@@ -126,7 +128,6 @@ export const customerBriefSummaryQuery = defineQuery({
     }
 
     const today = await databaseToday(ctx.trx);
-    const book = (await bookCurrency(ctx)).trim().toUpperCase();
     const entities = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select('id')
@@ -188,8 +189,8 @@ export const customerBriefSummaryQuery = defineQuery({
       )
       .executeTakeFirst();
 
-    const sortedOpen = sortCurrencyTotals(openByCurrency);
-    const sortedOverdue = sortCurrencyTotals(overdueByCurrency);
+    const sortedOpen = sortCurrencyTotals(openByCurrency, book);
+    const sortedOverdue = sortCurrencyTotals(overdueByCurrency, book);
     const omittedCurrencyCount = Math.max(
       0,
       sortedOpen.length - BRIEF_PAYABLE_CURRENCIES_MAX,

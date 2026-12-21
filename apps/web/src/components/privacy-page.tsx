@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { en } from '../content/en';
+import { getDictionary } from '../content/global-en';
 import type { PrivacyBlock, PrivacyCopy } from '../content/privacy';
 import { privacyEn } from '../content/privacy-en';
 import { privacyVi } from '../content/privacy-vi';
 import { PRIVACY_CONTACT_EMAIL } from '../content/site';
-import { vi } from '../content/vi';
+import type { Edition } from '../lib/edition';
 import { SiteFooter } from './landing/site-footer';
 import { SiteHeader } from './landing/site-header';
 
@@ -41,12 +41,20 @@ function Block({ block }: { block: PrivacyBlock }) {
   );
 }
 
-export function PrivacyPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { lang: 'vi' | 'en'; contactEmail?: string | null }) {
-  const dict = lang === 'vi' ? vi : en;
+export function PrivacyPage({
+  lang,
+  contactEmail = PRIVACY_CONTACT_EMAIL,
+  edition = 'vn',
+}: {
+  lang: 'vi' | 'en';
+  contactEmail?: string | null;
+  edition?: Edition;
+}) {
+  const dict = getDictionary(lang, edition);
   const copy: PrivacyCopy = lang === 'vi' ? privacyVi : privacyEn;
   return (
     <>
-      <SiteHeader dict={dict} linkToHome />
+      <SiteHeader dict={dict} linkToHome edition={edition} />
       <main id="main">
         <article aria-labelledby="privacy-title" className="pt-10 pb-16 sm:pt-14 sm:pb-24">
           <div className="wrap">
@@ -102,7 +110,7 @@ export function PrivacyPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { la
           </div>
         </article>
       </main>
-      <SiteFooter dict={dict} />
+      <SiteFooter dict={dict} edition={edition} />
     </>
   );
 }

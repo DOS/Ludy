@@ -37,10 +37,21 @@ import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { covers, ownSingleAt } from '../lib/highlights.ts';
+import { countHighlightedSegments, covers, ownSingleAt } from '../lib/highlights.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
 import { activeTranscriptSegment, focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
-import { filterCounts, LINE_FILTERS, lineMatches, type LineFilter } from '../lib/transcript-filters.ts';
+import { filterCounts, LINE_FILTERS, type LineFilter } from '../lib/transcript-filters.ts';
+import {
+  aggregateSpeakers,
+  copyTranscriptQuote,
+  filterTranscriptSegments,
+  foldSegmentWords,
+  formatTranscriptQuote,
+  markMatches,
+  parseSearchTerms,
+  stepMatchIndex,
+} from '../lib/transcript-search.ts';
 import { changedWord, type WordFix } from '../lib/word-fix.ts';
 
 // Reading a transcript is a sensitive read that leaves an audit row: no refetch on focus or remount.
@@ -60,6 +71,8 @@ export function clock(seconds: number): string {
 // while keeping identical classes, focus rings and 44px mobile touch targets as <Button>.
 const ROW_ACTION_BUTTON_CLASS = buttonVariants({ size: 'sm', variant: 'ghost', className: 'max-md:min-h-11' });
 const ROW_SHOW_IN_CONTEXT_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_COPY_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_COPY_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'max-md:min-h-11' });
 const ROW_MARK_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto' });
 const ROW_MARK_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost' });
 
@@ -79,11 +92,15 @@ export interface TranscriptRowLabels {
   marked: string;
   markHint: string;
   showInContext: string;
+  copyQuote: string;
+  copiedQuote: string;
   seekToTemplate: string;
   editLineTemplate: string;
   mergeUpLineTemplate: string;
   markLineTemplate: string;
   unmarkLineTemplate: string;
+  copyQuoteLineTemplate: string;
+  copiedQuoteLineTemplate: string;
 }
 
 export interface SaveLineInput {
@@ -98,6 +115,11 @@ export interface LineProps {
   editable: boolean;
   focused: boolean;
   focusToken?: number | undefined;
+  searchQuery?: string | undefined;
+  searchMatchActive?: boolean | undefined;
+  searchNavToken?: number | undefined;
+  copied?: boolean | undefined;
+  onCopyQuote?: ((segment: TranscriptSegment) => void) | undefined;
   active?: boolean | undefined;
   autoFollow?: boolean | undefined;
   markable: boolean;
@@ -134,35 +156,66 @@ interface TranscriptLineEditorProps {
 function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, labels, t }: TranscriptLineEditorProps) {
   const [text, setText] = useState(segment.text);
   const [speaker, setSpeaker] = useState(segment.speakerLabel);
+  const [textDirty, setTextDirty] = useState(false);
+  const [speakerDirty, setSpeakerDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
-  const prevServerRef = useRef({ text: segment.text, speakerLabel: segment.speakerLabel });
+  const mountedRef = useRef(true);
+  const segmentIdRef = useRef(segment.id);
+  segmentIdRef.current = segment.id;
+  const prevServerRef = useRef({ id: segment.id, text: segment.text, speakerLabel: segment.speakerLabel });
+
   useEffect(() => {
-    if (prevServerRef.current.text !== segment.text || prevServerRef.current.speakerLabel !== segment.speakerLabel) {
-      prevServerRef.current = { text: segment.text, speakerLabel: segment.speakerLabel };
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevServerRef.current.id !== segment.id) {
+      prevServerRef.current = { id: segment.id, text: segment.text, speakerLabel: segment.speakerLabel };
       setText(segment.text);
       setSpeaker(segment.speakerLabel);
+      setTextDirty(false);
+      setSpeakerDirty(false);
+      setSaveError(null);
+      setSaving(false);
+      return;
     }
-  }, [segment.text, segment.speakerLabel]);
+    if (prevServerRef.current.text !== segment.text) {
+      prevServerRef.current.text = segment.text;
+      if (!textDirty) setText(segment.text);
+    }
+    if (prevServerRef.current.speakerLabel !== segment.speakerLabel) {
+      prevServerRef.current.speakerLabel = segment.speakerLabel;
+      if (!speakerDirty) setSpeaker(segment.speakerLabel);
+    }
+  }, [segment.id, segment.text, segment.speakerLabel, textDirty, speakerDirty]);
 
   const unchanged = text.trim() === segment.text && speaker.trim() === segment.speakerLabel;
 
   const handleSave = async () => {
     if (saving) return;
+    const targetSegmentId = segment.id;
     setSaving(true);
     setSaveError(null);
     try {
       await onSave({
-        segmentId: segment.id,
+        segmentId: targetSegmentId,
         beforeText: segment.text,
         ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
         ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
       });
+      if (!mountedRef.current || segmentIdRef.current !== targetSegmentId) return;
       onClose();
     } catch (err) {
+      if (!mountedRef.current || segmentIdRef.current !== targetSegmentId) return;
       setSaveError(err);
     } finally {
-      setSaving(false);
+      if (mountedRef.current && segmentIdRef.current === targetSegmentId) {
+        setSaving(false);
+      }
     }
   };
 
@@ -182,7 +235,17 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
         ) : (
           <span className="font-mono">{time}</span>
         )}
-        <Input aria-label={t('speaker')} value={speaker} maxLength={80} onChange={(e) => setSpeaker(e.target.value)} className="h-7 w-44 text-xs" />
+        <Input
+          aria-label={t('speaker')}
+          value={speaker}
+          maxLength={80}
+          onChange={(e) => {
+            const next = e.target.value;
+            setSpeaker(next);
+            setSpeakerDirty(next !== segment.speakerLabel);
+          }}
+          className="h-7 w-44 text-xs"
+        />
         {segment.corrected && <Badge variant="outline">{labels ? labels.corrected : t('corrected')}</Badge>}
         {onShow && (
           <button
@@ -197,13 +260,30 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
         )}
       </div>
       <div className="space-y-2">
-        <Textarea aria-label={t('text')} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} rows={3} />
+        <Textarea
+          aria-label={t('text')}
+          value={text}
+          maxLength={4000}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            setTextDirty(next !== segment.text);
+          }}
+          rows={3}
+        />
         {saveError !== null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
         <div className="flex gap-2">
           <Button size="sm" loading={saving} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => void handleSave()}>
             {t('save')}
           </Button>
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+          >
             {t('cancel')}
           </Button>
         </div>
@@ -217,6 +297,11 @@ export const TranscriptLine = memo(function Line({
   editable,
   focused,
   focusToken,
+  searchQuery,
+  searchMatchActive = false,
+  searchNavToken,
+  copied = false,
+  onCopyQuote,
   active = false,
   autoFollow = false,
   markable,
@@ -251,6 +336,12 @@ export const TranscriptLine = memo(function Line({
   }, [focused, focusToken]);
 
   useEffect(() => {
+    if (searchMatchActive && searchNavToken !== undefined && searchNavToken > 0) {
+      ref.current?.scrollIntoView?.({ block: 'center' });
+    }
+  }, [searchMatchActive, searchNavToken]);
+
+  useEffect(() => {
     if (!active || !autoFollow) return;
     const reducedMotion =
       typeof window !== 'undefined' &&
@@ -270,16 +361,19 @@ export const TranscriptLine = memo(function Line({
       className={
         focused
           ? `meetings-transcript-line space-y-1 rounded-md border-s-2 ${active ? 'border-primary' : 'border-transparent'} bg-warning/15 px-2 py-2 text-sm`
-          : active
-            ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-primary bg-primary/10 px-2 py-2 text-sm'
-            : markCovered
-              ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
-              : onShow
-                ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
-                : 'meetings-transcript-line space-y-1 border-s-2 border-transparent px-2 py-2 text-sm'
+          : searchMatchActive
+            ? `meetings-transcript-line space-y-1 rounded-md border-s-2 ${active ? 'border-primary' : 'border-warning'} bg-warning/10 px-2 py-2 text-sm`
+            : active
+              ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-primary bg-primary/10 px-2 py-2 text-sm'
+              : markCovered
+                ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
+                : onShow
+                  ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
+                  : 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent px-2 py-2 text-sm'
       }
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
+      {...(searchMatchActive ? { 'data-search-match-active': 'true' } : {})}
       {...(active ? { 'data-active-segment': 'true' } : {})}
       {...(markCovered ? { 'data-highlighted': 'true' } : {})}
     >
@@ -325,11 +419,31 @@ export const TranscriptLine = memo(function Line({
                 {labels ? labels.showInContext : t('filters.showInContext')}
               </button>
             )}
+            {onCopyQuote && (
+              <button
+                type="button"
+                data-slot="button"
+                className={onShow ? ROW_COPY_BUTTON_CLASS : ROW_COPY_BUTTON_AUTO_CLASS}
+                data-testid="transcript-copy-quote"
+                aria-label={
+                  copied
+                    ? labels
+                      ? labels.copiedQuoteLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : t('copiedQuoteLine', { time })
+                    : labels
+                      ? labels.copyQuoteLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : t('copyQuoteLine', { time })
+                }
+                onClick={() => onCopyQuote(segment)}
+              >
+                {copied ? (labels ? labels.copiedQuote : t('copiedQuote')) : labels ? labels.copyQuote : t('copyQuote')}
+              </button>
+            )}
             {markable && (
               <button
                 type="button"
                 data-slot="button"
-                className={onShow ? ROW_MARK_BUTTON_CLASS : ROW_MARK_BUTTON_AUTO_CLASS}
+                className={onShow || onCopyQuote ? ROW_MARK_BUTTON_CLASS : ROW_MARK_BUTTON_AUTO_CLASS}
                 data-testid="transcript-highlight"
                 aria-pressed={markPressed}
                 aria-label={
@@ -351,7 +465,19 @@ export const TranscriptLine = memo(function Line({
           </div>
           <div className="space-y-1">
             <div className="flex items-start justify-between gap-3">
-              <p className="whitespace-pre-wrap">{segment.text}</p>
+              <p className="whitespace-pre-wrap">
+                {searchQuery
+                  ? markMatches(segment.text, searchQuery).map((part, i) =>
+                      part.mark ? (
+                        <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground" data-testid="transcript-search-mark">
+                          {part.text}
+                        </mark>
+                      ) : (
+                        <span key={i}>{part.text}</span>
+                      ),
+                    )
+                  : segment.text}
+              </p>
               {editable && segment.stage === 'draft' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-1">
                   {previousSegmentId !== undefined && onMergeUp !== undefined && (
@@ -649,20 +775,28 @@ function SpeakerGuessSection({
 }
 
 // Compact bar on draft transcripts (#6565 Slice 1 & 2): batch-rename any draft speaker label to an attendee, linked CRM contact, or typed guest name, with optional Vy speaker guess and explicit confirmation before merging onto an existing speaker label.
-function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments: readonly TranscriptSegment[] }) {
+export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments: readonly TranscriptSegment[] }) {
   const t = useTranslations('meetings.transcript');
   const guestInputId = useId();
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const prevMeetingIdRef = useRef(meetingId);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const meetingQuery = useQuery({ ...orpc.meetings.get.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
   const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
   const linksQuery = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
 
-  const speakers = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const seg of segments) {
-      counts.set(seg.speakerLabel, (counts.get(seg.speakerLabel) ?? 0) + 1);
-    }
-    return [...counts.entries()].map(([label, count]) => ({ label, count }));
-  }, [segments]);
+  const speakers = useMemo(() => aggregateSpeakers(segments), [segments]);
+  const speakersRef = useRef(speakers);
+  speakersRef.current = speakers;
 
   const hasGenericSpeakers = useMemo(() => speakers.some((s) => isGenericSpeakerLabel(s.label)), [speakers]);
   const guessStatusQuery = useQuery({
@@ -712,14 +846,19 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
   }, [linksQuery.data, meetingQuery.data, orgQuery.data?.members]);
 
   const renameMutation = useMutation({
-    mutationFn: (input: { label: string; name: string; confirmMerge?: boolean }) =>
+    mutationFn: (input: { targetMeetingId: string; epoch: number; label: string; name: string; confirmMerge?: boolean }) =>
       orpc.meetings.results.nameSpeaker.call({
-        meetingId,
+        meetingId: input.targetMeetingId,
         label: input.label,
         name: input.name,
         ...(input.confirmMerge ? { confirmMerge: true } : {}),
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      // Narrow to transcript.get for the mutated meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
       setPendingMerge(null);
       setGuestName('');
       setDismissedGuessLabels((prev) => {
@@ -729,12 +868,9 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
         return next;
       });
       setStatusText(t('speakers.renamed', { count: String(res.lines), from: res.label, to: res.name }));
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
     },
     onError: (err, vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
       const code = (err as { code?: unknown } | null)?.code;
       if (code === 'SPEAKER_NAME_TAKEN' && !vars.confirmMerge) {
         setPendingMerge({ label: vars.label, name: vars.name });
@@ -743,31 +879,56 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
   });
 
   const guessMutation = useMutation({
-    mutationFn: () => orpc.meetings.results.speakerGuess.call({ meetingId }),
-    onSuccess: () => {
+    mutationFn: (input: { targetMeetingId: string; epoch: number }) =>
+      orpc.meetings.results.speakerGuess.call({ meetingId: input.targetMeetingId }),
+    onSuccess: (_res, vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
       setDismissedGuessLabels(new Set());
     },
   });
 
+  const renameResetRef = useRef(renameMutation.reset);
+  renameResetRef.current = renameMutation.reset;
+  const guessResetRef = useRef(guessMutation.reset);
+  guessResetRef.current = guessMutation.reset;
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    scopeEpochRef.current += 1;
+    const currentSpeakers = speakersRef.current;
+    setSelectedLabel(currentSpeakers.find((s) => DEFAULT_SPEAKER_LABEL_RE.test(s.label))?.label ?? currentSpeakers[0]?.label ?? '');
+    setGuestName('');
+    setPendingMerge(null);
+    setStatusText(null);
+    setDismissedGuessLabels(new Set());
+    renameResetRef.current();
+    guessResetRef.current();
+  }, [meetingId]);
+
   if (speakers.length === 0) return null;
+
+  const renameMatchesMeeting = renameMutation.variables?.targetMeetingId === meetingId;
+  const guessMatchesMeeting = guessMutation.variables?.targetMeetingId === meetingId;
+  const renamePending = renameMatchesMeeting && renameMutation.isPending;
+  const guessPending = guessMatchesMeeting && guessMutation.isPending;
 
   const submitLabelRename = (targetLabel: string, rawName: string, confirmMerge = false) => {
     const cleaned = cleanSpeakerName(rawName);
-    if (!targetLabel || !cleaned || cleaned === targetLabel || renameMutation.isPending) return;
+    if (!targetLabel || !cleaned || cleaned === targetLabel || renamePending) return;
     setStatusText(null);
     if (!confirmMerge && speakers.some((s) => s.label !== targetLabel && plainSpeakerName(s.label) === plainSpeakerName(cleaned))) {
       setPendingMerge({ label: targetLabel, name: cleaned });
       return;
     }
-    renameMutation.mutate({ label: targetLabel, name: cleaned, confirmMerge });
+    renameMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, label: targetLabel, name: cleaned, confirmMerge });
   };
 
   const submitRename = (rawName: string, confirmMerge = false) => submitLabelRename(selectedLabel, rawName, confirmMerge);
 
-  const guessAnswer = guessMutation.data ?? null;
+  const guessAnswer = guessMatchesMeeting ? (guessMutation.data ?? null) : null;
   const speakerSet = new Set(speakers.map((s) => s.label));
   const visibleGuesses = (guessAnswer?.guesses ?? []).filter((g) => speakerSet.has(g.label) && !dismissedGuessLabels.has(g.label));
-  const guessError = guessMutation.error
+  const guessError = guessMatchesMeeting && guessMutation.error
     ? errorMessage(guessMutation.error)
     : guessAnswer?.state === 'failed'
       ? t(`speakers.vy.codes.${speakerGuessErrorKey(guessAnswer.errorCode)}`)
@@ -822,7 +983,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
               size="sm"
               variant="outline"
               className="max-md:min-h-11"
-              disabled={!selectedLabel || renameMutation.isPending}
+              disabled={!selectedLabel || renamePending}
               data-testid={`speaker-pick-${pick.kind}`}
               onClick={() => submitRename(pick.name)}
             >
@@ -851,7 +1012,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
           type="submit"
           size="sm"
           className="max-md:min-h-11"
-          loading={renameMutation.isPending}
+          loading={renamePending}
           disabled={!selectedLabel || !cleanedGuest || cleanedGuest === selectedLabel}
           data-testid="speaker-rename-submit"
         >
@@ -861,12 +1022,12 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
       {hasGenericSpeakers && guessStatusQuery.data && (
         <SpeakerGuessSection
           status={guessStatusQuery.data}
-          busy={guessMutation.isPending}
+          busy={guessPending}
           error={guessError}
           answer={guessAnswer}
           visibleGuesses={visibleGuesses}
-          renaming={renameMutation.isPending}
-          onAsk={() => guessMutation.mutate()}
+          renaming={renamePending}
+          onAsk={() => guessMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current })}
           onApply={(guess) => submitLabelRename(guess.label, guess.suggestedName)}
           onDismiss={(label) =>
             setDismissedGuessLabels((prev) => {
@@ -884,7 +1045,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
             type="button"
             size="sm"
             className="max-md:min-h-11"
-            loading={renameMutation.isPending}
+            loading={renamePending}
             data-testid="speaker-merge-confirm-yes"
             onClick={() => submitLabelRename(pendingMerge.label, pendingMerge.name, true)}
           >
@@ -898,7 +1059,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
       <p role="status" className="text-muted-foreground empty:hidden" data-testid="speaker-merge-status">
         {statusText}
       </p>
-      {renameMutation.error && !pendingMerge && <ErrorText>{errorMessage(renameMutation.error)}</ErrorText>}
+      {renameMatchesMeeting && renameMutation.error && !pendingMerge && <ErrorText>{errorMessage(renameMutation.error)}</ErrorText>}
     </section>
   );
 }
@@ -1016,7 +1177,7 @@ const SKELETON_ROWS = [
 
 function TranscriptSkeleton({ label }: { label: string }) {
   return (
-    <Card aria-busy="true" data-testid="meeting-transcript-skeleton">
+    <Card aria-busy="true" className="meetings-shimmer" data-testid="meeting-transcript-skeleton">
       <span className="sr-only">{label}</span>
       <CardHeader className="space-y-2">
         <Skeleton className="h-5 w-40" />
@@ -1078,6 +1239,16 @@ export function MeetingTranscript({
   const tc = useTranslations('common');
   const tp = useTranslations('meetings.platform');
   const th = useTranslations('meetings.highlights');
+  const activeMeetingIdRef = useRef(meetingId);
+  activeMeetingIdRef.current = meetingId;
+  const meetingEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const query = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [localRedactOpen, setLocalRedactOpen] = useState(false);
   const [localLastRedacted, setLocalLastRedacted] = useState<TranscriptRedacted | null>(null);
@@ -1090,26 +1261,106 @@ export function MeetingTranscript({
   const redactCandidatesQuery = useRedactCandidatesQuery(meetingId, redactEnabled);
   // The member's own translated parts beside the lines (E2, #3185); none until they asked.
   // The language the member picked to translate into (E3, #3186), shared by the panel and the lines under it; none until they pick.
-  const [target, setTarget] = useState<TranslationTarget | undefined>(undefined);
+  const [targetState, setTargetState] = useState<{ meetingId: string; value: TranslationTarget } | undefined>(undefined);
+  const target = targetState?.meetingId === meetingId ? targetState.value : undefined;
+  const handleTargetChange = useCallback(
+    (next: TranslationTarget | undefined) => {
+      setTargetState(next === undefined ? undefined : { meetingId, value: next });
+    },
+    [meetingId],
+  );
   const translated = useTranscriptParts(meetingId, target);
   // The highlights of this meeting and the click on a line's button (#4819).
   const marks = useLineMarks(meetingId);
-  // The filter picked above the lines (#4954): a view over the lines the caller can already read, kept in this component only.
+  // The filter picked above the lines (#4954) plus keyword search and speaker filter (#9662): a view over the lines the caller can already read, kept in this component only.
+  const searchInputId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [lineFilter, setLineFilter] = useState<LineFilter | null>(null);
+  const [highlightsOnly, setHighlightsOnly] = useState(false);
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [searchNavToken, setSearchNavToken] = useState(0);
+  const [copiedSegmentId, setCopiedSegmentId] = useState<string | null>(null);
+  const [copyStatusText, setCopyStatusText] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestSeqRef = useRef(0);
   // The line "show in context" opened: marked and scrolled to in the full transcript; `token` changes on each click.
   const [shown, setShown] = useState<{ id: string; token: number; since: number | undefined } | null>(null);
-  // A chapter, search or commitment jump leaves the filtered view: the line it names may not pass the filter.
+  // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
+  const [fixState, setFixState] = useState<(WordFix & { meetingId: string }) | null>(null);
+  const fix = fixState?.meetingId === meetingId ? fixState : null;
+  const [mergingSegment, setMergingSegment] = useState<{ meetingId: string; segmentId: string } | null>(null);
+  const [mergeStatusState, setMergeStatusState] = useState<{ meetingId: string; text: string } | null>(null);
+  const mergingSegmentId = mergingSegment?.meetingId === meetingId ? mergingSegment.segmentId : null;
+  const mergeStatus = mergeStatusState?.meetingId === meetingId ? mergeStatusState.text : null;
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+  // Switching meetings or orgs resets local transcript filters, search, translation target, word-fix, merge state, and copy confirmation cleanly (#9662, #9701, #9993).
+  useEffect(() => {
+    copyRequestSeqRef.current += 1;
+    meetingEpochRef.current += 1;
+    setLocalRedactOpen(false);
+    setLocalLastRedacted(null);
+    setTargetState(undefined);
+    setFixState(null);
+    setMergingSegment(null);
+    setMergeStatusState(null);
+    setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
+    setShown(null);
+    setCopiedSegmentId(null);
+    setCopyStatusText(null);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [meetingId]);
+  // A chapter, action-item, search or commitment jump leaves the filtered view: the line it names may not pass the filter.
   useEffect(() => {
     setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
   }, [focusSecond?.token, focusSegmentId]);
-  // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
-  const [fix, setFix] = useState<WordFix | null>(null);
   const counts = useMemo(() => filterCounts(query.data?.segments ?? []), [query.data?.segments]);
+  const highlightedLineCount = useMemo(
+    () => countHighlightedSegments(query.data?.segments ?? [], marks.highlights),
+    [query.data?.segments, marks.highlights],
+  );
+  const effectiveHighlightsOnly = highlightsOnly && marks.highlights.length > 0;
+  useEffect(() => {
+    if (highlightsOnly && marks.highlights.length === 0) {
+      setHighlightsOnly(false);
+    }
+  }, [highlightsOnly, marks.highlights.length]);
+  const speakers = useMemo(() => aggregateSpeakers(query.data?.segments ?? []), [query.data?.segments]);
+  const effectiveSpeaker = useMemo(
+    () => (selectedSpeaker !== null && speakers.some((s) => s.label === selectedSpeaker) ? selectedSpeaker : null),
+    [selectedSpeaker, speakers],
+  );
+  const searchTerms = useMemo(() => parseSearchTerms(searchQuery), [searchQuery]);
+  const hasSearch = searchTerms.length > 0;
   const saveLineMutation = useMutation({
-    mutationFn: (input: { segmentId: string; text?: string; speakerLabel?: string }) => orpc.meetings.transcript.correct.call(input),
-    onSuccess: () => {
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+    mutationFn: (input: { meetingId: string; segmentId: string; text?: string; speakerLabel?: string }) =>
+      orpc.meetings.transcript.correct.call({
+        segmentId: input.segmentId,
+        ...(input.text !== undefined ? { text: input.text } : {}),
+        ...(input.speakerLabel !== undefined ? { speakerLabel: input.speakerLabel } : {}),
+      }),
+    onSuccess: (_res, vars) => {
+      // Narrow to transcript.get for the edited meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       // The tracked words are counted from the lines (#4818).
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
@@ -1120,21 +1371,66 @@ export function MeetingTranscript({
   const canFixWordRef = useRef(false);
   canFixWordRef.current = Boolean(query.data?.isRecorder && query.data.stage === 'draft');
   const handleSaveLine = useCallback(async ({ segmentId, beforeText, text: nextText, speakerLabel }: SaveLineInput) => {
+    const targetMeetingId = activeMeetingIdRef.current;
+    const targetEpoch = meetingEpochRef.current;
     await saveMutateRef.current({
+      meetingId: targetMeetingId,
       segmentId,
       ...(nextText !== undefined ? { text: nextText } : {}),
       ...(speakerLabel !== undefined ? { speakerLabel } : {}),
     });
     // The word the recorder fixed, for the offer to fix it on the other lines too (#6190).
+    if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId || meetingEpochRef.current !== targetEpoch) {
+      return;
+    }
     if (canFixWordRef.current && nextText !== undefined) {
-      setFix(changedWord(beforeText, nextText));
+      const nextFix = changedWord(beforeText, nextText);
+      setFixState(nextFix ? { ...nextFix, meetingId: targetMeetingId } : null);
     }
   }, []);
   const focusSecondTokenRef = useRef(focusSecond?.token);
   focusSecondTokenRef.current = focusSecond?.token;
   const handleShowInContext = useCallback((segmentId: string) => {
     setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
     setShown((prev) => ({ id: segmentId, token: (prev?.token ?? 0) + 1, since: focusSecondTokenRef.current }));
+  }, []);
+  const copyLabelsRef = useRef({
+    copiedAt: (time: string) => t('quoteCopiedAt', { time }),
+    failed: t('quoteCopyFailed'),
+  });
+  copyLabelsRef.current = {
+    copiedAt: (time: string) => t('quoteCopiedAt', { time }),
+    failed: t('quoteCopyFailed'),
+  };
+  const handleCopyQuote = useCallback((segment: TranscriptSegment) => {
+    const seq = ++copyRequestSeqRef.current;
+    const quote = formatTranscriptQuote(segment);
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyTranscriptQuote(quote, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopiedSegmentId(segment.id);
+        setCopyStatusText(copyLabelsRef.current.copiedAt(clock(segment.startSeconds)));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopiedSegmentId((curr) => (curr === segment.id ? null : curr));
+          setCopyStatusText(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopiedSegmentId(null);
+        setCopyStatusText(copyLabelsRef.current.failed);
+      }
+    });
   }, []);
   const marksClickRef = useRef(marks.click);
   marksClickRef.current = marks.click;
@@ -1146,33 +1442,40 @@ export function MeetingTranscript({
   const handleSeek = useCallback((second: number) => {
     onSeekRef.current?.(second);
   }, []);
-  const [mergingSegmentId, setMergingSegmentId] = useState<string | null>(null);
-  const [mergeStatus, setMergeStatus] = useState<string | null>(null);
   const mergeLinesMutation = useMutation({
-    mutationFn: (input: { firstSegmentId: string; secondSegmentId: string; confirmDifferentSpeaker?: boolean }) =>
+    mutationFn: (input: { meetingId: string; epoch: number; firstSegmentId: string; secondSegmentId: string; confirmDifferentSpeaker?: boolean }) =>
       orpc.meetings.transcript.mergeLines.call({
-        meetingId,
+        meetingId: input.meetingId,
         firstSegmentId: input.firstSegmentId,
         secondSegmentId: input.secondSegmentId,
         ...(input.confirmDifferentSpeaker ? { confirmDifferentSpeaker: true } : {}),
       }),
-    onSuccess: () => {
-      setMergeStatus(t('mergedUp'));
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+    onSuccess: (_res, vars) => {
+      // Narrow to transcript.get for the merged meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+      if (!mountedRef.current || vars.meetingId !== activeMeetingIdRef.current || vars.epoch !== meetingEpochRef.current) {
+        return;
+      }
+      setMergeStatusState({ meetingId: vars.meetingId, text: t('mergedUp') });
     },
   });
   const mergeMutateRef = useRef(mergeLinesMutation.mutateAsync);
   mergeMutateRef.current = mergeLinesMutation.mutateAsync;
   const handleMergeUp = useCallback(async (firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => {
-    setMergingSegmentId(secondSegmentId);
-    setMergeStatus(null);
+    const targetMeetingId = activeMeetingIdRef.current;
+    const targetEpoch = meetingEpochRef.current;
+    setMergingSegment({ meetingId: targetMeetingId, segmentId: secondSegmentId });
+    setMergeStatusState(null);
     try {
-      await mergeMutateRef.current({ firstSegmentId, secondSegmentId, confirmDifferentSpeaker });
+      await mergeMutateRef.current({ meetingId: targetMeetingId, epoch: targetEpoch, firstSegmentId, secondSegmentId, confirmDifferentSpeaker });
     } finally {
-      setMergingSegmentId((curr) => (curr === secondSegmentId ? null : curr));
+      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId && meetingEpochRef.current === targetEpoch) {
+        setMergingSegment((curr) =>
+          curr && curr.meetingId === targetMeetingId && curr.segmentId === secondSegmentId ? null : curr,
+        );
+      }
     }
   }, []);
   const rowLabels = useMemo<TranscriptRowLabels>(
@@ -1184,20 +1487,60 @@ export function MeetingTranscript({
       marked: th('marked'),
       markHint: th('markHint'),
       showInContext: t('filters.showInContext'),
+      copyQuote: t('copyQuote'),
+      copiedQuote: t('copiedQuote'),
       seekToTemplate: t('seekTo', { time: TIME_PLACEHOLDER }),
       editLineTemplate: t('editLine', { time: TIME_PLACEHOLDER }),
       mergeUpLineTemplate: t('mergeUpLine', { time: TIME_PLACEHOLDER }),
       markLineTemplate: th('markLine', { time: TIME_PLACEHOLDER }),
       unmarkLineTemplate: th('unmarkLine', { time: TIME_PLACEHOLDER }),
+      copyQuoteLineTemplate: t('copyQuoteLine', { time: TIME_PLACEHOLDER }),
+      copiedQuoteLineTemplate: t('copiedQuoteLine', { time: TIME_PLACEHOLDER }),
     }),
     [t, th],
   );
   const transcript = query.data;
   const focusedId = (shown && shown.since === focusSecond?.token ? shown.id : undefined) ?? (focusSecond && transcript ? focusedSegment(transcript.segments, focusSecond)?.id : focusSegmentId);
-  const visible = useMemo(
-    () => (transcript ? (lineFilter ? transcript.segments.filter((segment) => lineMatches(lineFilter, segment.text)) : transcript.segments) : []),
-    [transcript, lineFilter],
+  const preFoldedWords = useMemo(
+    () => (hasSearch && transcript ? transcript.segments.map((segment) => foldSegmentWords(segment.text)) : null),
+    [hasSearch, transcript],
   );
+  const activeHighlights = effectiveHighlightsOnly ? marks.highlights : undefined;
+  const visible = useMemo(
+    () =>
+      transcript
+        ? filterTranscriptSegments(
+            transcript.segments,
+            {
+              lineFilter,
+              speaker: effectiveSpeaker,
+              query: searchQuery,
+              highlightsOnly: effectiveHighlightsOnly,
+              ...(activeHighlights ? { highlights: activeHighlights } : {}),
+            },
+            preFoldedWords,
+          )
+        : [],
+    [transcript, lineFilter, effectiveSpeaker, searchQuery, effectiveHighlightsOnly, activeHighlights, preFoldedWords],
+  );
+  const isFiltered = lineFilter !== null || effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly;
+  const clampedMatchIndex = visible.length > 0 ? Math.min(matchIndex, visible.length - 1) : 0;
+  const activeSearchMatchId = hasSearch && visible.length > 0 ? visible[clampedMatchIndex]?.id : undefined;
+  const activeSearchQuery = hasSearch ? searchQuery : undefined;
+  const stepMatch = (delta: -1 | 1) => {
+    if (visible.length === 0) return;
+    setMatchIndex((curr) => stepMatchIndex(Math.min(curr, visible.length - 1), delta, visible.length));
+    setSearchNavToken((n) => n + 1);
+  };
+  const handleResetFilters = () => {
+    setShown(null);
+    setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
+  };
   const activeSegmentId = useMemo(() => activeTranscriptSegment(visible, currentTimeSeconds)?.id, [visible, currentTimeSeconds]);
   if (query.isPending) return <TranscriptSkeleton label={tc('loading')} />;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
@@ -1205,7 +1548,7 @@ export function MeetingTranscript({
     // Only the recorder is told there is none; to another reader a meeting with nothing shared simply shows no transcript.
     return transcript?.isRecorder ? (
       <div className="meetings-transcript-root space-y-3">
-        <VyTranscribe key={`vy-transcribe-${redactedEpoch}`} meetingId={meetingId} hasDraft={false} />
+        <VyTranscribe key={`vy-transcribe-${meetingId}-${redactedEpoch}`} meetingId={meetingId} hasDraft={false} />
         <Empty title={t('emptyRecorder')} />
         <TranscriptAttach meetingId={meetingId} />
       </div>
@@ -1216,8 +1559,8 @@ export function MeetingTranscript({
   const platform = platformTranscript(transcript.segments);
   return (
     <div className="meetings-transcript-root space-y-3">
-      {transcript.isRecorder && <VyTranscribe key={`vy-transcribe-${redactedEpoch}`} meetingId={meetingId} hasDraft={draft} />}
-      <TranscriptTranslationPanel key={`tt-${redactedEpoch}`} meetingId={meetingId} target={target} onTarget={setTarget} />
+      {transcript.isRecorder && <VyTranscribe key={`vy-transcribe-${meetingId}-${redactedEpoch}`} meetingId={meetingId} hasDraft={draft} />}
+      <TranscriptTranslationPanel key={`tt-${meetingId}-${redactedEpoch}`} meetingId={meetingId} target={target} onTarget={handleTargetChange} />
       <Card>
       <CardHeader>
         <CardTitle role="heading" aria-level={2} className="text-base font-medium">{draft ? t('draftTitle') : t('title')}</CardTitle>
@@ -1226,6 +1569,7 @@ export function MeetingTranscript({
           <RedactionNudge
             count={redactCandidatesQuery.data?.candidates.length ?? 0}
             truncated={redactCandidatesQuery.data?.truncated ?? false}
+            candidates={redactCandidatesQuery.data?.candidates}
             onOpen={() => {
               if (redaction) redaction.onOpen();
               else setLocalRedactOpen(true);
@@ -1269,6 +1613,99 @@ export function MeetingTranscript({
         )}
       </CardHeader>
       <CardContent>
+        <div className="mb-3 space-y-2" data-testid="transcript-search-controls">
+          <div className="flex flex-wrap items-center gap-2" role="search" aria-label={t('search.region')}>
+            <div className="min-w-44 flex-1">
+              <Input
+                ref={searchInputRef}
+                id={searchInputId}
+                type="search"
+                maxLength={200}
+                value={searchQuery}
+                aria-label={t('search.label')}
+                placeholder={t('search.placeholder')}
+                className="h-9 text-sm max-md:min-h-11"
+                data-testid="transcript-search-input"
+                onChange={(e) => {
+                  setShown(null);
+                  setSearchQuery(e.target.value);
+                  setMatchIndex(0);
+                  setSearchNavToken(0);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === 'Escape' && searchQuery !== '') {
+                    e.preventDefault();
+                    setSearchQuery('');
+                    setMatchIndex(0);
+                    setSearchNavToken(0);
+                  } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && hasSearch && visible.length > 0) {
+                    e.preventDefault();
+                    stepMatch(e.shiftKey ? -1 : 1);
+                  }
+                }}
+              />
+            </div>
+            <span
+              className="font-mono text-xs text-muted-foreground tabular-nums empty:hidden"
+              role="status"
+              aria-live="polite"
+              data-testid="transcript-search-count"
+            >
+              {hasSearch
+                ? visible.length === 0
+                  ? t('search.noMatches')
+                  : t('search.matchCount', { current: String(clampedMatchIndex + 1), total: String(visible.length) })
+                : null}
+            </span>
+            {hasSearch && (
+              <div className="flex items-center gap-1" role="group" aria-label={t('search.navGroup')}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={visible.length === 0}
+                  aria-label={t('search.prevAria')}
+                  data-testid="transcript-search-prev"
+                  onClick={() => stepMatch(-1)}
+                >
+                  {t('search.prev')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={visible.length === 0}
+                  aria-label={t('search.nextAria')}
+                  data-testid="transcript-search-next"
+                  onClick={() => stepMatch(1)}
+                >
+                  {t('search.next')}
+                </Button>
+              </div>
+            )}
+            {searchQuery !== '' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="max-md:min-h-11"
+                aria-label={t('search.clearAria')}
+                data-testid="transcript-search-clear"
+                onClick={() => {
+                  setSearchQuery('');
+                  setMatchIndex(0);
+                  setSearchNavToken(0);
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {t('search.clear')}
+              </Button>
+            )}
+          </div>
+        </div>
         <div role="group" aria-label={t('filters.label')} className="mb-2 flex flex-wrap items-center gap-2" data-testid="transcript-filters">
           {LINE_FILTERS.map((filter) => (
             <Button
@@ -1281,20 +1718,118 @@ export function MeetingTranscript({
               onClick={() => {
                 setShown(null);
                 setLineFilter(lineFilter === filter ? null : filter);
+                setMatchIndex(0);
+                setSearchNavToken(0);
               }}
             >
               {t(`filters.${filter}`, { count: String(counts[filter]) })}
             </Button>
           ))}
+          {marks.highlights.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11"
+              variant={effectiveHighlightsOnly ? 'default' : 'outline'}
+              aria-pressed={effectiveHighlightsOnly}
+              data-testid="transcript-filter-highlights"
+              onClick={() => {
+                setShown(null);
+                setHighlightsOnly((prev) => !prev);
+                setMatchIndex(0);
+                setSearchNavToken(0);
+              }}
+            >
+              {t('filters.highlights', { count: String(highlightedLineCount) })}
+            </Button>
+          )}
         </div>
+        {speakers.length >= 2 && (
+          <div
+            role="group"
+            aria-label={t('speakerFilters.label')}
+            className="mb-2 flex flex-wrap items-center gap-1.5"
+            data-testid="transcript-speaker-filters"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveSpeaker === null ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={effectiveSpeaker === null}
+              data-testid="transcript-speaker-filter-all"
+              onClick={() => {
+                setShown(null);
+                setSelectedSpeaker(null);
+                setMatchIndex(0);
+                setSearchNavToken(0);
+              }}
+            >
+              {t('speakerFilters.all', { count: String(transcript.segments.length) })}
+            </Button>
+            {speakers.map((speaker) => {
+              const pressed = effectiveSpeaker === speaker.label;
+              return (
+                <Button
+                  key={speaker.label}
+                  type="button"
+                  size="sm"
+                  variant={pressed ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={pressed}
+                  data-testid="transcript-speaker-filter"
+                  onClick={() => {
+                    setShown(null);
+                    setSelectedSpeaker(pressed ? null : speaker.label);
+                    setMatchIndex(0);
+                    setSearchNavToken(0);
+                  }}
+                >
+                  {t('speakers.lineCount', { label: speaker.label, count: String(speaker.count) })}
+                </Button>
+              );
+            })}
+          </div>
+        )}
         {/* Always in the page, so a screen reader announces the text when it changes. */}
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
-          {lineFilter ? (visible.length === 0 ? t('filters.none') : t('filters.note', { count: visible.length })) : null}
+          {lineFilter
+            ? visible.length === 0
+              ? effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly
+                ? t('search.emptyFiltered')
+                : t('filters.none')
+              : t('filters.note', { count: visible.length })
+            : isFiltered
+              ? visible.length === 0
+                ? t('search.emptyFiltered')
+                : effectiveHighlightsOnly && !hasSearch
+                  ? t('filters.highlightsShowing', { count: visible.length })
+                  : effectiveSpeaker !== null && !hasSearch
+                    ? t('speakerFilters.showing', { speaker: effectiveSpeaker, count: visible.length })
+                    : null
+              : null}
         </p>
-        {transcript.isRecorder && draft && <SpeakerMergeBar meetingId={meetingId} segments={transcript.segments} />}
+        {isFiltered && visible.length === 0 && (
+          <div className="mb-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              data-testid="transcript-filters-reset"
+              onClick={handleResetFilters}
+            >
+              {t('search.resetFilters')}
+            </Button>
+          </div>
+        )}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="transcript-copy-status">
+          {copyStatusText ?? ''}
+        </p>
+        {transcript.isRecorder && draft && <SpeakerMergeBar key={meetingId} meetingId={meetingId} segments={transcript.segments} />}
         {transcript.isRecorder && draft && fix && (
           <div className="mb-2">
-            <WordFixOffer key={`${fix.from}>${fix.to}`} meetingId={meetingId} from={fix.from} to={fix.to} segments={transcript.segments} onClose={() => setFix(null)} />
+            <WordFixOffer key={`${meetingId}:${fix.from}>${fix.to}`} meetingId={meetingId} from={fix.from} to={fix.to} segments={transcript.segments} onClose={() => setFixState(null)} />
           </div>
         )}
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-merge-status">
@@ -1307,15 +1842,20 @@ export function MeetingTranscript({
             const markCovered = markable && marks.highlights.some((h) => covers(h, segment.startSeconds));
             const markPressed = markable && ownSingleAt(marks.highlights, segment.startSeconds) !== undefined;
             const translationPart = translated.parts.get(segment.id);
-            const prev = lineFilter === null && index > 0 ? visible[index - 1] : undefined;
+            const prev = !isFiltered && index > 0 ? visible[index - 1] : undefined;
             const isActive = segment.id === activeSegmentId;
             return (
               <TranscriptLine
-                key={segment.id}
+                key={`${meetingId}:${segment.id}`}
                 segment={segment}
                 editable={transcript.isRecorder}
                 focused={segment.id === focusedId}
                 focusToken={shown?.id === segment.id ? shown.token : focusSecond?.token}
+                searchQuery={activeSearchQuery}
+                searchMatchActive={segment.id === activeSearchMatchId}
+                searchNavToken={segment.id === activeSearchMatchId ? searchNavToken : undefined}
+                copied={copiedSegmentId === segment.id}
+                onCopyQuote={handleCopyQuote}
                 active={isActive}
                 autoFollow={isActive && autoFollow}
                 markable={markable}
@@ -1323,7 +1863,7 @@ export function MeetingTranscript({
                 markPressed={markPressed}
                 markBusy={marks.busy}
                 onMarkClick={handleMarkClick}
-                onShow={lineFilter !== null ? handleShowInContext : undefined}
+                onShow={isFiltered ? handleShowInContext : undefined}
                 onSeek={onSeek ? handleSeek : undefined}
                 onSave={handleSaveLine}
                 previousSegmentId={prev?.id}

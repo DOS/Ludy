@@ -2,9 +2,9 @@
 // Wiki & SOP Governance Table View, inline SOP verification, sub-page creation, and CSV export
 // for Notes (Wave 19B Slice 3, Refs #8780, Refs #8774).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useMemo, useState } from 'react';
+import { type ReactNode, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { NoteListView, NoteSopGovernanceItem, NoteSummary } from '@ludy/kernel-contract';
+import type { NoteInstallSopPackResult, NoteListView, NoteSopGovernanceItem, NoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -38,6 +38,8 @@ import { toast } from '../../lib/toast.ts';
 import { refreshNotes } from '../notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { NoteSopBadge } from './note-sop-controls.tsx';
+import { SopOnboardingPacksPanel } from './sop-onboarding-packs-panel.tsx';
+import { SopPackInstallerDialog } from './sop-pack-installer-dialog.tsx';
 
 export interface NoteGovernanceTableProps {
   slug: string;
@@ -55,6 +57,7 @@ export interface NoteGovernanceTableProps {
   onVerifySop?: ((note: NoteSummary) => void) | undefined;
   onCreateSubpage?: ((note: NoteSummary) => void) | undefined;
   onCreateNote?: (() => void) | undefined;
+  onSopPackInstalled?: ((result: NoteInstallSopPackResult) => void) | undefined;
   onSwitchToDocuments?: (() => void) | undefined;
   onExportCsv?: ((csv: string, filename: string, rowCount: number) => void) | undefined;
   ackSummaryByNoteId?: NoteLookup<NoteAckSummary> | undefined;
@@ -119,6 +122,7 @@ export function NoteGovernanceTable({
   onVerifySop,
   onCreateSubpage,
   onCreateNote,
+  onSopPackInstalled,
   onSwitchToDocuments,
   onExportCsv,
   ackSummaryByNoteId,
@@ -134,6 +138,7 @@ export function NoteGovernanceTable({
   const [statusFilter, setStatusFilter] = useState<GovernanceStatusFilter>('all');
   const [rootOnly, setRootOnly] = useState(false);
   const [needsMyAckOnly, setNeedsMyAckOnly] = useState(false);
+  const [packDialogOpen, setPackDialogOpen] = useState(false);
 
   const showAckColumn = ackSummaryByNoteId !== undefined;
   const showCommentsColumn = openCommentCountByNoteId !== undefined;
@@ -395,6 +400,17 @@ export function NoteGovernanceTable({
             hint={t('governance.empty.hint')}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
+                {writer && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setPackDialogOpen(true)}
+                    data-testid="governance-empty-install-sop-pack-btn"
+                    className="max-md:min-h-11"
+                  >
+                    {t('governance.empty.installSopPack')}
+                  </Button>
+                )}
                 {onSwitchToDocuments && (
                   <Button
                     type="button"
@@ -411,6 +427,7 @@ export function NoteGovernanceTable({
                   <Button
                     type="button"
                     size="sm"
+                    variant="outline"
                     onClick={onCreateNote}
                     data-testid="governance-empty-create-note-btn"
                     className="max-md:min-h-11"
@@ -810,6 +827,16 @@ export function NoteGovernanceTable({
           </div>
         </>
       )}
+
+      {writer && packDialogOpen && (
+        <SopPackInstallerDialog
+          open={packDialogOpen}
+          onOpenChange={setPackDialogOpen}
+          slug={slug}
+          role={role}
+          onInstalled={onSopPackInstalled}
+        />
+      )}
     </section>
   );
 }
@@ -824,6 +851,8 @@ export interface NotesGovernancePanelProps {
   onSwitchToDocuments: () => void;
   ackSummaryByNoteId?: NoteLookup<NoteAckSummary> | undefined;
   openCommentCountByNoteId?: NoteLookup<number> | undefined;
+  /** Optional extension slot forwarded to Onboarding SOP Packs for Wave 34D Slice 3. */
+  onboardingAdvisorSlot?: ReactNode | undefined;
 }
 
 /** Connected Governance Table view mounted by `apps/app/src/routes/notes.tsx` when `?view=governance`. */
@@ -837,6 +866,7 @@ export function NotesGovernancePanel({
   onSwitchToDocuments,
   ackSummaryByNoteId,
   openCommentCountByNoteId,
+  onboardingAdvisorSlot,
 }: NotesGovernancePanelProps) {
   const t = useTranslations('notes');
   const api = useMemo(() => clientForOrg(slug), [slug]);
@@ -934,25 +964,33 @@ export function NotesGovernancePanel({
   };
 
   return (
-    <NoteGovernanceTable
-      slug={slug}
-      notes={combinedNotes}
-      role={role}
-      todayIso={todayIso}
-      isLoading={isLoading}
-      error={queryError}
-      onRetry={handleRetry}
-      isFetching={isFetching}
-      actionError={verifyMutation.error ?? subpageMutation.error ?? governanceQuery.error}
-      verifyingNoteId={verifyMutation.isPending ? (verifyMutation.variables?.id ?? null) : null}
-      creatingSubpageForId={subpageMutation.isPending ? (subpageMutation.variables?.id ?? null) : null}
-      onOpenNote={onOpenNote}
-      onVerifySop={(note) => verifyMutation.mutate(note)}
-      onCreateSubpage={(note) => subpageMutation.mutate(note)}
-      onCreateNote={onCreateNote}
-      onSwitchToDocuments={onSwitchToDocuments}
-      ackSummaryByNoteId={resolvedAckSummary}
-      openCommentCountByNoteId={resolvedOpenComments}
-    />
+    <div className="space-y-4">
+      <NoteGovernanceTable
+        slug={slug}
+        notes={combinedNotes}
+        role={role}
+        todayIso={todayIso}
+        isLoading={isLoading}
+        error={queryError}
+        onRetry={handleRetry}
+        isFetching={isFetching}
+        actionError={verifyMutation.error ?? subpageMutation.error ?? governanceQuery.error}
+        verifyingNoteId={verifyMutation.isPending ? (verifyMutation.variables?.id ?? null) : null}
+        creatingSubpageForId={subpageMutation.isPending ? (subpageMutation.variables?.id ?? null) : null}
+        onOpenNote={onOpenNote}
+        onVerifySop={(note) => verifyMutation.mutate(note)}
+        onCreateSubpage={(note) => subpageMutation.mutate(note)}
+        onCreateNote={onCreateNote}
+        onSwitchToDocuments={onSwitchToDocuments}
+        ackSummaryByNoteId={resolvedAckSummary}
+        openCommentCountByNoteId={resolvedOpenComments}
+      />
+      <SopOnboardingPacksPanel
+        slug={slug}
+        role={role}
+        activeOrgSops={combinedNotes}
+        advisorSlot={onboardingAdvisorSlot}
+      />
+    </div>
   );
 }

@@ -15,6 +15,7 @@ import type { MetricName, MetricsInput, MetricsResult, CommentInput, CommentResu
 import { commentResult, EDIT_NOT_SUPPORTED, editResult, removeResult } from './comment.ts';
 import { DUPLICATE_CONTENT, holdsLink } from './text.ts';
 import { linkCardOf, linkCardRefusal, type LinkCard } from './link-card.ts';
+import { closeMediaStream, rangedMediaChunks, type MediaStream } from './media-stream.ts';
 import { coverImageType } from './cover.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 
@@ -568,9 +569,14 @@ class LinkedInPosting {
     if (!video || media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
     // LinkedIn takes MP4 only.
     if (video.mime !== 'video/mp4') return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TYPE' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
@@ -578,13 +584,14 @@ class LinkedInPosting {
     // it nothing is visible yet, so the call stops as transient instead of posting after the job recorded unknown.
     const budgetEnd = Date.now() + this.budgetMs;
     const late = (): PublishResult => ({ kind: 'rejected', error: 'transient', code: 'VIDEO_TOO_SLOW' });
+    const fileSizeBytes = stream ? stream.size : (bytes as Uint8Array).byteLength;
     let urn: string;
     try {
       const init = await this.client.call<{ value?: { video?: unknown; uploadToken?: unknown; uploadInstructions?: { uploadUrl?: unknown; firstByte?: unknown; lastByte?: unknown }[] } }>(
         'POST',
         '/rest/videos?action=initializeUpload',
         token,
-        { initializeUploadRequest: { owner: author, fileSizeBytes: bytes.byteLength, uploadCaptions: false, uploadThumbnail: false } },
+        { initializeUploadRequest: { owner: author, fileSizeBytes, uploadCaptions: false, uploadThumbnail: false } },
       );
       const value = init.body?.value;
       const parts = value?.uploadInstructions ?? [];
@@ -592,20 +599,34 @@ class LinkedInPosting {
       urn = value.video;
       // The parts must cover the file exactly, in order: each starts where the last ended, the last ends at its end.
       let next = 0;
+      const partSizes: number[] = [];
       for (const part of parts) {
         // Numbers as LinkedIn sends them (Number(null) would read 0).
         const first = typeof part.firstByte === 'number' ? part.firstByte : Number.NaN;
         const last = typeof part.lastByte === 'number' ? part.lastByte : Number.NaN;
-        if (typeof part.uploadUrl !== 'string' || first !== next || !Number.isInteger(last) || last < first || last >= bytes.byteLength) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+        if (typeof part.uploadUrl !== 'string' || first !== next || !Number.isInteger(last) || last < first || last >= fileSizeBytes) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+        partSizes.push(last - first + 1);
         next = last + 1;
       }
-      if (next !== bytes.byteLength) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
+      if (next !== fileSizeBytes) return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_PART' };
       const etags: string[] = [];
-      for (const part of parts) {
-        if (Date.now() >= budgetEnd) return late();
-        const etag = await this.client.upload(part.uploadUrl as string, token, bytes.slice(Number(part.firstByte), Number(part.lastByte) + 1), 'application/octet-stream');
-        if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
-        etags.push(etag);
+      if (stream) {
+        let index = 0;
+        for await (const slice of rangedMediaChunks(stream.chunks, partSizes)) {
+          if (Date.now() >= budgetEnd) return late();
+          const part = parts[index++] as { uploadUrl: string };
+          const etag = await this.client.upload(part.uploadUrl, token, slice, 'application/octet-stream');
+          if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
+          etags.push(etag);
+        }
+      } else {
+        const buf = bytes as Uint8Array;
+        for (const part of parts) {
+          if (Date.now() >= budgetEnd) return late();
+          const etag = await this.client.upload(part.uploadUrl as string, token, buf.slice(Number(part.firstByte), Number(part.lastByte) + 1), 'application/octet-stream');
+          if (!etag) return { kind: 'rejected', error: 'transient', code: 'NO_PART_ETAG' };
+          etags.push(etag);
+        }
       }
       await this.client.call('POST', '/rest/videos?action=finalizeUpload', token, {
         finalizeUploadRequest: { video: urn, uploadToken: typeof value.uploadToken === 'string' ? value.uploadToken : '', uploadedPartIds: etags },
@@ -624,6 +645,8 @@ class LinkedInPosting {
       }
     } catch (error) {
       return beforePost(publishResult(error));
+    } finally {
+      await closeMediaStream(stream);
     }
     if (Date.now() >= budgetEnd) return late();
     return this.post(token, author, textOf(input.content), { media: { id: urn } }, visibility);
