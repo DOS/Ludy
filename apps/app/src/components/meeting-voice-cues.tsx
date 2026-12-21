@@ -17,6 +17,7 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 type VoiceCueMutationVars = {
   meetingId: string;
   orgScope: string;
+  startedOrgSlug: string | null;
   seq: number;
 };
 
@@ -41,6 +42,20 @@ function resolveVoiceCueOrgScope(orgSlug: string | undefined, orgData: unknown):
     if (id !== '') return currentOrg !== '' ? `${id}\u0000${currentOrg}` : id;
   }
   return currentOrg;
+}
+
+function isSameOrgOrInitialHydration(prevOrg: string, nextOrg: string): boolean {
+  if (prevOrg === nextOrg) return true;
+  return prevOrg === '' && nextOrg !== '';
+}
+
+function canInvalidateForOrg(
+  sentOrgScope: string,
+  startedOrgSlug: string | null,
+  currentOrgScope: string,
+): boolean {
+  if (startedOrgSlug !== getCurrentOrg()) return false;
+  return isSameOrgOrInitialHydration(sentOrgScope, currentOrgScope);
 }
 
 /** What one click did, in words: the items added, then what was left out and why. */
@@ -75,38 +90,46 @@ export function MeetingVoiceCues({ meetingId, orgSlug }: { meetingId: string; or
     refetchOnWindowFocus: false,
   });
   const orgScope = resolveVoiceCueOrgScope(normalizedOrgSlug || undefined, orgQuery.data);
-  const scopeKey = `${orgScope}\u0000${meetingId}`;
 
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
-  const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
+  const [trackedScope, setTrackedScope] = useState<{ meetingId: string; orgScope: string }>({ meetingId, orgScope });
+  const [scopeEpoch, setScopeEpoch] = useState(0);
   const [done, setDone] = useState<VoiceCueDrafted | null>(null);
   const [visibleError, setVisibleError] = useState<unknown>(null);
-  const [pendingScopeKey, setPendingScopeKey] = useState<string | null>(null);
+  const [pendingEpoch, setPendingEpoch] = useState<number | null>(null);
+
+  const scopeChanged =
+    trackedScope.meetingId !== meetingId || !isSameOrgOrInitialHydration(trackedScope.orgScope, orgScope);
+  const effectiveEpoch = scopeChanged ? scopeEpoch + 1 : scopeEpoch;
 
   const mountedRef = useRef(true);
   const activeMeetingIdRef = useRef(meetingId);
   activeMeetingIdRef.current = meetingId;
   const activeOrgScopeRef = useRef(orgScope);
   activeOrgScopeRef.current = orgScope;
-  const prevEffectScopeRef = useRef(scopeKey);
+  const prevEffectEpochRef = useRef(effectiveEpoch);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
 
   const isCurrentRequest = (vars: VoiceCueMutationVars): boolean =>
     mountedRef.current &&
     activeMeetingIdRef.current === vars.meetingId &&
-    activeOrgScopeRef.current === vars.orgScope &&
+    isSameOrgOrInitialHydration(vars.orgScope, activeOrgScopeRef.current) &&
+    vars.startedOrgSlug === getCurrentOrg() &&
     reqSeqRef.current === vars.seq;
 
   const find = useMutation<VoiceCueDrafted, unknown, VoiceCueMutationVars>({
     mutationFn: (vars) => orpc.meetings.voiceCue.draft.call({ meetingId: vars.meetingId }),
     onSuccess: (result, vars) => {
+      // The server already drafted the items; invalidate only the mutated meeting's READ_ONCE results cache while still in the same org.
+      if (canInvalidateForOrg(vars.orgScope, vars.startedOrgSlug, activeOrgScopeRef.current)) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.results.get.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
+        });
+      }
       if (!isCurrentRequest(vars)) return;
       setDone(result);
       setVisibleError(null);
-      void queryClient.invalidateQueries({
-        queryKey: orpc.meetings.results.get.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
-      });
     },
     onError: (err, vars) => {
       if (!isCurrentRequest(vars)) return;
@@ -117,11 +140,11 @@ export function MeetingVoiceCues({ meetingId, orgSlug }: { meetingId: string; or
       if (
         reqSeqRef.current === vars.seq &&
         activeMeetingIdRef.current === vars.meetingId &&
-        activeOrgScopeRef.current === vars.orgScope
+        isSameOrgOrInitialHydration(vars.orgScope, activeOrgScopeRef.current)
       ) {
         inFlightRef.current = false;
         if (mountedRef.current) {
-          setPendingScopeKey(null);
+          setPendingEpoch(null);
         }
       }
     },
@@ -130,11 +153,14 @@ export function MeetingVoiceCues({ meetingId, orgSlug }: { meetingId: string; or
   const resetFindRef = useRef(find.reset);
   resetFindRef.current = find.reset;
 
-  if (trackedScopeKey !== scopeKey) {
-    setTrackedScopeKey(scopeKey);
+  if (scopeChanged) {
+    setTrackedScope({ meetingId, orgScope });
+    setScopeEpoch((e) => e + 1);
     setDone(null);
     setVisibleError(null);
-    setPendingScopeKey(null);
+    setPendingEpoch(null);
+  } else if (trackedScope.orgScope === '' && orgScope !== '') {
+    setTrackedScope({ meetingId, orgScope });
   }
 
   useEffect(() => {
@@ -147,39 +173,40 @@ export function MeetingVoiceCues({ meetingId, orgSlug }: { meetingId: string; or
   }, []);
 
   useEffect(() => {
-    if (prevEffectScopeRef.current === scopeKey) return;
-    prevEffectScopeRef.current = scopeKey;
+    if (prevEffectEpochRef.current === scopeEpoch) return;
+    prevEffectEpochRef.current = scopeEpoch;
     reqSeqRef.current += 1;
     inFlightRef.current = false;
     resetFindRef.current();
     setDone(null);
     setVisibleError(null);
-    setPendingScopeKey(null);
-  }, [scopeKey]);
+    setPendingEpoch(null);
+  }, [scopeEpoch]);
 
-  const isPending = pendingScopeKey === scopeKey;
+  const isPending = pendingEpoch === effectiveEpoch;
 
   const handleFind = () => {
     if (!mountedRef.current || inFlightRef.current || isPending) return;
     if (activeMeetingIdRef.current !== meetingId || activeOrgScopeRef.current !== orgScope) return;
     const reqMeetingId = meetingId;
     const reqOrgScope = orgScope;
+    const startedOrgSlug = getCurrentOrg();
     const seq = ++reqSeqRef.current;
     inFlightRef.current = true;
-    setPendingScopeKey(scopeKey);
+    setPendingEpoch(effectiveEpoch);
     setDone(null);
     setVisibleError(null);
     try {
-      find.mutate({ meetingId: reqMeetingId, orgScope: reqOrgScope, seq });
+      find.mutate({ meetingId: reqMeetingId, orgScope: reqOrgScope, startedOrgSlug, seq });
     } catch (err) {
       if (
         reqSeqRef.current === seq &&
         activeMeetingIdRef.current === reqMeetingId &&
-        activeOrgScopeRef.current === reqOrgScope
+        isSameOrgOrInitialHydration(reqOrgScope, activeOrgScopeRef.current)
       ) {
         inFlightRef.current = false;
         if (mountedRef.current) {
-          setPendingScopeKey(null);
+          setPendingEpoch(null);
           setVisibleError(err);
         }
       }

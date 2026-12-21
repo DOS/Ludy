@@ -353,23 +353,26 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     });
     expect(mockApi.draftCalls).toEqual([{ meetingId: 'm1' }, { meetingId: 'm2' }]);
 
-    // Stale m1 completion resolves while m2 is still active and pending: must be ignored completely.
+    // Stale m1 completion resolves while m2 is active in the same org: UI stays untouched, and only m1's READ_ONCE results cache invalidates.
     await act(async () => {
       m1Deferred.resolve({ meetingId: 'm1', found: 3, created: 3, duplicate: 0, empty: 0, full: 0 });
     });
     await flushAsync();
     expect(container.querySelector('[data-testid="voice-cues-done"]')).toBeNull();
     expect(container.querySelector('[data-testid="voice-cues-find"]')?.getAttribute('aria-busy')).toBe('true');
-    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: resultsKey('m1') });
+    expect(mockApi.client.getQueryState(resultsKey('m1'))?.isInvalidated).toBe(true);
+    expect(mockApi.client.getQueryState(resultsKey('m2'))?.isInvalidated).toBe(false);
 
-    // Active m2 completion resolves: renders on m2 and invalidates only m2.
+    // Active m2 completion resolves: renders on m2 and invalidates m2.
     await act(async () => {
       m2Deferred.resolve({ meetingId: 'm2', found: 1, created: 1, duplicate: 0, empty: 0, full: 0 });
     });
     await flushAsync();
     expect(container.querySelector('[data-testid="voice-cues-done"]')?.textContent).toContain('1 draft item added from the cues.');
-    expect(invalidateSpy).toHaveBeenCalledTimes(1);
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: resultsKey('m2') });
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    expect(invalidateSpy).toHaveBeenLastCalledWith({ queryKey: resultsKey('m2') });
 
     // Trigger a visible error on m2, verify it renders, then switch back to m1 and confirm it clears.
     const activeErrDeferred = createDeferred<VoiceCueDrafted>();
@@ -399,8 +402,7 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     expect(container.querySelector('[data-testid="voice-cues-done"]')).toBeNull();
   });
 
-  it('preserves an in-flight completion when org.get hydrates with the same org slug as getCurrentOrg', async () => {
-    setCurrentOrg('org-a');
+  it('preserves an in-flight completion when org.get hydrates from empty or matching currentOrg', async () => {
     mockApi.client.setQueryData(transcriptKey('m1'), transcript([segment], 'm1'));
     mockApi.client.setQueryData(resultsKey('m1'), { meetingId: 'm1' });
 
@@ -412,12 +414,13 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     const invalidateSpy = vi.spyOn(mockApi.client, 'invalidateQueries');
 
     const { container, render } = createMountedRoot();
+    // Initial render has getCurrentOrg() === null and pending org.get (empty scope).
     await render(<MeetingVoiceCues meetingId="m1" />);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="voice-cues-find"]'));
     });
 
-    // Hydrate org.get with the same org slug while the request is in flight.
+    // Hydrate org.get from empty scope while the request is in flight.
     await act(async () => {
       orgDeferred.resolve({ orgId: 'org-1', slug: 'org-a', role: 'owner' });
     });
@@ -433,7 +436,7 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: resultsKey('m1') });
   });
 
-  it('clears state and drops stale completions across org switches via orgSlug prop and org.get cache', async () => {
+  it('clears state and drops stale completions and invalidations across org switches via orgSlug prop and org.get cache', async () => {
     mockApi.client.setQueryData(transcriptKey('m1'), transcript([segment], 'm1'));
     mockApi.client.setQueryData(resultsKey('m1'), { meetingId: 'm1' });
 
@@ -478,12 +481,13 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('drops stale completion and cache invalidation after unmount', async () => {
+  it('invalidates the mutated meeting results cache on same-org unmount, and drops invalidation if the active org changed before settlement', async () => {
+    setCurrentOrg('org-a');
     mockApi.client.setQueryData(transcriptKey('m1'), transcript([segment], 'm1'));
     mockApi.client.setQueryData(resultsKey('m1'), { meetingId: 'm1' });
 
-    const deferred = createDeferred<VoiceCueDrafted>();
-    mockApi.draftHandler = () => deferred.promise;
+    const sameOrgDeferred = createDeferred<VoiceCueDrafted>();
+    mockApi.draftHandler = () => sameOrgDeferred.promise;
     const invalidateSpy = vi.spyOn(mockApi.client, 'invalidateQueries');
 
     const { container, root, render } = createMountedRoot();
@@ -498,7 +502,31 @@ describe('MeetingVoiceCues hardening (#11209)', () => {
     domHarness.setMountedRoot(null);
 
     await act(async () => {
-      deferred.resolve({ meetingId: 'm1', found: 1, created: 1, duplicate: 0, empty: 0, full: 0 });
+      sameOrgDeferred.resolve({ meetingId: 'm1', found: 1, created: 1, duplicate: 0, empty: 0, full: 0 });
+    });
+    await flushAsync();
+
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: resultsKey('m1') });
+
+    // Unmount followed by org switch must drop cache invalidation for the new org.
+    invalidateSpy.mockClear();
+    const crossOrgDeferred = createDeferred<VoiceCueDrafted>();
+    mockApi.draftHandler = () => crossOrgDeferred.promise;
+
+    const second = createMountedRoot();
+    await second.render(<MeetingVoiceCues meetingId="m1" orgSlug="org-a" />);
+    await act(async () => {
+      clickNode(second.container.querySelector('[data-testid="voice-cues-find"]'));
+    });
+    await act(async () => {
+      second.root.unmount();
+    });
+    domHarness.setMountedRoot(null);
+    setCurrentOrg('org-b');
+
+    await act(async () => {
+      crossOrgDeferred.resolve({ meetingId: 'm1', found: 1, created: 1, duplicate: 0, empty: 0, full: 0 });
     });
     await flushAsync();
 
