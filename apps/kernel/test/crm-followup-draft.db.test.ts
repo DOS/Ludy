@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { InboxReader, crmFollowupDong, CRM_FOLLOWUP_TEMPLATE, type CrmFollowupGenerator } from '@ludy/agent';
+import { InboxReader, crmFollowupAmount, crmFollowupDong, CRM_FOLLOWUP_TEMPLATE, type CrmFollowupGenerator } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -423,5 +423,46 @@ suite('the follow-up draft of a next step on PostgreSQL (#3101)', () => {
     expect(mineA.counts.all).toBe(2);
     expect((await o.query<NextStepPage>(o.viewer, 'crm.next_step.list', { scope: 'all', partyId: b })).items.map((s) => s.dealId)).toEqual([db2.id]);
     expect((await o.query<NextStepPage>(o.owner, 'crm.next_step.list', { scope: 'all' })).items).toHaveLength(2);
+  });
+
+  it('carries quote currency in crm.followup.source and renders USD totals without dong for AI-on and AI-off drafts (#11380)', async () => {
+    const o = await org();
+    const party = await o.party('Northwind Inc.', 'buyer@northwind.test');
+    const deal = await o.newDeal(o.member, party, { title: 'USD Export Advisory' });
+    const draftQuote = await o.exec<{ id: string }>(o.member, 'crm.quote.save', {
+      dealId: deal.id,
+      currency: 'USD',
+      lines: [{ kind: 'item', description: 'Advisory retainer', unit: 'month', quantity: '1', unitPrice: '500.00', vatRate: '0%' }],
+    });
+    await rows(
+      "UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-0555', sent_at = now() - make_interval(days => 6), sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 20 WHERE org_id = $1 AND id = $2",
+      [o.orgId, draftQuote.id],
+    );
+    await o.raise();
+    const step = await o.stepOf(deal.id);
+    expect(step.reason).toBe('quote_unanswered');
+
+    const facts = await o.source(o.member, step.id);
+    expect(facts.quote).toMatchObject({
+      id: draftQuote.id,
+      label: 'BG-2026-0555',
+      total: '500.0000',
+      currency: 'USD',
+    });
+
+    const crmFollowup: CrmFollowupGenerator = async () => ({
+      output: GOOD_WORDS,
+      usage: { inputTokens: 10, outputTokens: 10 },
+    });
+    const aiDraft = await o.draft(o.member, step.id, { crmFollowup });
+    expect(aiDraft.ai).toBe('used');
+    expect(aiDraft.text).toContain(crmFollowupAmount('500.00', 'USD'));
+    expect(aiDraft.text).toContain('500,00 USD');
+    expect(aiDraft.text).not.toContain('đồng');
+
+    const offDraft = await o.draft(o.member, step.id, null);
+    expect(offDraft.ai).toBe('off');
+    expect(offDraft.text).toContain('500,00 USD');
+    expect(offDraft.text).not.toContain('đồng');
   });
 });

@@ -56,7 +56,15 @@ export async function draftCrmFollowup(deps: CrmFollowupDeps, orgId: string, use
     reason: source.reason,
     contactName: source.contactName,
     days: source.days,
-    quote: source.quote ? { label: source.quote.label, total: source.quote.total, validUntil: source.quote.validUntil, url } : null,
+    quote: source.quote
+      ? {
+          label: source.quote.label,
+          total: source.quote.total,
+          currency: source.quote.currency,
+          validUntil: source.quote.validUntil,
+          url,
+        }
+      : null,
   };
   const worded = await wordCrmFollowup(deps.ai, orgId, userId, source, hint);
   const draft = buildCrmFollowupDraft(facts, worded.words);
