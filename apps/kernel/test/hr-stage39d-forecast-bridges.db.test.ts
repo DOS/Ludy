@@ -1462,5 +1462,94 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     // Total Jan insurable = 16,080,000 + 14,400,000 + 8,800,000 + 20,000,000 = 59,280,000 -> 23.5% = 13,930,800.
     expect(transitionForecast.months[1]!.activeGrossVnd).toBe('60280000');
     expect(transitionForecast.months[1]!.activeEmployerBurdenVnd).toBe('13930800');
+
+    // 7. Stale 'terminate' probation review superseded by newer non-probation terms must NOT drop active employee.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.probation_review
+         (org_id, id, legal_entity_id, employee_id, period_start, period_end, probation_end_on, decision, decided_at)
+       VALUES ($1, $2, $3, $4, '2026-10-01', '2026-11-30', '2026-11-30', 'terminate', '2026-11-25T00:00:00Z')`,
+      [o.orgId, randomUUID(), o.legalEntityId, convEmp.employeeId],
+    );
+    const afterStaleReview = await o.query<HrBudgetForecastResult>(
+      o.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: o.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    // convEmp has newer non-probation terms (2027-01-01 > 2026-11-30), so stale terminate review is ignored!
+    expect(afterStaleReview.months[0]!.activeGrossVnd).toBe('50720000');
+    expect(afterStaleReview.months[1]!.activeGrossVnd).toBe('60280000');
+
+    // 8. Branch-scoped advisory check counts live branch opening slots and does NOT drop proposed offer cost under branch cap.
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Su Chi Nhanh Q1',
+      homeLocationId: o.locAId!,
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'work_location',
+      workLocationId: o.locAId!,
+      payrollCapVnd: '25000000',
+      employerBurdenIncluded: true,
+    });
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'work_location',
+      workLocationId: o.locAId!,
+      roleTitle: 'Branch Cashier',
+      approvedHeadcount: 1,
+    });
+    const branchOpenId = randomUUID();
+    const branchCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, work_location, region, budget_min_wage, budget_max_wage, status)
+       VALUES ($1, $2, $3, 'Branch Cashier', 'CN-Q1', 'I', 15000000, 15000000, 'open')`,
+      [o.orgId, branchOpenId, o.legalEntityId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Chi Nhanh', 'offer')`,
+      [o.orgId, branchCandId, o.legalEntityId, branchOpenId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-BRANCH-1', 'Branch Cashier', 15000000, 0, 0, '2026-12-01', 'accepted')`,
+      [o.orgId, o.legalEntityId, branchCandId, branchOpenId],
+    );
+    const branchAdv = await o.query<HrBudgetAdvisoryCheckResult>(
+      o.owner,
+      'hr.budget.advisory_check',
+      {
+        legalEntityId: o.legalEntityId,
+        targetKind: 'job_opening',
+        month: '2026-12',
+        jobOpeningId: branchOpenId,
+        workLocationId: o.locAId!,
+        proposedHeadcount: 1,
+      },
+    );
+    // Branch split omits committedOffers, so proposedIncrementalCost MUST NOT be zeroed out,
+    // and open branch opening matched by work_location code 'CN-Q1' MUST count toward headcount slots!
+    expect(money(branchAdv.proposedIncrementalCostVnd).gt(0)).toBe(true);
+    expect(branchAdv.openJobOpeningCount).toBe(1);
+    expect(branchAdv.exceedsPayrollCap).toBe(true);
+    expect(branchAdv.exceedsHeadcountPlan).toBe(true);
+    expect(branchAdv.advisoryStatus).toBe('over_budget');
   });
 });

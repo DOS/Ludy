@@ -118,7 +118,7 @@ function historyRowInputOf(t: {
   };
 }
 
-function isProbationReviewStillActive(
+export function isProbationReviewStillActive(
   review: {
     decided_at: Date | string | null;
     period_start: Date | string;

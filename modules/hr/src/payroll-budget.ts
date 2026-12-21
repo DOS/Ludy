@@ -83,6 +83,7 @@ import {
 } from './employees.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
+import { isProbationReviewStillActive } from './contract-renewal.ts';
 import { isoDate } from './payroll-dates.ts';
 import {
   isoTimestamp,
@@ -1425,6 +1426,7 @@ const BUDGET_BRIEF_SCHEMA_KEYWORDS = new Set<string>([
 ]);
 
 interface FinanceStatementsPeriodLike {
+  regime?: 'tt133' | 'tt99';
   b02?: {
     lines?: ReadonlyArray<{ code: string; amount: string }>;
   };
@@ -1639,6 +1641,48 @@ function selectNonOverlappingOrgHeadcountLines(
   return fyLines.filter((hc) => hc.scope_type === 'work_location');
 }
 
+function selectNonOverlappingOrgCostHeadcountLines(
+  lines: readonly RawHeadcountLineRow[],
+  fiscalYear: number,
+): RawHeadcountLineRow[] {
+  const fyLines = lines.filter((hc) => hc.fiscal_year === fiscalYear);
+  const orgLines = fyLines.filter((hc) => hc.scope_type === 'org');
+  if (orgLines.some((hc) => hc.planned_monthly_gross_vnd !== null)) return orgLines;
+  const deptLines = fyLines.filter((hc) => hc.scope_type === 'department');
+  if (deptLines.some((hc) => hc.planned_monthly_gross_vnd !== null)) return deptLines;
+  const locLines = fyLines.filter((hc) => hc.scope_type === 'work_location');
+  if (locLines.some((hc) => hc.planned_monthly_gross_vnd !== null)) return locLines;
+  return selectNonOverlappingOrgHeadcountLines(lines, fiscalYear);
+}
+
+async function countOpenJobOpeningsForWorkLocation(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  workLocationId: string,
+): Promise<number> {
+  const { rows } = await sql<{ total: number }>`
+    SELECT pg_catalog.count(*)::integer AS total
+    FROM ludy_hr.job_opening jo
+    WHERE jo.org_id = ${orgId}::uuid
+      AND jo.legal_entity_id = ${legalEntityId}::uuid
+      AND jo.status = 'open'
+      AND jo.work_location IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_hr.work_location wl
+        WHERE wl.org_id = ${orgId}::uuid
+          AND wl.legal_entity_id = ${legalEntityId}::uuid
+          AND wl.id = ${workLocationId}::uuid
+          AND (
+            pg_catalog.lower(pg_catalog.btrim(jo.work_location)) = pg_catalog.lower(pg_catalog.btrim(wl.name))
+            OR pg_catalog.lower(pg_catalog.btrim(jo.work_location)) = pg_catalog.lower(pg_catalog.btrim(wl.code))
+          )
+      )
+  `.execute(trx);
+  return Number(rows[0]?.total ?? 0);
+}
+
 async function safeFinanceCrossQuery<T>(
   ctx: Pick<QueryContext, 'query'>,
   name: string,
@@ -1732,12 +1776,19 @@ async function loadReadOnlyFinanceBridge(
 
   let ytdLedgerRevenueVnd: string | null = null;
   if (statementsRes.ok && statementsRes.value.b02?.lines) {
-    const netRevLine = statementsRes.value.b02.lines.find((line) => line.code === '10');
-    if (netRevLine) {
-      const ytd = money(netRevLine.amount);
-      if (ytd.greaterThan(ZERO)) {
-        ytdLedgerRevenueVnd = dongStr(ytd);
+    // Match modules/finance/src/domain/overview.ts (B02_ROLES): net revenue + financial income + other income.
+    const revCodes =
+      statementsRes.value.regime === 'tt99'
+        ? new Set(['10', '21', '22', '31'])
+        : new Set(['10', '21', '31']);
+    let ytdSum = ZERO;
+    for (const line of statementsRes.value.b02.lines) {
+      if (revCodes.has(line.code)) {
+        ytdSum = ytdSum.plus(money(line.amount));
       }
+    }
+    if (ytdSum.greaterThan(ZERO)) {
+      ytdLedgerRevenueVnd = dongStr(ytdSum);
     }
   }
 
@@ -2193,6 +2244,7 @@ async function computeBudgetForecastSnapshotInner(
             'scheduled_hours_per_day',
             'probation_end_on',
             'probation_wage',
+            'created_at',
           ])
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', legalEntityId)
@@ -2225,6 +2277,7 @@ async function computeBudgetForecastSnapshotInner(
           .selectFrom('ludy_hr.probation_review')
           .select([
             'employee_id',
+            'period_start',
             'probation_end_on',
             'period_end',
             'decision',
@@ -2444,9 +2497,20 @@ async function computeBudgetForecastSnapshotInner(
     const empAddenda = addendaByEmp.get(emp.id) ?? [];
     const empAllowances = allowanceRowsByEmp.get(emp.id) ?? [];
 
+    const termsAscForReview = history.map((h) => ({
+      effectiveFrom: isoDate(h.effective_from),
+      probationEndOn: h.probation_end_on ? isoDate(h.probation_end_on) : null,
+      createdAt:
+        h.created_at instanceof Date ? h.created_at.toISOString() : String(h.created_at),
+    }));
+
     let endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
     let probationEndOn = current.probation_end_on ? isoDate(current.probation_end_on) : null;
-    const probReview = latestProbationByEmp.get(emp.id);
+    const rawProbReview = latestProbationByEmp.get(emp.id);
+    const probReview =
+      rawProbReview && isProbationReviewStillActive(rawProbReview, termsAscForReview)
+        ? rawProbReview
+        : undefined;
     if (probReview) {
       if (probReview.decision === 'extend' && probReview.extended_until) {
         const ext = isoDate(probReview.extended_until);
@@ -2458,6 +2522,19 @@ async function computeBudgetForecastSnapshotInner(
           ? isoDate(probReview.probation_end_on)
           : isoDate(probReview.period_end);
         endedOn = termDate;
+      }
+    }
+
+    // Cap probationEndOn if a later non-probation employment row converts the employee earlier.
+    if (probationEndOn !== null) {
+      const currentEff = isoDate(current.effective_from);
+      const earlyConversion = history.find((h) => {
+        const hEff = isoDate(h.effective_from);
+        return hEff > currentEff && h.probation_end_on === null && hEff <= probationEndOn!;
+      });
+      if (earlyConversion) {
+        const capped = prevIsoDay(isoDate(earlyConversion.effective_from));
+        probationEndOn = capped < baseRefDate ? null : capped;
       }
     }
 
@@ -2871,7 +2948,7 @@ async function computeBudgetForecastSnapshotInner(
     fiscalYear,
   );
   for (const fy of touchedFiscalYears) {
-    for (const hc of selectNonOverlappingOrgHeadcountLines(headcountLinesRaw, fy)) {
+    for (const hc of selectNonOverlappingOrgCostHeadcountLines(headcountLinesRaw, fy)) {
       nonOverlappingOrgHcIds.add(hc.id);
     }
   }
@@ -3605,14 +3682,20 @@ async function maybeEmitHiringBudgetAlert(
     linesQ = linesQ.where('department_id', 'is', null).where('work_location_id', 'is', null);
   }
 
-  const [linesAgg, empAgg, openAgg] = await Promise.all([
+  const [linesAgg, empAgg, openTotal] = await Promise.all([
     linesQ.executeTakeFirst(),
     empQ.executeTakeFirst(),
-    openQ.executeTakeFirst(),
+    saved.scope_type === 'work_location' && saved.work_location_id
+      ? countOpenJobOpeningsForWorkLocation(
+          ctx.trx,
+          ctx.orgId,
+          saved.legal_entity_id,
+          saved.work_location_id,
+        )
+      : openQ.executeTakeFirst().then((r) => Number(r?.open_total ?? 0)),
   ]);
   const approvedTotal = Number(linesAgg?.approved_total ?? 0);
   const activeTotal = Number(empAgg?.active_total ?? 0);
-  const openTotal = saved.scope_type === 'work_location' ? 0 : Number(openAgg?.open_total ?? 0);
 
   if (activeTotal + openTotal > approvedTotal) {
     let departmentManagerUserId: string | null = null;
@@ -3820,6 +3903,7 @@ export const budgetAdvisoryCheck = defineQuery({
           id: string;
           legal_entity_id: string;
           department_id: string | null;
+          work_location: string | null;
           region: string;
           budget_min_wage: string | null;
           budget_max_wage: string | null;
@@ -3842,6 +3926,7 @@ export const budgetAdvisoryCheck = defineQuery({
           'id',
           'legal_entity_id',
           'department_id',
+          'work_location',
           'region',
           'budget_min_wage',
           'budget_max_wage',
@@ -3949,9 +4034,13 @@ export const budgetAdvisoryCheck = defineQuery({
         openingRow?.budget_min_wage ??
         '0';
       const unitGross = money(unitGrossRaw).toDecimalPlaces(0);
-      // Avoid double-counting candidates on this opening who already have a counted live offer in currentCommittedPayroll.
+      // Only subtract live offers already counted inside the chosen baseline
+      // (branch splits omit committedOffers; dept splits include offers only for that department).
+      const baselineIncludesOpeningOffers =
+        !useLocBudget &&
+        (!useDeptBudget || (openingRow !== undefined && openingRow.department_id === departmentId));
       let alreadyCountedOffersForOpening = 0;
-      if (openingRow) {
+      if (openingRow && baselineIncludesOpeningOffers) {
         const offerAgg = await ctx.trx
           .selectFrom('ludy_hr.job_offer as jo')
           .innerJoin('ludy_hr.candidate as c', (j) =>
@@ -3999,11 +4088,7 @@ export const budgetAdvisoryCheck = defineQuery({
         }
         proposedIncrementalCost = unitCost.times(incrementalHeadcountForCost);
       }
-      // Avoid double-counting an already-open job opening row when checking headcount slots.
-      proposedHeadcountDelta =
-        openingRow?.status === 'open'
-          ? Math.max(0, input.proposedHeadcount - 1)
-          : input.proposedHeadcount;
+      proposedHeadcountDelta = input.proposedHeadcount;
     } else if (runRow) {
       let runLinesQ = ctx.trx
         .selectFrom('ludy_hr.payroll_line as pl')
@@ -4080,12 +4165,38 @@ export const budgetAdvisoryCheck = defineQuery({
       empCountQ = empCountQ.where('home_location_id', '=', workLocationId);
     }
 
-    const [empCountRow, openCountRow] = await Promise.all([
+    const [empCountRow, openJobOpeningCount, locMeta] = await Promise.all([
       empCountQ.executeTakeFirst(),
-      openCountQ.executeTakeFirst(),
+      hcUsesLoc && workLocationId
+        ? countOpenJobOpeningsForWorkLocation(ctx.trx, ctx.orgId, legalEntityId, workLocationId)
+        : openCountQ.executeTakeFirst().then((r) => Number(r?.total ?? 0)),
+      hcUsesLoc && workLocationId
+        ? ctx.trx
+            .selectFrom('ludy_hr.work_location')
+            .select(['name', 'code'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('id', '=', workLocationId)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
     ]);
     const activeHeadcount = Number(empCountRow?.total ?? 0);
-    const openJobOpeningCount = hcUsesLoc ? 0 : Number(openCountRow?.total ?? 0);
+
+    // Only subtract 1 from proposedHeadcountDelta when this open job_opening was actually counted in openJobOpeningCount.
+    if (input.targetKind === 'job_opening' && openingRow?.status === 'open') {
+      const openingLocTrimmed = openingRow.work_location?.trim().toLowerCase() ?? '';
+      const openingCountedInScope = hcUsesDept
+        ? openingRow.department_id === departmentId
+        : hcUsesLoc
+          ? openingLocTrimmed.length > 0 &&
+            locMeta !== undefined &&
+            (openingLocTrimmed === locMeta.name.trim().toLowerCase() ||
+              openingLocTrimmed === locMeta.code.trim().toLowerCase())
+          : true;
+      if (openingCountedInScope) {
+        proposedHeadcountDelta = Math.max(0, input.proposedHeadcount - 1);
+      }
+    }
     const remainingSlotsBefore = hasConfiguredHeadcount
       ? approvedHeadcount - activeHeadcount - openJobOpeningCount
       : 0;
