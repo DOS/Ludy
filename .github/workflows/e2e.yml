@@ -458,6 +458,8 @@ jobs:
           # A Step 0 invariant-test-only pull request (#11457) skipped Playwright on purpose (protected.yml and ci.yml still run in full).
           if [ "$INVARIANT_ONLY" = true ]; then
             echo "Invariant-test-only pull request: Playwright was skipped (tools/ci/path-fast-paths.mjs)."
+            test "$SHARDS" = skipped || test "$SHARDS" = success
+            test "$AI" = skipped || test "$AI" = success
             exit 0
           fi
           echo "Playwright shards: $SHARDS, AI stack: $AI"

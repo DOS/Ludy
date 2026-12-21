@@ -25,6 +25,7 @@ const PROTECTED_HEADS = new Set(['dev', 'main', 'release']);
 const WEB_AFFECTING = [
   /^apps\/web(?:\/|$)/,
   /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|\.dockerignore|tsconfig\.base\.json)$/,
+  /^(?:apps\/)?\.gitattributes$/, // git checkout attributes covering apps/web
   /^patches(?:\/|$)/, // apps/web/Dockerfile copies patches/ for pnpm patchedDependencies
   /^tools\/install-git-hooks\.mjs$/, // apps/web/Dockerfile copies the root prepare script
   /^\.github\/workflows\/ci\.yml$/,
@@ -54,7 +55,7 @@ export function canSkipWeb(paths) {
 export function isInvariantTestPath(path) {
   if (typeof path !== 'string' || !/^[\w./-]+$/.test(path)) return false;
   if (path.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
-  if (/(?:^|\/)(?:AGENTS|CLAUDE)\.md$/.test(path)) return false;
+  if (/\.md$/i.test(path)) return false;
   return /^(?:(?:apps|packages|modules)\/[\w.-]+\/)?test\/invariant\/[\w./-]+$/.test(path);
 }
 

@@ -31,6 +31,8 @@ describe('marketing site path classifier (#11457)', () => {
       '.npmrc',
       '.dockerignore',
       'tsconfig.base.json',
+      '.gitattributes',
+      'apps/.gitattributes',
       'patches/exceljs.patch',
       'tools/install-git-hooks.mjs',
       '.github/workflows/ci.yml',
@@ -95,7 +97,10 @@ describe('invariant-test-only path classifier (#11457)', () => {
       'apps/kernel/src/http.ts',
       'apps/kernel/test/auth.db.test.ts',
       'apps/kernel/test/invariant/AGENTS.md',
+      'apps/kernel/test/invariant/AGENTS.override.md',
       'apps/kernel/test/invariant/CLAUDE.md',
+      'apps/kernel/test/invariant/GEMINI.md',
+      'apps/kernel/test/invariant/README.MD',
       'e2e/test/invariant/fake.spec.ts',
       'supabase/migrations/20261221000000_ludy_x.sql',
       'tools/ci/path-fast-paths.mjs',
@@ -210,6 +215,8 @@ describe('workflow wiring for path fast-paths (#11457)', () => {
     expect(gate).toContain('INVARIANT_ONLY: ${{ needs.changes.outputs.invariant_only }}');
     const run = gate.slice(gate.indexOf('run: |'));
     expect(run.indexOf('test "$CHANGES" = success')).toBeLessThan(run.indexOf('if [ "$INVARIANT_ONLY" = true ]; then'));
-    expect(run).toMatch(/if \[ "\$INVARIANT_ONLY" = true \]; then\n\s+echo "[^"\n]*"\n\s+exit 0\n\s+fi\n/);
+    expect(run).toContain('if [ "$INVARIANT_ONLY" = true ]; then');
+    expect(run).toContain('test "$SHARDS" = skipped || test "$SHARDS" = success');
+    expect(run).toContain('test "$AI" = skipped || test "$AI" = success');
   });
 });
