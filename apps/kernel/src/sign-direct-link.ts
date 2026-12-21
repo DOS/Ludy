@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
   zSignDirectFormField,
+  zSignDirectIntakeSchema,
   zSignDirectOtpRequestInput,
   zSignDirectOtpVerifyInput,
   zSignDirectPdfInput,
@@ -14,6 +15,7 @@ import {
   zSignDirectViewInput,
   zSignToken,
   type SignDirectFormField,
+  type SignDirectIntakeField,
   type SignDirectOtpRequestResult,
   type SignDirectOtpVerifyResult,
   type SignDirectStartResult,
@@ -90,6 +92,7 @@ type SqlDirectResolveRow =
       fieldCount: number;
       mergeVariables?: unknown;
       formFields?: unknown;
+      intakeSchema?: unknown;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
@@ -122,6 +125,9 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
   }
   if (row.code === 'SIGN_INVALID_FIELD_VALUE') {
     throw new DomainError('SIGN_INVALID_FIELD_VALUE', status, message);
+  }
+  if (row.code === 'SIGN_INVALID_INTAKE_VALUE') {
+    throw new DomainError('SIGN_INVALID_INTAKE_VALUE', status, message);
   }
   throw new DomainError(row.code ?? 'VALIDATION', status, message);
 }
@@ -236,6 +242,9 @@ export async function runSignDirectView(
       })
     : [];
 
+  const parsedIntakeSchema = zSignDirectIntakeSchema.safeParse(resolved.intakeSchema);
+  const intakeSchema: SignDirectIntakeField[] | null = parsedIntakeSchema.success ? parsedIntakeSchema.data : null;
+
   return {
     status: 'ok',
     view: {
@@ -258,6 +267,7 @@ export async function runSignDirectView(
         ? resolved.mergeVariables.filter((x): x is string => typeof x === 'string')
         : [],
       formFields,
+      intakeSchema,
       hasCountersigner: Boolean(resolved.hasCountersigner),
       countersignerRoleLabel: resolved.countersignerRoleLabel ?? null,
       sharedSummary: parseSharedSummary(resolved.sharedSummary ?? null, resolved.pageCount),
@@ -470,12 +480,20 @@ export async function runSignDirectStart(
       }
     }
   }
+  if (parsed.data.intakeValues) {
+    for (const [k, v] of Object.entries(parsed.data.intakeValues)) {
+      if (k.includes('\u0000') || v.includes('\u0000')) {
+        return { status: 'validation_error', message: 'NUL is not allowed' };
+      }
+    }
+  }
 
   const signingToken = generateRawSigningToken();
   const signingTokenSha256 = hashSigningToken(signingToken);
   const claimHash = parsed.data.otpSessionToken ? hashSigningToken(parsed.data.otpSessionToken) : null;
   const mergeValuesJson = parsed.data.mergeValues !== undefined ? JSON.stringify(parsed.data.mergeValues) : null;
   const fieldValuesJson = parsed.data.fieldValues !== undefined ? JSON.stringify(parsed.data.fieldValues) : null;
+  const intakeValuesJson = parsed.data.intakeValues !== undefined ? JSON.stringify(parsed.data.intakeValues) : null;
 
   type SqlDirectStartRow =
     | { status: 'not_found' }
@@ -494,6 +512,26 @@ export async function runSignDirectStart(
     | null;
 
   const res = await runtime.orgless(async (db) => {
+    if (intakeValuesJson !== null) {
+      const { rows } = await sql<{ result: SqlDirectStartRow }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy_sign.direct_intake_values', ${intakeValuesJson}, true) AS _v
+        )
+        SELECT ludy_sign.public_direct_start(
+          ${tokenHash},
+          ${parsed.data.name},
+          ${parsed.data.email ?? null},
+          ${claimHash},
+          ${signingTokenSha256},
+          ${mergeValuesJson}::jsonb,
+          ${signIpHash(meta.ip)},
+          ${sanitizeSignUserAgent(meta.userAgent)},
+          ${fieldValuesJson}::jsonb
+        ) AS result
+        FROM _cfg
+      `.execute(db);
+      return rows[0]?.result ?? { status: 'not_found' as const };
+    }
     if (fieldValuesJson !== null) {
       const { rows } = await sql<{ result: SqlDirectStartRow }>`
         SELECT ludy_sign.public_direct_start(

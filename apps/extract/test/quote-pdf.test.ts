@@ -9,7 +9,7 @@ import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { extractImages, extractText, getDocumentProxy } from 'unpdf';
 import { quoteFonts } from '../../../modules/crm/src/pdf/fonts.ts';
-import { renderQuotePdf, vnDate, vnNumber, wrap, type QuoteDocument } from '../../../modules/crm/src/pdf/quote-document.ts';
+import { formatPdfDate, formatPdfNumber, renderQuotePdf, sentQuotePdfSha256, vnDate, vnNumber, wrap, type QuoteDocument } from '../../../modules/crm/src/pdf/quote-document.ts';
 import { A4_HEIGHT, A4_WIDTH, PdfDocument } from '../../../modules/crm/src/pdf/writer.ts';
 
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -376,6 +376,115 @@ describe('the quote document', () => {
     const text = squash(pages[0] as string);
     expect(text.split(squash(hostile).slice(0, 30)).length - 1).toBeGreaterThanOrEqual(3);
     expect(Buffer.from(renderQuotePdf(document)).toString('latin1')).not.toContain('app.alert');
+  });
+
+  it('renders an English USD quote PDF for global orgs without VN-only VAT/MST boilerplate (#11194)', async () => {
+    expect(formatPdfNumber('1234567.5', 'en', 2)).toBe('1,234,567.50');
+    expect(formatPdfNumber('1250', 'en', 2)).toBe('1,250.00');
+    expect(formatPdfNumber('2.5', 'en', 0)).toBe('2.5');
+    expect(formatPdfDate('2026-11-29', 'en')).toBe('Nov 29, 2026');
+
+    const globalDoc: QuoteDocument = {
+      ...sample(
+        {
+          currency: 'USD',
+          number: 'BG-2026-0042',
+          subtotal: '2501.00',
+          vatAmount: '0.00',
+          total: '2501.00',
+          notes: 'Net 15 payment terms.',
+          terms: 'Quote valid for 14 days.',
+          lines: [
+            {
+              lineNo: 1,
+              kind: 'item',
+              description: 'Annual advisory retainer',
+              unit: 'month',
+              quantity: '2',
+              unitPrice: '1250.50',
+              discountPercent: '0',
+              vatRate: '0%',
+              amount: '2501.00',
+              vatAmount: '0.00',
+              stockItemId: null,
+            },
+          ],
+          lineCount: 1,
+        },
+        0,
+      ),
+      currency: 'USD',
+      localizationPack: 'global',
+      seller: {
+        name: 'Acme Global LLC',
+        taxCode: null,
+        address: '548 Market St, San Francisco, CA',
+        phone: '+1 415 555 0100',
+        email: 'sales@acme.test',
+        bankNote: 'Wire Routing 021000021, Account 987654321',
+      },
+      buyer: {
+        name: 'Northwind Inc.',
+        taxCode: null,
+        address: '100 Main St, Austin, TX',
+        phone: null,
+        email: 'ap@northwind.test',
+      },
+      issuedOn: '2026-11-15',
+    };
+
+    const bytes = renderQuotePdf(globalDoc);
+    const { pages, totalPages } = await read(bytes);
+    expect(totalPages).toBe(1);
+    const text = squash(pages[0] as string);
+    for (const expected of [
+      'Acme Global LLC',
+      'QUOTE',
+      'No.: BG-2026-0042',
+      'Issue date: Nov 15, 2026',
+      'Valid until: Nov 29, 2026',
+      'To:',
+      'Northwind Inc.',
+      'Annual advisory retainer',
+      'Unit price',
+      'Amount',
+      '1,250.50',
+      '2,501.00',
+      'Total (USD)',
+      'Currency: US Dollar (USD)',
+      'Notes',
+      'Terms & Conditions',
+      'Payment Details',
+      'Page 1/1',
+    ]) {
+      expect(text, expected).toContain(expected);
+    }
+    expect(text).not.toContain('BÁO GIÁ');
+    expect(text).not.toContain('Tổng cộng');
+    expect(text).not.toContain('đồng Việt Nam');
+    expect(text).not.toContain('Mã số thuế');
+    expect(text).not.toContain('Tax ID');
+    expect(text).not.toContain('Thuế GTGT');
+    expect(text).not.toContain('Tax (');
+
+    // Deterministic sentQuotePdfSha256 matches renderQuotePdf bytes for global USD quotes.
+    const expectedSha = createHash('sha256').update(bytes).digest('hex');
+    expect(sentQuotePdfSha256(globalDoc)).toBe(expectedSha);
+
+    // Non-zero tax on a global org still shows the Tax column and English tax row.
+    const taxedGlobal: QuoteDocument = {
+      ...globalDoc,
+      quote: {
+        ...globalDoc.quote,
+        vatAmount: '250.10',
+        total: '2751.10',
+        lines: [{ ...globalDoc.quote.lines[0]!, vatRate: '10%', vatAmount: '250.10' }],
+      },
+    };
+    const taxedText = squash((await read(renderQuotePdf(taxedGlobal))).pages[0] as string);
+    expect(taxedText).toContain('Tax (10%)');
+    expect(taxedText).toContain('250.10');
+    expect(taxedText).toContain('2,751.10');
   });
 });
 

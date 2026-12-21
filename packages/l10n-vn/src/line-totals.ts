@@ -35,6 +35,8 @@ export interface LineTotalsInput {
   // Percent off the line, 0 to 100; omitted means none.
   discountPercent?: string | undefined;
   vatRate: string;
+  // Currency minor units (0 for VND/JPY/KRW, 2 for USD/EUR/SGD, up to 4); omitted defaults to 0 (whole dong).
+  minorUnits?: number | undefined;
 }
 
 export interface LineTotals {
@@ -62,9 +64,11 @@ export function computeLineTotals(line: LineTotalsInput): LineTotals {
   const unitPrice = parseLineDecimal(line.unitPrice, 'unitPrice', true);
   const discount = line.discountPercent === undefined ? money(0) : parseLineDecimal(line.discountPercent, 'discountPercent', false);
   if (discount.greaterThan(100)) throw new RangeError(`Invalid discountPercent: ${line.discountPercent}`);
+  const scale = line.minorUnits ?? 0;
+  if (!Number.isInteger(scale) || scale < 0 || scale > 4) throw new RangeError(`Invalid minorUnits: ${line.minorUnits}`);
   const gross = quantity.times(unitPrice);
-  const amount = gross.times(money(100).minus(discount)).dividedBy(100).toDecimalPlaces(0);
-  const vat = amount.times(ratePercent(rate)).dividedBy(100).toDecimalPlaces(0);
+  const amount = gross.times(money(100).minus(discount)).dividedBy(100).toDecimalPlaces(scale);
+  const vat = amount.times(ratePercent(rate)).dividedBy(100).toDecimalPlaces(scale);
   return { vatRate: rate, amount: toMoney(amount), vatAmount: toMoney(vat) };
 }
 
