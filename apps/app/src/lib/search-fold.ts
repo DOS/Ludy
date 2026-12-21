@@ -25,7 +25,7 @@ export interface MarkedPart {
 // A word starts with a letter or digit and keeps the combining marks (decomposed Vietnamese, "họp") and invisible format characters that follow,
 // so a word pasted in NFD stays one word.
 const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}\p{Cf}]*/gu;
-// At most this many distinct typed words count, as on the server.
+// At most this many distinct typed words count (the server takes the first 8 typed words; a repeat adds nothing to mark).
 const MAX_TYPED_WORDS = 8;
 // A typed query is read only this far, so a pasted wall of text costs bounded work.
 const MAX_TYPED_CHARS = 1_000;
