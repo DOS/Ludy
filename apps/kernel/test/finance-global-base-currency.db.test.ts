@@ -406,13 +406,26 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     );
     expect(ledger.trialBalance.balanced).toBe(true);
 
+    // Carry year-end P&L (515/635/6422 -> 911 -> 4212) in USD so TT133 B01 balances with zero unmapped accounts
+    const { proposalId: carryPropId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal_voucher.record', input: { carryResult: { year: 2026, legalEntityId: entityId } } },
+      { actor: asMfa(memberId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: carryPropId, revision: 1 },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
     const statements = await rt.query<FinancialStatements>(
       'finance.statements.period',
-      { period: '2026-10', legalEntityId: entityId },
+      { period: '2026', legalEntityId: entityId },
       { actor: asMfa(ownerId), orgId },
     );
     expect(statements.currency).toBe('USD');
     expect(statements.b01.balanced).toBe(true);
+    expect(statements.b01.unmapped).toEqual([]);
     expect(statements.b02.lines.length).toBeGreaterThan(0);
     expect(statements.b03).toBeDefined();
   });
