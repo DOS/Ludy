@@ -35,6 +35,7 @@ import {
   unpublishMeetingMinutesVersion,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { MinutesVersionPublishModal } from './MinutesVersionPublishModal.tsx';
 import {
   canManageMinutesVersions,
@@ -43,7 +44,11 @@ import {
   defaultTranslationTargetFor,
   formatAskEstimateCost,
   formatPublishedMinutesVersionForShare,
+  ITEMS_PER_MEETING_MAX,
+  RESULT_DECISIONS_MAX,
   safeMeetingErrorKey,
+  TRANSLATION_SEGMENT_TEXT_MAX,
+  TRANSLATION_SEGMENTS_MAX,
   translationCodeLabelKey,
   translationLanguageNameKey,
   translationRunErrorCodeKey,
@@ -87,10 +92,94 @@ interface MinutesTranslationCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  scope?: string;
+  epoch?: number;
 };
 
 const EMPTY_VERSIONS: readonly MinutesVersion[] = [];
 const EMPTY_TRANSLATIONS: readonly TranslationView[] = [];
+export const MAX_MINUTES_TRANSLATION_DECISIONS = RESULT_DECISIONS_MAX;
+export const MAX_MINUTES_TRANSLATION_ITEMS = ITEMS_PER_MEETING_MAX;
+export const MAX_MINUTES_TRANSLATION_SEGMENTS = TRANSLATION_SEGMENTS_MAX;
+export const MAX_MINUTES_TRANSLATION_SHARE_TITLE_CODE_POINTS = 200;
+const MAX_TRANSLATION_SEGMENT_CODES = 12;
+
+/**
+ * Fail-closed user binding check: requires a non-empty userId and an exact
+ * match against session.boundUserId() (#11240).
+ */
+export function isStrictlyBoundTranslationUser(
+  bound: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  return (
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    typeof bound === 'string' &&
+    bound.trim().length > 0 &&
+    bound === userId
+  );
+}
+
+function safeRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return Math.max(1, Math.ceil(value));
+}
+
+function sanitizeBoundedDisplayText(
+  raw: unknown,
+  maxCodePoints = TRANSLATION_SEGMENT_TEXT_MAX,
+): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const preBounded = raw.length > maxCodePoints * 2 ? raw.slice(0, maxCodePoints * 2) : raw;
+  const cleaned = sanitizeHermesDisplayLine(preBounded);
+  if (cleaned.length <= maxCodePoints) return cleaned;
+  return Array.from(cleaned).slice(0, maxCodePoints).join('').trim();
+}
+
+function buildBoundedSanitizedPublishedVersion(version: MinutesVersion): MinutesVersion {
+  const rawSegments = Array.isArray(version.segments)
+    ? version.segments.slice(0, MAX_MINUTES_TRANSLATION_SEGMENTS)
+    : [];
+  const segments: MinutesVersion['segments'] = [];
+  let hasSummary = false;
+  let decisionCount = 0;
+  let itemCount = 0;
+  const seenItemKeys = new Set<string>();
+  for (const seg of rawSegments) {
+    if (seg.key === 'summary') {
+      if (hasSummary) continue;
+      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      if (cleaned !== '') {
+        hasSummary = true;
+        segments.push({ key: seg.key, text: cleaned });
+      }
+      continue;
+    }
+    if (seg.key.startsWith('decision:')) {
+      if (decisionCount >= MAX_MINUTES_TRANSLATION_DECISIONS) continue;
+      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      if (cleaned !== '') {
+        decisionCount += 1;
+        segments.push({ key: seg.key, text: cleaned });
+      }
+      continue;
+    }
+    if (seg.key.startsWith('item:')) {
+      if (itemCount >= MAX_MINUTES_TRANSLATION_ITEMS || seenItemKeys.has(seg.key)) continue;
+      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      if (cleaned !== '') {
+        seenItemKeys.add(seg.key);
+        itemCount += 1;
+        segments.push({ key: seg.key, text: cleaned });
+      }
+    }
+  }
+  return {
+    ...version,
+    segments,
+  };
+}
 
 function formatNumberForLocale(value: number, locale: Locale): string {
   try {
@@ -104,12 +193,13 @@ function formatTranslationActionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
+  const waitSeconds = safeRetryAfterSeconds(outcome.retryAfterSeconds);
   if (
     (outcome.reason === 'rate-limited' || outcome.reason === 'summary-busy') &&
-    outcome.retryAfterSeconds
+    waitSeconds !== null
   ) {
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(waitSeconds),
     });
   }
   if (outcome.reason === 'summary-busy') {
@@ -123,43 +213,66 @@ function resolveOriginalSegmentsForStage(
   stage: TranslationStage,
 ): { summary: string; decisions: string[]; items: Array<{ id: string; title: string }> } {
   const view = stage === 'published' ? results?.published : results?.draft;
-  const items = (results?.items ?? [])
-    .filter((item) => item.stage === stage && item.title.trim() !== '')
-    .map((item) => ({ id: item.id, title: item.title }));
+  const items: Array<{ id: string; title: string }> = [];
+  for (const item of results?.items ?? []) {
+    if (items.length >= MAX_MINUTES_TRANSLATION_ITEMS) break;
+    if (item.stage === stage && item.title.trim() !== '') {
+      items.push({ id: item.id, title: item.title });
+    }
+  }
   return {
     summary: view?.summary ?? '',
-    decisions: view?.decisions ?? [],
+    decisions: (view?.decisions ?? []).slice(0, MAX_MINUTES_TRANSLATION_DECISIONS),
     items,
   };
 }
 
-function PublishedVersionDisplay(props: { version: MinutesVersion }) {
+export function PublishedVersionDisplay(props: { version: MinutesVersion }) {
   const palette = usePalette();
-  const byKey = useMemo(
-    () => new Map(props.version.segments.map((s) => [s.key, s.text])),
+  const boundedSegments = useMemo(
+    () =>
+      Array.isArray(props.version.segments)
+        ? props.version.segments.slice(0, MAX_MINUTES_TRANSLATION_SEGMENTS)
+        : [],
     [props.version.segments],
   );
 
-  const summary = byKey.get('summary');
+  const summary = useMemo(() => {
+    for (const seg of boundedSegments) {
+      if (seg.key === 'summary') {
+        return sanitizeBoundedDisplayText(seg.text);
+      }
+    }
+    return '';
+  }, [boundedSegments]);
+
   const decisions = useMemo(() => {
     const out: string[] = [];
-    for (const seg of props.version.segments) {
-      if (seg.key.startsWith('decision:') && seg.text.trim() !== '') {
-        out.push(seg.text);
+    for (const seg of boundedSegments) {
+      if (out.length >= MAX_MINUTES_TRANSLATION_DECISIONS) break;
+      if (!seg.key.startsWith('decision:')) continue;
+      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      if (cleaned !== '') {
+        out.push(cleaned);
       }
     }
     return out;
-  }, [props.version.segments]);
+  }, [boundedSegments]);
 
   const items = useMemo(() => {
     const out: Array<{ key: string; text: string }> = [];
-    for (const seg of props.version.segments) {
-      if (seg.key.startsWith('item:') && seg.text.trim() !== '') {
-        out.push({ key: seg.key, text: seg.text });
+    const seenKeys = new Set<string>();
+    for (const seg of boundedSegments) {
+      if (out.length >= MAX_MINUTES_TRANSLATION_ITEMS) break;
+      if (!seg.key.startsWith('item:') || seenKeys.has(seg.key)) continue;
+      const cleaned = sanitizeBoundedDisplayText(seg.text);
+      if (cleaned !== '') {
+        seenKeys.add(seg.key);
+        out.push({ key: seg.key, text: cleaned });
       }
     }
     return out;
-  }, [props.version.segments]);
+  }, [boundedSegments]);
 
   return (
     <View
@@ -205,38 +318,54 @@ function PublishedVersionDisplay(props: { version: MinutesVersion }) {
   );
 }
 
-function PrivateTranslationDisplay(props: {
+export function PrivateTranslationDisplay(props: {
   translation: TranslationView;
   original: { summary: string; decisions: string[]; items: Array<{ id: string; title: string }> };
 }) {
   const palette = usePalette();
-  const byKey = useMemo(
-    () => new Map<string, TranslationSegment>(props.translation.segments.map((s) => [s.key, s])),
-    [props.translation.segments],
-  );
+  const byKey = useMemo(() => {
+    const map = new Map<string, TranslationSegment>();
+    const boundedSegments = Array.isArray(props.translation.segments)
+      ? props.translation.segments.slice(0, MAX_MINUTES_TRANSLATION_SEGMENTS)
+      : [];
+    for (const seg of boundedSegments) {
+      if (typeof seg.key === 'string' && !map.has(seg.key)) {
+        map.set(seg.key, seg);
+      }
+    }
+    return map;
+  }, [props.translation.segments]);
 
   function renderSegmentLine(segKey: string, originalText: string, prefix = '') {
     const seg = byKey.get(segKey);
     if (!seg) return null;
+    const uniqueCodes = Array.from(new Set(Array.isArray(seg.codes) ? seg.codes : [])).slice(
+      0,
+      MAX_TRANSLATION_SEGMENT_CODES,
+    );
     if (seg.state === 'refused') {
+      const safeOriginal = sanitizeBoundedDisplayText(originalText);
+      if (safeOriginal === '') return null;
       return (
         <View key={segKey} style={{ gap: 4 }}>
-          <Body>{`${prefix}${originalText}`}</Body>
+          <Body>{`${prefix}${safeOriginal}`}</Body>
           <View style={styles.actionsRow}>
             <Badge label={t('meetings.detail.translation.refusedOriginal')} tone="warn" />
-            {seg.codes.map((code) => (
+            {uniqueCodes.map((code) => (
               <Badge key={code} label={t(translationCodeLabelKey(code))} tone="warn" />
             ))}
           </View>
         </View>
       );
     }
+    const safeTranslated = sanitizeBoundedDisplayText(seg.text);
+    if (safeTranslated === '') return null;
     return (
       <View key={segKey} style={{ gap: 4 }}>
-        <Body>{`${prefix}${seg.text}`}</Body>
-        {seg.state === 'warn' || seg.codes.length > 0 ? (
+        <Body>{`${prefix}${safeTranslated}`}</Body>
+        {seg.state === 'warn' || uniqueCodes.length > 0 ? (
           <View style={styles.actionsRow}>
-            {seg.codes.map((code) => (
+            {uniqueCodes.map((code) => (
               <Badge key={code} label={t(translationCodeLabelKey(code))} tone="warn" />
             ))}
           </View>
@@ -245,13 +374,16 @@ function PrivateTranslationDisplay(props: {
     );
   }
 
-  const summaryNode = props.original.summary.trim()
-    ? renderSegmentLine('summary', props.original.summary)
+  const safeSummaryOriginal = sanitizeBoundedDisplayText(props.original.summary);
+  const summaryNode = safeSummaryOriginal
+    ? renderSegmentLine('summary', safeSummaryOriginal)
     : null;
-  const decisionNodes = props.original.decisions
+  const boundedDecisions = props.original.decisions.slice(0, MAX_MINUTES_TRANSLATION_DECISIONS);
+  const decisionNodes = boundedDecisions
     .map((d, i) => renderSegmentLine(`decision:${i}`, d, '- '))
     .filter((n): n is NonNullable<typeof n> => n !== null);
-  const itemNodes = props.original.items
+  const boundedItems = props.original.items.slice(0, MAX_MINUTES_TRANSLATION_ITEMS);
+  const itemNodes = boundedItems
     .map((it) => renderSegmentLine(`item:${it.id}`, it.title, '- '))
     .filter((n): n is NonNullable<typeof n> => n !== null);
 
@@ -271,9 +403,11 @@ function PrivateTranslationDisplay(props: {
         <Badge label={t(translationLanguageNameKey(props.translation.to))} tone="info" />
       </View>
       {props.translation.stale ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.detail.translation.staleNotice')}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+          <Banner tone="warn">
+            <Body tone="warning">{t('meetings.detail.translation.staleNotice')}</Body>
+          </Banner>
+        </View>
       ) : null}
       {summaryNode ? (
         <View style={{ gap: 4 }}>
@@ -334,7 +468,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const currentScope = `${serverUrl}\0${orgSlug}\0${userId ?? ''}\0${meetingId}`;
 
   const defaultStage: TranslationStage = hasPublishedMinutes ? 'published' : 'draft';
   const [selectedStage, setSelectedStage] = useState<TranslationStage>(defaultStage);
@@ -354,25 +488,137 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     text: string;
   } | null>(null);
   const [runIdsByLanguage, setRunIdsByLanguage] = useState<Record<string, string>>({});
+  const [versionsRetrying, setVersionsRetrying] = useState(false);
+  const [translationsRetrying, setTranslationsRetrying] = useState(false);
+  const [statusRetrying, setStatusRetrying] = useState(false);
+  const [, setSessionBindRevision] = useState(0);
 
   const mountedRef = useRef(true);
   const translateActingRef = useRef(false);
   const translateSeqRef = useRef(0);
   const unpublishActingRef = useRef(false);
   const unpublishSeqRef = useRef(0);
+  const unpublishAlertOpenRef = useRef(false);
+  const unpublishAlertSeqRef = useRef(0);
   const shareActingRef = useRef(false);
   const shareSeqRef = useRef(0);
+  const versionsRefetchingRef = useRef(false);
+  const versionsRetrySeqRef = useRef(0);
+  const translationsRefetchingRef = useRef(false);
+  const translationsRetrySeqRef = useRef(0);
+  const statusRefetchingRef = useRef(false);
+  const statusRetrySeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
   const hasPublishedMinutesRef = useRef(hasPublishedMinutes);
+  const accessFenceRef = useRef({ accessRevoked, resultsRestricted });
+  accessFenceRef.current = { accessRevoked, resultsRestricted };
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
 
+  const effectiveStage: TranslationStage =
+    isRecorder && hasDraftMinutes && selectedStage === 'draft'
+      ? 'draft'
+      : hasPublishedMinutes
+        ? 'published'
+        : 'draft';
+
+  const versionsQueryKey = useMemo(
+    () => ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+  const translationsQueryKey = useMemo(
+    () => ['meetings', 'translations', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+  const statusScopeQueryKey = useMemo(
+    () => ['meetings', 'translation-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+  const statusQueryKey = useMemo(
+    () =>
+      [
+        'meetings',
+        'translation-status',
+        serverUrl,
+        orgSlug,
+        userId ?? '',
+        meetingId,
+        effectiveStage,
+        pickedTarget ?? '',
+      ] as const,
+    [serverUrl, orgSlug, userId, meetingId, effectiveStage, pickedTarget],
+  );
+
+  function purgeCardQueries(
+    versionsKey: readonly unknown[],
+    translationsKey: readonly unknown[],
+    statusPrefixKey: readonly unknown[],
+  ) {
+    for (const target of [
+      { queryKey: versionsKey, exact: true },
+      { queryKey: translationsKey, exact: true },
+      { queryKey: statusPrefixKey, exact: false },
+    ]) {
+      try {
+        void Promise.resolve(qc.cancelQueries(target)).catch(() => undefined);
+      } catch {
+        // Never block scope teardown or revocation on synchronous cancel failures.
+      }
+      try {
+        qc.removeQueries(target);
+      } catch {
+        // Never block scope teardown or revocation on synchronous cache purge failures.
+      }
+    }
+  }
+
+  function resetTransientState() {
+    translateActingRef.current = false;
+    translateSeqRef.current += 1;
+    unpublishActingRef.current = false;
+    unpublishSeqRef.current += 1;
+    unpublishAlertOpenRef.current = false;
+    unpublishAlertSeqRef.current += 1;
+    shareActingRef.current = false;
+    shareSeqRef.current += 1;
+    versionsRefetchingRef.current = false;
+    versionsRetrySeqRef.current += 1;
+    translationsRefetchingRef.current = false;
+    translationsRetrySeqRef.current += 1;
+    statusRefetchingRef.current = false;
+    statusRetrySeqRef.current += 1;
+    if (!mountedRef.current) return;
+    setPublishModalOpen(false);
+    setTranslatePending(false);
+    setTranslateError(null);
+    setUnpublishPendingLang(null);
+    setVersionNotice(null);
+    setShareBusyMode(null);
+    setShareFeedback(null);
+    setVersionsRetrying(false);
+    setTranslationsRetrying(false);
+    setStatusRetrying(false);
+  }
+
+  function handleScopeRevokedTeardown() {
+    purgeCardQueries(versionsQueryKey, translationsQueryKey, statusScopeQueryKey);
+    resetTransientState();
+    onScopeRevokedRef.current();
+  }
+
+  function handleMeetingNotFoundTeardown() {
+    purgeCardQueries(versionsQueryKey, translationsQueryKey, statusScopeQueryKey);
+    resetTransientState();
+    onMeetingNotFoundRef.current();
+  }
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      resetTransientState();
     };
   }, []);
 
@@ -390,26 +636,17 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    translateActingRef.current = false;
-    translateSeqRef.current += 1;
-    unpublishActingRef.current = false;
-    unpublishSeqRef.current += 1;
-    shareActingRef.current = false;
-    shareSeqRef.current += 1;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
+    resetTransientState();
     setSelectedStage(hasPublishedMinutesRef.current ? 'published' : 'draft');
     setPickedTarget(undefined);
     setActiveVersionLang(null);
-    setPublishModalOpen(false);
-    setTranslatePending(false);
-    setTranslateError(null);
-    setUnpublishPendingLang(null);
-    setVersionNotice(null);
-    setShareBusyMode(null);
-    setShareFeedback(null);
     setRunIdsByLanguage({});
-  }, [currentScope]);
+    return () => {
+      purgeCardQueries(versionsQueryKey, translationsQueryKey, statusScopeQueryKey);
+    };
+  }, [currentScope, versionsQueryKey, translationsQueryKey, statusScopeQueryKey, qc]);
 
   useEffect(() => {
     if (!hasPublishedMinutes) {
@@ -418,13 +655,6 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       setSelectedStage('published');
     }
   }, [hasPublishedMinutes]);
-
-  const effectiveStage: TranslationStage =
-    isRecorder && hasDraftMinutes && selectedStage === 'draft'
-      ? 'draft'
-      : hasPublishedMinutes
-        ? 'published'
-        : 'draft';
 
   useEffect(() => {
     if (!aiEnabled) {
@@ -436,30 +666,73 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }, [aiEnabled]);
 
   useEffect(() => {
+    if (isReadOnly || accessRevoked || resultsRestricted) {
+      resetTransientState();
+      purgeCardQueries(versionsQueryKey, translationsQueryKey, statusScopeQueryKey);
+    }
+  }, [
+    isReadOnly,
+    accessRevoked,
+    resultsRestricted,
+    versionsQueryKey,
+    translationsQueryKey,
+    statusScopeQueryKey,
+    qc,
+  ]);
+
+  const hasStrictUserBinding = isStrictlyBoundTranslationUser(session.boundUserId(), userId);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    const initialState = session.state();
+    let wasOnlineTenant =
+      initialState.status === 'active' &&
+      !initialState.readOnly &&
+      serverUrl.trim().length > 0 &&
+      orgSlug.trim().length > 0 &&
+      initialState.serverUrl === serverUrl &&
+      initialState.orgSlug === orgSlug &&
+      isStrictlyBoundTranslationUser(session.boundUserId(), userId);
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const sameOnlineTenant =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
+        serverUrl.trim().length > 0 &&
+        orgSlug.trim().length > 0 &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
-        translateActingRef.current = false;
-        translateSeqRef.current += 1;
-        unpublishActingRef.current = false;
-        unpublishSeqRef.current += 1;
-        shareActingRef.current = false;
-        shareSeqRef.current += 1;
-        setTranslatePending(false);
-        setUnpublishPendingLang(null);
-        setShareBusyMode(null);
-        setShareFeedback(null);
-        setPublishModalOpen(false);
+        isStrictlyBoundTranslationUser(bound, userId);
+      if (!sameOnlineTenant) {
+        const hadOnlineTenant = wasOnlineTenant;
+        wasOnlineTenant = false;
+        resetTransientState();
+        purgeCardQueries(versionsQueryKey, translationsQueryKey, statusScopeQueryKey);
+        if (hadOnlineTenant && mountedRef.current) {
+          setSessionBindRevision((n) => n + 1);
+        }
+      } else if (!wasOnlineTenant) {
+        wasOnlineTenant = true;
+        if (mountedRef.current) {
+          setSessionBindRevision((n) => n + 1);
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [
+    serverUrl,
+    orgSlug,
+    userId,
+    meetingId,
+    versionsQueryKey,
+    translationsQueryKey,
+    statusScopeQueryKey,
+    qc,
+  ]);
 
   function isSameTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -467,9 +740,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     return (
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
+      serverUrl.trim().length > 0 &&
+      orgSlug.trim().length > 0 &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictlyBoundTranslationUser(bound, userId)
     );
   }
 
@@ -496,35 +771,13 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   useEffect(() => {
     canManageVersionsRef.current = canManageVersions;
   }, [canManageVersions]);
-  const canTranslateCurrentStage = canTranslateStage({
-    stage: effectiveStage,
-    isRecorder,
-    role,
-    accessRevoked,
-  }) && (effectiveStage === 'published' ? hasPublishedMinutes : hasDraftMinutes);
-
-  const versionsQueryKey = useMemo(
-    () => ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-  const translationsQueryKey = useMemo(
-    () => ['meetings', 'translations', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-  const statusQueryKey = useMemo(
-    () =>
-      [
-        'meetings',
-        'translation-status',
-        serverUrl,
-        orgSlug,
-        userId ?? '',
-        meetingId,
-        effectiveStage,
-        pickedTarget ?? '',
-      ] as const,
-    [serverUrl, orgSlug, userId, meetingId, effectiveStage, pickedTarget],
-  );
+  const canTranslateCurrentStage =
+    canTranslateStage({
+      stage: effectiveStage,
+      isRecorder,
+      role,
+      accessRevoked,
+    }) && (effectiveStage === 'published' ? hasPublishedMinutes : hasDraftMinutes);
 
   // Sensitive read (`minutesVersion.get`): works 100% with AI off; never refetches on window focus.
   const versionsQuery = useQuery<MeetingMinutesVersions, QueryReasonError>({
@@ -589,19 +842,21 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        err.retryAfterSeconds = safeRetryAfterSeconds(outcome.retryAfterSeconds);
+        err.scope = activeScope;
+        err.epoch = startEpoch;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           revokedErrRef.current = err;
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
         } else if (outcome.reason === 'not-found') {
           notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
         }
         throw err;
       }
       return outcome.value;
     },
-    enabled: canViewVersions && hasLiveDetail && !isReadOnly,
+    enabled: canViewVersions && hasLiveDetail && !isReadOnly && hasStrictUserBinding,
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -668,13 +923,15 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        err.retryAfterSeconds = safeRetryAfterSeconds(outcome.retryAfterSeconds);
+        err.scope = activeScope;
+        err.epoch = startEpoch;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           revokedErrRef.current = err;
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
         } else if (outcome.reason === 'not-found') {
           notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
         }
         throw err;
       }
@@ -686,7 +943,8 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       !accessRevoked &&
       (hasPublishedMinutes || (isRecorder && hasDraftMinutes)) &&
       hasLiveDetail &&
-      !isReadOnly,
+      !isReadOnly &&
+      hasStrictUserBinding,
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -757,41 +1015,50 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        err.retryAfterSeconds = safeRetryAfterSeconds(outcome.retryAfterSeconds);
+        err.scope = activeScope;
+        err.epoch = startEpoch;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           revokedErrRef.current = err;
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
         } else if (outcome.reason === 'not-found') {
           notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
         }
         throw err;
       }
       return outcome.value;
     },
-    enabled: canTranslateCurrentStage && !resultsRestricted && hasLiveDetail && !isReadOnly,
+    enabled:
+      canTranslateCurrentStage &&
+      !resultsRestricted &&
+      hasLiveDetail &&
+      !isReadOnly &&
+      hasStrictUserBinding,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || scopeRef.current !== currentScope) return;
     for (const err of [versionsQuery.error, translationsQuery.error, statusQuery.error]) {
       if (!err) continue;
+      if (err.scope !== undefined && err.scope !== currentScope) continue;
+      if (err.epoch !== undefined && !isSameTenantEpoch(err.epoch)) continue;
       if (err.reason === 'module-disabled' || err.reason === 'auth') {
         if (revokedErrRef.current !== err) {
           revokedErrRef.current = err;
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
         }
       } else if (err.reason === 'not-found') {
         if (notFoundErrRef.current !== err) {
           notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
         }
       }
     }
-  }, [versionsQuery.error, translationsQuery.error, statusQuery.error]);
+  }, [versionsQuery.error, translationsQuery.error, statusQuery.error, currentScope]);
 
   const publishedVersions = versionsQuery.data?.versions ?? EMPTY_VERSIONS;
   const originalLang: 'vi' | 'en' = versionsQuery.data?.from ?? statusQuery.data?.from ?? meetingLanguage;
@@ -860,8 +1127,102 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     [results, effectiveStage],
   );
 
+  async function handleRetryVersions() {
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      accessRevoked ||
+      resultsRestricted ||
+      versionsQuery.isFetching ||
+      versionsRefetchingRef.current
+    ) {
+      return;
+    }
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    const seq = ++versionsRetrySeqRef.current;
+    versionsRefetchingRef.current = true;
+    setVersionsRetrying(true);
+    try {
+      await versionsQuery.refetch();
+    } catch {
+      // Query error state renders inline; never surface an unhandled rejection from Retry.
+    } finally {
+      if (scopeRef.current === activeScope && versionsRetrySeqRef.current === seq) {
+        versionsRefetchingRef.current = false;
+        if (mountedRef.current) {
+          setVersionsRetrying(false);
+        }
+      }
+    }
+  }
+
+  async function handleRetryTranslations() {
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      accessRevoked ||
+      resultsRestricted ||
+      translationsQuery.isFetching ||
+      translationsRefetchingRef.current
+    ) {
+      return;
+    }
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    const seq = ++translationsRetrySeqRef.current;
+    translationsRefetchingRef.current = true;
+    setTranslationsRetrying(true);
+    try {
+      await translationsQuery.refetch();
+    } catch {
+      // Query error state renders inline; never surface an unhandled rejection from Retry.
+    } finally {
+      if (scopeRef.current === activeScope && translationsRetrySeqRef.current === seq) {
+        translationsRefetchingRef.current = false;
+        if (mountedRef.current) {
+          setTranslationsRetrying(false);
+        }
+      }
+    }
+  }
+
+  async function handleRetryStatus() {
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      accessRevoked ||
+      resultsRestricted ||
+      statusQuery.isFetching ||
+      statusRefetchingRef.current
+    ) {
+      return;
+    }
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    const seq = ++statusRetrySeqRef.current;
+    statusRefetchingRef.current = true;
+    setStatusRetrying(true);
+    try {
+      await statusQuery.refetch();
+    } catch {
+      // Query error state renders inline; never surface an unhandled rejection from Retry.
+    } finally {
+      if (scopeRef.current === activeScope && statusRetrySeqRef.current === seq) {
+        statusRefetchingRef.current = false;
+        if (mountedRef.current) {
+          setStatusRetrying(false);
+        }
+      }
+    }
+  }
+
   async function handleTranslate() {
     if (
+      !mountedRef.current ||
       !canTranslateCurrentStage ||
       !aiEnabled ||
       isReadOnly ||
@@ -872,6 +1233,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const activeScope = currentScope;
     const seq = ++translateSeqRef.current;
     translateActingRef.current = true;
@@ -916,11 +1278,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
           return;
         }
         setTranslateError(formatTranslationActionError(outcome));
@@ -938,8 +1300,12 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       }
 
       await Promise.all([
-        qc.invalidateQueries({ queryKey: translationsQueryKey, exact: true }),
-        qc.invalidateQueries({ queryKey: statusQueryKey, exact: true }),
+        Promise.resolve(qc.invalidateQueries({ queryKey: translationsQueryKey, exact: true })).catch(
+          () => undefined,
+        ),
+        Promise.resolve(qc.invalidateQueries({ queryKey: statusQueryKey, exact: true })).catch(
+          () => undefined,
+        ),
       ]);
     } finally {
       if (scopeRef.current === activeScope && translateSeqRef.current === seq) {
@@ -952,34 +1318,75 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }
 
   function handleConfirmUnpublish(language: TranslationTarget) {
-    if (!canManageVersions || unpublishPendingLang !== null || unpublishActingRef.current) return;
+    if (
+      !mountedRef.current ||
+      !canManageVersions ||
+      isReadOnly ||
+      unpublishPendingLang !== null ||
+      unpublishActingRef.current ||
+      unpublishAlertOpenRef.current
+    ) {
+      return;
+    }
     const activeScope = currentScope;
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const confirmSeq = unpublishSeqRef.current;
+    const alertSeq = ++unpublishAlertSeqRef.current;
+    unpublishAlertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (unpublishAlertSeqRef.current === alertSeq) {
+        unpublishAlertOpenRef.current = false;
+      }
+    };
     const langName = t(translationLanguageNameKey(language));
-    Alert.alert(
-      t('meetings.detail.minutesVersion.unpublishConfirmTitle', { language: langName }),
-      t('meetings.detail.minutesVersion.unpublishConfirmBody', { language: langName }),
-      [
-        { text: t('meetings.detail.minutesVersion.unpublishCancel'), style: 'cancel' },
+    try {
+      Alert.alert(
+        t('meetings.detail.minutesVersion.unpublishConfirmTitle', { language: langName }),
+        t('meetings.detail.minutesVersion.unpublishConfirmBody', { language: langName }),
+        [
+          {
+            text: t('meetings.detail.minutesVersion.unpublishCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.minutesVersion.unpublishConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = unpublishAlertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              if (
+                !stillCurrentAlert ||
+                !mountedRef.current ||
+                !canManageVersionsRef.current ||
+                scopeRef.current !== activeScope ||
+                unpublishSeqRef.current !== confirmSeq ||
+                !isSameOnlineTenantEpoch(startEpoch)
+              ) {
+                return;
+              }
+              void handleExecuteUnpublish(language, activeScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.minutesVersion.unpublishConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            if (
-              !mountedRef.current ||
-              !canManageVersionsRef.current ||
-              scopeRef.current !== activeScope ||
-              unpublishSeqRef.current !== confirmSeq ||
-              !isSameOnlineTenantEpoch(startEpoch)
-            ) {
-              return;
-            }
-            void handleExecuteUnpublish(language, activeScope, startEpoch);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
 
   async function handleExecuteUnpublish(
@@ -1039,11 +1446,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevokedRef.current();
+          handleScopeRevokedTeardown();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFoundRef.current();
+          handleMeetingNotFoundTeardown();
           return;
         }
         setVersionNotice({ tone: 'danger', text: formatTranslationActionError(outcome) });
@@ -1058,10 +1465,14 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         }),
       });
       await Promise.all([
-        qc.invalidateQueries({ queryKey: versionsQueryKey, exact: true }),
-        qc.invalidateQueries({
-          queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
-        }),
+        Promise.resolve(qc.invalidateQueries({ queryKey: versionsQueryKey, exact: true })).catch(
+          () => undefined,
+        ),
+        Promise.resolve(
+          qc.invalidateQueries({
+            queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
+          }),
+        ).catch(() => undefined),
       ]);
     } finally {
       if (scopeRef.current === activeScope && unpublishSeqRef.current === seq) {
@@ -1074,13 +1485,33 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }
 
   async function handleCopyOrShareVersion(mode: 'copy' | 'share') {
-    if (!activePublishedVersion || shareActingRef.current) return;
-    const publishedItems = (results?.items ?? []).filter((item) => item.stage === 'published');
+    if (
+      !mountedRef.current ||
+      !activePublishedVersion ||
+      shareActingRef.current ||
+      accessRevoked ||
+      resultsRestricted ||
+      accessFenceRef.current.accessRevoked ||
+      accessFenceRef.current.resultsRestricted
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantEpoch(startEpoch)) return;
+
+    const safeShareTitle = sanitizeBoundedDisplayText(
+      meetingTitle,
+      MAX_MINUTES_TRANSLATION_SHARE_TITLE_CODE_POINTS,
+    );
+    const safeVersion = buildBoundedSanitizedPublishedVersion(activePublishedVersion);
+    const publishedItems = (results?.items ?? [])
+      .filter((item) => item.stage === 'published')
+      .slice(0, MAX_MINUTES_TRANSLATION_ITEMS);
     const text = formatPublishedMinutesVersionForShare({
-      title: meetingTitle,
+      title: safeShareTitle,
       heldAtLabel,
       place: meetingPlace,
-      version: activePublishedVersion,
+      version: safeVersion,
       publishedItems,
       locale,
     });
@@ -1098,7 +1529,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         if (
           !mountedRef.current ||
           scopeRef.current !== activeScope ||
-          shareSeqRef.current !== seq
+          shareSeqRef.current !== seq ||
+          accessFenceRef.current.accessRevoked ||
+          accessFenceRef.current.resultsRestricted ||
+          !isSameTenantEpoch(startEpoch)
         ) {
           return;
         }
@@ -1110,13 +1544,16 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         return;
       }
       const res = await sharePort.shareText({
-        title: meetingTitle,
+        ...(safeShareTitle ? { title: safeShareTitle } : {}),
         message: text,
       });
       if (
         !mountedRef.current ||
         scopeRef.current !== activeScope ||
-        shareSeqRef.current !== seq
+        shareSeqRef.current !== seq ||
+        accessFenceRef.current.accessRevoked ||
+        accessFenceRef.current.resultsRestricted ||
+        !isSameTenantEpoch(startEpoch)
       ) {
         return;
       }
@@ -1132,7 +1569,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       if (
         !mountedRef.current ||
         scopeRef.current !== activeScope ||
-        shareSeqRef.current !== seq
+        shareSeqRef.current !== seq ||
+        accessFenceRef.current.accessRevoked ||
+        accessFenceRef.current.resultsRestricted ||
+        !isSameTenantEpoch(startEpoch)
       ) {
         return;
       }
@@ -1159,6 +1599,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     return null;
   }
 
+  const renderEpoch = meetingsCache.epoch();
   const estimateCost = statusQuery.data?.estimate?.cost
     ? formatAskEstimateCost(statusQuery.data.estimate.cost, locale)
     : null;
@@ -1200,20 +1641,22 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
           {versionsQuery.isError ? (
             <View style={{ gap: 8 }}>
-              <Banner tone="danger">
-                <Body tone="danger">
-                  {formatTranslationActionError({
-                    reason: versionsQuery.error.reason ?? 'refused',
-                    retryAfterSeconds: versionsQuery.error.retryAfterSeconds,
-                  })}
-                </Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {formatTranslationActionError({
+                      reason: versionsQuery.error.reason ?? 'refused',
+                      retryAfterSeconds: versionsQuery.error.retryAfterSeconds,
+                    })}
+                  </Body>
+                </Banner>
+              </View>
               <View style={{ alignSelf: 'flex-start' }}>
                 <SecondaryButton
                   label={t('meetings.prep.retry')}
-                  busy={versionsQuery.isFetching}
-                  disabled={versionsQuery.isFetching}
-                  onPress={() => void versionsQuery.refetch()}
+                  busy={versionsQuery.isFetching || versionsRetrying}
+                  disabled={versionsQuery.isFetching || versionsRetrying || isReadOnly}
+                  onPress={() => void handleRetryVersions()}
                 />
               </View>
             </View>
@@ -1222,6 +1665,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           {publishedVersions.length > 0 ? (
             <View style={{ gap: 8 }}>
               <View
+                accessibilityRole="radiogroup"
                 accessibilityLabel={t('meetings.detail.minutesVersion.switchLabel')}
                 style={styles.actionsRow}
               >
@@ -1271,11 +1715,18 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
                   </View>
                   <Body tone="muted">{t('meetings.detail.minutesVersion.docxWebHint')}</Body>
                   {shareFeedback ? (
-                    <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
-                      <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                        {shareFeedback.text}
-                      </Body>
-                    </Banner>
+                    <View
+                      accessibilityRole={shareFeedback.tone === 'danger' ? 'alert' : undefined}
+                      accessibilityLiveRegion={
+                        shareFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                      }
+                    >
+                      <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                        <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                          {shareFeedback.text}
+                        </Body>
+                      </Banner>
+                    </View>
                   ) : null}
                 </View>
               ) : null}
@@ -1283,11 +1734,16 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           ) : null}
 
           {versionNotice ? (
-            <Banner tone={versionNotice.tone === 'danger' ? 'danger' : 'info'}>
-              <Body tone={versionNotice.tone === 'danger' ? 'danger' : 'normal'}>
-                {versionNotice.text}
-              </Body>
-            </Banner>
+            <View
+              accessibilityRole={versionNotice.tone === 'danger' ? 'alert' : undefined}
+              accessibilityLiveRegion={versionNotice.tone === 'danger' ? 'assertive' : 'polite'}
+            >
+              <Banner tone={versionNotice.tone === 'danger' ? 'danger' : 'info'}>
+                <Body tone={versionNotice.tone === 'danger' ? 'danger' : 'normal'}>
+                  {versionNotice.text}
+                </Body>
+              </Banner>
+            </View>
           ) : null}
 
           {canManageVersions ? (
@@ -1331,7 +1787,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.detail.translation.stageLabel')}
             </Text>
-            <View style={styles.actionsRow}>
+            <View
+              accessibilityRole="radiogroup"
+              accessibilityLabel={t('meetings.detail.translation.stageLabel')}
+              style={styles.actionsRow}
+            >
               <ChoiceChip
                 label={t('meetings.detail.translation.stagePublished')}
                 selected={effectiveStage === 'published'}
@@ -1359,7 +1819,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.detail.translation.targetLabel')}
             </Text>
-            <View style={styles.actionsRow}>
+            <View
+              accessibilityRole="radiogroup"
+              accessibilityLabel={t('meetings.detail.translation.targetLabel')}
+              style={styles.actionsRow}
+            >
               {offeredTargets.map((lang) => (
                 <ChoiceChip
                   key={lang}
@@ -1377,30 +1841,37 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         ) : null}
 
         {isReadOnly ? (
-          <Banner tone="info">
-            <Body tone="muted">{t('meetings.detail.translation.blocked.offline')}</Body>
-          </Banner>
+          <View accessibilityLiveRegion="polite">
+            <Banner tone="info">
+              <Body tone="muted">{t('meetings.detail.translation.blocked.offline')}</Body>
+            </Banner>
+          </View>
         ) : translationsQuery.isPending ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View
+            accessibilityLiveRegion="polite"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+          >
             <ActivityIndicator accessibilityLabel={t('meetings.detail.translation.loading')} />
             <Body tone="muted">{t('meetings.detail.translation.loading')}</Body>
           </View>
         ) : translationsQuery.isError ? (
           <View style={{ gap: 8 }}>
-            <Banner tone="danger">
-              <Body tone="danger">
-                {formatTranslationActionError({
-                  reason: translationsQuery.error.reason ?? 'refused',
-                  retryAfterSeconds: translationsQuery.error.retryAfterSeconds,
-                })}
-              </Body>
-            </Banner>
+            <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+              <Banner tone="danger">
+                <Body tone="danger">
+                  {formatTranslationActionError({
+                    reason: translationsQuery.error.reason ?? 'refused',
+                    retryAfterSeconds: translationsQuery.error.retryAfterSeconds,
+                  })}
+                </Body>
+              </Banner>
+            </View>
             <View style={{ alignSelf: 'flex-start' }}>
               <SecondaryButton
                 label={t('meetings.prep.retry')}
-                busy={translationsQuery.isFetching}
-                disabled={translationsQuery.isFetching}
-                onPress={() => void translationsQuery.refetch()}
+                busy={translationsQuery.isFetching || translationsRetrying}
+                disabled={translationsQuery.isFetching || translationsRetrying || isReadOnly}
+                onPress={() => void handleRetryTranslations()}
               />
             </View>
           </View>
@@ -1416,31 +1887,35 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
             ) : null}
 
             {sharedForShownTarget ? (
-              <Banner tone="info">
-                <Body>
-                  {t('meetings.detail.translation.sharedAvailable', {
-                    language: t(translationLanguageNameKey(sharedForShownTarget.language)),
-                  })}
-                </Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body>
+                    {t('meetings.detail.translation.sharedAvailable', {
+                      language: t(translationLanguageNameKey(sharedForShownTarget.language)),
+                    })}
+                  </Body>
+                </Banner>
+              </View>
             ) : null}
 
             {statusQuery.isError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">
-                    {formatTranslationActionError({
-                      reason: statusQuery.error.reason ?? 'refused',
-                      retryAfterSeconds: statusQuery.error.retryAfterSeconds,
-                    })}
-                  </Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                  <Banner tone="danger">
+                    <Body tone="danger">
+                      {formatTranslationActionError({
+                        reason: statusQuery.error.reason ?? 'refused',
+                        retryAfterSeconds: statusQuery.error.retryAfterSeconds,
+                      })}
+                    </Body>
+                  </Banner>
+                </View>
                 <View style={{ alignSelf: 'flex-start' }}>
                   <SecondaryButton
                     label={t('meetings.prep.retry')}
-                    busy={statusQuery.isFetching}
-                    disabled={statusQuery.isFetching}
-                    onPress={() => void statusQuery.refetch()}
+                    busy={statusQuery.isFetching || statusRetrying}
+                    disabled={statusQuery.isFetching || statusRetrying || isReadOnly}
+                    onPress={() => void handleRetryStatus()}
                   />
                 </View>
               </View>
@@ -1480,19 +1955,23 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
                 </View>
               </View>
             ) : (
-              <Banner tone="info">
-                <Body tone="muted">
-                  {statusQuery.data?.reason === 'nothing'
-                    ? t('meetings.detail.translation.blocked.nothing')
-                    : t('meetings.detail.translation.blocked.off')}
-                </Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body tone="muted">
+                    {statusQuery.data?.reason === 'nothing'
+                      ? t('meetings.detail.translation.blocked.nothing')
+                      : t('meetings.detail.translation.blocked.off')}
+                  </Body>
+                </Banner>
+              </View>
             )}
 
             {translateError ? (
-              <Banner tone="danger">
-                <Body tone="danger">{translateError}</Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                <Banner tone="danger">
+                  <Body tone="danger">{translateError}</Body>
+                </Banner>
+              </View>
             ) : null}
           </View>
         )}
@@ -1517,7 +1996,16 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           publishedVersions={publishedVersions}
           runIdsByLanguage={runIdsByLanguage}
           onPublished={(lang) => {
-            if (!mountedRef.current || scopeRef.current !== currentScope) return;
+            if (
+              !mountedRef.current ||
+              scopeRef.current !== currentScope ||
+              !canManageVersionsRef.current ||
+              accessFenceRef.current.accessRevoked ||
+              accessFenceRef.current.resultsRestricted ||
+              !isSameOnlineTenantEpoch(renderEpoch)
+            ) {
+              return;
+            }
             setVersionNotice({
               tone: 'info',
               text: t('meetings.detail.minutesVersion.publishedSuccess', {
@@ -1526,17 +2014,21 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
             });
             setActiveVersionLang(lang);
             void Promise.all([
-              qc.invalidateQueries({ queryKey: versionsQueryKey, exact: true }),
-              qc.invalidateQueries({
-                queryKey: [
-                  'meetings',
-                  'followup-draft',
-                  serverUrl,
-                  orgSlug,
-                  userId ?? '',
-                  meetingId,
-                ],
-              }),
+              Promise.resolve(
+                qc.invalidateQueries({ queryKey: versionsQueryKey, exact: true }),
+              ).catch(() => undefined),
+              Promise.resolve(
+                qc.invalidateQueries({
+                  queryKey: [
+                    'meetings',
+                    'followup-draft',
+                    serverUrl,
+                    orgSlug,
+                    userId ?? '',
+                    meetingId,
+                  ],
+                }),
+              ).catch(() => undefined),
             ]);
           }}
           onClose={() => {
@@ -1544,8 +2036,8 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
               setPublishModalOpen(false);
             }
           }}
-          onScopeRevoked={onScopeRevoked}
-          onMeetingNotFound={onMeetingNotFound}
+          onScopeRevoked={handleScopeRevokedTeardown}
+          onMeetingNotFound={handleMeetingNotFoundTeardown}
         />
       ) : null}
     </View>
