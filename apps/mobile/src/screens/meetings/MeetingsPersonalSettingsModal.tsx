@@ -89,6 +89,87 @@ interface WeeklyPendingRetry {
   minute: number;
 }
 
+export const MAX_CALENDAR_DISPLAY_NAME_LENGTH = 120;
+
+const LONE_SURROGATE_SOURCE =
+  '[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]';
+const LONE_SURROGATE_RE = new RegExp(LONE_SURROGATE_SOURCE, 'g');
+const STRIP_DISPLAY_CHARS_SOURCE =
+  '[\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u180b-\\u180e\\u2800\\u3164\\uffa0\\u{e0000}-\\u{e007f}]';
+const STRIP_DISPLAY_CHARS_RE = new RegExp(STRIP_DISPLAY_CHARS_SOURCE, 'gu');
+const LINE_BREAK_WHITESPACE_RE = /[\r\n\t\u0085\u2028\u2029]+/gu;
+const IANA_TIME_ZONE_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,3}$/;
+
+function truncateCodePoints(value: string, maxCodePoints: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= maxCodePoints) return value;
+  return chars.slice(0, maxCodePoints).join('').trimEnd();
+}
+
+export function sanitizeCalendarDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(LINE_BREAK_WHITESPACE_RE, ' ')
+    .replace(STRIP_DISPLAY_CHARS_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return truncateCodePoints(cleaned, MAX_CALENDAR_DISPLAY_NAME_LENGTH);
+}
+
+export function clampPersonalDigestMinute(raw: unknown, fallback: number): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.min(DIGEST_MINUTE_MAX, Math.max(DIGEST_MINUTE_MIN, Math.round(fallback)))
+      : DIGEST_MINUTE_MIN;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return safeFallback;
+  }
+  const rounded = Math.round(raw);
+  if (rounded < DIGEST_MINUTE_MIN) return DIGEST_MINUTE_MIN;
+  if (rounded > DIGEST_MINUTE_MAX) return DIGEST_MINUTE_MAX;
+  return rounded;
+}
+
+export function sanitizeNoticeTimeZone(
+  raw: unknown,
+  fallback: string = DEFAULT_NOTICE_TIME_ZONE,
+): string {
+  const safeFallback = (() => {
+    if (typeof fallback === 'string') {
+      const candidate = fallback.trim();
+      if (candidate.length >= 1 && candidate.length <= 64 && IANA_TIME_ZONE_RE.test(candidate)) {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: candidate });
+          return candidate;
+        } catch {
+          // Fall through to DEFAULT_NOTICE_TIME_ZONE.
+        }
+      }
+    }
+    return DEFAULT_NOTICE_TIME_ZONE;
+  })();
+
+  if (typeof raw !== 'string') return safeFallback;
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(LINE_BREAK_WHITESPACE_RE, '')
+    .replace(STRIP_DISPLAY_CHARS_RE, '')
+    .normalize('NFC')
+    .trim();
+  if (cleaned.length < 1 || cleaned.length > 64 || !IANA_TIME_ZONE_RE.test(cleaned)) {
+    return safeFallback;
+  }
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: cleaned });
+    return cleaned;
+  } catch {
+    return safeFallback;
+  }
+}
+
 function providerLabel(provider: CalendarConnectionProvider): string {
   if (provider === 'google') return t('meetings.settings.calendar.providerGoogle');
   if (provider === 'microsoft') return t('meetings.settings.calendar.providerMicrosoft');
@@ -112,7 +193,15 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const canUseSettings = canUsePersonalMeetingSettings({ role });
-  const deviceTimeZone = useMemo(() => resolveDeviceTimeZone(DEFAULT_NOTICE_TIME_ZONE), []);
+  const hasValidTenantIds =
+    serverUrl.trim() !== '' &&
+    orgSlug.trim() !== '' &&
+    userId !== null &&
+    userId.trim() !== '';
+  const deviceTimeZone = useMemo(
+    () => sanitizeNoticeTimeZone(resolveDeviceTimeZone(DEFAULT_NOTICE_TIME_ZONE)),
+    [],
+  );
 
   const [togglingConnectionId, setTogglingConnectionId] = useState<string | null>(null);
   const [calendarFeedback, setCalendarFeedback] = useState<FeedbackNotice | null>(null);
@@ -133,101 +222,26 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   const savingMorningRef = useRef(false);
   const savingWeeklyRef = useRef(false);
   const openingWebRef = useRef(false);
+  const retryingCalendarRef = useRef(false);
+  const retryingMorningRef = useRef(false);
+  const retryingWeeklyRef = useRef(false);
   const revokedRef = useRef(false);
   const calendarActionSeqRef = useRef(0);
   const morningActionSeqRef = useRef(0);
   const weeklyActionSeqRef = useRef(0);
   const webActionSeqRef = useRef(0);
-  const userScopeKey = userId ?? '';
+  const calendarRetrySeqRef = useRef(0);
+  const morningRetrySeqRef = useRef(0);
+  const weeklyRetrySeqRef = useRef(0);
+  const userScopeKey = userId !== null ? userId.trim() : '';
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userScopeKey}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userScopeKey}`;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onScopeRevokedRef = useRef(onScopeRevoked);
   onScopeRevokedRef.current = onScopeRevoked;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  function resetTransientState() {
-    calendarActionSeqRef.current += 1;
-    morningActionSeqRef.current += 1;
-    weeklyActionSeqRef.current += 1;
-    webActionSeqRef.current += 1;
-    togglingRef.current = false;
-    savingMorningRef.current = false;
-    savingWeeklyRef.current = false;
-    openingWebRef.current = false;
-    setTogglingConnectionId(null);
-    setCalendarFeedback(null);
-    setOpeningWeb(false);
-    setWebFeedback(null);
-    setSavingMorning(false);
-    setMorningFeedback(null);
-    setMorningTzRetry(null);
-    setSavingWeekly(false);
-    setWeeklyFeedback(null);
-    setWeeklyTzRetry(null);
-  }
-
-  useEffect(() => {
-    resetTransientState();
-  }, [visible, serverUrl, orgSlug, userId, isReadOnly]);
-
-  useEffect(() => {
-    if (visible) {
-      revokedRef.current = false;
-    }
-  }, [visible, serverUrl, orgSlug, userId]);
-
-  useEffect(() => {
-    setUseFallbackTimeZone(false);
-  }, [serverUrl, orgSlug, userId]);
-
-  useEffect(() => {
-    return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        resetTransientState();
-        onCloseRef.current();
-      }
-    });
-  }, [serverUrl, orgSlug, userId]);
-
-  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
-  }
-
-  function handleScopeRevoked(reason: 'module-disabled' | 'auth') {
-    if (!mountedRef.current || revokedRef.current) return;
-    revokedRef.current = true;
-    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
-    resetTransientState();
-    onScopeRevokedRef.current(reason);
-    onCloseRef.current();
-  }
-
-  const queriesEnabled = visible && canUseSettings && !isReadOnly;
 
   const calendarQueryKey = useMemo(
     () => ['meetings', 'calendar-connections', serverUrl, orgSlug, userScopeKey] as const,
@@ -242,16 +256,173 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     [serverUrl, orgSlug, userScopeKey],
   );
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      togglingRef.current = false;
+      savingMorningRef.current = false;
+      savingWeeklyRef.current = false;
+      openingWebRef.current = false;
+      retryingCalendarRef.current = false;
+      retryingMorningRef.current = false;
+      retryingWeeklyRef.current = false;
+    };
+  }, []);
+
+  function resetTransientState() {
+    calendarActionSeqRef.current += 1;
+    morningActionSeqRef.current += 1;
+    weeklyActionSeqRef.current += 1;
+    webActionSeqRef.current += 1;
+    calendarRetrySeqRef.current += 1;
+    morningRetrySeqRef.current += 1;
+    weeklyRetrySeqRef.current += 1;
+    togglingRef.current = false;
+    savingMorningRef.current = false;
+    savingWeeklyRef.current = false;
+    openingWebRef.current = false;
+    retryingCalendarRef.current = false;
+    retryingMorningRef.current = false;
+    retryingWeeklyRef.current = false;
+    if (!mountedRef.current) return;
+    setTogglingConnectionId(null);
+    setCalendarFeedback(null);
+    setOpeningWeb(false);
+    setWebFeedback(null);
+    setSavingMorning(false);
+    setMorningFeedback(null);
+    setMorningTzRetry(null);
+    setSavingWeekly(false);
+    setWeeklyFeedback(null);
+    setWeeklyTzRetry(null);
+    setUseFallbackTimeZone(false);
+  }
+
+  useEffect(() => {
+    resetTransientState();
+  }, [visible, serverUrl, orgSlug, userId, isReadOnly]);
+
+  useEffect(() => {
+    if (visible) {
+      revokedRef.current = false;
+    }
+  }, [visible, serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const sameTenant =
+        cur.status === 'active' &&
+        serverUrl.trim() !== '' &&
+        orgSlug.trim() !== '' &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        userId !== null &&
+        bound !== null &&
+        userId.trim() !== '' &&
+        bound === userId;
+      const sameOnlineTenant = sameTenant && !cur.readOnly && !epochChanged;
+      if (!sameOnlineTenant) {
+        resetTransientState();
+        if (!sameTenant || epochChanged) {
+          qc.removeQueries({ queryKey: calendarQueryKey, exact: true });
+          qc.removeQueries({ queryKey: morningQueryKey, exact: true });
+          qc.removeQueries({ queryKey: weeklyQueryKey, exact: true });
+          if (mountedRef.current && visibleRef.current) {
+            onCloseRef.current();
+          }
+        }
+      }
+    });
+  }, [serverUrl, orgSlug, userId, qc, calendarQueryKey, morningQueryKey, weeklyQueryKey]);
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      serverUrl.trim() !== '' &&
+      orgSlug.trim() !== '' &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      userId !== null &&
+      bound !== null &&
+      userId.trim() !== '' &&
+      bound === userId
+    );
+  }
+
+  function createFencedKernelErrorHandler(
+    activeScope: string,
+    startEpoch: number,
+    options?: { signal?: AbortSignal; isSeqCurrent?: () => boolean },
+  ): (err: unknown) => void {
+    return (err: unknown) => {
+      if (
+        !options?.signal?.aborted &&
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        meetingsCache.epoch() === startEpoch &&
+        isSameOnlineTenantEpoch(startEpoch) &&
+        (options?.isSeqCurrent ? options.isSeqCurrent() : true)
+      ) {
+        void session.reportKernelError(err);
+      }
+    };
+  }
+
+  function handleScopeRevoked(reason: 'module-disabled' | 'auth') {
+    if (!mountedRef.current || revokedRef.current) return;
+    revokedRef.current = true;
+    void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => {});
+    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    resetTransientState();
+    onScopeRevokedRef.current(reason);
+    onCloseRef.current();
+  }
+
+  const isSessionBound = (() => {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      hasValidTenantIds &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      bound !== null &&
+      bound === userId
+    );
+  })();
+
+  const queriesEnabled = visible && canUseSettings && !isReadOnly && isSessionBound;
+
   const calendarQuery = useQuery<CalendarConnectionItem[], QueryReasonError>({
     queryKey: calendarQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadCalendarConnections(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
         },
         { role },
       );
@@ -285,11 +456,19 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMorningNotice(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
         },
         { role },
       );
@@ -323,11 +502,19 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadWeeklyNotice(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
         },
         { role },
       );
@@ -356,8 +543,86 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     refetchOnWindowFocus: false,
   });
 
+  async function handleRetryCalendar() {
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      calendarQuery.isFetching ||
+      retryingCalendarRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    retryingCalendarRef.current = true;
+    const seq = ++calendarRetrySeqRef.current;
+    try {
+      await Promise.resolve(calendarQuery.refetch());
+    } catch {
+      // React Query tracks query errors in query state; prevent unhandled rejections.
+    } finally {
+      if (calendarRetrySeqRef.current === seq) {
+        retryingCalendarRef.current = false;
+      }
+    }
+  }
+
+  async function handleRetryMorning() {
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      morningQuery.isFetching ||
+      retryingMorningRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    retryingMorningRef.current = true;
+    const seq = ++morningRetrySeqRef.current;
+    try {
+      await Promise.resolve(morningQuery.refetch());
+    } catch {
+      // React Query tracks query errors in query state; prevent unhandled rejections.
+    } finally {
+      if (morningRetrySeqRef.current === seq) {
+        retryingMorningRef.current = false;
+      }
+    }
+  }
+
+  async function handleRetryWeekly() {
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      weeklyQuery.isFetching ||
+      retryingWeeklyRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    retryingWeeklyRef.current = true;
+    const seq = ++weeklyRetrySeqRef.current;
+    try {
+      await Promise.resolve(weeklyQuery.refetch());
+    } catch {
+      // React Query tracks query errors in query state; prevent unhandled rejections.
+    } finally {
+      if (weeklyRetrySeqRef.current === seq) {
+        retryingWeeklyRef.current = false;
+      }
+    }
+  }
+
   async function handleOpenCalendarWeb() {
-    if (openingWebRef.current) return;
+    if (!mountedRef.current || !hasValidTenantIds || openingWebRef.current) return;
     openingWebRef.current = true;
     const seq = ++webActionSeqRef.current;
     const activeScope = scopeRef.current;
@@ -402,13 +667,21 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   }
 
   async function handleToggleReadEvents(connection: CalendarConnectionItem, nextEnabled: boolean) {
-    if (!canUseSettings || isReadOnly || togglingRef.current || togglingConnectionId !== null) {
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      togglingRef.current ||
+      togglingConnectionId !== null
+    ) {
       return;
     }
-    togglingRef.current = true;
-    const seq = ++calendarActionSeqRef.current;
     const activeScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    togglingRef.current = true;
+    const seq = ++calendarActionSeqRef.current;
 
     try {
       setTogglingConnectionId(connection.id);
@@ -417,7 +690,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => calendarActionSeqRef.current === seq,
+          }),
         },
         {
           connectionId: connection.id,
@@ -490,35 +765,68 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     }
   }
 
-  const morningState: MorningNoticeState = morningQuery.data ?? {
-    enabled: false,
-    minute: MORNING_DEFAULT_MINUTE,
-    timeZone: useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone,
-    language: locale,
-    content: 'count',
-    vyLines: false,
-  };
+  const preferredZone = sanitizeNoticeTimeZone(
+    useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone,
+    DEFAULT_NOTICE_TIME_ZONE,
+  );
+
+  const morningState: MorningNoticeState = morningQuery.data
+    ? {
+        ...morningQuery.data,
+        minute: clampPersonalDigestMinute(morningQuery.data.minute, MORNING_DEFAULT_MINUTE),
+        timeZone: sanitizeNoticeTimeZone(morningQuery.data.timeZone, preferredZone),
+        content: morningQuery.data.content === 'full' ? 'full' : 'count',
+        vyLines:
+          morningQuery.data.enabled === true &&
+          morningQuery.data.content === 'full' &&
+          morningQuery.data.vyLines === true,
+      }
+    : {
+        enabled: false,
+        minute: MORNING_DEFAULT_MINUTE,
+        timeZone: preferredZone,
+        language: locale,
+        content: 'count',
+        vyLines: false,
+      };
 
   async function handleSaveMorning(
     patch: Partial<MorningPendingRetry>,
     overrideTimeZone?: string,
   ) {
-    if (!canUseSettings || isReadOnly || savingMorningRef.current || savingMorning) return;
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      savingMorningRef.current ||
+      savingMorning
+    ) {
+      return;
+    }
+    const activeScope = scopeRef.current;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     savingMorningRef.current = true;
     const nextEnabled = patch.enabled ?? morningState.enabled;
-    const nextMinute = patch.minute ?? morningState.minute;
+    const nextMinute = clampPersonalDigestMinute(
+      patch.minute ?? morningState.minute,
+      MORNING_DEFAULT_MINUTE,
+    );
     const nextContent: MorningContentMode = patch.content ?? morningState.content;
     const nextVyLines =
       nextEnabled && nextContent === 'full'
         ? (patch.vyLines ?? morningState.vyLines)
         : false;
-    const preferredZone = useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone;
-    const savedZone = morningQuery.data?.enabled ? morningQuery.data.timeZone : null;
-    const targetZone = overrideTimeZone ?? savedZone ?? preferredZone;
+    const savedZone = morningQuery.data?.enabled
+      ? sanitizeNoticeTimeZone(morningQuery.data.timeZone, preferredZone)
+      : null;
+    const targetZone = sanitizeNoticeTimeZone(
+      overrideTimeZone ?? savedZone ?? preferredZone,
+      preferredZone,
+    );
 
     const seq = ++morningActionSeqRef.current;
-    const activeScope = scopeRef.current;
-    const startEpoch = meetingsCache.epoch();
 
     try {
       setSavingMorning(true);
@@ -528,7 +836,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => morningActionSeqRef.current === seq,
+          }),
         },
         {
           enabled: nextEnabled,
@@ -589,28 +899,51 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     }
   }
 
-  const weeklyState: WeeklyNoticeState = weeklyQuery.data ?? {
-    enabled: false,
-    minute: WEEKLY_DEFAULT_MINUTE,
-    timeZone: useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone,
-    language: locale,
-  };
+  const weeklyState: WeeklyNoticeState = weeklyQuery.data
+    ? {
+        ...weeklyQuery.data,
+        minute: clampPersonalDigestMinute(weeklyQuery.data.minute, WEEKLY_DEFAULT_MINUTE),
+        timeZone: sanitizeNoticeTimeZone(weeklyQuery.data.timeZone, preferredZone),
+      }
+    : {
+        enabled: false,
+        minute: WEEKLY_DEFAULT_MINUTE,
+        timeZone: preferredZone,
+        language: locale,
+      };
 
   async function handleSaveWeekly(
     patch: Partial<WeeklyPendingRetry>,
     overrideTimeZone?: string,
   ) {
-    if (!canUseSettings || isReadOnly || savingWeeklyRef.current || savingWeekly) return;
-    savingWeeklyRef.current = true;
-    const nextEnabled = patch.enabled ?? weeklyState.enabled;
-    const nextMinute = patch.minute ?? weeklyState.minute;
-    const preferredZone = useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone;
-    const savedZone = weeklyQuery.data?.enabled ? weeklyQuery.data.timeZone : null;
-    const targetZone = overrideTimeZone ?? savedZone ?? preferredZone;
-
-    const seq = ++weeklyActionSeqRef.current;
+    if (
+      !mountedRef.current ||
+      !canUseSettings ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      savingWeeklyRef.current ||
+      savingWeekly
+    ) {
+      return;
+    }
     const activeScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    savingWeeklyRef.current = true;
+    const nextEnabled = patch.enabled ?? weeklyState.enabled;
+    const nextMinute = clampPersonalDigestMinute(
+      patch.minute ?? weeklyState.minute,
+      WEEKLY_DEFAULT_MINUTE,
+    );
+    const savedZone = weeklyQuery.data?.enabled
+      ? sanitizeNoticeTimeZone(weeklyQuery.data.timeZone, preferredZone)
+      : null;
+    const targetZone = sanitizeNoticeTimeZone(
+      overrideTimeZone ?? savedZone ?? preferredZone,
+      preferredZone,
+    );
+
+    const seq = ++weeklyActionSeqRef.current;
 
     try {
       setSavingWeekly(true);
@@ -620,7 +953,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => weeklyActionSeqRef.current === seq,
+          }),
         },
         {
           enabled: nextEnabled,
@@ -677,22 +1012,26 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     }
   }
 
-  const isSaving = togglingConnectionId !== null || savingMorning || savingWeekly;
+  const isSaving = togglingConnectionId !== null || savingMorning || savingWeekly || openingWeb;
 
   function handleRequestClose() {
     if (
       isSaving ||
       togglingRef.current ||
       savingMorningRef.current ||
-      savingWeeklyRef.current
+      savingWeeklyRef.current ||
+      openingWebRef.current
     ) {
       return;
     }
+    resetTransientState();
     onClose();
   }
 
-  const morningControlsDisabled = isReadOnly || savingMorning || morningQuery.isPending;
-  const weeklyControlsDisabled = isReadOnly || savingWeekly || weeklyQuery.isPending;
+  const morningControlsDisabled =
+    isReadOnly || !hasValidTenantIds || savingMorning || morningQuery.isPending;
+  const weeklyControlsDisabled =
+    isReadOnly || !hasValidTenantIds || savingWeekly || weeklyQuery.isPending;
   const connections = calendarQuery.data ?? [];
 
   return (
@@ -713,9 +1052,11 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
           {!canUseSettings ? (
             <View style={{ gap: 12 }}>
-              <Banner tone="info">
-                <Body tone="muted">{t('meetings.settings.viewerReadOnly')}</Body>
-              </Banner>
+              <View accessibilityLiveRegion="polite">
+                <Banner tone="info">
+                  <Body tone="muted">{t('meetings.settings.viewerReadOnly')}</Body>
+                </Banner>
+              </View>
               <SecondaryButton
                 label={t('meetings.settings.close')}
                 disabled={isSaving}
@@ -725,15 +1066,19 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
           ) : (
             <View style={{ gap: 16 }}>
               {isReadOnly ? (
-                <Banner tone="warn">
-                  <Body tone="warning">{t('meetings.settings.offlineReadOnly')}</Body>
-                </Banner>
+                <View accessibilityLiveRegion="polite">
+                  <Banner tone="warn">
+                    <Body tone="warning">{t('meetings.settings.offlineReadOnly')}</Body>
+                  </Banner>
+                </View>
               ) : null}
 
               {webFeedback ? (
-                <Banner tone="danger">
-                  <Body tone="danger">{webFeedback}</Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                  <Banner tone="danger">
+                    <Body tone="danger">{webFeedback}</Body>
+                  </Banner>
+                </View>
               ) : null}
 
               {/* Card 1: Calendar Read-Events Toggle */}
@@ -748,11 +1093,20 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
                 {calendarFeedback ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone={calendarFeedback.tone}>
-                      <Body tone={calendarFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                        {calendarFeedback.text}
-                      </Body>
-                    </Banner>
+                    <View
+                      accessibilityLiveRegion={
+                        calendarFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                      }
+                      {...(calendarFeedback.tone === 'danger'
+                        ? { accessibilityRole: 'alert' as const }
+                        : {})}
+                    >
+                      <Banner tone={calendarFeedback.tone}>
+                        <Body tone={calendarFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                          {calendarFeedback.text}
+                        </Body>
+                      </Banner>
+                    </View>
                     {calendarFeedback.reason === 'calendar-not-active' ||
                     calendarFeedback.reason === 'calendar-read-scope-missing' ? (
                       <SecondaryButton
@@ -765,7 +1119,10 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                 ) : null}
 
                 {calendarQuery.isPending && !isReadOnly ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <View
+                    accessibilityLiveRegion="polite"
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                  >
                     <ActivityIndicator
                       accessibilityLabel={t('meetings.settings.calendar.loading')}
                     />
@@ -773,19 +1130,17 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                   </View>
                 ) : calendarQuery.isError ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {t(safeMeetingErrorKey(calendarQuery.error.reason ?? 'refused'))}
-                      </Body>
-                    </Banner>
+                    <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                      <Banner tone="danger">
+                        <Body tone="danger">
+                          {t(safeMeetingErrorKey(calendarQuery.error?.reason ?? 'refused'))}
+                        </Body>
+                      </Banner>
+                    </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || calendarQuery.isFetching}
-                      onPress={() => {
-                        if (!isReadOnly && !calendarQuery.isFetching) {
-                          void calendarQuery.refetch();
-                        }
-                      }}
+                      disabled={isReadOnly || !hasValidTenantIds || calendarQuery.isFetching}
+                      onPress={() => void handleRetryCalendar()}
                     />
                   </View>
                 ) : isReadOnly && calendarQuery.data === undefined ? (
@@ -805,8 +1160,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                       const canToggle = canToggleCalendarReadEvents(conn);
                       const isExpired = conn.status === 'expired';
                       const isCaldav = conn.provider === 'caldav';
-                      const title = conn.displayName
-                        ? `${providerLabel(conn.provider)}: ${conn.displayName}`
+                      const safeDisplayName = sanitizeCalendarDisplayName(conn.displayName);
+                      const title = safeDisplayName
+                        ? `${providerLabel(conn.provider)}: ${safeDisplayName}`
                         : providerLabel(conn.provider);
 
                       return (
@@ -875,23 +1231,31 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                 <SectionHeading>{t('meetings.settings.morning.heading')}</SectionHeading>
                 <Body tone="muted">{t('meetings.settings.morning.hint')}</Body>
 
-                {morningQuery.isError ? (
+                {morningQuery.isPending && !isReadOnly ? (
+                  <View
+                    accessibilityLiveRegion="polite"
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                  >
+                    <ActivityIndicator accessibilityLabel={t('home.loading')} />
+                    <Body tone="muted">{t('home.loading')}</Body>
+                  </View>
+                ) : morningQuery.isError ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {t(safeMeetingErrorKey(morningQuery.error.reason ?? 'refused'))}
-                      </Body>
-                    </Banner>
+                    <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                      <Banner tone="danger">
+                        <Body tone="danger">
+                          {t(safeMeetingErrorKey(morningQuery.error?.reason ?? 'refused'))}
+                        </Body>
+                      </Banner>
+                    </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || morningQuery.isFetching}
-                      onPress={() => {
-                        if (!isReadOnly && !morningQuery.isFetching) {
-                          void morningQuery.refetch();
-                        }
-                      }}
+                      disabled={isReadOnly || !hasValidTenantIds || morningQuery.isFetching}
+                      onPress={() => void handleRetryMorning()}
                     />
                   </View>
+                ) : isReadOnly && morningQuery.data === undefined ? (
+                  <Body tone="muted">{t('meetings.settings.offlineReadOnly')}</Body>
                 ) : (
                   <View style={{ gap: 10 }}>
                     <CheckboxRow
@@ -953,6 +1317,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                         </View>
 
                         <View
+                          accessibilityRole="radiogroup"
                           accessibilityLabel={t('meetings.settings.presetsLabel')}
                           style={styles.actionsRow}
                         >
@@ -971,7 +1336,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
                         <Text style={[styles.meta, { color: palette.muted }]}>
                           {t('meetings.settings.timezoneReadout', {
-                            zone: morningState.timeZone || deviceTimeZone,
+                            zone: morningState.timeZone,
                           })}
                         </Text>
 
@@ -986,7 +1351,11 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                           <Text style={[styles.cardTitle, { color: palette.text }]}>
                             {t('meetings.settings.morning.contentHeading')}
                           </Text>
-                          <View style={styles.actionsRow}>
+                          <View
+                            accessibilityRole="radiogroup"
+                            accessibilityLabel={t('meetings.settings.morning.contentHeading')}
+                            style={styles.actionsRow}
+                          >
                             {MORNING_CONTENT_MODES.map((mode) => (
                               <ChoiceChip
                                 key={`morning-mode-${mode}`}
@@ -1014,11 +1383,13 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                           </Body>
 
                           {morningState.content === 'full' ? (
-                            <Banner tone="info">
-                              <Body tone="muted">
-                                {t('meetings.settings.morning.fullDisclosure')}
-                              </Body>
-                            </Banner>
+                            <View accessibilityLiveRegion="polite">
+                              <Banner tone="info">
+                                <Body tone="muted">
+                                  {t('meetings.settings.morning.fullDisclosure')}
+                                </Body>
+                              </Banner>
+                            </View>
                           ) : null}
 
                           <CheckboxRow
@@ -1050,11 +1421,20 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
                     {morningFeedback ? (
                       <View style={{ gap: 8 }}>
-                        <Banner tone={morningFeedback.tone}>
-                          <Body tone={morningFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                            {morningFeedback.text}
-                          </Body>
-                        </Banner>
+                        <View
+                          accessibilityLiveRegion={
+                            morningFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                          }
+                          {...(morningFeedback.tone === 'danger'
+                            ? { accessibilityRole: 'alert' as const }
+                            : {})}
+                        >
+                          <Banner tone={morningFeedback.tone}>
+                            <Body tone={morningFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                              {morningFeedback.text}
+                            </Body>
+                          </Banner>
+                        </View>
                         {morningTzRetry ? (
                           <SecondaryButton
                             label={t('meetings.settings.retryVietnamTimezone')}
@@ -1080,23 +1460,31 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                 <SectionHeading>{t('meetings.settings.weekly.heading')}</SectionHeading>
                 <Body tone="muted">{t('meetings.settings.weekly.hint')}</Body>
 
-                {weeklyQuery.isError ? (
+                {weeklyQuery.isPending && !isReadOnly ? (
+                  <View
+                    accessibilityLiveRegion="polite"
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                  >
+                    <ActivityIndicator accessibilityLabel={t('home.loading')} />
+                    <Body tone="muted">{t('home.loading')}</Body>
+                  </View>
+                ) : weeklyQuery.isError ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {t(safeMeetingErrorKey(weeklyQuery.error.reason ?? 'refused'))}
-                      </Body>
-                    </Banner>
+                    <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                      <Banner tone="danger">
+                        <Body tone="danger">
+                          {t(safeMeetingErrorKey(weeklyQuery.error?.reason ?? 'refused'))}
+                        </Body>
+                      </Banner>
+                    </View>
                     <SecondaryButton
                       label={t('meetings.today.retry')}
-                      disabled={isReadOnly || weeklyQuery.isFetching}
-                      onPress={() => {
-                        if (!isReadOnly && !weeklyQuery.isFetching) {
-                          void weeklyQuery.refetch();
-                        }
-                      }}
+                      disabled={isReadOnly || !hasValidTenantIds || weeklyQuery.isFetching}
+                      onPress={() => void handleRetryWeekly()}
                     />
                   </View>
+                ) : isReadOnly && weeklyQuery.data === undefined ? (
+                  <Body tone="muted">{t('meetings.settings.offlineReadOnly')}</Body>
                 ) : (
                   <View style={{ gap: 10 }}>
                     <CheckboxRow
@@ -1159,6 +1547,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                         </View>
 
                         <View
+                          accessibilityRole="radiogroup"
                           accessibilityLabel={t('meetings.settings.presetsLabel')}
                           style={styles.actionsRow}
                         >
@@ -1177,7 +1566,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
                         <Text style={[styles.meta, { color: palette.muted }]}>
                           {t('meetings.settings.timezoneReadout', {
-                            zone: weeklyState.timeZone || deviceTimeZone,
+                            zone: weeklyState.timeZone,
                           })}
                         </Text>
 
@@ -1189,11 +1578,20 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
 
                     {weeklyFeedback ? (
                       <View style={{ gap: 8 }}>
-                        <Banner tone={weeklyFeedback.tone}>
-                          <Body tone={weeklyFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                            {weeklyFeedback.text}
-                          </Body>
-                        </Banner>
+                        <View
+                          accessibilityLiveRegion={
+                            weeklyFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                          }
+                          {...(weeklyFeedback.tone === 'danger'
+                            ? { accessibilityRole: 'alert' as const }
+                            : {})}
+                        >
+                          <Banner tone={weeklyFeedback.tone}>
+                            <Body tone={weeklyFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                              {weeklyFeedback.text}
+                            </Body>
+                          </Banner>
+                        </View>
                         {weeklyTzRetry ? (
                           <SecondaryButton
                             label={t('meetings.settings.retryVietnamTimezone')}
