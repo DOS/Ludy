@@ -1308,6 +1308,8 @@ export function HrSalesCommissionWorkbench({
       }
       refundVal = ratioVal;
     } else {
+      // Backend enforces adjustment commissionAmountVnd >= 0 (modules/hr/src/sales-commission.ts:1476);
+      // downward deductions must use lineKind === 'clawback' (not negative adjustments).
       const cleaned = normalizeCommissionDecimalInput(manualCommissionAmount, locale, false);
       if (!cleaned || !NON_NEGATIVE_MONEY_RE.test(cleaned)) {
         setManualFormError(t('manualValidation.invalidAmount'));

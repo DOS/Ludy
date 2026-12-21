@@ -82,12 +82,16 @@ export function sumSelfEligibleRevenueVnd(items: readonly HrCommissionStatementL
   return toMoney(total);
 }
 
-/** Auto-hides the self-service card when the org has no active plan and the rep has no statement lines. */
+/**
+ * Auto-hides the self-service card when the org has no active plan and the rep has neither
+ * current-month statement lines nor historical statement lines in earlier months.
+ */
 export function shouldHideSelfCommissionCard(
   data: HrSelfCommissionStatementListResult | undefined,
   monthTouched: boolean,
+  hasHistoricalLines = false,
 ): boolean {
-  if (monthTouched) return false;
+  if (monthTouched || hasHistoricalLines) return false;
   if (!data) return true;
   return data.activePlan === null && data.items.length === 0;
 }
@@ -191,7 +195,25 @@ export function HrSelfCommissionStatementCard({
   });
 
   const data = dataOverride ?? q.data;
-  const hidden = shouldHideSelfCommissionCard(data, monthTouched);
+  // Probe historical lines (limit: 1, all months) only when current month has no active plan and no lines,
+  // so reps with past commission history can still see the card and switch months while unused orgs stay hidden.
+  const shouldProbeHistory =
+    enabled &&
+    dataOverride === undefined &&
+    !monthTouched &&
+    validMonth &&
+    q.data !== undefined &&
+    q.data.activePlan === null &&
+    q.data.items.length === 0;
+  const historyProbeQuery = useQuery({
+    ...orpc.hr.self.commission.statement.list.queryOptions({
+      input: { limit: 1 },
+    }),
+    enabled: shouldProbeHistory,
+    ...REFRESH_ON_MOUNT,
+  });
+  const hasHistoricalLines = (historyProbeQuery.data?.items.length ?? 0) > 0;
+  const hidden = shouldHideSelfCommissionCard(data, monthTouched, hasHistoricalLines);
 
   useEffect(() => {
     if (!scrollOnReady || hidden || scrolledRef.current) return;

@@ -418,6 +418,8 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
       items: [],
     };
     expect(shouldHideSelfCommissionCard(emptyData, false)).toBe(true);
+    // Keep card visible if the rep has historical statement lines from earlier months
+    expect(shouldHideSelfCommissionCard(emptyData, false, true)).toBe(false);
     // Keep card mounted when user has touched the month input (preserves focus during refetches)
     expect(shouldHideSelfCommissionCard(undefined, true)).toBe(false);
     expect(wrap(<HrSelfCommissionStatementCard dataOverride={emptyData} />)).toBe('');
