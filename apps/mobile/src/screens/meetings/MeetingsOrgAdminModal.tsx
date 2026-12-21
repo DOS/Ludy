@@ -87,9 +87,84 @@ interface FeedbackNotice {
   text: string;
 }
 
-function formatAdminDateTime(iso: string, locale: Locale): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+const LONE_SURROGATE_SOURCE =
+  '[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]';
+const LONE_SURROGATE_RE = new RegExp(LONE_SURROGATE_SOURCE, 'g');
+const LONE_SURROGATE_TEST_RE = new RegExp(LONE_SURROGATE_SOURCE);
+const STRIP_ADMIN_DISPLAY_CHARS_SOURCE =
+  '[\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u180b-\\u180e\\u2800\\u3164\\uffa0\\u{e0000}-\\u{e007f}]';
+const STRIP_ADMIN_DISPLAY_CHARS_RE = new RegExp(STRIP_ADMIN_DISPLAY_CHARS_SOURCE, 'gu');
+const STRIP_ADMIN_DISPLAY_CHARS_TEST_RE = new RegExp(STRIP_ADMIN_DISPLAY_CHARS_SOURCE, 'u');
+const ADMIN_ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+export function sanitizeAdminDisplayText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(/[\r\n\t\u0085\u2028\u2029]+/gu, ' ')
+    .replace(STRIP_ADMIN_DISPLAY_CHARS_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+export function clampGlossaryCapacityNow(count: number): number {
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Math.min(GLOSSARY_TERMS_MAX, Math.floor(count));
+}
+
+export function formatAdminDateTime(iso: string, locale: Locale): string {
+  if (
+    typeof iso !== 'string' ||
+    LONE_SURROGATE_TEST_RE.test(iso) ||
+    STRIP_ADMIN_DISPLAY_CHARS_TEST_RE.test(iso)
+  ) {
+    return '-';
+  }
+  const trimmed = iso.trim();
+  const match = ADMIN_ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match?.[1] || !match[2] || !match[3] || !match[4] || !match[5] || !match[6]) {
+    return '-';
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    year < 100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return '-';
+  }
+  const utcDayMs = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(utcDayMs)) return '-';
+  const probe = new Date(utcDayMs);
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return '-';
+  }
+  if (match[9] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = match[10] !== undefined ? Number(match[10]) : 0;
+    if (offsetHour > 23 || offsetMinute > 59) return '-';
+  }
+  const normalizedIso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${
+    match[7] ? `.${match[7].slice(0, 3)}` : ''
+  }${match[8] ? `${match[8]}${match[9]}:${match[10]}` : 'Z'}`;
+  const date = new Date(normalizedIso);
+  if (!Number.isFinite(date.getTime())) return '-';
   try {
     return new Intl.DateTimeFormat(locale === 'vi' ? 'vi-VN' : 'en-US', {
       day: '2-digit',
@@ -99,7 +174,7 @@ function formatAdminDateTime(iso: string, locale: Locale): string {
       minute: '2-digit',
     }).format(date);
   } catch {
-    return iso.slice(0, 16).replace('T', ' ');
+    return `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
   }
 }
 
@@ -142,6 +217,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const canManage = canManageOrgMeetingsAdmin({ role });
+  const hasValidTenantIds =
+    serverUrl.trim() !== '' &&
+    orgSlug.trim() !== '' &&
+    userId !== null &&
+    userId.trim() !== '';
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
 
   const [activeTab, setActiveTab] = useState<AdminTab>('glossary');
@@ -169,9 +249,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
   const [linksFeedback, setLinksFeedback] = useState<FeedbackNotice | null>(null);
 
-  // Independent action sequence refs
+  // Independent action sequence refs and synchronous tap-lock refs
   const mountedRef = useRef(true);
+  const revokedRef = useRef(false);
   const glossaryAddSeqRef = useRef(0);
+  const glossaryAddInFlightRef = useRef(false);
   const retentionSaveSeqRef = useRef(0);
   const consentSaveSeqRef = useRef(0);
   const esignSaveSeqRef = useRef(0);
@@ -181,11 +263,17 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   const esignSavingRef = useRef(false);
   const templatesSavingRef = useRef(false);
   const glossaryEditSeqRef = useRef(0);
+  const glossaryEditInFlightRef = useRef(false);
   const glossaryRemoveSeqRef = useRef(0);
+  const glossaryRemoveInFlightRef = useRef(false);
   const switchSetSeqRef = useRef(0);
+  const switchSetInFlightRef = useRef(false);
   const revokeLinkSeqRef = useRef(0);
+  const revokeLinkInFlightRef = useRef(false);
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onScopeRevokedRef = useRef(onScopeRevoked);
@@ -195,6 +283,15 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      glossaryAddInFlightRef.current = false;
+      glossaryEditInFlightRef.current = false;
+      glossaryRemoveInFlightRef.current = false;
+      switchSetInFlightRef.current = false;
+      revokeLinkInFlightRef.current = false;
+      retentionSavingRef.current = false;
+      consentSavingRef.current = false;
+      esignSavingRef.current = false;
+      templatesSavingRef.current = false;
     };
   }, []);
 
@@ -204,6 +301,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     glossaryRemoveSeqRef.current += 1;
     switchSetSeqRef.current += 1;
     revokeLinkSeqRef.current += 1;
+    glossaryAddInFlightRef.current = false;
+    glossaryEditInFlightRef.current = false;
+    glossaryRemoveInFlightRef.current = false;
+    switchSetInFlightRef.current = false;
+    revokeLinkInFlightRef.current = false;
     setAdminForbidden(false);
     setGlossarySearch('');
     setNewTermText('');
@@ -232,63 +334,6 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     templatesSavingRef.current = false;
   }
 
-  useEffect(() => {
-    resetTransientState();
-    setActiveTab('glossary');
-  }, [currentScope]);
-
-  useEffect(() => {
-    if (!visible) {
-      resetTransientState();
-    }
-  }, [visible]);
-
-  useEffect(() => {
-    return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const sameOnlineTenant =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
-        glossaryAddSeqRef.current += 1;
-        glossaryEditSeqRef.current += 1;
-        glossaryRemoveSeqRef.current += 1;
-        switchSetSeqRef.current += 1;
-        revokeLinkSeqRef.current += 1;
-        setAddingTerm(false);
-        setSavingEditId(null);
-        setRemovingTermId(null);
-        setSavingSwitch(false);
-        setRevokingLinkId(null);
-        retentionSaveSeqRef.current += 1;
-        consentSaveSeqRef.current += 1;
-        esignSaveSeqRef.current += 1;
-        templatesSaveSeqRef.current += 1;
-        retentionSavingRef.current = false;
-        consentSavingRef.current = false;
-        esignSavingRef.current = false;
-        templatesSavingRef.current = false;
-      }
-    });
-  }, [serverUrl, orgSlug, userId]);
-
-  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
-  }
-
   const glossaryQueryKey = useMemo(
     () => ['meetings', 'glossary', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -306,11 +351,127 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     [serverUrl, orgSlug, userId],
   );
 
+  useEffect(() => {
+    resetTransientState();
+    setActiveTab('glossary');
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (!visible) {
+      resetTransientState();
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    if (visible) {
+      revokedRef.current = false;
+    }
+  }, [visible, currentScope]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const sameTenant =
+        cur.status === 'active' &&
+        serverUrl.trim() !== '' &&
+        orgSlug.trim() !== '' &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        userId !== null &&
+        bound !== null &&
+        userId.trim() !== '' &&
+        bound === userId;
+      const sameOnlineTenant = sameTenant && !cur.readOnly && !epochChanged;
+      if (!sameOnlineTenant) {
+        glossaryAddSeqRef.current += 1;
+        glossaryEditSeqRef.current += 1;
+        glossaryRemoveSeqRef.current += 1;
+        switchSetSeqRef.current += 1;
+        revokeLinkSeqRef.current += 1;
+        glossaryAddInFlightRef.current = false;
+        glossaryEditInFlightRef.current = false;
+        glossaryRemoveInFlightRef.current = false;
+        switchSetInFlightRef.current = false;
+        revokeLinkInFlightRef.current = false;
+        retentionSaveSeqRef.current += 1;
+        consentSaveSeqRef.current += 1;
+        esignSaveSeqRef.current += 1;
+        templatesSaveSeqRef.current += 1;
+        retentionSavingRef.current = false;
+        consentSavingRef.current = false;
+        esignSavingRef.current = false;
+        templatesSavingRef.current = false;
+        if (!sameTenant || epochChanged) {
+          qc.removeQueries({ queryKey: glossaryQueryKey, exact: true });
+          qc.removeQueries({ queryKey: orgLinksQueryKey, exact: true });
+          qc.removeQueries({ queryKey: orgSettingsQueryKey, exact: true });
+          qc.removeQueries({ queryKey: adminTemplatesQueryKey, exact: true });
+        }
+        if (mountedRef.current) {
+          resetTransientState();
+          if ((!sameTenant || epochChanged) && visibleRef.current) {
+            onCloseRef.current();
+          }
+        }
+      }
+    });
+  }, [
+    serverUrl,
+    orgSlug,
+    userId,
+    qc,
+    glossaryQueryKey,
+    orgLinksQueryKey,
+    orgSettingsQueryKey,
+    adminTemplatesQueryKey,
+  ]);
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      serverUrl.trim() !== '' &&
+      orgSlug.trim() !== '' &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      userId !== null &&
+      bound !== null &&
+      userId.trim() !== '' &&
+      bound === userId
+    );
+  }
+
+  function createFencedKernelErrorHandler(
+    activeScope: string,
+    startEpoch: number,
+    options?: { signal?: AbortSignal; isSeqCurrent?: () => boolean },
+  ): (err: unknown) => void {
+    return (err: unknown) => {
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        isSameOnlineTenantEpoch(startEpoch) &&
+        !options?.signal?.aborted &&
+        (options?.isSeqCurrent ? options.isSeqCurrent() : true)
+      ) {
+        void session.reportKernelError(err);
+      }
+    };
+  }
 
   function handleScopeRevoked(reason: 'module-disabled' | 'auth') {
-    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+    if (!mountedRef.current || revokedRef.current) return;
+    revokedRef.current = true;
+    void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => {});
     clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
-    if (!mountedRef.current) return;
     resetTransientState();
     onScopeRevokedRef.current(reason);
     onCloseRef.current();
@@ -343,21 +504,35 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     return false;
   }
 
-  const queriesEnabled = visible && canManage && !isReadOnly && !adminForbidden;
+  const queriesEnabled = visible && canManage && !isReadOnly && !adminForbidden && hasValidTenantIds;
 
   const glossaryQuery = useQuery<GlossaryTerms, QueryReasonError>({
     queryKey: glossaryQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadOrgGlossaryTerms(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
         },
         { role },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -375,23 +550,34 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     refetchOnWindowFocus: false,
   });
 
-
-
-
   // Sensitive read (`orgList` is `sensitive: true`): only fetch when External Links tab is active, never refetch on window focus.
   const orgLinksQuery = useQuery<OrgMinutesLinksGovernanceState, QueryReasonError>({
     queryKey: orgLinksQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadOrgMinutesLinksGovernance(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
         },
         { role },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -413,8 +599,29 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     queryKey: orgSettingsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      const outcome = await loadOrgSettingsGovernance({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role });
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadOrgSettingsGovernance(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
+        },
+        { role },
+      );
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -436,8 +643,29 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     queryKey: adminTemplatesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      const outcome = await loadOrgAdminTemplates({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role });
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      const activeScope = scopeRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadOrgAdminTemplates(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, { signal }),
+        },
+        { role },
+      );
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -483,7 +711,17 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   );
 
   async function handleAddTerm() {
-    if (!canManage || isReadOnly || adminForbidden || addingTerm) return;
+    if (
+      !mountedRef.current ||
+      !canManage ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      adminForbidden ||
+      addingTerm ||
+      glossaryAddInFlightRef.current
+    ) {
+      return;
+    }
     if (terms.length >= GLOSSARY_TERMS_MAX) return;
     const validation = validateGlossaryTermInput(newTermText, terms);
     if (!validation.ok) {
@@ -493,7 +731,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const seq = ++glossaryAddSeqRef.current;
+    glossaryAddInFlightRef.current = true;
     setAddingTerm(true);
     setGlossaryFeedback(null);
 
@@ -502,7 +742,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => glossaryAddSeqRef.current === seq,
+          }),
         },
         { term: validation.term, role },
       );
@@ -526,8 +768,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       setGlossaryFeedback({ tone: 'info', text: t('meetings.admin.glossary.added') });
       void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
     } finally {
-      if (scopeRef.current === activeScope && glossaryAddSeqRef.current === seq && mountedRef.current) {
-        setAddingTerm(false);
+      if (scopeRef.current === activeScope && glossaryAddSeqRef.current === seq) {
+        glossaryAddInFlightRef.current = false;
+        if (mountedRef.current) {
+          setAddingTerm(false);
+        }
       }
     }
   }
@@ -535,12 +780,22 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   function handleStartEditTerm(entry: GlossaryTermView) {
     setConfirmRemoveTermId(null);
     setEditingTermId(entry.id);
-    setEditingTermText(entry.term);
+    setEditingTermText(sanitizeAdminDisplayText(entry.term));
     setGlossaryFeedback(null);
   }
 
   async function handleSaveEditTerm(termId: string) {
-    if (!canManage || isReadOnly || adminForbidden || savingEditId !== null) return;
+    if (
+      !mountedRef.current ||
+      !canManage ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      adminForbidden ||
+      savingEditId !== null ||
+      glossaryEditInFlightRef.current
+    ) {
+      return;
+    }
     const validation = validateGlossaryTermInput(editingTermText, terms, termId);
     if (!validation.ok) {
       setGlossaryFeedback({ tone: 'danger', text: glossaryProblemMessage(validation.problem) });
@@ -549,7 +804,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const seq = ++glossaryEditSeqRef.current;
+    glossaryEditInFlightRef.current = true;
     setSavingEditId(termId);
     setGlossaryFeedback(null);
 
@@ -558,7 +815,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => glossaryEditSeqRef.current === seq,
+          }),
         },
         { termId, term: validation.term, role },
       );
@@ -586,18 +845,33 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       setGlossaryFeedback({ tone: 'info', text: t('meetings.admin.glossary.saved') });
       void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
     } finally {
-      if (scopeRef.current === activeScope && glossaryEditSeqRef.current === seq && mountedRef.current) {
-        setSavingEditId(null);
+      if (scopeRef.current === activeScope && glossaryEditSeqRef.current === seq) {
+        glossaryEditInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSavingEditId(null);
+        }
       }
     }
   }
 
   async function handleConfirmRemoveTerm(termId: string) {
-    if (!canManage || isReadOnly || adminForbidden || removingTermId !== null) return;
+    if (
+      !mountedRef.current ||
+      !canManage ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      adminForbidden ||
+      removingTermId !== null ||
+      glossaryRemoveInFlightRef.current
+    ) {
+      return;
+    }
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const seq = ++glossaryRemoveSeqRef.current;
+    glossaryRemoveInFlightRef.current = true;
     setRemovingTermId(termId);
     setGlossaryFeedback(null);
 
@@ -606,7 +880,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => glossaryRemoveSeqRef.current === seq,
+          }),
         },
         { termId, role, confirmed: true },
       );
@@ -635,22 +911,33 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       setGlossaryFeedback({ tone: 'info', text: t('meetings.admin.glossary.removed') });
       void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
     } finally {
-      if (
-        scopeRef.current === activeScope &&
-        glossaryRemoveSeqRef.current === seq &&
-        mountedRef.current
-      ) {
-        setRemovingTermId(null);
+      if (scopeRef.current === activeScope && glossaryRemoveSeqRef.current === seq) {
+        glossaryRemoveInFlightRef.current = false;
+        if (mountedRef.current) {
+          setRemovingTermId(null);
+        }
       }
     }
   }
 
   async function handleConfirmSwitchToggle(nextEnabled: boolean) {
-    if (!canManage || isReadOnly || adminForbidden || savingSwitch) return;
+    if (
+      !mountedRef.current ||
+      !canManage ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      adminForbidden ||
+      savingSwitch ||
+      switchSetInFlightRef.current
+    ) {
+      return;
+    }
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const seq = ++switchSetSeqRef.current;
+    switchSetInFlightRef.current = true;
     setSavingSwitch(true);
     setLinksFeedback(null);
 
@@ -659,7 +946,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => switchSetSeqRef.current === seq,
+          }),
         },
         { enabled: nextEnabled, role, confirmed: true },
       );
@@ -688,18 +977,33 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? ''],
       });
     } finally {
-      if (scopeRef.current === activeScope && switchSetSeqRef.current === seq && mountedRef.current) {
-        setSavingSwitch(false);
+      if (scopeRef.current === activeScope && switchSetSeqRef.current === seq) {
+        switchSetInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSavingSwitch(false);
+        }
       }
     }
   }
 
   async function handleConfirmRevokeLink(meetingId: string, linkId: string) {
-    if (!canManage || isReadOnly || adminForbidden || revokingLinkId !== null) return;
+    if (
+      !mountedRef.current ||
+      !canManage ||
+      !hasValidTenantIds ||
+      isReadOnly ||
+      adminForbidden ||
+      revokingLinkId !== null ||
+      revokeLinkInFlightRef.current
+    ) {
+      return;
+    }
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
     const seq = ++revokeLinkSeqRef.current;
+    revokeLinkInFlightRef.current = true;
     setRevokingLinkId(linkId);
     setLinksFeedback(null);
 
@@ -708,7 +1012,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+            isSeqCurrent: () => revokeLinkSeqRef.current === seq,
+          }),
         },
         { meetingId, linkId, isRecorder: false, role, confirmed: true },
       );
@@ -736,19 +1042,22 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? ''],
       });
     } finally {
-      if (
-        scopeRef.current === activeScope &&
-        revokeLinkSeqRef.current === seq &&
-        mountedRef.current
-      ) {
-        setRevokingLinkId(null);
+      if (scopeRef.current === activeScope && revokeLinkSeqRef.current === seq) {
+        revokeLinkInFlightRef.current = false;
+        if (mountedRef.current) {
+          setRevokingLinkId(null);
+        }
       }
     }
   }
 
   if (!canManage) return null;
 
-  const capacityRatio = Math.min(1, terms.length / GLOSSARY_TERMS_MAX);
+  const isStaleQueryError = (err: QueryReasonError | null): boolean =>
+    err !== null && (err.message === 'stale-session' || err.name === 'AbortError');
+
+  const capacityNow = clampGlossaryCapacityNow(terms.length);
+  const capacityRatio = Math.min(1, Math.max(0, capacityNow / GLOSSARY_TERMS_MAX));
   const capacityWidthPct = `${Math.round(capacityRatio * 100)}%` as const;
   const capacityToneColor =
     terms.length >= GLOSSARY_TERMS_MAX
@@ -773,15 +1082,19 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
           <Body tone="muted">{t('meetings.admin.modalSubtitle')}</Body>
 
           {isReadOnly ? (
-            <Banner tone="warn">
-              <Body tone="warning">{t('meetings.admin.offlineBanner')}</Body>
-            </Banner>
+            <View accessibilityLiveRegion="polite">
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.admin.offlineBanner')}</Body>
+              </Banner>
+            </View>
           ) : null}
 
           {adminForbidden ? (
-            <Banner tone="danger">
-              <Body tone="danger">{t('meetings.admin.forbiddenBanner')}</Body>
-            </Banner>
+            <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+              <Banner tone="danger">
+                <Body tone="danger">{t('meetings.admin.forbiddenBanner')}</Body>
+              </Banner>
+            </View>
           ) : (
             <>
               <View style={styles.actionsRow} accessibilityRole="tablist">
@@ -834,9 +1147,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   <SectionHeading>{t('meetings.admin.glossary.title')}</SectionHeading>
                   <Body tone="muted">{t('meetings.admin.glossary.subtitle')}</Body>
 
-                  <Banner tone="warn">
-                    <Body tone="warning">{t('meetings.admin.glossary.privacyNotice')}</Body>
-                  </Banner>
+                  <View accessibilityLiveRegion="polite">
+                    <Banner tone="warn">
+                      <Body tone="warning">{t('meetings.admin.glossary.privacyNotice')}</Body>
+                    </Banner>
+                  </View>
 
                   {glossaryQuery.data ? (
                     <View style={{ gap: 4 }}>
@@ -855,7 +1170,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                         accessibilityValue={{
                           min: 0,
                           max: GLOSSARY_TERMS_MAX,
-                          now: terms.length,
+                          now: capacityNow,
                         }}
                         style={{
                           height: 8,
@@ -877,13 +1192,15 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   ) : null}
 
                   {terms.length >= GLOSSARY_TERMS_MAX ? (
-                    <Banner tone="warn">
-                      <Body tone="warning">
-                        {t('meetings.admin.glossary.limitReached', {
-                          max: String(GLOSSARY_TERMS_MAX),
-                        })}
-                      </Body>
-                    </Banner>
+                    <View accessibilityLiveRegion="polite">
+                      <Banner tone="warn">
+                        <Body tone="warning">
+                          {t('meetings.admin.glossary.limitReached', {
+                            max: String(GLOSSARY_TERMS_MAX),
+                          })}
+                        </Body>
+                      </Banner>
+                    </View>
                   ) : (
                     <View style={{ gap: 8 }}>
                       <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
@@ -913,7 +1230,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                         ]}
                       />
                       {newTermValidation && !newTermValidation.ok ? (
-                        <Text style={[styles.meta, { color: palette.danger }]}>
+                        <Text
+                          accessibilityRole="alert"
+                          accessibilityLiveRegion="polite"
+                          style={[styles.meta, { color: palette.danger }]}
+                        >
                           {glossaryProblemMessage(newTermValidation.problem)}
                         </Text>
                       ) : null}
@@ -938,11 +1259,18 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   )}
 
                   {glossaryFeedback ? (
-                    <Banner tone={glossaryFeedback.tone === 'danger' ? 'danger' : 'info'}>
-                      <Body tone={glossaryFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                        {glossaryFeedback.text}
-                      </Body>
-                    </Banner>
+                    <View
+                      accessibilityLiveRegion="polite"
+                      {...(glossaryFeedback.tone === 'danger'
+                        ? { accessibilityRole: 'alert' as const }
+                        : {})}
+                    >
+                      <Banner tone={glossaryFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                        <Body tone={glossaryFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                          {glossaryFeedback.text}
+                        </Body>
+                      </Banner>
+                    </View>
                   ) : null}
 
                   {terms.length > 0 ? (
@@ -965,19 +1293,24 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   ) : null}
 
                   {glossaryQuery.isPending && !isReadOnly ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View
+                      accessibilityLiveRegion="polite"
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                    >
                       <ActivityIndicator
                         accessibilityLabel={t('meetings.admin.glossary.loading')}
                       />
                       <Body tone="muted">{t('meetings.admin.glossary.loading')}</Body>
                     </View>
-                  ) : glossaryQuery.isError ? (
+                  ) : glossaryQuery.isError && !isStaleQueryError(glossaryQuery.error) ? (
                     <View style={{ gap: 8 }}>
-                      <Banner tone="danger">
-                        <Body tone="danger">
-                          {t(safeMeetingErrorKey(glossaryQuery.error.reason ?? 'refused'))}
-                        </Body>
-                      </Banner>
+                      <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                        <Banner tone="danger">
+                          <Body tone="danger">
+                            {t(safeMeetingErrorKey(glossaryQuery.error.reason ?? 'refused'))}
+                          </Body>
+                        </Banner>
+                      </View>
                       <View style={{ alignSelf: 'flex-start' }}>
                         <SecondaryButton
                           label={t('meetings.prep.retry')}
@@ -990,11 +1323,14 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     <Body tone="muted">{t('meetings.admin.glossary.empty')}</Body>
                   ) : filteredTerms.length === 0 ? (
                     <Body tone="muted">
-                      {t('meetings.admin.glossary.emptySearch', { query: glossarySearch.trim() })}
+                      {t('meetings.admin.glossary.emptySearch', {
+                        query: sanitizeAdminDisplayText(glossarySearch),
+                      })}
                     </Body>
                   ) : (
                     <View style={{ gap: 8 }}>
                       {filteredTerms.map((entry) => {
+                        const safeTerm = sanitizeAdminDisplayText(entry.term) || '-';
                         const isEditing = editingTermId === entry.id;
                         const isSavingThis = savingEditId === entry.id;
                         const isConfirmingRemove = confirmRemoveTermId === entry.id;
@@ -1019,7 +1355,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                                   onChangeText={setEditingTermText}
                                   editable={!isReadOnly && !isSavingThis}
                                   maxLength={GLOSSARY_TERM_MAX * 2}
-                                  accessibilityLabel={entry.term}
+                                  accessibilityLabel={safeTerm}
                                   style={[
                                     styles.input,
                                     {
@@ -1033,7 +1369,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                                   ]}
                                 />
                                 {editTermValidation && !editTermValidation.ok ? (
-                                  <Text style={[styles.meta, { color: palette.danger }]}>
+                                  <Text
+                                    accessibilityRole="alert"
+                                    accessibilityLiveRegion="polite"
+                                    style={[styles.meta, { color: palette.danger }]}
+                                  >
                                     {glossaryProblemMessage(editTermValidation.problem)}
                                   </Text>
                                 ) : null}
@@ -1065,17 +1405,19 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                             ) : (
                               <View style={{ gap: 8 }}>
                                 <Text style={[styles.cardTitle, { color: palette.text }]}>
-                                  {entry.term}
+                                  {safeTerm}
                                 </Text>
                                 {isConfirmingRemove ? (
                                   <View style={{ gap: 8 }}>
-                                    <Banner tone="danger">
-                                      <Body tone="danger">
-                                        {t('meetings.admin.glossary.removeConfirmText', {
-                                          term: entry.term,
-                                        })}
-                                      </Body>
-                                    </Banner>
+                                    <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                                      <Banner tone="danger">
+                                        <Body tone="danger">
+                                          {t('meetings.admin.glossary.removeConfirmText', {
+                                            term: safeTerm,
+                                          })}
+                                        </Body>
+                                      </Banner>
+                                    </View>
                                     <View style={styles.actionsRow}>
                                       <DangerButton
                                         label={
@@ -1148,17 +1490,22 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   <Body tone="muted">{t('meetings.admin.links.subtitle')}</Body>
 
                   {orgLinksQuery.isPending && !isReadOnly ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View
+                      accessibilityLiveRegion="polite"
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                    >
                       <ActivityIndicator accessibilityLabel={t('meetings.admin.links.loading')} />
                       <Body tone="muted">{t('meetings.admin.links.loading')}</Body>
                     </View>
-                  ) : orgLinksQuery.isError ? (
+                  ) : orgLinksQuery.isError && !isStaleQueryError(orgLinksQuery.error) ? (
                     <View style={{ gap: 8 }}>
-                      <Banner tone="danger">
-                        <Body tone="danger">
-                          {t(safeMeetingErrorKey(orgLinksQuery.error.reason ?? 'refused'))}
-                        </Body>
-                      </Banner>
+                      <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                        <Banner tone="danger">
+                          <Body tone="danger">
+                            {t(safeMeetingErrorKey(orgLinksQuery.error.reason ?? 'refused'))}
+                          </Body>
+                        </Banner>
+                      </View>
                       <View style={{ alignSelf: 'flex-start' }}>
                         <SecondaryButton
                           label={t('meetings.prep.retry')}
@@ -1195,13 +1542,20 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
 
                         {confirmSwitchTarget !== null ? (
                           <View style={{ gap: 8 }}>
-                            <Banner tone={confirmSwitchTarget ? 'info' : 'warn'}>
-                              <Body tone={confirmSwitchTarget ? 'normal' : 'warning'}>
-                                {confirmSwitchTarget
-                                  ? t('meetings.admin.links.confirmTurnOn')
-                                  : t('meetings.admin.links.confirmTurnOff')}
-                              </Body>
-                            </Banner>
+                            <View
+                              accessibilityLiveRegion="polite"
+                              {...(!confirmSwitchTarget
+                                ? { accessibilityRole: 'alert' as const }
+                                : {})}
+                            >
+                              <Banner tone={confirmSwitchTarget ? 'info' : 'warn'}>
+                                <Body tone={confirmSwitchTarget ? 'normal' : 'warning'}>
+                                  {confirmSwitchTarget
+                                    ? t('meetings.admin.links.confirmTurnOn')
+                                    : t('meetings.admin.links.confirmTurnOff')}
+                                </Body>
+                              </Banner>
+                            </View>
                             <View style={styles.actionsRow}>
                               {confirmSwitchTarget ? (
                                 <PrimaryButton
@@ -1249,11 +1603,18 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       </View>
 
                       {linksFeedback ? (
-                        <Banner tone={linksFeedback.tone === 'danger' ? 'danger' : 'info'}>
-                          <Body tone={linksFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                            {linksFeedback.text}
-                          </Body>
-                        </Banner>
+                        <View
+                          accessibilityLiveRegion="polite"
+                          {...(linksFeedback.tone === 'danger'
+                            ? { accessibilityRole: 'alert' as const }
+                            : {})}
+                        >
+                          <Banner tone={linksFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                            <Body tone={linksFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                              {linksFeedback.text}
+                            </Body>
+                          </Banner>
+                        </View>
                       ) : null}
 
                       <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1297,13 +1658,20 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       ) : (
                         <View style={{ gap: 8 }}>
                           {filteredLinks.map((item) => {
-                            const canReadTitle = item.canOpenMeeting && item.meetingTitle !== null;
+                            const safeMeetingTitle =
+                              item.canOpenMeeting && item.meetingTitle !== null
+                                ? sanitizeAdminDisplayText(item.meetingTitle)
+                                : '';
+                            const canReadTitle = item.canOpenMeeting && safeMeetingTitle.length > 0;
                             const isConfirmingRevoke = confirmRevokeLinkId === item.id;
                             const isRevokingThis = revokingLinkId === item.id;
                             const metaParts: string[] = [];
-                            if (item.createdByName) {
+                            const safeCreatedByName = item.createdByName
+                              ? sanitizeAdminDisplayText(item.createdByName)
+                              : '';
+                            if (safeCreatedByName) {
                               metaParts.push(
-                                t('meetings.admin.links.createdBy', { name: item.createdByName }),
+                                t('meetings.admin.links.createdBy', { name: safeCreatedByName }),
                               );
                             }
                             if (item.canOpenMeeting && item.views !== null) {
@@ -1345,7 +1713,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                               >
                                 {canReadTitle ? (
                                   <Text style={[styles.cardTitle, { color: palette.text }]}>
-                                    {item.meetingTitle}
+                                    {safeMeetingTitle}
                                   </Text>
                                 ) : (
                                   <Text
@@ -1363,11 +1731,13 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
 
                                 {isConfirmingRevoke ? (
                                   <View style={{ gap: 8 }}>
-                                    <Banner tone="danger">
-                                      <Body tone="danger">
-                                        {t('meetings.admin.links.revokeConfirmText')}
-                                      </Body>
-                                    </Banner>
+                                    <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                                      <Banner tone="danger">
+                                        <Body tone="danger">
+                                          {t('meetings.admin.links.revokeConfirmText')}
+                                        </Body>
+                                      </Banner>
+                                    </View>
                                     <View style={styles.actionsRow}>
                                       <DangerButton
                                         label={
@@ -1422,20 +1792,32 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   query={orgSettingsQuery}
                   isReadOnly={isReadOnly}
                   onSaveSettings={async (input): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden || retentionSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      retentionSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     retentionSavingRef.current = true;
                     setSettingsFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++retentionSaveSeqRef.current;
                     try {
                       const res = await setOrgSettings(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => retentionSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, settings: input },
                       );
@@ -1467,26 +1849,38 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
                     } finally {
-                      if (retentionSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && retentionSaveSeqRef.current === seq) {
                         retentionSavingRef.current = false;
                       }
                     }
                   }}
                   onSaveConsent={async (policy): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden || consentSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      consentSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     consentSavingRef.current = true;
                     setSettingsFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++consentSaveSeqRef.current;
                     try {
                       const res = await setOrgConsentPolicy(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => consentSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, policy },
                       );
@@ -1528,26 +1922,38 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
                     } finally {
-                      if (consentSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && consentSaveSeqRef.current === seq) {
                         consentSavingRef.current = false;
                       }
                     }
                   }}
                   onSaveEsign={async (enabled): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden || esignSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      esignSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     esignSavingRef.current = true;
                     setSettingsFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++esignSaveSeqRef.current;
                     try {
                       const res = await setOrgMinutesEsign(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => esignSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, enabled },
                       );
@@ -1582,7 +1988,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
                     } finally {
-                      if (esignSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && esignSaveSeqRef.current === seq) {
                         esignSavingRef.current = false;
                       }
                     }
@@ -1596,20 +2002,32 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   query={adminTemplatesQuery}
                   isReadOnly={isReadOnly}
                   onCreate={async (input) => {
-                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      templatesSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
                     try {
                       const res = await createOrgTemplate(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => templatesSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, ...input },
                       );
@@ -1639,26 +2057,38 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       });
                       return true;
                     } finally {
-                      if (templatesSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && templatesSaveSeqRef.current === seq) {
                         templatesSavingRef.current = false;
                       }
                     }
                   }}
                   onUpdate={async (id, input) => {
-                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      templatesSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
                     try {
                       const res = await updateOrgTemplate(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => templatesSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, templateId: id, ...input },
                       );
@@ -1688,26 +2118,38 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       });
                       return true;
                     } finally {
-                      if (templatesSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && templatesSaveSeqRef.current === seq) {
                         templatesSavingRef.current = false;
                       }
                     }
                   }}
                   onArchive={async (id) => {
-                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                    if (
+                      !mountedRef.current ||
+                      !canManage ||
+                      !hasValidTenantIds ||
+                      isReadOnly ||
+                      adminForbidden ||
+                      templatesSavingRef.current
+                    ) {
+                      return false;
+                    }
+                    const activeScope = scopeRef.current;
+                    const startEpoch = meetingsCache.epoch();
+                    if (!isSameOnlineTenantEpoch(startEpoch)) {
                       return false;
                     }
                     templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
-                    const activeScope = scopeRef.current;
-                    const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
                     try {
                       const res = await archiveOrgTemplate(
                         {
                           client,
                           isOffline: isReadOnly,
-                          onKernelError: (err) => void session.reportKernelError(err),
+                          onKernelError: createFencedKernelErrorHandler(activeScope, startEpoch, {
+                            isSeqCurrent: () => templatesSaveSeqRef.current === seq,
+                          }),
                         },
                         { role, templateId: id },
                       );
@@ -1737,7 +2179,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                       });
                       return true;
                     } finally {
-                      if (templatesSaveSeqRef.current === seq) {
+                      if (scopeRef.current === activeScope && templatesSaveSeqRef.current === seq) {
                         templatesSavingRef.current = false;
                       }
                     }
