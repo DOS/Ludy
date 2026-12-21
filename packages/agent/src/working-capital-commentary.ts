@@ -83,7 +83,10 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const SCALED_MONEY_WORDS =
   /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
 const CURRENCY_NUMBER_RE = /(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
+const PREFIX_CURRENCY_NUMBER_RE = /(?<![\p{L}])(?:vnd|₫)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 const PERCENT_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*%/gu;
+const DAYS_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*(?:ngày|days?)(?![\p{L}])/giu;
+const PARTY_COUNT_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*(?:khách\s+hàng|customers?|tài\s+khoản|accounts?)(?![\p{L}])/giu;
 
 const PROMISE_WORDS = [
   /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+nộp|đã\s+khai|đã\s+ghi\s+sổ|đã\s+thanh\s+toán|đã\s+gửi\s+nhắc\s+nợ|đã\s+bỏ\s+qua|bỏ\s+qua\s+quy\s+tắc|đã\s+tự\s+động|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|xác\s+nhận|xử\s+lý|tuyển\s+dụng|gửi|chuyển)|chuyển\s+khoản\s+ngay|chuyển\s+ngay|cam\s+kết|đảm\s+bảo|hứa|sẽ)(?![\p{L}])/iu,
@@ -91,7 +94,7 @@ const PROMISE_WORDS = [
 ];
 
 const VI_HEDGE =
-  /(?<![\p{L}])(?:gợi\s+ý|đề\s+xuất|có\s+thể|cần\s+(?:kiểm\s+tra|đối\s+chiếu|xử\s+lý|rà\s+soát|ưu\s+tiên|theo\s+dõi)|nên\s+(?:xem|rà\s+soát|kiểm\s+tra|ưu\s+tiên|theo\s+dõi|duy\s+trì)|cân\s+nhắc|lưu\s+ý|vui\s+lòng)(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:gợi\s+ý|đề\s+xuất|có\s+thể|cần\s+(?:kiểm\s+tra|đối\s+chiếu|xử\s+lý|rà\s+soát|ưu\s+tiên|theo\s+dõi)|nên\s+(?:xem|rà\s+soát|kiểm\s+tra|ưu\s+tiên|theo\s+dõi|duy\s+trì|tiếp\s+tục\s+theo\s+dõi)|cân\s+nhắc|lưu\s+ý|vui\s+lòng)(?![\p{L}])/iu;
 const EN_HEDGE =
   /(?<![\p{L}])(?:suggest|suggested|consider|may|should|review|recommend|recommended|prioritize|monitor|verify|please\s+(?:review|verify)|worth)(?![\p{L}])/iu;
 
@@ -133,8 +136,14 @@ function normalizeDecimalToken(raw: string): string {
   return dot.replace(/^0+(?=\d)/, '') || '0';
 }
 
-function isZeroVnd(raw: string): boolean {
-  return normalizeWholeDigits(raw) === '0';
+function isZeroAmount(raw: string): boolean {
+  return normalizeDecimalToken(raw) === '0';
+}
+
+function joinNatural(items: readonly string[], conjunction: string): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} ${conjunction} ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')} ${conjunction} ${items[items.length - 1]}`;
 }
 
 function parseGapDirection(
@@ -211,22 +220,42 @@ function collectGroundedNumbers(facts: WorkingCapitalCommentaryFacts): Set<strin
   return grounded;
 }
 
+function collectGroundedDays(facts: WorkingCapitalCommentaryFacts): Set<string> {
+  const days = new Set<string>([normalizeDecimalToken(String(facts.periodDays))]);
+  if (facts.dsoDays !== null) days.add(normalizeDecimalToken(facts.dsoDays));
+  if (facts.dpoDays !== null) days.add(normalizeDecimalToken(facts.dpoDays));
+  if (facts.netWorkingCapitalGapDays !== null) {
+    days.add(normalizeDecimalToken(facts.netWorkingCapitalGapDays));
+  }
+  return days;
+}
+
+function collectGroundedPartyCounts(facts: WorkingCapitalCommentaryFacts): Set<string> {
+  return new Set<string>([
+    normalizeDecimalToken(String(facts.watchlistCount)),
+    normalizeDecimalToken(String(facts.watchlistCriticalCount)),
+    normalizeDecimalToken(String(facts.watchlistMarginPressureCount)),
+  ]);
+}
+
 function hasUngroundedCurrencyAmount(text: string, groundedVnd: Set<string>): boolean {
-  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
-    const raw = match[1];
-    if (!raw) continue;
-    const normalized = normalizeDecimalToken(raw);
-    if (!groundedVnd.has(normalized)) return true;
+  for (const re of [CURRENCY_NUMBER_RE, PREFIX_CURRENCY_NUMBER_RE]) {
+    for (const match of text.matchAll(re)) {
+      const raw = match[1];
+      if (!raw) continue;
+      const normalized = normalizeDecimalToken(raw);
+      if (!groundedVnd.has(normalized)) return true;
+    }
   }
   return false;
 }
 
-function hasUngroundedPercent(text: string, groundedPct: Set<string>): boolean {
-  for (const match of text.matchAll(PERCENT_NUMBER_RE)) {
+function hasUngroundedUnit(text: string, re: RegExp, allowed: Set<string>): boolean {
+  for (const match of text.matchAll(re)) {
     const raw = match[1];
     if (!raw) continue;
     const normalized = normalizeDecimalToken(raw);
-    if (!groundedPct.has(normalized)) return true;
+    if (!allowed.has(normalized)) return true;
   }
   return false;
 }
@@ -262,8 +291,8 @@ export function deterministicWorkingCapitalCommentaryFallback(
   facts: WorkingCapitalCommentaryFacts,
 ): string {
   const gap = parseGapDirection(facts.netWorkingCapitalGapDays);
-  const arZero = isZeroVnd(facts.arTotalOpenVnd);
-  const apZero = isZeroVnd(facts.apTotalOpenVnd);
+  const arZero = isZeroAmount(facts.arTotalOpenVnd);
+  const apZero = isZeroAmount(facts.apTotalOpenVnd);
   const truncatedEn = facts.truncated === true ? ' Note: the scan hit its read cap and covers top balances.' : '';
   const truncatedVi = facts.truncated === true ? ' Lưu ý: phạm vi đọc chạm giới hạn nên mới tính nhóm số dư lớn nhất.' : '';
 
@@ -314,7 +343,7 @@ export function deterministicWorkingCapitalCommentaryFallback(
       );
     }
     if (risks.length > 0) {
-      parts.push(`Prioritize monitoring ${risks.join(' and ')}.`);
+      parts.push(`Prioritize monitoring ${joinNatural(risks, 'and')}.`);
     } else {
       parts.push('Consider maintaining regular receivable follow-ups.');
     }
@@ -325,7 +354,7 @@ export function deterministicWorkingCapitalCommentaryFallback(
   if (arZero && apZero) {
     return joinWithinMax(
       [
-        `Kỳ ${facts.period} (tại ngày ${facts.asOf}) chưa phát sinh dư công nợ phải thu hoặc phải trả mở; nên tiếp tục theo dõi điều khoản thanh toán khi phát sinh hóa đơn mới.`,
+        `Kỳ ${facts.period} (tại ngày ${facts.asOf}) chưa phát sinh dư công nợ phải thu hoặc phải trả mở; nên theo dõi điều khoản thanh toán khi phát sinh hóa đơn mới.`,
       ],
       truncatedVi,
       WORKING_CAPITAL_COMMENTARY_MAX,
@@ -368,7 +397,7 @@ export function deterministicWorkingCapitalCommentaryFallback(
     );
   }
   if (risks.length > 0) {
-    parts.push(`Nên ưu tiên theo dõi ${risks.join(' và ')}.`);
+    parts.push(`Nên ưu tiên theo dõi ${joinNatural(risks, 'và')}.`);
   } else {
     parts.push('Nên duy trì lịch nhắc thu nợ định kỳ.');
   }
@@ -469,7 +498,15 @@ export function checkWorkingCapitalCommentaryOutput(
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
   const groundedPct = collectGroundedPercentages(facts);
-  if (hasUngroundedPercent(normalized, groundedPct)) {
+  if (hasUngroundedUnit(normalized, PERCENT_NUMBER_RE, groundedPct)) {
+    return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
+  }
+  const groundedDays = collectGroundedDays(facts);
+  if (hasUngroundedUnit(normalized, DAYS_NUMBER_RE, groundedDays)) {
+    return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
+  }
+  const groundedPartyCounts = collectGroundedPartyCounts(facts);
+  if (hasUngroundedUnit(normalized, PARTY_COUNT_NUMBER_RE, groundedPartyCounts)) {
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
   const grounded = collectGroundedNumbers(facts);

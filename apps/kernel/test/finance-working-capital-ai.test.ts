@@ -135,7 +135,7 @@ const SAMPLE_WORKBENCH: WorkingCapitalWorkbench = {
       topParties: [
         {
           partyId: '33333333-3333-4333-8333-333333333331',
-          partyName: 'NCC Secret 0909123456 secret@vendor.vn',
+          partyName: 'NCC Secret 0909123456 secret@vendor.example.com',
           amount: '40000000',
           sharePct: '66.67',
           highSingleParty: true,
@@ -188,7 +188,7 @@ describe('finance-working-capital-ai (#10960)', () => {
     expect(serialized).not.toContain('0312345678');
     expect(serialized).not.toContain('NCC Secret');
     expect(serialized).not.toContain('0909123456');
-    expect(serialized).not.toContain('secret@vendor.vn');
+    expect(serialized).not.toContain('secret@vendor.example.com');
     expect(serialized).not.toContain('22222222-2222-4222-8222-222222222221');
     expect(serialized).not.toContain('33333333-3333-4333-8333-333333333331');
     expect(serialized).not.toContain(SAMPLE_WORKBENCH.legalEntityId);

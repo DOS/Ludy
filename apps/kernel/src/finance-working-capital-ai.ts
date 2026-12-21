@@ -133,6 +133,7 @@ export async function explainWorkingCapital(
   if (hit && now() - hit.at < WORKING_CAPITAL_COMMENTARY_KEEP_MS) {
     return { ai: 'used', summary: hit.summary, fallback: false };
   }
+  if (hit) ai.kept.delete(key);
 
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return asFallback('busy');

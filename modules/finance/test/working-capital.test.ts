@@ -2,6 +2,7 @@
 // Pure domain unit tests for Working Capital (DSO/DPO), Live AR/AP Aging,
 // Party Concentration Risk & Credit-Risk Watchlist (Wave 7C-2A, issue #10960).
 import { describe, expect, it } from 'vitest';
+import { zFinanceWorkingCapitalOut } from '@ludy/kernel-contract';
 import {
   WORKING_CAPITAL_WATCHLIST_MAX,
   buildConcentrationMetric,
@@ -9,6 +10,7 @@ import {
   computeWorkingCapitalRatios,
   daysInclusive,
   effectiveFlowTo,
+  isPeriodNotStarted,
   type BuildWorkingCapitalWorkbenchInput,
 } from '../src/domain/working-capital.ts';
 
@@ -49,6 +51,28 @@ describe('working-capital domain engine (#10960)', () => {
     expect(daysInclusive('2024-02-01', '2024-02-29')).toBe(29);
     expect(effectiveFlowTo('2026-12-01', '2026-12-31', '2026-12-21')).toBe('2026-12-21');
     expect(effectiveFlowTo('2026-07-01', '2026-07-31', '2026-12-21')).toBe('2026-07-31');
+    expect(effectiveFlowTo('2026-07-01', '2026-07-31', '2026-06-30')).toBe('2026-06-30');
+    expect(isPeriodNotStarted('2026-07-01', '2026-06-30')).toBe(true);
+    expect(isPeriodNotStarted('2026-07-01', '2026-07-01')).toBe(false);
+  });
+
+  it('returns null DSO/DPO when asOf precedes period start so future revenue is never mixed with prior AR/AP', () => {
+    const wb = buildWorkingCapitalWorkbench(
+      baseInput({
+        period: '2026-07',
+        from: '2026-07-01',
+        to: '2026-07-31',
+        asOf: '2026-06-30',
+        arInvoices: [{ partyId: CUST_A, partyName: 'Alpha Co', amountDue: '50000000', daysOverdue: 10 }],
+        periodRevenue: '100000000',
+        periodCogs: '60000000',
+      }),
+    );
+    expect(wb.flowTo).toBe('2026-06-30');
+    expect(wb.ratios.periodRevenue).toBe('0');
+    expect(wb.ratios.dsoDays).toBeNull();
+    expect(wb.ratios.dpoDays).toBeNull();
+    expect(wb.ratios.netWorkingCapitalGapDays).toBeNull();
   });
 
   it('handles zero-state OPC cleanly with null DSO/DPO and zero concentration flags', () => {
@@ -187,17 +211,33 @@ describe('working-capital domain engine (#10960)', () => {
     expect(singleOnly.highTop3).toBe(false);
     expect(singleOnly.flagReason).toBe('single_party_50pct');
 
-    // Top-1 = 30% (<50%), exact Top-3 = 75% -> top3_75pct only
-    const top3Only = buildConcentrationMetric([
+    // Exact Top-3 = 75.00% (Top-1 = 30% < 50%) -> top3_75pct only
+    const exactTop3 = buildConcentrationMetric([
       { partyId: CUST_A, partyName: 'A', amount: '30' },
       { partyId: CUST_B, partyName: 'B', amount: '25' },
       { partyId: CUST_C, partyName: 'C', amount: '20' },
-      { partyId: CUST_D, partyName: 'D', amount: '25' },
+      { partyId: CUST_D, partyName: 'D', amount: '15' },
+      { partyId: '22222222-2222-4222-8222-222222222225', partyName: 'E', amount: '10' },
     ]);
-    // Sorted: A=30, B=25, D=25 -> Top-3 = 80%
-    expect(top3Only.highSingleParty).toBe(false);
-    expect(top3Only.highTop3).toBe(true);
-    expect(top3Only.flagReason).toBe('top3_75pct');
+    expect(exactTop3.top1SharePct).toBe('30.00');
+    expect(exactTop3.top3SharePct).toBe('75.00');
+    expect(exactTop3.highSingleParty).toBe(false);
+    expect(exactTop3.highTop3).toBe(true);
+    expect(exactTop3.flagReason).toBe('top3_75pct');
+
+    // Just below boundary: Top-1 = 49.99%, Top-3 = 74.99% -> none
+    const justBelow = buildConcentrationMetric([
+      { partyId: CUST_A, partyName: 'A', amount: '4999' },
+      { partyId: CUST_B, partyName: 'B', amount: '1500' },
+      { partyId: CUST_C, partyName: 'C', amount: '1000' },
+      { partyId: CUST_D, partyName: 'D', amount: '2501' },
+    ]);
+    expect(justBelow.top1SharePct).toBe('49.99');
+    expect(justBelow.top3SharePct).toBe('74.99');
+    expect(justBelow.highSingleParty).toBe(false);
+    expect(justBelow.highTop3).toBe(false);
+    expect(justBelow.highConcentration).toBe(false);
+    expect(justBelow.flagReason).toBe('none');
 
     // Diversified: Top-1 = 25%, Top-3 = 70% -> none
     const diversified = buildConcentrationMetric([
@@ -290,5 +330,16 @@ describe('working-capital domain engine (#10960)', () => {
     expect(capped.truncated).toBe(true);
     // Largest overdue (Client 30 = 30M) comes first
     expect(capped.watchlist[0]!.overdueTotal).toBe('30000000');
+
+    // High-precision 10-decimal stock COGS rounds cleanly to 4dp and passes zFinanceWorkingCapitalOut (zMoney <= 8dp)
+    const fractional = buildWorkingCapitalWorkbench(
+      baseInput({
+        arInvoices: [{ partyId: CUST_A, partyName: 'Fractional Cost Co', amountDue: '20000000', daysOverdue: 45 }],
+        customerCosting: [{ partyId: CUST_A, revenue: '100000', cogs: '41.6666666251' }],
+      }),
+    );
+    expect(fractional.watchlist[0]!.periodCogs).toBe('41.6667');
+    expect(fractional.watchlist[0]!.grossProfit).toBe('99958.3333');
+    expect(() => zFinanceWorkingCapitalOut.parse(fractional)).not.toThrow();
   });
 });

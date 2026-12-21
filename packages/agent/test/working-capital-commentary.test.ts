@@ -117,6 +117,8 @@ describe('finance.working_capital_commentary (#10960)', () => {
       { ...SAMPLE_FACTS, dsoDays: '18.0', dpoDays: '35.5', netWorkingCapitalGapDays: '-17.5', language: 'vi' },
       { ...SAMPLE_FACTS, dsoDays: '18.0', dpoDays: '35.5', netWorkingCapitalGapDays: '-17.5', language: 'en' },
       { ...SAMPLE_FACTS, dsoDays: null, dpoDays: null, netWorkingCapitalGapDays: null, truncated: true, language: 'vi' },
+      { ...SAMPLE_FACTS, period: '2026-Q3', asOf: '2026-09-30', periodDays: 92, language: 'vi' },
+      { ...SAMPLE_FACTS, period: '2026-Q3', asOf: '2026-09-30', periodDays: 92, language: 'en' },
       {
         ...SAMPLE_FACTS,
         arTotalOpenVnd: '0',
@@ -146,6 +148,35 @@ describe('finance.working_capital_commentary (#10960)', () => {
         watchlistOverdueVnd: '0',
         language: 'vi',
       },
+      {
+        ...SAMPLE_FACTS,
+        arTotalOpenVnd: '0',
+        arNotDueVnd: '0',
+        arOverdue1To30Vnd: '0',
+        arOverdue31To60Vnd: '0',
+        arOverdue61To90Vnd: '0',
+        arOverdueOver90Vnd: '0',
+        arOverdueTotalVnd: '0',
+        arOverdueSharePct: '0.00',
+        apTotalOpenVnd: '0',
+        apNotDueVnd: '0',
+        apOverdue1To30Vnd: '0',
+        apOverdue31To60Vnd: '0',
+        apOverdue61To90Vnd: '0',
+        apOverdueOver90Vnd: '0',
+        apOverdueTotalVnd: '0',
+        apOverdueSharePct: '0.00',
+        dsoDays: null,
+        dpoDays: null,
+        netWorkingCapitalGapDays: null,
+        customerArHighConcentration: false,
+        supplierApHighConcentration: false,
+        watchlistCount: 0,
+        watchlistCriticalCount: 0,
+        watchlistMarginPressureCount: 0,
+        watchlistOverdueVnd: '0',
+        language: 'en',
+      },
     ];
 
     for (const facts of cases) {
@@ -172,10 +203,27 @@ describe('finance.working_capital_commentary (#10960)', () => {
     expect(res.kind).toBe('summary');
     expect(reported).toBe(155);
 
-    // Rejects swapping count (2) into VND slot
+    // Rejects swapping count (2) into VND slot (both suffix and prefix forms)
     expect(
       checkWorkingCapitalCommentaryOutput(SAMPLE_FACTS, {
         summary: 'Cần rà soát 2 VND quá hạn trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    expect(
+      checkWorkingCapitalCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát VND 2 quá hạn trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Rejects swapping year (2026) into DSO days or customer count slots
+    expect(
+      checkWorkingCapitalCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát DSO 2026 ngày trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    expect(
+      checkWorkingCapitalCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát 2026 khách hàng cảnh báo tín dụng trong kỳ 2026-07.',
       }),
     ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
 

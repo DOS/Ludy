@@ -15,6 +15,8 @@ export const CONCENTRATION_TOP3_HIGH_PCT = '75';
 export const WATCHLIST_OVERDUE_DAYS_THRESHOLD = 30;
 export const WATCHLIST_OVERDUE_RATIO_HIGH_PCT = '30';
 export const WATCHLIST_CRITICAL_OVERDUE_DAYS = 90;
+/** Book-money rounding scale (matches numeric(20, 4) and stays within zMoney's 8-decimal ceiling). */
+export const WORKING_CAPITAL_MONEY_SCALE = 4;
 
 export type DpoDenominatorSource = 'cogs' | 'purchases' | 'none';
 export type ConcentrationFlagReason = 'none' | 'single_party_50pct' | 'top3_75pct' | 'both';
@@ -210,9 +212,20 @@ export function daysInclusive(from: string, to: string): number {
   return Math.max(1, diff + 1);
 }
 
-/** Effective flow end date for a period read as of `asOf`: when `asOf` is inside `[from, to)`, elapsed days only. */
+/** True when the requested asOf date is strictly before the period start (no period flow exists yet). */
+export function isPeriodNotStarted(from: string, asOf: string): boolean {
+  return asOf < from;
+}
+
+/**
+ * Effective flow end date for a period read as of `asOf`:
+ * - `asOf < from`: period has not started yet (returns `asOf`, ratios will be null)
+ * - `from <= asOf < to`: elapsed days up to `asOf`
+ * - `asOf >= to`: full period up to `to`
+ */
 export function effectiveFlowTo(from: string, to: string, asOf: string): string {
-  return asOf >= from && asOf < to ? asOf : to;
+  if (asOf < from) return asOf;
+  return asOf < to ? asOf : to;
 }
 
 function toFixedDecimal(value: DecimalNum, places: number): string {
@@ -563,9 +576,9 @@ function classifyWatchlistMargin(
       marginStatus: 'unknown',
     };
   }
-  const cogs = money(overlay.cogs);
+  const cogs = money(overlay.cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP);
   const cogsStr = canonical(cogs);
-  const gpStr = canonical(rev.minus(cogs));
+  const gpStr = canonical(rev.minus(cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP));
   const marginPct = computeGrossMarginPct(revStr, gpStr);
   if (marginPct === null) {
     return {
@@ -692,8 +705,9 @@ export function buildCreditRiskWatchlist(
 export function buildWorkingCapitalWorkbench(
   input: BuildWorkingCapitalWorkbenchInput,
 ): WorkingCapitalWorkbench {
+  const notStarted = isPeriodNotStarted(input.from, input.asOf);
   const flowTo = input.flowTo ?? effectiveFlowTo(input.from, input.to, input.asOf);
-  const periodDays = input.periodDays ?? daysInclusive(input.from, flowTo);
+  const periodDays = input.periodDays ?? (notStarted ? daysInclusive(input.from, input.to) : daysInclusive(input.from, flowTo));
 
   const arBuilt = buildAgingSide({
     invoices: input.arInvoices,
@@ -720,9 +734,9 @@ export function buildWorkingCapitalWorkbench(
   const ratios = computeWorkingCapitalRatios({
     closingAr: arBuilt.side.totalOpen,
     closingAp: apBuilt.side.totalOpen,
-    periodRevenue: input.periodRevenue,
-    periodCogs: input.periodCogs,
-    periodPurchases: input.periodPurchases,
+    periodRevenue: notStarted ? '0' : input.periodRevenue,
+    periodCogs: notStarted ? '0' : input.periodCogs,
+    periodPurchases: notStarted ? '0' : input.periodPurchases,
     periodDays,
   });
 

@@ -25,10 +25,12 @@ import {
   WATCHLIST_OVERDUE_DAYS_THRESHOLD,
   WATCHLIST_OVERDUE_RATIO_HIGH_PCT,
   WORKING_CAPITAL_CONCENTRATION_TOP,
+  WORKING_CAPITAL_MONEY_SCALE,
   WORKING_CAPITAL_WATCHLIST_MAX,
   buildWorkingCapitalWorkbench,
   daysInclusive,
   effectiveFlowTo,
+  isPeriodNotStarted,
   type CustomerCostingOverlayInput,
   type PartyAmountInput,
   type WorkingCapitalWorkbench,
@@ -57,14 +59,16 @@ export type FinanceWorkingCapitalInput = z.infer<typeof zFinanceWorkingCapitalIn
 interface SideAggregates {
   openTotal: string;
   openPartyCount: number;
+  /** Exact AP open party count after netting negative partyless 331 payments largest-first. */
+  netOpenPartyCount: number;
   advanceTotal: string;
   partylessBalance: string;
 }
 
 /**
  * Single grouped aggregate on ludy_finance.journal_line for 131 or 331 as of `asOf`:
- * returns total positive party balances, positive party count, opposite-side advances,
- * and net partyless balance in one sargable pass.
+ * returns total positive party balances, positive party count (and post-netting AP count),
+ * opposite-side advances, and net partyless balance in one sargable pass.
  */
 async function readSideAggregates(
   ctx: QueryContext,
@@ -77,12 +81,13 @@ async function readSideAggregates(
   const { rows } = await sql<{
     open_total: string;
     open_party_count: string;
+    net_open_party_count: string;
     advance_total: string;
     partyless_balance: string;
   }>`
     WITH party_bal AS (
       SELECT
-        CASE WHEN l.party_id IS NULL THEN NULL ELSE pg_catalog.coalesce(x.duplicate_of, x.id) END AS kept_party_id,
+        CASE WHEN l.party_id IS NULL THEN NULL ELSE COALESCE(x.duplicate_of, x.id) END AS kept_party_id,
         pg_catalog.sum(${balance}) AS balance
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j
@@ -93,19 +98,36 @@ async function readSideAggregates(
         AND l.legal_entity_id = ${entity}::uuid
         AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
         AND j.entry_date <= ${asOf}::date
-      GROUP BY CASE WHEN l.party_id IS NULL THEN NULL ELSE pg_catalog.coalesce(x.duplicate_of, x.id) END
+      GROUP BY CASE WHEN l.party_id IS NULL THEN NULL ELSE COALESCE(x.duplicate_of, x.id) END
+    ),
+    partyless AS (
+      SELECT COALESCE(pg_catalog.sum(balance) FILTER (WHERE kept_party_id IS NULL), 0) AS bal
+      FROM party_bal
+    ),
+    ranked_open AS (
+      SELECT
+        kept_party_id,
+        balance,
+        pg_catalog.sum(balance) OVER (ORDER BY balance DESC, kept_party_id ASC) AS cum_bal
+      FROM party_bal
+      WHERE kept_party_id IS NOT NULL AND balance > 0
     )
     SELECT
-      pg_catalog.coalesce(pg_catalog.sum(balance) FILTER (WHERE kept_party_id IS NOT NULL AND balance > 0), 0)::text AS open_total,
-      pg_catalog.count(*) FILTER (WHERE kept_party_id IS NOT NULL AND balance > 0)::text AS open_party_count,
-      pg_catalog.coalesce(pg_catalog.sum(-balance) FILTER (WHERE kept_party_id IS NOT NULL AND balance < 0), 0)::text AS advance_total,
-      pg_catalog.coalesce(pg_catalog.sum(balance) FILTER (WHERE kept_party_id IS NULL), 0)::text AS partyless_balance
-    FROM party_bal`.execute(ctx.trx);
+      COALESCE((SELECT pg_catalog.sum(balance) FROM ranked_open), 0)::text AS open_total,
+      (SELECT pg_catalog.count(*) FROM ranked_open)::text AS open_party_count,
+      (
+        SELECT pg_catalog.count(*)
+        FROM ranked_open r, partyless p
+        WHERE ${side === 'payable' ? sql`r.cum_bal > GREATEST(-p.bal, 0)` : sql`true`}
+      )::text AS net_open_party_count,
+      COALESCE((SELECT pg_catalog.sum(-balance) FROM party_bal WHERE kept_party_id IS NOT NULL AND balance < 0), 0)::text AS advance_total,
+      (SELECT bal FROM partyless)::text AS partyless_balance`.execute(ctx.trx);
 
   const row = rows[0];
   return {
     openTotal: canonical(money(row?.open_total ?? '0')),
     openPartyCount: Number(row?.open_party_count ?? 0),
+    netOpenPartyCount: Number(row?.net_open_party_count ?? 0),
     advanceTotal: canonical(money(row?.advance_total ?? '0')),
     partylessBalance: canonical(money(row?.partyless_balance ?? '0')),
   };
@@ -140,11 +162,11 @@ async function readPeriodLedgerTotals(
         e.reverses_entry_id IS NOT NULL AS is_reversal,
         pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
         pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) AS touches_521,
-        pg_catalog.coalesce(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
-        pg_catalog.coalesce(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
-        pg_catalog.coalesce(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
-        pg_catalog.coalesce(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
-        pg_catalog.coalesce(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
       FROM ludy_finance.journal_entry e
       JOIN ludy_finance.journal_line jl
         ON jl.org_id = e.org_id AND jl.entry_id = e.id
@@ -161,7 +183,7 @@ async function readPeriodLedgerTotals(
       GROUP BY e.id, e.reverses_entry_id
     )
     SELECT
-      pg_catalog.coalesce(pg_catalog.sum(
+      COALESCE(pg_catalog.sum(
         CASE
           WHEN er.is_reversal THEN
             (-er.dr_511)
@@ -173,7 +195,7 @@ async function readPeriodLedgerTotals(
             - CASE WHEN ${regime}::text = 'tt99' THEN er.dr_521 ELSE 0 END
         END
       ), 0)::text AS net_revenue,
-      pg_catalog.coalesce(pg_catalog.sum(er.net_632), 0)::text AS cogs
+      COALESCE(pg_catalog.sum(er.net_632), 0)::text AS cogs
     FROM entry_rollup er
     WHERE er.touches_911 IS NOT TRUE`.execute(ctx.trx);
 
@@ -201,7 +223,7 @@ async function readCustomerRevenueConcentration(
     parties: string;
   }>`
     WITH ranked AS (
-      SELECT pg_catalog.coalesce(x.duplicate_of, x.id) AS party_id, pg_catalog.sum(d.subtotal) AS net
+      SELECT COALESCE(x.duplicate_of, x.id) AS party_id, pg_catalog.sum(d.subtotal) AS net
       FROM ludy_finance.purchase_document d
       JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
       LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
@@ -218,7 +240,7 @@ async function readCustomerRevenueConcentration(
             AND e.source_id = d.id
             AND e.entry_date <= ${flowTo}::date
         )
-      GROUP BY pg_catalog.coalesce(x.duplicate_of, x.id)
+      GROUP BY COALESCE(x.duplicate_of, x.id)
       HAVING pg_catalog.sum(d.subtotal) > 0
     )
     SELECT
@@ -251,7 +273,7 @@ async function readPeriodPurchasesTotal(
   flowTo: string,
 ): Promise<string> {
   const { rows } = await sql<{ total: string }>`
-    SELECT pg_catalog.coalesce(pg_catalog.sum(d.subtotal), 0)::text AS total
+    SELECT COALESCE(pg_catalog.sum(d.subtotal), 0)::text AS total
     FROM ludy_finance.purchase_document d
     LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
     WHERE d.org_id = ${ctx.orgId}::uuid
@@ -304,8 +326,11 @@ function selectWatchlistCandidateIds(customers: readonly Customer[]): string[] {
 
 /**
  * Batched per-customer revenue & COGS overlay strictly for qualifying overdue watchlist candidates.
- * Uses closed stock_period unit costs when available for the customer's outbound moves, else
- * party-attributed 632 ledger lines; returns cogs: null when no costing data exists for a customer.
+ * - Expands candidateIds to duplicate-party groups up front to keep journal/stock scans selective.
+ * - Includes valid customer sale_return stock moves (negative COGS offset) alongside outbound moves.
+ * - Requires EVERY stock move of a customer in [from, flowTo] to match a closed stock_period_item
+ *   before using stock COGS (preventing partial multi-month stock closure from inflating margins);
+ *   otherwise falls back to party-attributed 632 ledger lines, or null (unknown) when unavailable.
  */
 async function readWatchlistCustomerCosting(
   ctx: QueryContext,
@@ -327,7 +352,15 @@ async function readWatchlistCustomerCosting(
     has_ledger_cogs: boolean;
     ledger_cogs: string;
   }>`
-    WITH entry_lines AS (
+    WITH target_parties AS (
+      SELECT
+        p.id AS raw_party_id,
+        COALESCE(p.duplicate_of, p.id) AS kept_party_id
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(p.duplicate_of, p.id) = ANY(${sql.val([...candidateIds])}::uuid[])
+    ),
+    entry_lines AS (
       SELECT
         e.id AS entry_id,
         e.reverses_entry_id IS NOT NULL AS is_reversal,
@@ -336,7 +369,7 @@ async function readWatchlistCustomerCosting(
         jl.credit,
         pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) OVER (PARTITION BY e.id) AS touches_911,
         pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) OVER (PARTITION BY e.id) AS touches_521,
-        pg_catalog.coalesce(
+        COALESCE(
           jl.party_id,
           CASE
             WHEN pg_catalog.min(jl.party_id::text) OVER (PARTITION BY e.id) = pg_catalog.max(jl.party_id::text) OVER (PARTITION BY e.id)
@@ -350,11 +383,17 @@ async function readWatchlistCustomerCosting(
         AND e.legal_entity_id = ${entity}::uuid
         AND e.entry_date >= ${from}::date
         AND e.entry_date <= ${flowTo}::date
+        AND EXISTS (
+          SELECT 1
+          FROM ludy_finance.journal_line pl
+          JOIN target_parties tp ON tp.raw_party_id = pl.party_id
+          WHERE pl.org_id = e.org_id AND pl.entry_id = e.id
+        )
     ),
     rev_by_party AS (
       SELECT
-        pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id) AS party_id,
-        pg_catalog.coalesce(pg_catalog.sum(
+        tp.kept_party_id AS party_id,
+        COALESCE(pg_catalog.sum(
           CASE
             WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
               CASE
@@ -369,43 +408,35 @@ async function readWatchlistCustomerCosting(
           END
         ), 0) AS net_revenue
       FROM entry_lines el
-      LEFT JOIN ludy_kernel.party dp
-        ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
+      JOIN target_parties tp ON tp.raw_party_id = el.resolved_party_id
       WHERE el.touches_911 IS NOT TRUE
-        AND el.resolved_party_id IS NOT NULL
-        AND pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id) = ANY(${sql.val([...candidateIds])}::uuid[])
         AND (${prefixConditionSql(sql.ref('el.account_code'), '511')} OR (${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')}))
-      GROUP BY pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id)
+      GROUP BY tp.kept_party_id
     ),
-    stock_cogs_by_party AS (
+    customer_stock_moves AS (
+      -- Outbound sale moves (quantity < 0 -> positive COGS) and linked sale returns (quantity > 0 -> COGS credit)
       SELECT
-        pg_catalog.coalesce(dp.duplicate_of, pd.party_id) AS party_id,
-        pg_catalog.count(*) > 0 AS has_cogs,
-        pg_catalog.coalesce(pg_catalog.sum(pg_catalog.abs(m.quantity) * pg_catalog.coalesce(spi.unit_cost, 0)), 0) AS cogs
+        tp.kept_party_id AS party_id,
+        m.item_id,
+        m.move_date,
+        (-m.quantity) AS signed_out_qty
       FROM ludy_finance.stock_move m
+      LEFT JOIN ludy_finance.stock_move orig_m
+        ON orig_m.org_id = m.org_id
+       AND orig_m.legal_entity_id = m.legal_entity_id
+       AND orig_m.id = m.return_of_move_id
       JOIN ludy_finance.purchase_document pd
-        ON pd.org_id = m.org_id AND pd.id = m.document_id AND pd.direction = 'sale'
-      JOIN ludy_finance.stock_period sp
-        ON sp.org_id = m.org_id
-       AND sp.legal_entity_id = m.legal_entity_id
-       AND sp.period_month >= ${fromMonthStart}::date
-       AND sp.period_month <= ${toMonthStart}::date
-       AND sp.period_month = pg_catalog.date_trunc('month', m.move_date)::date
-      JOIN ludy_finance.stock_period_item spi
-        ON spi.org_id = sp.org_id
-       AND spi.legal_entity_id = sp.legal_entity_id
-       AND spi.period_id = sp.id
-       AND spi.item_id = m.item_id
-      LEFT JOIN ludy_kernel.party dp
-        ON dp.org_id = m.org_id AND dp.id = pd.party_id
+        ON pd.org_id = m.org_id
+       AND pd.legal_entity_id = m.legal_entity_id
+       AND pd.id = COALESCE(orig_m.document_id, m.document_id)
+       AND pd.direction = 'sale'
+      JOIN target_parties tp ON tp.raw_party_id = pd.party_id
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.legal_entity_id = ${entity}::uuid
         AND m.move_date >= ${from}::date
         AND m.move_date <= ${flowTo}::date
-        AND m.quantity < 0
+        AND (m.quantity < 0 OR (m.quantity > 0 AND m.return_of_move_id IS NOT NULL))
         AND m.reverses_move_id IS NULL
-        AND pd.party_id IS NOT NULL
-        AND pg_catalog.coalesce(dp.duplicate_of, pd.party_id) = ANY(${sql.val([...candidateIds])}::uuid[])
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.stock_move rm
           WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
@@ -414,29 +445,44 @@ async function readWatchlistCustomerCosting(
           SELECT 1 FROM ludy_finance.purchase_document_void v
           WHERE v.org_id = pd.org_id AND v.document_id = pd.id
         )
-      GROUP BY pg_catalog.coalesce(dp.duplicate_of, pd.party_id)
+    ),
+    stock_cogs_by_party AS (
+      SELECT
+        csm.party_id,
+        pg_catalog.count(*) > 0 AND pg_catalog.bool_and(spi.id IS NOT NULL) AS has_cogs,
+        COALESCE(pg_catalog.sum(csm.signed_out_qty * COALESCE(spi.unit_cost, 0)), 0) AS cogs
+      FROM customer_stock_moves csm
+      LEFT JOIN ludy_finance.stock_period sp
+        ON sp.org_id = ${ctx.orgId}::uuid
+       AND sp.legal_entity_id = ${entity}::uuid
+       AND sp.period_month >= ${fromMonthStart}::date
+       AND sp.period_month <= ${toMonthStart}::date
+       AND sp.period_month = pg_catalog.date_trunc('month', csm.move_date)::date
+      LEFT JOIN ludy_finance.stock_period_item spi
+        ON spi.org_id = sp.org_id
+       AND spi.legal_entity_id = sp.legal_entity_id
+       AND spi.period_id = sp.id
+       AND spi.item_id = csm.item_id
+      GROUP BY csm.party_id
     ),
     ledger_cogs_by_party AS (
       SELECT
-        pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id) AS party_id,
+        tp.kept_party_id AS party_id,
         pg_catalog.count(*) > 0 AS has_cogs,
-        pg_catalog.coalesce(pg_catalog.sum(el.debit - el.credit), 0) AS cogs
+        COALESCE(pg_catalog.sum(el.debit - el.credit), 0) AS cogs
       FROM entry_lines el
-      LEFT JOIN ludy_kernel.party dp
-        ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
+      JOIN target_parties tp ON tp.raw_party_id = el.resolved_party_id
       WHERE el.touches_911 IS NOT TRUE
-        AND el.resolved_party_id IS NOT NULL
-        AND pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id) = ANY(${sql.val([...candidateIds])}::uuid[])
         AND ${prefixConditionSql(sql.ref('el.account_code'), '632')}
-      GROUP BY pg_catalog.coalesce(dp.duplicate_of, el.resolved_party_id)
+      GROUP BY tp.kept_party_id
     )
     SELECT
       rp.party_id,
       rp.net_revenue::text AS net_revenue,
-      pg_catalog.coalesce(sc.has_cogs, false) AS has_stock_cogs,
-      pg_catalog.coalesce(sc.cogs, 0)::text AS stock_cogs,
-      pg_catalog.coalesce(lc.has_cogs, false) AS has_ledger_cogs,
-      pg_catalog.coalesce(lc.cogs, 0)::text AS ledger_cogs
+      COALESCE(sc.has_cogs, false) AS has_stock_cogs,
+      COALESCE(sc.cogs, 0)::text AS stock_cogs,
+      COALESCE(lc.has_cogs, false) AS has_ledger_cogs,
+      COALESCE(lc.cogs, 0)::text AS ledger_cogs
     FROM rev_by_party rp
     LEFT JOIN stock_cogs_by_party sc ON sc.party_id = rp.party_id
     LEFT JOIN ledger_cogs_by_party lc ON lc.party_id = rp.party_id
@@ -446,9 +492,9 @@ async function readWatchlistCustomerCosting(
     partyId: r.party_id,
     revenue: canonical(money(r.net_revenue)),
     cogs: r.has_stock_cogs
-      ? canonical(money(r.stock_cogs))
+      ? canonical(money(r.stock_cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP))
       : r.has_ledger_cogs
-        ? canonical(money(r.ledger_cogs))
+        ? canonical(money(r.ledger_cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP))
         : null,
   }));
 }
@@ -466,10 +512,16 @@ export async function financeWorkingCapitalWorkbench(
   const defaultAsOf = to < today ? to : today;
   const asOf =
     input.asOf !== undefined ? (input.asOf < today ? input.asOf : today) : defaultAsOf;
+  const notStarted = isPeriodNotStarted(from, asOf);
   const flowTo = effectiveFlowTo(from, to, asOf);
-  const periodDays = daysInclusive(from, flowTo);
+  const periodDays = notStarted ? daysInclusive(from, to) : daysInclusive(from, flowTo);
 
-  const books = await statementsBooks(ctx, entity, flowTo, [{ from, to: flowTo }]);
+  const books = await statementsBooks(
+    ctx,
+    entity,
+    notStarted ? asOf : flowTo,
+    notStarted ? [{ from: asOf, to: asOf }] : [{ from, to: flowTo }],
+  );
 
   // 1. AR (131) live aging + exact aggregate totals
   const arAgg = await readSideAggregates(ctx, entity, 'receivable', asOf);
@@ -570,23 +622,33 @@ export async function financeWorkingCapitalWorkbench(
   }
   const apExactTotalOpen = canonical(Decimal.max(money(apAgg.openTotal).plus(apPartylessDec), ZERO));
 
-  // 3. Period flow totals (revenue, COGS, purchases) + Top-3 customer revenue concentration
-  const [ledgerTotals, customerRevenue, periodPurchases] = await Promise.all([
-    readPeriodLedgerTotals(ctx, entity, from, flowTo, books.regime),
-    readCustomerRevenueConcentration(ctx, entity, from, flowTo),
-    readPeriodPurchasesTotal(ctx, entity, from, flowTo),
-  ]);
+  // 3 & 4. Period flows & watchlist costing (skipped cleanly when asOf < from so future revenue is never read)
+  let ledgerTotals = { revenue: '0', cogs: '0' };
+  let customerRevenue: { parties: PartyAmountInput[]; total: string; partyCount: number } = {
+    parties: [],
+    total: '0',
+    partyCount: 0,
+  };
+  let periodPurchases = '0';
+  let customerCosting: CustomerCostingOverlayInput[] = [];
 
-  // 4. Batched costing overlay strictly for overdue watchlist candidates
-  const candidateIds = selectWatchlistCandidateIds(arCustomers);
-  const customerCosting = await readWatchlistCustomerCosting(
-    ctx,
-    entity,
-    from,
-    flowTo,
-    books.regime,
-    candidateIds,
-  );
+  if (!notStarted) {
+    [ledgerTotals, customerRevenue, periodPurchases] = await Promise.all([
+      readPeriodLedgerTotals(ctx, entity, from, flowTo, books.regime),
+      readCustomerRevenueConcentration(ctx, entity, from, flowTo),
+      readPeriodPurchasesTotal(ctx, entity, from, flowTo),
+    ]);
+
+    const candidateIds = selectWatchlistCandidateIds(arCustomers);
+    customerCosting = await readWatchlistCustomerCosting(
+      ctx,
+      entity,
+      from,
+      flowTo,
+      books.regime,
+      candidateIds,
+    );
+  }
 
   return buildWorkingCapitalWorkbench({
     period: periodStr,
@@ -609,7 +671,7 @@ export async function financeWorkingCapitalWorkbench(
     apPartylessUndated,
     apAdvances: apAgg.advanceTotal,
     apExactTotalOpen: apTruncated ? apExactTotalOpen : undefined,
-    apExactOpenPartyCount: apTruncated ? apAgg.openPartyCount : undefined,
+    apExactOpenPartyCount: apTruncated ? apAgg.netOpenPartyCount : undefined,
     apEstimatedDueDates,
     apTruncated,
     periodRevenue: ledgerTotals.revenue,
