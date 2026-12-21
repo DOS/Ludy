@@ -3,7 +3,7 @@
 // Allows project writers to manage capability links, email OTP allowlists, per-task allowlists,
 // client-facing status updates (with optional Vy AI draft, explicit human publish), and tainted client feedback replies.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_PORTAL_BRAND_NAME_MAX,
@@ -57,6 +57,8 @@ import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-ba
 import { ProjectPortalCsatPanel } from './projects/project-portal-csat-panel.tsx';
 import { ProjectPortalDocumentRequestsPanel } from './projects/project-portal-document-requests-panel.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
+import type { PortalNotificationAiDraftSlotArgs } from './projects/portal-notification-compose-dialog.tsx';
+import type { PortalNotificationComposeTrigger } from './projects/portal-notifications-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -82,6 +84,12 @@ import {
 } from '../lib/project-portal-admin.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import { toast } from '../lib/toast.ts';
+
+const LazyPortalNotificationsPanel = lazy(() =>
+  import('./projects/portal-notifications-panel.tsx').then((m) => ({
+    default: m.PortalNotificationsPanel,
+  })),
+);
 
 export type AdminPortalFeedbackFilter = 'all' | 'unreplied' | 'changes_requested' | 'resolved';
 
@@ -113,6 +121,7 @@ function feedbackVerdictVariant(verdict: ProjectPortalFeedbackVerdict): 'success
 
 export function ProjectPortalPanelView({
   projectId,
+  projectName,
   projectStatus,
   slug,
   data,
@@ -122,6 +131,7 @@ export function ProjectPortalPanelView({
   onRefresh,
   onOpenTask,
   renderFeedbackReplyAssist,
+  renderNotificationAiDraft,
   initialCreateOpen = false,
   initialCreateEmailError = null,
   initialAllowedEmailsError = null,
@@ -135,6 +145,7 @@ export function ProjectPortalPanelView({
   initialCsatData,
 }: {
   projectId: string;
+  projectName?: string | undefined;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   data: ProjectPortalLinkListResult | undefined;
@@ -144,6 +155,7 @@ export function ProjectPortalPanelView({
   onRefresh?: () => void;
   onOpenTask?: ((taskId: string) => void) | undefined;
   renderFeedbackReplyAssist?: ((args: PortalFeedbackReplyAssistSlotArgs) => ReactNode) | undefined;
+  renderNotificationAiDraft?: ((args: PortalNotificationAiDraftSlotArgs) => ReactNode) | undefined;
   initialCreateOpen?: boolean | undefined;
   initialCreateEmailError?: string | null | undefined;
   initialAllowedEmailsError?: string | null | undefined;
@@ -224,6 +236,10 @@ export function ProjectPortalPanelView({
   const [updateBody, setUpdateBody] = useState('');
   const [updateAiAssisted, setUpdateAiAssisted] = useState(false);
   const [vyNoticeState, setVyNoticeState] = useState<Exclude<ProjectPortalAiState, 'used'> | null>(null);
+  const [lastPublishedUpdate, setLastPublishedUpdate] = useState<{ id: string; title: string } | null>(null);
+  const [notificationComposeRequest, setNotificationComposeRequest] =
+    useState<PortalNotificationComposeTrigger | null>(null);
+  const composeNonceRef = useRef(0);
 
   const [feedbackFilter, setFeedbackFilter] = useState<AdminPortalFeedbackFilter>(initialFeedbackFilter);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -285,6 +301,8 @@ export function ProjectPortalPanelView({
     setUpdateBody('');
     setUpdateAiAssisted(false);
     setVyNoticeState(null);
+    setLastPublishedUpdate(null);
+    setNotificationComposeRequest(null);
     setResolvingFeedbackId(initialResolvingFeedbackId);
     setPendingReplyOverwrite(null);
   }, [activeLink?.id]);
@@ -463,9 +481,12 @@ export function ProjectPortalPanelView({
   const publishUpdate = useMutation(
     orpc.projects.portal.updatePublish.mutationOptions({
       onMutate: () => capturePortalOrgEpochContext(queryClient),
-      onSuccess: (_res, _vars, ctx) => {
+      onSuccess: (res, _vars, ctx) => {
         if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
         invalidate(ctx);
+        if (res?.update?.id) {
+          setLastPublishedUpdate({ id: res.update.id, title: res.update.title });
+        }
         toast(t('updatePublishedToast'), 'success');
       },
       // A draft edited since the list was opened is refused (PORTAL_UPDATE_STALE): load the new text so the next look is at what would be public.
@@ -850,6 +871,17 @@ export function ProjectPortalPanelView({
     activeLink && activeLink.approvalSummary.total > 0
       ? Math.round((activeLink.approvalSummary.approved / activeLink.approvalSummary.total) * 100)
       : 0;
+
+  const publishedPortalUpdates = useMemo(
+    () =>
+      (activeLink?.updates ?? [])
+        .filter((upd) => upd.status === 'published')
+        .map((upd) => ({ id: upd.id, title: upd.title })),
+    [activeLink?.updates],
+  );
+  const handleNotificationComposeHandled = useCallback(() => {
+    setNotificationComposeRequest(null);
+  }, []);
 
   const canMutateActive = canWrite && Boolean(activeLink?.canManage) && activeLink?.state !== 'revoked';
   const allowedEmailsField = fieldControl('portal-allowed-emails', {
@@ -1769,6 +1801,25 @@ export function ProjectPortalPanelView({
                 isArchived={projectStatus === 'archived'}
               />
 
+              <Suspense fallback={<ListSkeleton rows={2} />}>
+                <LazyPortalNotificationsPanel
+                  key={`notifications:${projectId}:${activeLink.id}`}
+                  projectId={projectId}
+                  projectName={projectName}
+                  portalLinkId={activeLink.id}
+                  portalLabel={activeLink.label}
+                  linkState={activeLink.state}
+                  portalTasks={activeLink.tasks}
+                  publishedUpdates={publishedPortalUpdates}
+                  canManageProject={canManageProject}
+                  isOrgAdmin={isOrgAdmin}
+                  isArchived={projectStatus === 'archived'}
+                  aiDraftSlot={renderNotificationAiDraft}
+                  composeRequest={notificationComposeRequest}
+                  onComposeRequestHandled={handleNotificationComposeHandled}
+                />
+              </Suspense>
+
               <ProjectPortalCsatPanel
                 key={`csat:${projectId}:${activeLink.id}`}
                 projectId={projectId}
@@ -1785,6 +1836,33 @@ export function ProjectPortalPanelView({
                   <CardDescription className="text-xs">{t('updatesCardHint')}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                  {canManageProject && activeLink.state === 'live' && lastPublishedUpdate && (
+                    <div
+                      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      data-testid="portal-post-publish-notify-banner"
+                    >
+                      <p className="text-xs text-foreground break-words">
+                        {t('updatePostPublishNotifyPrompt', { title: lastPublishedUpdate.title })}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="min-h-11 shrink-0"
+                        data-testid="portal-post-publish-notify-cta"
+                        onClick={() => {
+                          composeNonceRef.current += 1;
+                          setNotificationComposeRequest({
+                            nonce: composeNonceRef.current,
+                            targetKind: 'portal_update',
+                            targetId: lastPublishedUpdate.id,
+                            itemTitle: lastPublishedUpdate.title,
+                          });
+                        }}
+                      >
+                        {t('updatePostPublishNotifyCta')}
+                      </Button>
+                    </div>
+                  )}
                   {canMutateActive && (
                     <form
                       onSubmit={handleSaveUpdateSubmit}
@@ -1940,6 +2018,26 @@ export function ProjectPortalPanelView({
                                       {t('updatePublishBtn')}
                                     </Button>
                                   </>
+                                )}
+                                {upd.status === 'published' && canManageProject && activeLink.state === 'live' && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11"
+                                    data-testid={`portal-update-notify-${upd.id}`}
+                                    onClick={() => {
+                                      composeNonceRef.current += 1;
+                                      setNotificationComposeRequest({
+                                        nonce: composeNonceRef.current,
+                                        targetKind: 'portal_update',
+                                        targetId: upd.id,
+                                        itemTitle: upd.title,
+                                      });
+                                    }}
+                                  >
+                                    {t('updatePostPublishNotifyCta')}
+                                  </Button>
                                 )}
                                 <Button
                                   type="button"
@@ -2787,6 +2885,7 @@ export function ProjectPortalPanelView({
 
 export function ProjectPortalPanel({
   projectId,
+  projectName,
   projectStatus,
   slug,
   tasks,
@@ -2795,6 +2894,7 @@ export function ProjectPortalPanel({
   projectBillingMode = null,
 }: {
   projectId: string;
+  projectName?: string | undefined;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   tasks: readonly ProjectTaskCard[];
@@ -2819,6 +2919,7 @@ export function ProjectPortalPanel({
   return (
     <ProjectPortalPanelView
       projectId={projectId}
+      projectName={projectName}
       projectStatus={projectStatus}
       slug={slug}
       data={query.data}
