@@ -69,6 +69,10 @@ const INVISIBLE_FORMAT_RE = /^(?:\p{Cf}|\u034F|\u17B4|\u17B5|[\u115F\u1160\u180E
 const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
 const EMOJI_MODIFIER_RE = /^(?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F)$/u;
 const ZWJ = '\u200D';
+const BLACK_FLAG = '\u{1F3F4}';
+const CANCEL_TAG = '\u{E007F}';
+// URLs keep their UUID path segments so copied links stay working.
+const URL_TOKEN_RE = /(https?:\/\/[^\s<>()[\]]+)/iu;
 
 const UUID_SRC = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 // A UUID local part followed by a domain; a trailing sentence period stays outside the match.
@@ -95,6 +99,17 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
   for (let i = 0; i < chars.length; i += 1) {
     const ch = chars[i]!;
     const code = ch.codePointAt(0) ?? 0;
+    // Keep a valid subdivision flag (black flag + tag letters + cancel tag), e.g. England; other tags are stripped.
+    if (ch === BLACK_FLAG) {
+      let j = i + 1;
+      while (j < chars.length && /^[\u{E0020}-\u{E007E}]$/u.test(chars[j]!)) j += 1;
+      if (j > i + 1 && chars[j] === CANCEL_TAG) {
+        out += chars.slice(i, j + 1).join('');
+        prevKept = ch;
+        i = j;
+        continue;
+      }
+    }
     // Keep a zero-width joiner only inside an emoji ZWJ sequence (pictograph [+ modifier/VS16] ZWJ pictograph).
     if (ch === ZWJ) {
       const next = chars[i + 1] ?? '';
@@ -147,7 +162,7 @@ export function sanitizeHandoffInline(value: string | null | undefined): string 
 
 /**
  * Sanitizes multiline plain text while keeping intentional line breaks: removes control/bidi/invisible
- * format characters (keeping emoji ZWJ sequences) and normalizes to NFC.
+ * format characters (keeping emoji ZWJ sequences and subdivision flags) and normalizes to NFC.
  */
 export function sanitizeHandoffMultiline(value: string | null | undefined): string {
   if (typeof value !== 'string' || value === '') return '';
@@ -161,7 +176,12 @@ export function sanitizeHandoffMultiline(value: string | null | undefined): stri
 }
 
 function scrubUuidText(value: string): string {
-  return value.replace(WRAPPED_UUID_RE, '').replace(RAW_UUID_EMAIL_RE, '').replace(RAW_UUID_RE, '');
+  return value
+    .split(URL_TOKEN_RE)
+    .map((part, index) =>
+      index % 2 === 1 ? part : part.replace(WRAPPED_UUID_RE, '').replace(RAW_UUID_EMAIL_RE, '').replace(RAW_UUID_RE, ''),
+    )
+    .join('');
 }
 
 /** Sanitizes inline text and removes raw, parenthesized, and UUID-local-part email identifiers. */
@@ -385,7 +405,6 @@ export function countPortalDraftStats(bodyMd: string): PortalDraftStats {
   const normalized = bodyMd.replace(/\r\n?/g, '\n');
   const chars = normalized.length;
   const trimmed = normalized.trim();
-  if (trimmed === '') return { lines: 0, words: 0, chars };
   const lines = normalized.split('\n').length;
   const words = trimmed.split(/\s+/u).length;
   return { lines, words, chars };
