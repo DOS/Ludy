@@ -123,7 +123,7 @@ function buildWebhookOperations(): Record<EmailWebhookDeliveryEventType, Record<
         operationId: meta.operationId,
         summary: meta.summary,
         description:
-          'Outbound HTTP POST signed with HMAC-SHA256 over `${Ludy-Timestamp}.${rawBody}` in `Ludy-Signature` (`v1=<hex>`).',
+          'Outbound HTTP POST signed with HMAC-SHA256 over `${ludy-timestamp}.${rawBody}` in `ludy-signature` (`v1=<hex>`).',
         security: [],
         parameters: [
           { $ref: '#/components/parameters/WebhookEventIdHeader' },
@@ -589,7 +589,7 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           schema: { type: 'string', pattern: '^\\d{1,12}$' },
         },
         WebhookSignatureHeader: {
-          name: 'Ludy-Signature',
+          name: 'ludy-signature',
           in: 'header',
           required: true,
           description: 'Comma-separated `v1=<hex>` HMAC-SHA256 signatures over `${Ludy-Timestamp}.${rawBody}`.',
@@ -695,6 +695,12 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           ],
           properties: {
             to: { type: 'string', format: 'email', maxLength: 320 },
+            fromDomain: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 253,
+              pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$',
+            },
             fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
             fromName: { type: 'string', minLength: 1, maxLength: 120 },
             replyTo: { type: 'string', format: 'email', maxLength: 320 },
@@ -724,6 +730,12 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           ],
           properties: {
             to: { type: 'string', format: 'email', maxLength: 320 },
+            fromDomain: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 253,
+              pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$',
+            },
             fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
             fromName: { type: 'string', minLength: 1, maxLength: 120 },
             replyTo: { type: 'string', format: 'email', maxLength: 320 },

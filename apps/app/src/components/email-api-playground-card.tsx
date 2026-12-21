@@ -565,7 +565,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     if (!canDownloadActiveOpenApi) return;
     setDownloadingOpenApi(true);
     try {
-      const response = await apiFetch('/api/email/openapi.json', { orgSlug });
+      const response = await apiFetch('/api/email/openapi.json', orgSlug !== undefined ? { orgSlug } : {});
       const spec = await response.json();
       const jsonText = `${JSON.stringify(spec, null, 2)}\n`;
       if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {

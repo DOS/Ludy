@@ -509,7 +509,7 @@ export function buildEmailApiContactsPythonSnippet(origin: string): string {
 /** Generates a Node.js/TypeScript HMAC-SHA256 verification snippet supporting 24h dual-secret rotation. */
 export function buildWebhookHmacVerifySnippet(origin?: string | undefined): string {
   const headerLines = origin
-    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (ludy-timestamp + ludy-signature)`]
     : [];
   return [
     ...headerLines,
@@ -559,7 +559,7 @@ export function buildWebhookHmacVerifySnippet(origin?: string | undefined): stri
 /** Generates a Web Crypto (crypto.subtle) HMAC-SHA256 verifier for Edge runtimes, Deno, Bun, and browsers. */
 export function buildWebhookHmacWebCryptoSnippet(origin?: string | undefined): string {
   const headerLines = origin
-    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (ludy-timestamp + ludy-signature)`]
     : [];
   return [
     ...headerLines,
@@ -607,7 +607,7 @@ export function buildWebhookHmacWebCryptoSnippet(origin?: string | undefined): s
 /** Generates a Python stdlib HMAC-SHA256 webhook signature verifier supporting 24h dual-secret rotation. */
 export function buildWebhookHmacPythonSnippet(origin?: string | undefined): string {
   const headerLines = origin
-    ? [`# Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    ? [`# Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (ludy-timestamp + ludy-signature)`]
     : [];
   return [
     ...headerLines,
