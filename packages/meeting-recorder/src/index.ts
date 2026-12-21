@@ -276,7 +276,7 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
   let shouldDeleteLegacy = false;
   try {
     if (!legacyDb.objectStoreNames.contains('recordings') || !legacyDb.objectStoreNames.contains('chunks')) {
-      shouldDeleteLegacy = true;
+      shouldDeleteLegacy = droppedCount === 0;
       return;
     }
     const readTx = legacyDb.transaction(['recordings', 'chunks'], 'readonly');
@@ -316,6 +316,7 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
         (row as { seq: number }).seq >= 0 &&
         (row as { chunk?: unknown }).chunk instanceof Blob,
     );
+    const droppedCount = rawRecordings.length - recordings.length + (rawChunks.length - chunks.length);
 
     if (recordings.length > 0) {
       // Check existing IDs and copy missing legacy rows inside one atomic readwrite transaction to prevent TOCTOU overwrites.
@@ -353,7 +354,7 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
             }
             const existingIds = new Set(
               rawExisting
-                .filter((r): r is RecordingMeta => typeof r === 'object' && r !== null && typeof (r as { id?: unknown }).id === 'string')
+                .filter((r): r is RecordingMeta => typeof r === 'object' && r !== null && isValidStoreId((r as { id?: unknown }).id))
                 .map((r) => r.id),
             );
             const toCopy = recordings.filter((r) => !existingIds.has(r.id));
@@ -384,7 +385,7 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
       });
       await Promise.all([writeApplied, writeDone]);
     }
-    shouldDeleteLegacy = true;
+    shouldDeleteLegacy = droppedCount === 0;
   } finally {
     legacyDb.close();
     if (shouldDeleteLegacy) {
@@ -548,14 +549,14 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
   };
   return {
     async put(meta) {
-      if (typeof meta !== 'object' || meta === null || !isValidStoreId(meta.id) || !isValidStoreId(meta.scope)) {
-        throw new RangeError('Invalid recording metadata: id and scope must be non-empty strings');
+      if (typeof meta !== 'object' || meta === null || Array.isArray(meta) || !isValidStoreId(meta.id) || !isValidStoreId(meta.scope)) {
+        throw new RangeError('Invalid recording metadata: id and scope must be non-blank strings');
       }
       await run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta));
     },
     async append(id, seq, chunk) {
       if (!isValidStoreId(id)) {
-        throw new RangeError('Invalid chunk recording id: expected a non-empty string');
+        throw new RangeError('Invalid chunk recording id: expected a non-blank string');
       }
       if (!Number.isSafeInteger(seq) || seq < 0) {
         throw new RangeError('Invalid chunk sequence number: expected a non-negative safe integer');
@@ -567,7 +568,7 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
       await run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq: normalizedSeq, chunk }));
     },
     async list(scope) {
-      if (typeof scope !== 'string' || scope.trim() === '') return [];
+      if (!isValidStoreId(scope)) return [];
       const raw = await readTx('recordings', (store) => store.getAll());
       if (!Array.isArray(raw)) return [];
       const safeTime = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER);

@@ -58,6 +58,7 @@ function createTrackingIdbFactory(initial?: {
   legacyChunks?: Array<{ id: string; seq: number; chunk: Blob }>;
 }) {
   let openCalls = 0;
+  const deleted: string[] = [];
   const recordings = new Map<string, RecordingMeta>();
   const chunks = new Map<string, { id: string; seq: number; chunk: Blob }>();
   const legacyRecordings = new Map<string, RecordingMeta>();
@@ -160,7 +161,10 @@ function createTrackingIdbFactory(initial?: {
             { name: LEGACY_RECORDINGS_DB_NAME, version: 1 },
           ]
         : [{ name: RECORDINGS_DB_NAME, version: 1 }],
-    deleteDatabase: () => toReq(() => undefined) as unknown as IDBOpenDBRequest,
+    deleteDatabase: (name: string) => {
+      deleted.push(name);
+      return toReq(() => undefined) as unknown as IDBOpenDBRequest;
+    },
     open: (name: string) => {
       openCalls += 1;
       const db = name === LEGACY_RECORDINGS_DB_NAME ? makeDb(legacyRecordings, legacyChunks) : makeDb(recordings, chunks);
@@ -181,6 +185,7 @@ function createTrackingIdbFactory(initial?: {
     factory: factory as unknown as IDBFactory,
     recordings,
     chunks,
+    deleted,
     get openCalls() {
       return openCalls;
     },
@@ -448,7 +453,7 @@ describe('IndexedDB chunk-store bounds and lengthSecondsOf clamping (#11010)', (
     expect(fake.openCalls).toBe(0);
   });
 
-  it('stores valid chunks, normalizes -0 seq, removes cleanly, and skips corrupt negative legacy seq on migration', async () => {
+  it('stores valid chunks, normalizes -0 seq, removes cleanly, and preserves legacy DB when corrupt rows are skipped', async () => {
     const originalKeyRange = globalThis.IDBKeyRange;
     const legacyMeta: RecordingMeta = {
       id: 'rec-mig',
@@ -478,6 +483,7 @@ describe('IndexedDB chunk-store bounds and lengthSecondsOf clamping (#11010)', (
       expect(await store.chunks('rec-mig')).toEqual([goodLegacyBlob]);
       expect(fake.chunks.has('rec-mig:-5')).toBe(false);
       expect(fake.chunks.has('rec-mig:1.5')).toBe(false);
+      expect(fake.deleted).toEqual([]);
 
       const b0 = new Blob(['zero']);
       await store.append('rec-2', -0, b0);
