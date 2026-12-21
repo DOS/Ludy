@@ -5,6 +5,7 @@
 import {
   CONSENT_METHODS,
   DEFAULT_SUMMARY_TEMPLATE,
+  isBuiltInSummaryTemplate,
   normalizeSummaryTemplate,
   type BuiltInSummaryTemplate,
   type ConsentMethod,
@@ -21,15 +22,54 @@ export const LAST_CONSENT_METHOD_KEY = 'ludy-extension-last-consent-method';
 export const LAST_SUMMARY_TEMPLATE_KEY = 'ludy-extension-last-summary-template';
 
 const ROOM_CODE_MAX_CODE_POINTS = 200;
+const LONE_SURROGATE_RE = /\p{Cs}+/gu;
 const LINE_BREAK_OR_TAB_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
-const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+const INVISIBLE_OR_CONTROL_RE =
+  /(?:[\p{Cc}\p{Cf}\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
+const COMBINING_OR_ZWJ_RE = /^[\p{M}\u200D]$/u;
 
 // Serialize preference reads, writes, and clears per StorageArea so sign-out or org-switch clears
 // can never be overwritten by an earlier slow save resolving out of order (#10323).
 const storageQueues = new WeakMap<StorageArea, Promise<void>>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readProp(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function hasStorageMethod(area: unknown, method: 'get' | 'set' | 'remove'): area is StorageArea {
+  if (!isPlainRecord(area)) return false;
+  try {
+    return typeof area[method] === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function isMeetingPlatform(value: unknown): value is MeetingPlatform {
+  return value === 'google_meet' || value === 'zoom' || value === 'teams';
+}
+
+function sanitizeTabInput(rawTab: unknown): { url?: string; title?: string } | null {
+  if (!isPlainRecord(rawTab)) return null;
+  const rawUrl = readProp(rawTab, 'url');
+  const rawTitle = readProp(rawTab, 'title');
+  const out: { url?: string; title?: string } = {};
+  if (typeof rawUrl === 'string') out.url = rawUrl;
+  if (typeof rawTitle === 'string') out.title = rawTitle;
+  return out;
 }
 
 function enqueueStorageOp<T>(area: StorageArea, op: () => Promise<T>): Promise<T> {
@@ -47,26 +87,43 @@ function enqueueStorageOp<T>(area: StorageArea, op: () => Promise<T>): Promise<T
 }
 
 function boundCodePoints(text: string, max: number): string {
-  if (max <= 0 || text.length === 0) return '';
-  if (text.length <= max) return text;
-  let out = '';
-  let count = 0;
-  for (const ch of text) {
-    if (count >= max) break;
-    out += ch;
-    count += 1;
+  if (!Number.isFinite(max) || max <= 0 || text.length === 0) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const normalized = text.normalize('NFC');
+  const points = Array.from(normalized);
+  if (points.length <= limit) return normalized.trimEnd();
+  let end = limit;
+  const nextPoint = points[end];
+  if (nextPoint !== undefined && COMBINING_OR_ZWJ_RE.test(nextPoint)) {
+    while (end > 0 && COMBINING_OR_ZWJ_RE.test(points[end - 1] ?? '')) {
+      end -= 1;
+    }
+    if (end > 0) end -= 1;
   }
-  return out.trimEnd();
+  while (end > 0 && points[end - 1] === '\u200D') {
+    end -= 1;
+  }
+  return points.slice(0, end).join('').trimEnd();
+}
+
+function cleanUnicodeText(raw: string): string {
+  const withoutLoneSurrogates = raw.replace(LONE_SURROGATE_RE, '');
+  const wellFormed =
+    typeof withoutLoneSurrogates.toWellFormed === 'function'
+      ? withoutLoneSurrogates.toWellFormed()
+      : withoutLoneSurrogates;
+  return wellFormed
+    .replace(LINE_BREAK_OR_TAB_RE, ' ')
+    .replace(INVISIBLE_OR_CONTROL_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
 }
 
 function sanitizeRoomCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
-  const cleaned = wellFormed
-    .replace(LINE_BREAK_OR_TAB_RE, ' ')
-    .replace(CONTROL_OR_FORMAT_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cleaned = cleanUnicodeText(raw);
   if (cleaned === '') return null;
   const bounded = boundCodePoints(cleaned, ROOM_CODE_MAX_CODE_POINTS);
   return bounded === '' ? null : bounded;
@@ -74,13 +131,7 @@ function sanitizeRoomCode(raw: unknown): string | null {
 
 function normalizeTitleForCompare(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
-  return wellFormed
-    .replace(LINE_BREAK_OR_TAB_RE, ' ')
-    .replace(CONTROL_OR_FORMAT_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .normalize('NFC');
+  return cleanUnicodeText(raw);
 }
 
 export function isConsentMethod(value: unknown): value is ConsentMethod {
@@ -94,9 +145,10 @@ export function readLastConsentMethod(raw: unknown, strictOrg = false): ConsentM
 }
 
 export async function loadLastConsentMethod(area: StorageArea, strictOrg = false): Promise<ConsentMethod | ''> {
-  if (!area || typeof area !== 'object') return '';
+  if (!hasStorageMethod(area, 'get')) return '';
   return enqueueStorageOp(area, async () => {
     try {
+      if (!hasStorageMethod(area, 'get')) return '';
       const stored: unknown = await area.get(LAST_CONSENT_METHOD_KEY);
       const raw =
         isPlainRecord(stored) && Object.hasOwn(stored, LAST_CONSENT_METHOD_KEY)
@@ -110,14 +162,17 @@ export async function loadLastConsentMethod(area: StorageArea, strictOrg = false
 }
 
 export async function saveLastConsentMethod(area: StorageArea, method: ConsentMethod): Promise<void> {
-  if (!isConsentMethod(method)) return;
+  if (!isConsentMethod(method) || !hasStorageMethod(area, 'set')) return;
   return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'set')) return;
     await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
   });
 }
 
 export async function clearLastConsentMethod(area: StorageArea): Promise<void> {
+  if (!hasStorageMethod(area, 'remove')) return;
   return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'remove')) return;
     await area.remove(LAST_CONSENT_METHOD_KEY);
   });
 }
@@ -127,9 +182,10 @@ export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
 }
 
 export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltInSummaryTemplate> {
-  if (!area || typeof area !== 'object') return DEFAULT_SUMMARY_TEMPLATE;
+  if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
   return enqueueStorageOp(area, async () => {
     try {
+      if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
       const stored: unknown = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
       const raw =
         isPlainRecord(stored) && Object.hasOwn(stored, LAST_SUMMARY_TEMPLATE_KEY)
@@ -143,13 +199,17 @@ export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltI
 }
 
 export async function saveLastSummaryTemplate(area: StorageArea, template: BuiltInSummaryTemplate): Promise<void> {
+  if (!isBuiltInSummaryTemplate(template) || !hasStorageMethod(area, 'set')) return;
   return enqueueStorageOp(area, async () => {
-    await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: normalizeSummaryTemplate(template) });
+    if (!hasStorageMethod(area, 'set')) return;
+    await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: template });
   });
 }
 
 export async function clearLastSummaryTemplate(area: StorageArea): Promise<void> {
+  if (!hasStorageMethod(area, 'remove')) return;
   return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'remove')) return;
     await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
   });
 }
@@ -159,7 +219,12 @@ function two(n: number): string {
 }
 
 export function formatMeetingStamp(now: Date): string {
-  const safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  let safeNow: Date;
+  try {
+    safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  } catch {
+    safeNow = new Date();
+  }
   return `${two(safeNow.getHours())}:${two(safeNow.getMinutes())} ${two(safeNow.getDate())}/${two(safeNow.getMonth() + 1)}`;
 }
 
@@ -169,10 +234,19 @@ export function quickMeetingTitle(now: Date, lang: 'vi' | 'en'): string {
 }
 
 export function fallbackMeetingTitle(platform: MeetingPlatform, now: Date, lang: 'vi' | 'en'): string {
-  const stamp = formatMeetingStamp(now);
-  if (platform === 'google_meet') return lang === 'en' ? `Google Meet ${stamp}` : `Họp Google Meet ${stamp}`;
-  if (platform === 'zoom') return lang === 'en' ? `Zoom Meeting ${stamp}` : `Họp Zoom ${stamp}`;
-  return lang === 'en' ? `Teams Meeting ${stamp}` : `Họp Teams ${stamp}`;
+  if (platform === 'google_meet') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Google Meet ${stamp}` : `Họp Google Meet ${stamp}`;
+  }
+  if (platform === 'zoom') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Zoom Meeting ${stamp}` : `Họp Zoom ${stamp}`;
+  }
+  if (platform === 'teams') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Teams Meeting ${stamp}` : `Họp Teams ${stamp}`;
+  }
+  return quickMeetingTitle(now, lang);
 }
 
 export function resolveLiveBannerDetail(
@@ -180,10 +254,13 @@ export function resolveLiveBannerDetail(
   tabTitle: string | undefined,
   extractedRoomTitle: string | null = null,
 ): string | null {
+  if (!isPlainRecord(detected)) return null;
+  const platform = readProp(detected, 'platform');
+  if (!isMeetingPlatform(platform)) return null;
   const cleanRoom =
-    cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ??
-    cleanExtractedRoomTitle(detected.platform, tabTitle);
-  return cleanRoom ?? sanitizeRoomCode(detected.roomCode);
+    cleanExtractedRoomTitle(platform, extractedRoomTitle) ??
+    cleanExtractedRoomTitle(platform, tabTitle);
+  return cleanRoom ?? sanitizeRoomCode(readProp(detected, 'roomCode'));
 }
 
 export function suggestMeetingTitle(
@@ -192,11 +269,12 @@ export function suggestMeetingTitle(
   lang: 'vi' | 'en',
   extractedRoomTitle: string | null = null,
 ): string | null {
-  const detected = detectActiveMeetingTab(tab);
+  const safeTab = sanitizeTabInput(tab);
+  const detected = detectActiveMeetingTab(safeTab);
   if (!detected) return null;
   const cleanRoom =
     cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ??
-    cleanExtractedRoomTitle(detected.platform, tab?.title);
+    cleanExtractedRoomTitle(detected.platform, safeTab?.title);
   if (cleanRoom) return cleanRoom;
   return fallbackMeetingTitle(detected.platform, now, lang);
 }
@@ -222,20 +300,24 @@ export type RedetectTitleResult =
  * - Manually edited titles are preserved unless `forceReplace` is explicitly set, and are never clobbered by a fallback.
  */
 export function resolveRedetectTitle(params: RedetectTitleParams): RedetectTitleResult {
-  const detected = detectActiveMeetingTab(params.tab);
+  if (!isPlainRecord(params)) return { status: 'not_found' };
+  const safeTab = sanitizeTabInput(readProp(params, 'tab'));
+  const detected = detectActiveMeetingTab(safeTab);
   if (!detected) return { status: 'not_found' };
 
   const cleanRoom =
-    cleanExtractedRoomTitle(detected.platform, params.extractedRoomTitle) ??
-    cleanExtractedRoomTitle(detected.platform, params.tab?.title);
-  const normalizedCurrent = normalizeTitleForCompare(params.currentTitle);
+    cleanExtractedRoomTitle(detected.platform, readProp(params, 'extractedRoomTitle')) ??
+    cleanExtractedRoomTitle(detected.platform, safeTab?.title);
+  const normalizedCurrent = normalizeTitleForCompare(readProp(params, 'currentTitle'));
+  const titleEditedByUser = readProp(params, 'titleEditedByUser') === true;
+  const forceReplace = readProp(params, 'forceReplace') === true;
 
   if (cleanRoom) {
     const normalizedRoom = normalizeTitleForCompare(cleanRoom);
     if (
       normalizedCurrent === '' ||
-      !params.titleEditedByUser ||
-      params.forceReplace === true ||
+      !titleEditedByUser ||
+      forceReplace ||
       normalizedCurrent === normalizedRoom
     ) {
       return { status: 'updated', title: cleanRoom, isFallback: false };
@@ -244,7 +326,10 @@ export function resolveRedetectTitle(params: RedetectTitleParams): RedetectTitle
   }
 
   if (normalizedCurrent === '') {
-    return { status: 'updated', title: fallbackMeetingTitle(detected.platform, params.now, params.lang), isFallback: true };
+    const rawLang = readProp(params, 'lang');
+    const lang: 'vi' | 'en' = rawLang === 'en' ? 'en' : 'vi';
+    const now = readProp(params, 'now') as Date;
+    return { status: 'updated', title: fallbackMeetingTitle(detected.platform, now, lang), isFallback: true };
   }
   return { status: 'not_found' };
 }
