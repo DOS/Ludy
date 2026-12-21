@@ -33,7 +33,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { dayText, vnDay } from './retention.ts';
 import { cleanName } from './speaker.ts';
-import { lockMeeting, openMeeting } from './transcript.ts';
+import { lockMeeting } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const DAY_MS = 86_400_000;
@@ -46,6 +46,12 @@ export const minutesTokenHash = (token: string): string => createHash('sha256').
 function userOf(actor: CommandContext['actor']): string {
   if (actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   return actor.userId;
+}
+
+// QueryContext does not carry ctx.now on the runtime; read ctx.now when present, else capture one Date per query
+// so SQL predicates/ordering and JS classification share one deterministic clock (honoring mocked Date in tests).
+function queryNow(ctx: QueryContext): Date {
+  return 'now' in ctx && ctx.now instanceof Date ? ctx.now : new Date();
 }
 
 /** Whether the org lets minutes be shared with people outside; false for an org whose row cannot be read. */
@@ -70,7 +76,13 @@ export const meetingMinutesLinkSwitchSet = defineCommand({
   access: ['owner', 'admin'],
   handler: async (ctx, input): Promise<MinutesLinkSwitch> => {
     userOf(ctx.actor);
-    const previous = await readMinutesLinkSwitch(ctx.trx, ctx.orgId);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['meeting_minutes_link'])
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    const previous = tenant?.meeting_minutes_link === true;
     await ctx.trx.updateTable('ludy_kernel.tenant').set({ meeting_minutes_link: input.enabled }).where('org_id', '=', ctx.orgId).execute();
     ctx.audit({ enabled: input.enabled, previous });
     return { enabled: input.enabled };
@@ -88,11 +100,37 @@ export const meetingMinutesLinkCreate = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MinutesLinkCreated> => {
     const userId = userOf(ctx.actor);
+    // Hold the meeting row before reading switch, meeting state, retention, published minutes, or live link count
+    // so concurrent delete, republish, or retention expiry cannot race link creation.
+    // Because UPDATE RLS on ludy_meetings.meeting admits only the recorder, FOR NO KEY UPDATE returns 0 rows for a
+    // non-recorder reader; fall back to a read check to preserve 403 FORBIDDEN for live readers.
+    try {
+      await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+        const readable = await ctx.trx
+          .selectFrom('ludy_meetings.meeting')
+          .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.meetingId)
+          .executeTakeFirst();
+        if (readable && (readable.text_day === null || dayText(readable.text_day) > vnDay(ctx.now)) && readable.recorder_user_id !== userId) {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới tạo được liên kết biên bản');
+        }
+      }
+      throw error;
+    }
     if (!(await readMinutesLinkSwitch(ctx.trx, ctx.orgId))) throw new DomainError('MINUTES_LINK_OFF', 409, 'Tổ chức chưa bật chia sẻ biên bản ra ngoài');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(ctx.now))) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới tạo được liên kết biên bản');
-    // The meeting row is held, so a delete or a republish waits for this transaction and a link is never made for minutes that are gone.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const published = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
       .select('id')
@@ -138,6 +176,7 @@ export const meetingMinutesLinkRevoke = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.linkId)
       .where('meeting_id', '=', input.meetingId)
+      .forUpdate()
       .executeTakeFirst();
     if (!link) throw new DomainError('MINUTES_LINK_NOT_FOUND', 404, 'Không tìm thấy liên kết này');
     const meeting = await ctx.trx.selectFrom('ludy_meetings.meeting').select('recorder_user_id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirst();
@@ -147,8 +186,15 @@ export const meetingMinutesLinkRevoke = defineCommand({
     }
     // Revoking twice is the same answer; only the first writes.
     if (link.revoked_at === null) {
-      const result = await ctx.trx.updateTable('ludy_meetings.minutes_link').set({ revoked_at: ctx.now, revoked_by: userId }).where('org_id', '=', ctx.orgId).where('id', '=', link.id).where('revoked_at', 'is', null).executeTakeFirst();
-      // Two revokes at once both read it live; only the one that wrote is audited.
+      const result = await ctx.trx
+        .updateTable('ludy_meetings.minutes_link')
+        .set({ revoked_at: ctx.now, revoked_by: userId })
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('id', '=', link.id)
+        .where('revoked_at', 'is', null)
+        .executeTakeFirst();
+      // Two revokes at once serialize on the row lock above; only the one that writes is audited.
       if (Number(result.numUpdatedRows) > 0) ctx.audit({ meetingId: input.meetingId, linkId: link.id });
     }
     return { linkId: link.id, revoked: true };
@@ -160,6 +206,8 @@ export const meetingMinutesLinkList = defineQuery({
   name: 'meetings.minutes_link.list',
   input: zMinutesLinkList,
   access: WRITERS,
+  sensitive: true,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MinutesLinkItems> => {
     const userId = userOf(ctx.actor);
     const enabled = await readMinutesLinkSwitch(ctx.trx, ctx.orgId);
@@ -173,21 +221,23 @@ export const meetingMinutesLinkList = defineQuery({
         throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp, chủ sở hữu hoặc quản trị viên mới xem được các liên kết biên bản');
       }
     }
+    const now = queryNow(ctx);
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.minutes_link')
       .select(['id', 'created_at', 'expires_at', 'revoked_at', 'views', 'first_viewed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .orderBy(sql`CASE WHEN revoked_at IS NULL AND expires_at > ${now}::timestamptz THEN 0 ELSE 1 END`, 'asc')
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(50)
       .execute();
-    const now = Date.now();
+    const nowMs = now.getTime();
     return {
       enabled,
       items: rows.map((r) => ({
         id: r.id,
-        state: r.revoked_at !== null ? ('revoked' as const) : new Date(r.expires_at).getTime() <= now ? ('expired' as const) : ('live' as const),
+        state: r.revoked_at !== null ? ('revoked' as const) : new Date(r.expires_at).getTime() <= nowMs ? ('expired' as const) : ('live' as const),
         createdAt: new Date(r.created_at).toISOString(),
         expiresAt: new Date(r.expires_at).toISOString(),
         revokedAt: r.revoked_at === null ? null : new Date(r.revoked_at).toISOString(),
@@ -209,7 +259,8 @@ export const meetingMinutesLinkOrgList = defineQuery({
     if (member?.role !== 'owner' && member?.role !== 'admin') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách liên kết toàn tổ chức');
     }
-    const today = vnDay(new Date());
+    const now = queryNow(ctx);
+    const today = vnDay(now);
     // LEFT JOIN under ludy_tenant RLS hides unreadable attendees-only meetings (m.* becomes NULL) without any SECURITY DEFINER bypass.
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.minutes_link as l')
@@ -228,7 +279,7 @@ export const meetingMinutesLinkOrgList = defineQuery({
       ])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.revoked_at', 'is', null)
-      .where('l.expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .where('l.expires_at', '>', now)
       .orderBy('l.created_at', 'desc')
       .orderBy('l.id', 'desc')
       .limit(ORG_MINUTES_LINKS_MAX)

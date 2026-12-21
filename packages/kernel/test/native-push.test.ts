@@ -28,6 +28,7 @@ const SUBJECT_ID = '01950000-0000-7000-8000-000000000030';
 const DEVICE_ID = '01950000-0000-7000-8000-000000000040';
 
 function createMockTargetsContext(options: {
+  kind?: string;
   command: string;
   installed: (module: string) => boolean;
   appsOff?: string[];
@@ -52,7 +53,7 @@ function createMockTargetsContext(options: {
                   {
                     user_id: USER_ID,
                     org_slug: 'acme',
-                    kind: 'kernel.approval_waiting',
+                    kind: options.kind ?? 'kernel.approval_waiting',
                     subject_id: SUBJECT_ID,
                     device_id: DEVICE_ID,
                     generation: 1,
@@ -128,7 +129,15 @@ function createMockTargetsContext(options: {
 
 describe('native push kernel definitions and contract schemas', () => {
   it('exports expected notification kinds, limits, risk tags, and registries', () => {
-    expect(NATIVE_PUSH_KINDS).toEqual(['kernel.conversation_new', 'kernel.approval_waiting']);
+    expect(NATIVE_PUSH_KINDS).toEqual([
+      'kernel.conversation_new',
+      'kernel.approval_waiting',
+      'hr.approval_waiting',
+      'hr.attendance_reminder',
+      'hr.timesheet_published',
+      'hr.shift_published',
+      'hr.payslip_published',
+    ]);
     expect(NATIVE_PUSH_DEVICE_LIMIT).toBe(10);
     expect(NATIVE_PUSH_FAILURE_LIMIT).toBe(10);
     expect(NATIVE_PUSH_MAX_AGE_HOURS).toBe(24);
@@ -220,6 +229,45 @@ describe('native push kernel definitions and contract schemas', () => {
     expect(await nativePushTargets.handler(enabledCtx, { notificationId: VALID_ID })).toEqual({
       orgSlug: 'acme',
       kind: 'kernel.approval_waiting',
+      subjectId: SUBJECT_ID,
+      targets: [
+        {
+          deviceId: DEVICE_ID,
+          generation: 1,
+          platform: 'apns',
+          token: 'apns-token-unit-test',
+          sessionValid: true,
+        },
+      ],
+    });
+  });
+
+  it('suppresses hr.* native push targets when hr is uninstalled or switched off per org (#9727)', async () => {
+    const uninstalledCtx = createMockTargetsContext({
+      kind: 'hr.payslip_published',
+      command: 'hr.payroll.run.approve',
+      installed: (module) => module !== 'hr',
+      appsOff: [],
+    });
+    expect(await nativePushTargets.handler(uninstalledCtx, { notificationId: VALID_ID })).toBeNull();
+
+    const switchedOffCtx = createMockTargetsContext({
+      kind: 'hr.payslip_published',
+      command: 'hr.payroll.run.approve',
+      installed: () => true,
+      appsOff: ['hr'],
+    });
+    expect(await nativePushTargets.handler(switchedOffCtx, { notificationId: VALID_ID })).toBeNull();
+
+    const enabledCtx = createMockTargetsContext({
+      kind: 'hr.payslip_published',
+      command: 'hr.payroll.run.approve',
+      installed: (module) => module === 'hr',
+      appsOff: [],
+    });
+    expect(await nativePushTargets.handler(enabledCtx, { notificationId: VALID_ID })).toEqual({
+      orgSlug: 'acme',
+      kind: 'hr.payslip_published',
       subjectId: SUBJECT_ID,
       targets: [
         {

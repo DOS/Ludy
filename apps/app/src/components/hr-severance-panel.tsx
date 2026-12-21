@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useQuery } from '@tanstack/react-query';
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { startTransition, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   calculateJobLossAllowance,
@@ -24,14 +24,18 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { ErrorText, TableSkeleton } from './ui.tsx';
+import { HrKeyValuePanelSkeleton } from './hr/hr-skeletons.tsx';
+import { ErrorText } from './ui.tsx';
 
 // A sensitive read leaves an audit row each time: the worksheet fetches once and again only when the user clicks calculate.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const INT_RE = /^\d{1,4}$/;
 const WAGE_RE = /^\d{1,16}(\.\d{1,2})?$/;
+const PHONE_TARGET = 'max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 export type AllowanceCalculatorMode = 'severance' | 'job_loss';
 
@@ -165,8 +169,6 @@ export function SeveranceCalculatorPanel({
   const t = useTranslations('hrEmployees');
   const f = useFormat();
   const [mode, setMode] = useState<AllowanceCalculatorMode>(initialMode);
-  const tabArt46Ref = useRef<HTMLButtonElement>(null);
-  const tabArt47Ref = useRef<HTMLButtonElement>(null);
   const [submittedSeveranceAsk, setSubmittedSeveranceAsk] = useState<HrEmployeeSeveranceAsk>({ employeeId });
   const [submittedJobLossAsk, setSubmittedJobLossAsk] = useState<HrEmployeeJobLossAsk>({ employeeId });
   const [sharedDraft, setSharedDraft] = useState<SharedTerminationDraft>({});
@@ -244,71 +246,51 @@ export function SeveranceCalculatorPanel({
 
   const switchMode = (nextMode: AllowanceCalculatorMode) => {
     if (nextMode === mode) return;
-    if (formValid) {
-      const activeSubmittedAsk = mode === 'severance' ? submittedSeveranceAsk : submittedJobLossAsk;
-      const carriedWorked =
-        sharedDraft.totalWorkedMonths ??
-        (activeSubmittedAsk.totalWorkedMonths !== undefined ? String(activeSubmittedAsk.totalWorkedMonths) : undefined);
-      const effectiveDraft: SharedTerminationDraft = {
-        ...sharedDraft,
-        endedOn,
-        unemploymentInsuredMonths: insuredText,
-        priorSettledMonths: settledText,
-        paidAmount: paidText,
-        ...(carriedWorked !== undefined ? { totalWorkedMonths: carriedWorked } : {}),
-      };
-      const nextData = nextMode === 'job_loss' ? jobLossQuery.data : severanceQuery.data;
-      const canReuseNextWages =
-        nextData !== undefined &&
-        endedOn === nextData.endedOn &&
-        (totalWorkedText === '' ||
-          Number(totalWorkedText) === nextData.totalWorkedMonths ||
-          (Number(totalWorkedText) >= 6 && nextData.sixMonthWages.length === 6));
-      if (canReuseNextWages) {
-        const matchesNextData =
+    startTransition(() => {
+      if (formValid) {
+        const activeSubmittedAsk = mode === 'severance' ? submittedSeveranceAsk : submittedJobLossAsk;
+        const carriedWorked =
+          sharedDraft.totalWorkedMonths ??
+          (activeSubmittedAsk.totalWorkedMonths !== undefined ? String(activeSubmittedAsk.totalWorkedMonths) : undefined);
+        const effectiveDraft: SharedTerminationDraft = {
+          ...sharedDraft,
+          endedOn,
+          unemploymentInsuredMonths: insuredText,
+          priorSettledMonths: settledText,
+          paidAmount: paidText,
+          ...(carriedWorked !== undefined ? { totalWorkedMonths: carriedWorked } : {}),
+        };
+        const nextData = nextMode === 'job_loss' ? jobLossQuery.data : severanceQuery.data;
+        const canReuseNextWages =
+          nextData !== undefined &&
           endedOn === nextData.endedOn &&
-          insuredText === String(nextData.unemploymentInsuredMonths) &&
-          settledText === String(nextData.priorSettledMonths) &&
-          paidText === (nextData.paidAmount ?? '') &&
-          (carriedWorked === undefined || Number(carriedWorked) === nextData.totalWorkedMonths);
-        setSharedDraft(matchesNextData ? {} : effectiveDraft);
-      } else {
-        const targetReason =
-          nextMode === 'job_loss'
-            ? (jobLossReasonDraft ?? jobLossQuery.data?.terminationReason)
-            : (severanceReasonDraft ?? severanceQuery.data?.terminationReason);
-        const nextAsk = buildSwitchedAllowanceAsk(nextMode, employeeId, effectiveDraft, targetReason, activeData, employeeEndedOn);
-        if (nextMode === 'job_loss') {
-          setSubmittedJobLossAsk(nextAsk as HrEmployeeJobLossAsk);
+          (totalWorkedText === '' ||
+            Number(totalWorkedText) === nextData.totalWorkedMonths ||
+            (Number(totalWorkedText) >= 6 && nextData.sixMonthWages.length === 6));
+        if (canReuseNextWages) {
+          const matchesNextData =
+            endedOn === nextData.endedOn &&
+            insuredText === String(nextData.unemploymentInsuredMonths) &&
+            settledText === String(nextData.priorSettledMonths) &&
+            paidText === (nextData.paidAmount ?? '') &&
+            (carriedWorked === undefined || Number(carriedWorked) === nextData.totalWorkedMonths);
+          setSharedDraft(matchesNextData ? {} : effectiveDraft);
         } else {
-          setSubmittedSeveranceAsk(nextAsk as HrEmployeeSeveranceAsk);
+          const targetReason =
+            nextMode === 'job_loss'
+              ? (jobLossReasonDraft ?? jobLossQuery.data?.terminationReason)
+              : (severanceReasonDraft ?? severanceQuery.data?.terminationReason);
+          const nextAsk = buildSwitchedAllowanceAsk(nextMode, employeeId, effectiveDraft, targetReason, activeData, employeeEndedOn);
+          if (nextMode === 'job_loss') {
+            setSubmittedJobLossAsk(nextAsk as HrEmployeeJobLossAsk);
+          } else {
+            setSubmittedSeveranceAsk(nextAsk as HrEmployeeSeveranceAsk);
+          }
+          setSharedDraft({});
         }
-        setSharedDraft({});
       }
-    }
-    setMode(nextMode);
-  };
-
-  const focusTab = (targetMode: AllowanceCalculatorMode) => {
-    const target = targetMode === 'severance' ? tabArt46Ref.current : tabArt47Ref.current;
-    target?.focus();
-  };
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      const targetMode: AllowanceCalculatorMode = mode === 'severance' ? 'job_loss' : 'severance';
-      switchMode(targetMode);
-      focusTab(targetMode);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      switchMode('severance');
-      focusTab('severance');
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      switchMode('job_loss');
-      focusTab('job_loss');
-    }
+      setMode(nextMode);
+    });
   };
 
   const submit = () => {
@@ -345,7 +327,8 @@ export function SeveranceCalculatorPanel({
 
   const tabArt46Id = `allowance-tab-art46-${employeeId}`;
   const tabArt47Id = `allowance-tab-art47-${employeeId}`;
-  const panelId = `allowance-tabpanel-${employeeId}`;
+  const panelArt46Id = `allowance-tabpanel-art46-${employeeId}`;
+  const panelArt47Id = `allowance-tabpanel-art47-${employeeId}`;
   const panelTitle = mode === 'severance' ? t('severance.title') : t('jobLoss.title');
 
   const excludedMonths = liveJobLossCalc
@@ -381,300 +364,306 @@ export function SeveranceCalculatorPanel({
     });
   })();
 
-  return (
-    <Card className="mt-3 block p-4" aria-label={panelTitle} data-testid="hr-severance-panel">
-      <div
-        role="tablist"
-        aria-label={t('severance.modeLabel')}
-        className="mb-3 flex flex-wrap gap-2"
-        onKeyDown={onTabKeyDown}
-      >
-        <Button
-          ref={tabArt46Ref}
-          id={tabArt46Id}
-          type="button"
-          role="tab"
-          aria-selected={mode === 'severance'}
-          aria-controls={panelId}
-          tabIndex={mode === 'severance' ? 0 : -1}
-          variant={mode === 'severance' ? 'default' : 'outline'}
-          className="min-h-11"
-          onClick={() => switchMode('severance')}
-          data-testid="hr-severance-tab-art46"
+  const panelBody = (
+    <>
+      <h4 className="text-sm font-semibold text-foreground">{panelTitle}</h4>
+      <p className="mt-1 text-xs text-muted-foreground" data-testid="hr-severance-readonly-note">
+        {t('severance.readOnlyNote')}
+      </p>
+
+      {activeQuery.isPending ? (
+        <div className="mt-3">
+          <HrKeyValuePanelSkeleton fields={6} rows={3} testId="hr-severance-skeleton" />
+        </div>
+      ) : activeQuery.error ? (
+        <ErrorText>{errorMessage(activeQuery.error)}</ErrorText>
+      ) : activeData && display ? (
+        <form
+          className="mt-3 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
         >
-          {t('severance.tabArt46')}
-        </Button>
-        <Button
-          ref={tabArt47Ref}
-          id={tabArt47Id}
-          type="button"
-          role="tab"
-          aria-selected={mode === 'job_loss'}
-          aria-controls={panelId}
-          tabIndex={mode === 'job_loss' ? 0 : -1}
-          variant={mode === 'job_loss' ? 'default' : 'outline'}
-          className="min-h-11"
-          onClick={() => switchMode('job_loss')}
-          data-testid="hr-severance-tab-art47"
-        >
-          {t('severance.tabArt47')}
-        </Button>
-      </div>
-
-      <div
-        role="tabpanel"
-        id={panelId}
-        aria-labelledby={mode === 'severance' ? tabArt46Id : tabArt47Id}
-      >
-        <h4 className="text-sm font-semibold text-foreground">{panelTitle}</h4>
-        <p className="mt-1 text-xs text-muted-foreground" data-testid="hr-severance-readonly-note">
-          {t('severance.readOnlyNote')}
-        </p>
-
-        {activeQuery.isPending ? (
-          <div className="mt-3">
-            <TableSkeleton columns={2} rows={4} />
-          </div>
-        ) : activeQuery.error ? (
-          <ErrorText>{errorMessage(activeQuery.error)}</ErrorText>
-        ) : activeData && display ? (
-          <form
-            className="mt-3 space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              submit();
-            }}
-          >
-            <div className="grid gap-3 sm:grid-cols-3">
-              {mode === 'severance' ? (
-                <div className="space-y-1">
-                  <Label htmlFor={`sev-reason-${employeeId}`}>{t('severance.reasonLabel')}</Label>
-                  <NativeSelect
-                    id={`sev-reason-${employeeId}`}
-                    className="w-full"
-                    value={severanceReason}
-                    onChange={(e) => setSeveranceReasonDraft(e.target.value as HrSeveranceTerminationReason)}
-                    data-testid="hr-severance-reason"
-                  >
-                    {HR_SEVERANCE_TERMINATION_REASONS.map((reason) => (
-                      <NativeSelectOption key={reason} value={reason}>
-                        {t(`severance.reasons.${reason}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <Label htmlFor={`jobloss-reason-${employeeId}`}>{t('jobLoss.reasonLabel')}</Label>
-                  <NativeSelect
-                    id={`jobloss-reason-${employeeId}`}
-                    className="w-full"
-                    value={jobLossReason}
-                    onChange={(e) => setJobLossReasonDraft(e.target.value as HrJobLossTerminationReason)}
-                    data-testid="hr-job-loss-reason"
-                  >
-                    {HR_JOB_LOSS_TERMINATION_REASONS.map((reason) => (
-                      <NativeSelectOption key={reason} value={reason}>
-                        {t(`jobLoss.reasons.${reason}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
-              )}
+          <div className="grid gap-3 sm:grid-cols-3">
+            {mode === 'severance' ? (
               <div className="space-y-1">
-                <Label htmlFor={`sev-ended-${employeeId}`}>{t('severance.endedOn')}</Label>
-                <Input
-                  id={`sev-ended-${employeeId}`}
-                  type="date"
-                  value={endedOn}
-                  onChange={(e) =>
-                    setSharedDraft((prev) => {
-                      const { totalWorkedMonths: _ignored, ...rest } = prev;
-                      return { ...rest, endedOn: e.target.value };
-                    })
-                  }
-                  data-testid="hr-severance-ended-on"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`sev-worked-${employeeId}`}>{t('severance.totalWorkedMonths')}</Label>
-                <Input
-                  id={`sev-worked-${employeeId}`}
-                  inputMode="numeric"
-                  value={totalWorkedText}
-                  onChange={(e) => setSharedDraft((prev) => ({ ...prev, totalWorkedMonths: e.target.value.replace(/\D/g, '') }))}
-                  data-testid="hr-severance-worked-months"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`sev-insured-${employeeId}`}>{t('severance.unemploymentInsuredMonths')}</Label>
-                <Input
-                  id={`sev-insured-${employeeId}`}
-                  inputMode="numeric"
-                  value={insuredText}
-                  onChange={(e) =>
-                    setSharedDraft((prev) => ({ ...prev, unemploymentInsuredMonths: e.target.value.replace(/\D/g, '') }))
-                  }
-                  data-testid="hr-severance-insured-months"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`sev-settled-${employeeId}`}>{t('severance.priorSettledMonths')}</Label>
-                <Input
-                  id={`sev-settled-${employeeId}`}
-                  inputMode="numeric"
-                  value={settledText}
-                  onChange={(e) => setSharedDraft((prev) => ({ ...prev, priorSettledMonths: e.target.value.replace(/\D/g, '') }))}
-                  data-testid="hr-severance-settled-months"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`sev-paid-${employeeId}`}>{t('severance.paidAmount')}</Label>
-                <Input
-                  id={`sev-paid-${employeeId}`}
-                  inputMode="decimal"
-                  placeholder={t('severance.paidAmountPlaceholder')}
-                  value={paidText}
-                  onChange={(e) => setSharedDraft((prev) => ({ ...prev, paidAmount: e.target.value.replace(/[^\d.]/g, '') }))}
-                  data-testid="hr-severance-paid-amount"
-                />
-              </div>
-            </div>
-
-            {mode === 'severance' && severanceReason === 'job_loss_redundancy' && (
-              <div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="min-h-11"
-                  onClick={() => switchMode('job_loss')}
-                  data-testid="hr-severance-switch-job-loss"
+                <Label htmlFor={`sev-reason-${employeeId}`}>{t('severance.reasonLabel')}</Label>
+                <NativeSelect
+                  id={`sev-reason-${employeeId}`}
+                  className={PHONE_SELECT_TARGET}
+                  value={severanceReason}
+                  onChange={(e) => setSeveranceReasonDraft(e.target.value as HrSeveranceTerminationReason)}
+                  data-testid="hr-severance-reason"
                 >
-                  {t('severance.switchToJobLoss')}
-                </Button>
+                  {HR_SEVERANCE_TERMINATION_REASONS.map((reason) => (
+                    <NativeSelectOption key={reason} value={reason}>
+                      {t(`severance.reasons.${reason}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <Label htmlFor={`jobloss-reason-${employeeId}`}>{t('jobLoss.reasonLabel')}</Label>
+                <NativeSelect
+                  id={`jobloss-reason-${employeeId}`}
+                  className={PHONE_SELECT_TARGET}
+                  value={jobLossReason}
+                  onChange={(e) => setJobLossReasonDraft(e.target.value as HrJobLossTerminationReason)}
+                  data-testid="hr-job-loss-reason"
+                >
+                  {HR_JOB_LOSS_TERMINATION_REASONS.map((reason) => (
+                    <NativeSelectOption key={reason} value={reason}>
+                      {t(`jobLoss.reasons.${reason}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
               </div>
             )}
+            <div className="space-y-1">
+              <Label htmlFor={`sev-ended-${employeeId}`}>{t('severance.endedOn')}</Label>
+              <Input
+                id={`sev-ended-${employeeId}`}
+                type="date"
+                className={PHONE_TARGET}
+                value={endedOn}
+                onChange={(e) =>
+                  setSharedDraft((prev) => {
+                    const { totalWorkedMonths: _ignored, ...rest } = prev;
+                    return { ...rest, endedOn: e.target.value };
+                  })
+                }
+                data-testid="hr-severance-ended-on"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`sev-worked-${employeeId}`}>{t('severance.totalWorkedMonths')}</Label>
+              <Input
+                id={`sev-worked-${employeeId}`}
+                inputMode="numeric"
+                className={PHONE_TARGET}
+                value={totalWorkedText}
+                onChange={(e) => setSharedDraft((prev) => ({ ...prev, totalWorkedMonths: e.target.value.replace(/\D/g, '') }))}
+                data-testid="hr-severance-worked-months"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`sev-insured-${employeeId}`}>{t('severance.unemploymentInsuredMonths')}</Label>
+              <Input
+                id={`sev-insured-${employeeId}`}
+                inputMode="numeric"
+                className={PHONE_TARGET}
+                value={insuredText}
+                onChange={(e) =>
+                  setSharedDraft((prev) => ({ ...prev, unemploymentInsuredMonths: e.target.value.replace(/\D/g, '') }))
+                }
+                data-testid="hr-severance-insured-months"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`sev-settled-${employeeId}`}>{t('severance.priorSettledMonths')}</Label>
+              <Input
+                id={`sev-settled-${employeeId}`}
+                inputMode="numeric"
+                className={PHONE_TARGET}
+                value={settledText}
+                onChange={(e) => setSharedDraft((prev) => ({ ...prev, priorSettledMonths: e.target.value.replace(/\D/g, '') }))}
+                data-testid="hr-severance-settled-months"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`sev-paid-${employeeId}`}>{t('severance.paidAmount')}</Label>
+              <Input
+                id={`sev-paid-${employeeId}`}
+                inputMode="decimal"
+                className={PHONE_TARGET}
+                placeholder={t('severance.paidAmountPlaceholder')}
+                value={paidText}
+                onChange={(e) => setSharedDraft((prev) => ({ ...prev, paidAmount: e.target.value.replace(/[^\d.]/g, '') }))}
+                data-testid="hr-severance-paid-amount"
+              />
+            </div>
+          </div>
 
-            {beforeHire && <ErrorText>{t('severance.endBeforeStart')}</ErrorText>}
-            {!beforeHire && !formValid && <ErrorText>{t('severance.invalidInputs')}</ErrorText>}
-            {needsServerRefresh && formValid && (
-              <p className="text-xs text-muted-foreground">{t('severance.recalculateHint')}</p>
+          {mode === 'severance' && severanceReason === 'job_loss_redundancy' && (
+            <div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-11"
+                onClick={() => switchMode('job_loss')}
+                data-testid="hr-severance-switch-job-loss"
+              >
+                {t('severance.switchToJobLoss')}
+              </Button>
+            </div>
+          )}
+
+          {beforeHire && <ErrorText>{t('severance.endBeforeStart')}</ErrorText>}
+          {!beforeHire && !formValid && <ErrorText>{t('severance.invalidInputs')}</ErrorText>}
+          {needsServerRefresh && formValid && (
+            <p className="text-xs text-muted-foreground">{t('severance.recalculateHint')}</p>
+          )}
+
+          <div>
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-7"
+              disabled={!formValid || activeQuery.isFetching}
+              data-testid="hr-severance-calculate"
+            >
+              {t('severance.calculate')}
+            </Button>
+          </div>
+
+          <div className="space-y-3 border-t pt-3" data-testid="hr-severance-result">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">{t('severance.eligibleLabel')}</span>
+              <Badge variant={display.eligible ? 'success' : 'secondary'}>
+                {display.eligible ? t('severance.eligibleYes') : t('severance.eligibleNo')}
+              </Badge>
+              {mode === 'job_loss' && jobLossDisplay?.eligible && (
+                <Badge
+                  variant={jobLossDisplay.minimumFloorApplied ? 'outline' : 'secondary'}
+                  data-testid="hr-job-loss-floor-badge"
+                >
+                  {jobLossDisplay.minimumFloorApplied ? t('jobLoss.floorBadge') : t('jobLoss.aboveFloorBadge')}
+                </Badge>
+              )}
+              {!display.eligible && display.reason && (
+                <span className="text-xs text-destructive" data-testid="hr-severance-ineligible">
+                  {mode === 'severance'
+                    ? t(`severance.ineligibleReasons.${display.reason as NonNullable<HrEmployeeSeveranceResult['reason']>}`)
+                    : t(`jobLoss.ineligibleReasons.${display.reason as NonNullable<HrEmployeeJobLossResult['reason']>}`)}
+                </span>
+              )}
+            </div>
+
+            <dl className="grid gap-2 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.hireDate')}</dt>
+                <dd>{f.date(activeData.hireDate)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.qualifyingMonths')}</dt>
+                <dd className="tabular-nums">{display.qualifyingMonths}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.qualifyingYears')}</dt>
+                <dd className="tabular-nums">{display.qualifyingYears}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.averageWage')}</dt>
+                <dd className="tabular-nums">{f.money(display.averageWage, 'VND')}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">
+                  {mode === 'severance' ? t('severance.amount') : t('jobLoss.amount')}
+                </dt>
+                <dd className="font-semibold tabular-nums" data-testid="hr-severance-amount">
+                  {f.money(display.amount, 'VND')}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.pitExemptAmount')}</dt>
+                <dd className="tabular-nums" data-testid="hr-severance-exempt">
+                  {f.money(display.pitExemptAmount, 'VND')}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t('severance.taxableExcess')}</dt>
+                <dd className="tabular-nums" data-testid="hr-severance-excess">
+                  {f.money(display.taxableExcess, 'VND')}
+                </dd>
+              </div>
+            </dl>
+
+            {jobLossLySummary && (
+              <div
+                className="rounded-md bg-muted/30 p-2.5 text-xs text-foreground"
+                data-testid="hr-job-loss-ly-note"
+              >
+                <p className="font-medium">{t('jobLoss.lyTitle')}</p>
+                <p className="mt-1 text-muted-foreground">{jobLossLySummary}</p>
+              </div>
             )}
 
             <div>
-              <Button
-                type="submit"
-                variant="outline"
-                size="sm"
-                className="min-h-11 md:min-h-7"
-                disabled={!formValid || activeQuery.isFetching}
-                data-testid="hr-severance-calculate"
-              >
-                {t('severance.calculate')}
-              </Button>
+              <p className="text-xs font-medium text-muted-foreground">{t('severance.sixMonthWagesTitle')}</p>
+              <ul className="mt-1 flex flex-wrap gap-2 text-xs">
+                {activeData.sixMonthWages.map((wage, idx) => (
+                  <li key={idx} className="rounded bg-muted/30 px-2 py-1 tabular-nums">
+                    {t('severance.sixMonthWageItem', { index: String(idx + 1) })}: {f.money(wage, 'VND')}
+                  </li>
+                ))}
+              </ul>
             </div>
 
-            <div className="space-y-3 border-t pt-3" data-testid="hr-severance-result">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-muted-foreground">{t('severance.eligibleLabel')}</span>
-                <Badge variant={display.eligible ? 'success' : 'secondary'}>
-                  {display.eligible ? t('severance.eligibleYes') : t('severance.eligibleNo')}
-                </Badge>
-                {mode === 'job_loss' && jobLossDisplay?.eligible && (
-                  <Badge
-                    variant={jobLossDisplay.minimumFloorApplied ? 'outline' : 'secondary'}
-                    data-testid="hr-job-loss-floor-badge"
-                  >
-                    {jobLossDisplay.minimumFloorApplied ? t('jobLoss.floorBadge') : t('jobLoss.aboveFloorBadge')}
-                  </Badge>
-                )}
-                {!display.eligible && display.reason && (
-                  <span className="text-xs text-destructive" data-testid="hr-severance-ineligible">
-                    {mode === 'severance'
-                      ? t(`severance.ineligibleReasons.${display.reason as NonNullable<HrEmployeeSeveranceResult['reason']>}`)
-                      : t(`jobLoss.ineligibleReasons.${display.reason as NonNullable<HrEmployeeJobLossResult['reason']>}`)}
-                  </span>
-                )}
-              </div>
-
-              <dl className="grid gap-2 text-sm sm:grid-cols-3">
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.hireDate')}</dt>
-                  <dd>{f.date(activeData.hireDate)}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.qualifyingMonths')}</dt>
-                  <dd className="tabular-nums">{display.qualifyingMonths}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.qualifyingYears')}</dt>
-                  <dd className="tabular-nums">{display.qualifyingYears}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.averageWage')}</dt>
-                  <dd className="tabular-nums">{f.money(display.averageWage, 'VND')}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">
-                    {mode === 'severance' ? t('severance.amount') : t('jobLoss.amount')}
-                  </dt>
-                  <dd className="font-semibold tabular-nums" data-testid="hr-severance-amount">
-                    {f.money(display.amount, 'VND')}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.pitExemptAmount')}</dt>
-                  <dd className="tabular-nums" data-testid="hr-severance-exempt">
-                    {f.money(display.pitExemptAmount, 'VND')}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-subtle-foreground">{t('severance.taxableExcess')}</dt>
-                  <dd className="tabular-nums" data-testid="hr-severance-excess">
-                    {f.money(display.taxableExcess, 'VND')}
-                  </dd>
-                </div>
-              </dl>
-
-              {jobLossLySummary && (
-                <div
-                  className="rounded-md border bg-muted/30 p-2.5 text-xs text-foreground"
-                  data-testid="hr-job-loss-ly-note"
-                >
-                  <p className="font-medium">{t('jobLoss.lyTitle')}</p>
-                  <p className="mt-1 text-muted-foreground">{jobLossLySummary}</p>
-                </div>
-              )}
-
-              <div>
-                <p className="text-xs font-medium text-muted-foreground">{t('severance.sixMonthWagesTitle')}</p>
-                <ul className="mt-1 flex flex-wrap gap-2 text-xs">
-                  {activeData.sixMonthWages.map((wage, idx) => (
-                    <li key={idx} className="rounded border px-2 py-1 tabular-nums">
-                      {t('severance.sixMonthWageItem', { index: String(idx + 1) })}: {f.money(wage, 'VND')}
+            {display.rulesUsed.length > 0 && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p className="font-medium text-foreground">{t('severance.rulesTitle')}</p>
+                <ul className="space-y-1">
+                  {display.rulesUsed.map((rule) => (
+                    <li key={rule.id}>
+                      <span className="font-mono">{rule.id}</span>{' '}
+                      <Badge variant="secondary">{t(`severance.ruleStatus.${rule.status}`)}</Badge>{' '}
+                      <span>{rule.cite}</span>
                     </li>
                   ))}
                 </ul>
               </div>
+            )}
+          </div>
+        </form>
+      ) : null}
+    </>
+  );
 
-              {display.rulesUsed.length > 0 && (
-                <div className="space-y-1 text-xs text-muted-foreground">
-                  <p className="font-medium text-foreground">{t('severance.rulesTitle')}</p>
-                  <ul className="space-y-1">
-                    {display.rulesUsed.map((rule) => (
-                      <li key={rule.id}>
-                        <span className="font-mono">{rule.id}</span>{' '}
-                        <Badge variant="secondary">{t(`severance.ruleStatus.${rule.status}`)}</Badge>{' '}
-                        <span>{rule.cite}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </form>
-        ) : null}
-      </div>
+  return (
+    <Card className="mt-3 block p-4" aria-label={panelTitle} data-testid="hr-severance-panel">
+      <Tabs
+        value={mode}
+        onValueChange={(next) => switchMode(next as AllowanceCalculatorMode)}
+        className="space-y-3"
+      >
+        <TabsList
+          variant="line"
+          activateOnFocus
+          aria-label={t('severance.modeLabel')}
+          className="w-full justify-start overflow-x-auto border-b border-border pb-1.5"
+        >
+          <TabsTrigger
+            id={tabArt46Id}
+            value="severance"
+            aria-controls={mode === 'severance' ? panelArt46Id : undefined}
+            tabIndex={mode === 'severance' ? 0 : -1}
+            className="max-md:min-h-11 flex-none px-3"
+            data-testid="hr-severance-tab-art46"
+          >
+            {t('severance.tabArt46')}
+          </TabsTrigger>
+          <TabsTrigger
+            id={tabArt47Id}
+            value="job_loss"
+            aria-controls={mode === 'job_loss' ? panelArt47Id : undefined}
+            tabIndex={mode === 'job_loss' ? 0 : -1}
+            className="max-md:min-h-11 flex-none px-3"
+            data-testid="hr-severance-tab-art47"
+          >
+            {t('severance.tabArt47')}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="severance" id={panelArt46Id} aria-labelledby={tabArt46Id}>
+          {mode === 'severance' ? panelBody : null}
+        </TabsContent>
+        <TabsContent value="job_loss" id={panelArt47Id} aria-labelledby={tabArt47Id}>
+          {mode === 'job_loss' ? panelBody : null}
+        </TabsContent>
+      </Tabs>
     </Card>
   );
 }

@@ -26,7 +26,7 @@ import {
   type MeetingSettings,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
+import { dropFollowupPayloads, lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
 
 // The quote and the text copied from a meeting into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245): cleared by the system's own definer, which answers how many rows it changed (never what they held).
 async function clearCopies(ctx: CommandContext, meetingId: string): Promise<number> {
@@ -221,6 +221,7 @@ export const meetingRetentionShred = defineCommand({
     if (input.kind === 'text') {
       // The follow-up lock before the purge deletes the meeting row (the order of a send, a redaction and a delete: that lock, then the row), so a send waiting on the row cannot wait on this lock (#5923).
       await lockFollowup(ctx, input.meetingId);
+      await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
       const { rows } = await sql<{ done: boolean }>`
         SELECT ludy_meetings.meeting_text_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
       applied = rows[0]?.done === true;
@@ -253,6 +254,7 @@ export const meetingShredReplay = defineCommand({
     requireSystem(ctx);
     // The same order as the text purge above: the follow-up lock, then the row the replay deletes (#5923).
     await lockFollowup(ctx, input.meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     const { rows } = await sql<{ done: boolean }>`
       SELECT ludy_meetings.meeting_replay_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
     const deleted = rows[0]?.done === true;

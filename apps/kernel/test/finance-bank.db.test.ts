@@ -3162,11 +3162,13 @@ suite('bank statement import (#326)', () => {
 
   // The Tingee bank feed (ADR-0039, #2045 S2): the org's own Client ID and Secret Token, tested once through the adapter and sealed; the worker lists and pulls.
   describe('the Tingee bank feed', () => {
-    const connect = async (who: Account, input: Record<string, unknown>, on: ReturnType<typeof createHttpApp> = tingeeApp) => rpc('bankFeeds/connectTingee', await tokenFor(who), input, slug, on);
+    const connect = async (who: Account, input: Record<string, unknown>, on: ReturnType<typeof createHttpApp> = tingeeApp, options: { mfa?: boolean } = { mfa: true }) =>
+      rpc('bankFeeds/connectTingee', await tokenFor(who, options), input, slug, on);
     const tingeeSync = (connectionId: string) => runBankFeedSync({ runtime: worker, broker: vault, providers: { bank_tingee: tingeeAdapter } }, { orgId, connectionId });
 
-    it('is offered only where the deployment turns it on, and only to owners and admins', async () => {
+    it('is offered only where the deployment turns it on, only to owners and admins, and requires fresh MFA (R3 step-up)', async () => {
       const good = { clientId: TINGEE_CLIENT, secretToken: TINGEE_SECRET };
+      expect(await connect(owner, good, tingeeApp, { mfa: false })).toMatchObject({ status: 403, body: { code: 'STEP_UP_REQUIRED' } });
       expect(await connect(owner, good, feedApp)).toMatchObject({ status: 404, body: { code: 'BANK_FEED_TINGEE_DISABLED' } });
       expect((await connect(member, good)).status).toBe(403);
       expect((await connect(viewer, good)).status).toBe(403);

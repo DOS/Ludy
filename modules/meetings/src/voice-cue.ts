@@ -13,16 +13,61 @@
 // it by hand), and nothing is published or made a task by this. A new summary run does not delete it (its replace step skips the flag). Running the click again adds only the cues that have no item yet (same
 // second). The audit row holds counts, never text. The pure finder is exported for the tests.
 import { sql } from 'kysely';
-import { ITEMS_PER_MEETING_MAX, VOICE_CUES_MAX, cleanTemplateText, zVoiceCueDraft, zVoiceCueDrafted, ITEM_TEXT_MAX, ITEM_TITLE_MAX } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import {
+  INVISIBLE_PATTERN,
+  ITEMS_PER_MEETING_MAX,
+  ITEM_TEXT_MAX,
+  ITEM_TITLE_MAX,
+  VOICE_CUES_MAX,
+  cleanTemplateText,
+  zVoiceCueDraft,
+  zVoiceCueDrafted,
+  type TranscriptStage,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { matchAssignee, type Person } from './assignee-match.ts';
+import { readingStage } from './reading-stage.ts';
 import { itemFlags } from './results.ts';
-import { vnDay } from './retention.ts';
+import { dayText, vnDay } from './retention.ts';
 import { attendeeNames } from './speaker.ts';
+import { ROLES, lockMeeting, userOf } from './transcript.ts';
 import { parseWhen } from './when.ts';
-import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 export const VOICE_CUE_FLAG = 'asked_aloud';
+/** Maximum transcript_segment rows scanned per voice-cue draft run. */
+export const VOICE_CUE_SEGMENTS_MAX = 10_000;
+
+const INT4_MAX = 2_147_483_647;
+const ACTION_ITEM_SECONDS_MAX = 86_400;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can draft items from spoken cues');
+
+function parseFiniteDate(value: Date | string | null | undefined): Date | null {
+  if (value === null || value === undefined) return null;
+  const parsed = value instanceof Date ? value : new Date(value);
+  const ms = parsed.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? parsed : null;
+}
+
+/** Returns a finite Date within Vietnam calendar-day bounds, falling back to wall-clock time when invalid or absent. */
+export function resolveNow(now: Date | undefined): Date {
+  return parseFiniteDate(now) ?? new Date();
+}
+
+/** Deterministic clock helper compatible with QueryContext callers (honors finite ctx.now when provided). */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return resolveNow(ctx.now);
+}
+
+function clampSeconds(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  const floored = Math.floor(seconds);
+  return floored > INT4_MAX ? INT4_MAX : floored;
+}
 
 /** A transcript line, as the finder reads it. */
 export interface CueLine {
@@ -47,7 +92,17 @@ export interface FoundCues {
   empty: number;
 }
 
-// Each character of a text folded to one character: no marks, lower case, "đ" as "d", a character outside the basic plane as "##" (two units, as in the original, and no punctuation). The folded text has the same length as the original, so a position found in it
+// Strip lone UTF-16 surrogates, turn line/tab separators into spaces, strip invisible/bidi/zero-width controls,
+// and compose to NFC before folding/matching so every UTF-16 index in the normalized text aligns 1-to-1 with fold().
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const LINE_BREAK_RE = /[\r\n\t\v\f\u0085\u2028\u2029]/gu;
+const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+
+function normalizeCueText(text: string): string {
+  return text.replace(LONE_SURROGATE, '').replace(LINE_BREAK_RE, ' ').replace(INVISIBLE_RE, '').normalize('NFC');
+}
+
+// Each character of a normalized text folded to one character: no marks, lower case, "đ" as "d", a character outside the basic plane as "##" (two units, as in the original, and no punctuation). The folded text has the same length as the normalized original, so a position found in it
 // is the same position in the text as said.
 function fold(text: string): string {
   let out = '';
@@ -65,7 +120,7 @@ function fold(text: string): string {
 const FILLER = '(?:lam on |giup(?: anh| chi| em| minh)? |please )?';
 const VERB = '(ghi lai|ghi chu|ghi nho|luu lai|nhac nho|nhac viec|nhac|note|remind(?: me| us)?)';
 // "Vy" addressed: followed by "ơi", or by a comma, a semicolon, a colon, an exclamation mark or a dash; and not the tail of a longer word.
-const CUE = new RegExp(`(?:^|[^a-z0-9])vy(?:\\s+oi(?![a-z0-9])[\\s,;:!.\\-]*|\\s*[,;:!\\-]+\\s*)${FILLER}${VERB}(?![a-z0-9])`, 'u');
+const CUE = new RegExp(`(?:^|[^a-z0-9])(?:hey(?![a-z0-9])[\\s,]+)?vy(?:\\s+oi(?![a-z0-9])[\\s,;:!.\\-]*|\\s*[,;:!\\-]+\\s*)${FILLER}${VERB}(?![a-z0-9])`, 'u');
 const PRONOUN = /^\s*(?:viec nay|cai nay|dieu nay|noi dung nay|viec do|cai do|this|that|it)(?![a-z0-9])/u;
 const LEAD_IN = /^[\s,;:-]*(?:(?:rang|la|that|to|nhe|nha)(?![a-z0-9])[\s,;:-]*)*/u;
 const DUE = /(?:^|[\s,;])(han chot|han|deadline|due|truoc|before|by)\s+([^,;]*)/dgu;
@@ -76,12 +131,40 @@ const OWNER_WORDS: ReadonlySet<string> = new Set(['giao cho', 'cho', 'for']);
 // A phrase after a due keyword that reads like a time even when code cannot name the day ("tuần sau", "cuối tháng", "next week", a number); "by phone" and "trước cho chị Lan" are not.
 const DATELIKE = /(?:^|\s)(?:tuan|thang|ngay|thu|cuoi|som|asap|week|month|day|next|end|today|tonight|tomorrow|morning|afternoon|sang|chieu|toi|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?![a-z0-9])|\d/u;
 const SENTENCE_END = /[.!?](?=\s|$)/u;
+const HONORIFIC_ABBR = /(?:^|[^\p{L}\p{N}])(?:mr|ms|mrs|dr)$/iu;
 const WORDS_MAX = 4;
-const HONORIFIC = /^(?:anh|chi|em|bac|co|chu|ong|ba|ban|mr|ms|mrs)$/u;
+const HONORIFIC = /^(?:anh|chi|em|bac|co|chu|ong|ba|ban|(?:mr|ms|mrs|dr)\.?)$/u;
+
+interface KeywordMatch {
+  kwStart: number;
+  kwEnd: number;
+  phraseStart: number;
+  phraseEnd: number;
+}
 
 const squash = (s: string) => cleanTemplateText(s).replace(/^[\s,;:-]+|[\s,;:-]+$/gu, '').trim();
-const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').trim();
-const isCue = (text: string) => CUE.test(fold(text));
+function cut(s: string, max: number): string {
+  const trimmed = s.trim();
+  if (trimmed.length <= max) return trimmed;
+  let out = '';
+  for (const ch of Array.from(trimmed)) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out.trim();
+}
+const isCue = (text: string) => CUE.test(fold(normalizeCueText(text)));
+
+// The first sentence-ending punctuation in a cue, skipping periods that close English honorific abbreviations ("Mr.", "Ms.", "Mrs.", "Dr.").
+function findSentenceEnd(text: string, foldedText: string): number {
+  const re = new RegExp(SENTENCE_END.source, 'gu');
+  for (let m = re.exec(foldedText); m !== null; m = re.exec(foldedText)) {
+    // Only the last 5 UTF-16 units matter: up to 3 ASCII chars ("mrs") plus 1 preceding code point (up to 2 units).
+    if (m[0] === '.' && HONORIFIC_ABBR.test(text.slice(Math.max(0, m.index - 5), m.index))) continue;
+    return m.index;
+  }
+  return -1;
+}
 
 // The words of a phrase (as said) with where each starts, so a prefix of them can be taken out of the text.
 function wordSpans(phrase: string): Array<{ word: string; from: number; to: number }> {
@@ -107,110 +190,234 @@ export function findVoiceCues(lines: readonly CueLine[], people: readonly Person
   const cues: VoiceCue[] = [];
   let empty = 0;
   for (let i = 0; i < lines.length && cues.length + empty < VOICE_CUES_MAX; i++) {
-    // The text in its composed form, so a mark typed apart from its letter is not a character of its own.
-    const line = { seconds: (lines[i] as CueLine).seconds, text: (lines[i] as CueLine).text.normalize('NFC') };
+    // Strip lone surrogates/invisible chars and compose to NFC so combining marks and hidden chars never shift indexes or break matching.
+    const rawLine = lines[i] as CueLine;
+    const line = { seconds: clampSeconds(rawLine.seconds), text: normalizeCueText(rawLine.text) };
     const folded = fold(line.text);
-    const hit = CUE.exec(folded);
-    if (!hit) continue;
-    const verb = hit[1] as string;
-    const remind = verb.startsWith('nhac') || verb.startsWith('remind');
-    // What follows the verb, to the end of its sentence, as said and folded (the same length).
-    let at = hit.index + hit[0].length;
-    let restFolded = folded.slice(at);
-    const stop = SENTENCE_END.exec(restFolded);
-    if (stop) restFolded = restFolded.slice(0, stop.index);
-    let rest = line.text.slice(at, at + restFolded.length);
-    // A range taken out of the text is blanked with spaces of the same length in both copies, so every position found before stays valid.
-    const take = (from: number, to: number) => {
-      const blank = ' '.repeat(to - from);
-      rest = `${rest.slice(0, from)}${blank}${rest.slice(to)}`;
-      restFolded = `${restFolded.slice(0, from)}${blank}${restFolded.slice(to)}`;
-    };
-    // The first match of a keyword whose spelling, as said, is one the cue means.
-    const keywordMatch = (pattern: RegExp, spellings: ReadonlySet<string>) => {
-      // A match runs to the end of its phrase, so the search restarts one character after each start: a keyword inside an earlier match ("chó cho anh Nam") is found as well.
-      const re = new RegExp(pattern.source, pattern.flags);
-      for (let m = re.exec(restFolded); m !== null; m = re.exec(restFolded)) {
-        const at = m.indices?.[1];
-        if (at && spellings.has(rest.slice(at[0], at[1]).toLowerCase())) return m;
-        re.lastIndex = m.index + 1;
-      }
-      return null;
-    };
-    const due = keywordMatch(DUE, DUE_WORDS);
-    const dueKeyword = due?.indices?.[1];
-    const duePhrase = due?.indices?.[2];
-    const owner = keywordMatch(OWNER, OWNER_WORDS);
-    const ownerKeyword = owner?.indices?.[1];
-    const ownerPhrase = owner?.indices?.[2];
-    // Each clause stops where the other starts: "hạn thứ Sáu cho anh Nam" is a date and then an owner, and "cho anh Nam hạn thứ Sáu" an owner and then a date.
-    let dueEnd = duePhrase?.[1] ?? 0;
-    let ownerEnd = ownerPhrase?.[1] ?? 0;
-    if (dueKeyword && ownerKeyword) {
-      if (ownerKeyword[0] > dueKeyword[0] && ownerKeyword[0] < dueEnd) dueEnd = ownerKeyword[0];
-      if (dueKeyword[0] > ownerKeyword[0] && dueKeyword[0] < ownerEnd) ownerEnd = dueKeyword[0];
+    const cueRe = new RegExp(CUE.source, 'gu');
+    const hits: Array<{ index: number; end: number; verb: string }> = [];
+    const remaining = VOICE_CUES_MAX - (cues.length + empty);
+    for (let m = cueRe.exec(folded); m !== null; m = cueRe.exec(folded)) {
+      hits.push({ index: m.index, end: m.index + m[0].length, verb: m[1] as string });
+      // Keep one extra hit past the cap so the last kept cue still gets its upper boundary before the next cue.
+      if (hits.length > remaining) break;
+      if (m[0].length === 0) cueRe.lastIndex += 1;
     }
-    // The due clause: a keyword and a short phrase, read against the meeting's own day.
-    let when = '';
-    let whenDate: string | null = null;
-    if (dueKeyword && duePhrase) {
-      const phrase = rest.slice(duePhrase[0], dueEnd).trim();
-      const day = parseWhen(phrase, meetingDay);
-      if (phrase !== '' && (day !== null || (phrase.split(/\s+/u).length <= WORDS_MAX && DATELIKE.test(fold(phrase))))) {
-        when = cut(phrase, ITEM_TEXT_MAX);
-        whenDate = day;
-        take(dueKeyword[0], dueEnd);
+    if (hits.length === 0) continue;
+    for (let k = 0; k < hits.length && cues.length + empty < VOICE_CUES_MAX; k++) {
+      const hit = hits[k] as { index: number; end: number; verb: string };
+      const remind = hit.verb.startsWith('nhac') || hit.verb.startsWith('remind');
+      // What follows the verb, up to the next cue or the end of its sentence, as said and folded (the same length).
+      const at = hit.end;
+      const limit = hits[k + 1]?.index ?? folded.length;
+      let restFolded = folded.slice(at, limit);
+      let rest = line.text.slice(at, at + restFolded.length);
+      const stop = findSentenceEnd(rest, restFolded);
+      if (stop !== -1) {
+        restFolded = restFolded.slice(0, stop);
+        rest = rest.slice(0, stop);
       }
-    }
-    if (whenDate === null) whenDate = parseWhen(rest, meetingDay);
-    // The owner: after "cho", "giao cho" or "for"; or, for a reminder, right after the verb.
-    let who = '';
-    let whoUserId: string | null = null;
-    if (ownerKeyword && ownerPhrase) {
-      const phrase = rest.slice(ownerPhrase[0], ownerEnd);
-      const matched = ownerPrefix(phrase, people);
-      const spans = wordSpans(phrase);
-      if (matched) {
-        who = matched.said;
-        whoUserId = matched.userId;
-        take(ownerKeyword[0], ownerPhrase[0] + matched.to);
-      } else if (spans.length > 1 && spans.length <= WORDS_MAX - 1 && HONORIFIC.test(restFolded.slice(ownerPhrase[0], ownerPhrase[0] + (spans[0]?.word.length ?? 0)))) {
-        // An honorific and a name nobody answers to ("anh Tuấn") is the said name, kept as text for a person to read; "cho khách" is no name and stays in the title.
-        who = cut(phrase.trim(), ITEM_TEXT_MAX);
-        take(ownerKeyword[0], ownerEnd);
-      }
-    } else if (remind) {
-      const start = restFolded.length - restFolded.trimStart().length;
-      const words = wordSpans(rest.slice(start));
-      if (words.length > 1 && HONORIFIC.test(restFolded.slice(start, start + (words[0]?.word.length ?? 0)))) {
-        const matched = ownerPrefix(rest.slice(start), people);
-        if (matched) {
-          who = matched.said;
-          whoUserId = matched.userId;
-          take(start, start + matched.to);
+      // A range taken out of the text is blanked with spaces of the same length in both copies, so every position found before stays valid.
+      const take = (from: number, to: number) => {
+        const blank = ' '.repeat(to - from);
+        rest = `${rest.slice(0, from)}${blank}${rest.slice(to)}`;
+        restFolded = `${restFolded.slice(0, from)}${blank}${restFolded.slice(to)}`;
+      };
+      // Every match of a keyword whose spelling, as said, is one the cue means.
+      const keywordMatches = (pattern: RegExp, spellings: ReadonlySet<string>): KeywordMatch[] => {
+        // A match runs to the end of its phrase, so the search restarts one character after each start: a keyword inside an earlier match ("chó cho anh Nam") is found as well.
+        const found: KeywordMatch[] = [];
+        const re = new RegExp(pattern.source, pattern.flags);
+        for (let m = re.exec(restFolded); m !== null; m = re.exec(restFolded)) {
+          const kw = m.indices?.[1];
+          const phrase = m.indices?.[2];
+          if (kw && phrase && spellings.has(rest.slice(kw[0], kw[1]).toLowerCase())) {
+            const prev = found[found.length - 1];
+            // Skip a sub-keyword that begins inside an already matched multi-word keyword (e.g. "cho" inside "giao cho").
+            if (!prev || kw[0] >= prev.kwEnd) {
+              found.push({ kwStart: kw[0], kwEnd: kw[1], phraseStart: phrase[0], phraseEnd: phrase[1] });
+            }
+          }
+          re.lastIndex = m.index + 1;
+        }
+        return found;
+      };
+      const dueMatches = keywordMatches(DUE, DUE_WORDS);
+      const ownerMatches = keywordMatches(OWNER, OWNER_WORDS);
+      // The due clause: prefer the first match that parses to a calendar day, falling back to the first short date-like phrase, stopping at any later owner clause or separate due clause.
+      let when = '';
+      let whenDate: string | null = null;
+      let selectedDue: { kwStart: number; end: number; when: string; whenDate: string | null } | null = null;
+      let fallbackDue: { kwStart: number; end: number; when: string; whenDate: null } | null = null;
+      for (let di = 0; di < dueMatches.length; di++) {
+        const d = dueMatches[di] as KeywordMatch;
+        let end = d.phraseEnd;
+        for (const o of ownerMatches) {
+          if (o.kwStart > d.kwStart && o.kwStart < end) {
+            end = o.kwStart;
+            break;
+          }
+        }
+        for (let dj = di + 1; dj < dueMatches.length; dj++) {
+          const d2 = dueMatches[dj] as KeywordMatch;
+          if (d2.kwStart < end && rest.slice(d.phraseStart, d2.kwStart).trim() !== '') {
+            end = d2.kwStart;
+            break;
+          }
+        }
+        if (end <= d.phraseStart) continue;
+        const phrase = cleanTemplateText(rest.slice(d.phraseStart, end));
+        if (phrase === '') continue;
+        const day = parseWhen(phrase, meetingDay);
+        if (day !== null) {
+          selectedDue = { kwStart: d.kwStart, end, when: cut(phrase, ITEM_TEXT_MAX), whenDate: day };
+          break;
+        }
+        if (!fallbackDue && phrase.split(/\s+/u).length <= WORDS_MAX && DATELIKE.test(fold(phrase))) {
+          fallbackDue = { kwStart: d.kwStart, end, when: cut(phrase, ITEM_TEXT_MAX), whenDate: null };
         }
       }
+      selectedDue = selectedDue ?? fallbackDue;
+      if (selectedDue) {
+        when = selectedDue.when;
+        whenDate = selectedDue.whenDate;
+        take(selectedDue.kwStart, selectedDue.end);
+      } else {
+        whenDate = parseWhen(rest, meetingDay);
+      }
+      // The owner: prefer an attendee match after "cho", "giao cho" or "for" (or right after a reminder verb), falling back to the first short honorific + name nobody answers to.
+      let who = '';
+      let whoUserId: string | null = null;
+      let selectedOwner = false;
+      let fallbackOwner: { kwStart: number; end: number; who: string } | null = null;
+      for (let oi = 0; oi < ownerMatches.length; oi++) {
+        const o = ownerMatches[oi] as KeywordMatch;
+        let end = o.phraseEnd;
+        if (selectedDue && selectedDue.kwStart > o.kwStart && selectedDue.kwStart < end) end = selectedDue.kwStart;
+        const nextOwner = ownerMatches[oi + 1];
+        if (nextOwner && nextOwner.kwStart < end) end = nextOwner.kwStart;
+        if (end <= o.phraseStart) continue;
+        const phrase = rest.slice(o.phraseStart, end);
+        const matched = ownerPrefix(phrase, people);
+        const spans = wordSpans(phrase);
+        if (matched) {
+          who = cut(cleanTemplateText(matched.said), ITEM_TEXT_MAX);
+          whoUserId = matched.userId;
+          take(o.kwStart, o.phraseStart + matched.to);
+          selectedOwner = true;
+          break;
+        }
+        const firstWord = spans[0];
+        if (!fallbackOwner && spans.length > 1 && spans.length <= WORDS_MAX - 1 && firstWord && HONORIFIC.test(restFolded.slice(o.phraseStart + firstWord.from, o.phraseStart + firstWord.to))) {
+          // An honorific and a name nobody answers to ("anh Tuấn") is kept as fallback if no later clause or reminder names a matched attendee; "cho khách" is no name and stays in the title.
+          fallbackOwner = { kwStart: o.kwStart, end, who: cut(cleanTemplateText(phrase), ITEM_TEXT_MAX) };
+        }
+      }
+      if (!selectedOwner && remind) {
+        const start = restFolded.length - restFolded.trimStart().length;
+        const words = wordSpans(rest.slice(start));
+        const firstWord = words[0];
+        if (words.length > 1 && firstWord && HONORIFIC.test(restFolded.slice(start + firstWord.from, start + firstWord.to))) {
+          const matched = ownerPrefix(rest.slice(start), people);
+          if (matched) {
+            who = cut(cleanTemplateText(matched.said), ITEM_TEXT_MAX);
+            whoUserId = matched.userId;
+            take(start, start + matched.to);
+            selectedOwner = true;
+          }
+        }
+      }
+      if (!selectedOwner && fallbackOwner) {
+        who = fallbackOwner.who;
+        take(fallbackOwner.kwStart, fallbackOwner.end);
+      }
+      // The title: what is left, without a lead-in ("rằng", "là", "nhé") and without a bare "việc này" that points at the line before.
+      let tail = LEAD_IN.exec(restFolded)?.[0].length ?? 0;
+      const pronoun = PRONOUN.exec(restFolded.slice(tail));
+      if (pronoun) {
+        tail += pronoun[0].length;
+        tail += LEAD_IN.exec(restFolded.slice(tail))?.[0].length ?? 0;
+      }
+      let title = squash(rest.slice(tail));
+      if (title === '' && k === 0) {
+        const before = lines[i - 1];
+        title = before && !isCue(before.text) ? squash(normalizeCueText(before.text)) : '';
+      }
+      title = cut(title, ITEM_TITLE_MAX);
+      if (title === '') {
+        empty += 1;
+        continue;
+      }
+      cues.push({ seconds: line.seconds, title, who, whoUserId, when, whenDate });
     }
-    // The title: what is left, without a lead-in ("rằng", "là", "nhé") and without a bare "việc này" that points at the line before.
-    let tail = LEAD_IN.exec(restFolded)?.[0].length ?? 0;
-    const pronoun = PRONOUN.exec(restFolded.slice(tail));
-    if (pronoun) {
-      tail += pronoun[0].length;
-      tail += LEAD_IN.exec(restFolded.slice(tail))?.[0].length ?? 0;
-    }
-    let title = squash(rest.slice(tail));
-    if (title === '') {
-      const before = lines[i - 1];
-      title = before && !isCue(before.text) ? squash(before.text) : '';
-    }
-    title = cut(title, ITEM_TITLE_MAX);
-    if (title === '') {
-      empty += 1;
-      continue;
-    }
-    cues.push({ seconds: Math.max(0, Math.floor(line.seconds)), title, who, whoUserId, when, whenDate });
   }
   return { cues, empty };
+}
+
+interface VoiceCueMeetingRow {
+  id: string;
+  recorder_user_id: string;
+  started_at: Date | string | null;
+}
+
+async function readVoiceCueMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  now: Date,
+): Promise<VoiceCueMeetingRow> {
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', 'started_at', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!row || (row.text_day !== null && dayText(row.text_day) <= vnDay(now))) {
+    throw notFound();
+  }
+  return { id: row.id, recorder_user_id: row.recorder_user_id, started_at: row.started_at };
+}
+
+async function lockRecorderMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  now: Date,
+): Promise<VoiceCueMeetingRow> {
+  try {
+    await lockMeeting(trx, orgId, meetingId);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+      // FOR NO KEY UPDATE evaluates meeting_update RLS (recorder_user_id = ctx_user_id()).
+      // Re-read without a row lock to distinguish a non-recorder or concurrent recorder transfer
+      // on a still-readable unexpired meeting (403 FORBIDDEN) from missing, unreadable, or expired (404).
+      const readable = await readVoiceCueMeeting(trx, orgId, meetingId, now);
+      if (readable.recorder_user_id !== userId) throw recorderOnly();
+    }
+    throw error;
+  }
+  const row = await readVoiceCueMeeting(trx, orgId, meetingId, now);
+  if (row.recorder_user_id !== userId) throw recorderOnly();
+  return row;
+}
+
+async function readStageSegments(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  stage: TranscriptStage,
+) {
+  return trx
+    .selectFrom('ludy_meetings.transcript_segment as s')
+    .select([sql<string>`s.start_seconds::text`.as('start_text'), 's.text'])
+    .where('s.org_id', '=', orgId)
+    .where('s.meeting_id', '=', meetingId)
+    .where('s.stage', '=', stage)
+    .orderBy('s.start_seconds')
+    .orderBy('s.id')
+    .limit(VOICE_CUE_SEGMENTS_MAX)
+    .execute();
 }
 
 export const voiceCueDraft = defineCommand({
@@ -222,67 +429,80 @@ export const voiceCueDraft = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can draft items from spoken cues');
-    // The meeting row is held first, in the order a publish and a re-transcription take it, so the lines read here are not replaced under this click.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['started_at']).where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirstOrThrow();
-    const segments = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select(['stage', sql<string>`start_seconds::text`.as('start_seconds'), 'text'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .orderBy('start_seconds')
-      .orderBy('id')
-      .execute();
+    const now = clockNow(ctx);
+    // Hold the meeting row FOR NO KEY UPDATE first (in the order a publish and a re-transcription take it),
+    // then re-check existence, recorder ownership, and text retention against ctx.now so concurrent delete,
+    // recorder transfer, or retention expiry fails closed.
+    const row = await lockRecorderMeeting(ctx.trx, ctx.orgId, input.meetingId, userId, now);
     // The lines the recorder reads: their draft, else what is published (a draft replaces the published lines it was made from, so the two are not read together).
-    const stage = segments.some((s) => s.stage === 'draft') ? 'draft' : 'published';
-    const lines = segments.filter((s) => s.stage === stage).map((s) => ({ seconds: Number(s.start_seconds), text: s.text }));
-    const people = await attendeeNames(ctx, input.meetingId, userId);
-    const found = findVoiceCues(lines, people, vnDay(row.started_at ?? new Date()));
+    let stage = await readingStage(ctx.trx, ctx.orgId, input.meetingId);
+    let segments = await readStageSegments(ctx.trx, ctx.orgId, input.meetingId, stage);
+    if (stage === 'draft' && segments.length === 0) {
+      stage = 'published';
+      segments = await readStageSegments(ctx.trx, ctx.orgId, input.meetingId, stage);
+    }
+    const lines = segments.map((s) => ({ seconds: Number(s.start_text), text: s.text }));
+    const people = lines.length > 0 ? await attendeeNames(ctx, input.meetingId, userId) : [];
+    const meetingDay = vnDay(parseFiniteDate(row.started_at) ?? now);
+    const found = findVoiceCues(lines, people, meetingDay);
 
-    // One item for a cue: a line that already had an item of this kind before this click is not made again (two cues that start in the same second are both made).
-    const have = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select('transcript_seconds')
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where(sql<boolean>`flags @> ${JSON.stringify([VOICE_CUE_FLAG])}::jsonb`)
-      .execute();
-    const seen = new Set(have.map((r) => r.transcript_seconds));
-    const kept = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
-    let room = Math.max(0, ITEMS_PER_MEETING_MAX - kept.n);
     let created = 0;
     let duplicate = 0;
     let full = 0;
-    for (const cue of found.cues) {
-      if (seen.has(cue.seconds)) {
-        duplicate += 1;
-        continue;
-      }
-      if (room === 0) {
-        full += 1;
-        continue;
-      }
-      const flags = [...new Set<string>([...itemFlags(cue.title), VOICE_CUE_FLAG])];
-      await ctx.trx
-        .insertInto('ludy_meetings.action_item')
-        .values({
-          org_id: ctx.orgId,
-          meeting_id: input.meetingId,
-          title: cue.title,
-          who_drafted: itemFlags(cue.who).length > 0 ? '' : cue.who,
-          who_parsed: cue.whoUserId,
-          when_drafted: itemFlags(cue.when).length > 0 ? '' : cue.when,
-          when_parsed: cue.whenDate,
-          transcript_seconds: cue.seconds,
-          stage: 'draft',
-          flags: sql`${JSON.stringify(flags)}::jsonb`,
-          tainted: true,
-        })
+    if (found.cues.length > 0) {
+      // One item for a cue: a line that already had an item of this kind before this click is not made again (two cues that start in the same second are both made).
+      const have = await ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select('transcript_seconds')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where(sql<boolean>`flags @> ${JSON.stringify([VOICE_CUE_FLAG])}::jsonb`)
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(ITEMS_PER_MEETING_MAX)
         .execute();
-      room -= 1;
-      created += 1;
+      const seen = new Set(have.flatMap((r) => (r.transcript_seconds === null ? [] : [r.transcript_seconds])));
+      const kept = await ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .executeTakeFirstOrThrow();
+      let room = Math.max(0, ITEMS_PER_MEETING_MAX - kept.n);
+      const toInsert: Array<{ cue: VoiceCue; seconds: number }> = [];
+      for (const cue of found.cues) {
+        const storedSeconds = Math.min(cue.seconds, ACTION_ITEM_SECONDS_MAX);
+        if (seen.has(storedSeconds)) {
+          duplicate += 1;
+          continue;
+        }
+        if (room === 0) {
+          full += 1;
+          continue;
+        }
+        toInsert.push({ cue, seconds: storedSeconds });
+        room -= 1;
+      }
+      if (toInsert.length > 0) {
+        const batch = toInsert.map(({ cue, seconds }) => {
+          const flags = [...new Set<string>([...itemFlags(cue.title), VOICE_CUE_FLAG])];
+          return {
+            org_id: ctx.orgId,
+            meeting_id: input.meetingId,
+            title: cue.title,
+            who_drafted: itemFlags(cue.who).length > 0 ? '' : cue.who,
+            who_parsed: cue.whoUserId,
+            when_drafted: itemFlags(cue.when).length > 0 ? '' : cue.when,
+            when_parsed: cue.whenDate,
+            transcript_seconds: seconds,
+            stage: 'draft' as const,
+            flags: sql<string>`${JSON.stringify(flags)}::jsonb`,
+            tainted: true,
+          };
+        });
+        await ctx.trx.insertInto('ludy_meetings.action_item').values(batch).execute();
+        created = batch.length;
+      }
     }
     const answer = { meetingId: input.meetingId, found: found.cues.length + found.empty, created, duplicate, empty: found.empty, full };
     ctx.audit({ meetingId: input.meetingId, found: answer.found, created, duplicate, empty: found.empty, full });

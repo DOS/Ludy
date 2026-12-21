@@ -77,6 +77,11 @@ export const adsManifest = defineModule({
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'level', 'external_object_id', 'object_name', 'day', 'currency', 'spend', 'impressions', 'clicks', 'reach', 'results',
         'fetched_at', 'settled_at',
       ]),
+      // Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474): brand_tagline is optional user-typed free text (pii); tone/headline_length/cta_style/style_hints are closed-vocabulary internal preferences.
+      ad_style_profile: columns(
+        ['org_id', 'id', 'tone', 'headline_length', 'cta_style', 'style_hints', 'updated_by', 'created_at', 'updated_at'],
+        { brand_tagline: 'pii' },
+      ),
       ad_sync_run: columns([
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'status', 'window_from', 'window_to', 'rows_written', 'error_kind', 'error_code', 'retry_at', 'started_at', 'finished_at',
       ]),

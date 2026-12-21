@@ -6,8 +6,8 @@ import { useTranslations } from 'use-intl';
 import type { HrCandidateHirePreviewResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 
 export interface HrHireHandoverPanelProps {
@@ -35,13 +35,30 @@ export function HrHireHandoverPanel({
 
   if (isLoading) {
     return (
-      <Card
-        padding="sm"
-        className="mb-3 block space-y-2 border-border bg-muted/30"
+      <div
+        className="mb-3 space-y-2 rounded-md bg-muted/30 p-3"
+        aria-busy="true"
         data-testid="hr-hire-handover-loading"
       >
-        <p className="text-xs text-muted-foreground">{t('loading')}</p>
-      </Card>
+        <span className="sr-only">{t('loading')}</span>
+        <div className="flex items-center justify-between gap-2">
+          <Skeleton className="h-4 w-44" />
+          <Skeleton className="h-8 w-32 rounded-md" />
+        </div>
+        <div className="space-y-1.5 rounded-md bg-background/70 p-2.5">
+          <Skeleton className="h-3.5 w-32" />
+          <Skeleton className="h-3.5 w-56 max-w-full" />
+        </div>
+        <div className="space-y-2 rounded-md bg-background/70 p-2.5">
+          <Skeleton className="h-3.5 w-36" />
+          <div className="flex flex-wrap gap-1.5">
+            <Skeleton className="h-5 w-14 rounded-full" />
+            <Skeleton className="h-5 w-14 rounded-full" />
+            <Skeleton className="h-5 w-14 rounded-full" />
+            <Skeleton className="h-5 w-20 rounded-full" />
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -50,21 +67,19 @@ export function HrHireHandoverPanel({
 
   if (!offer && !preboarding) {
     return (
-      <Card
-        padding="sm"
-        className="mb-3 block space-y-1 border-border bg-muted/20"
+      <div
+        className="mb-3 space-y-1 rounded-md bg-muted/30 p-3"
         data-testid="hr-hire-handover-empty"
       >
         <p className="text-xs font-medium text-foreground">{t('title')}</p>
         <p className="text-xs text-muted-foreground">{t('empty')}</p>
-      </Card>
+      </div>
     );
   }
 
   return (
-    <Card
-      padding="sm"
-      className="mb-3 block space-y-3 border-border bg-muted/20"
+    <div
+      className="mb-3 space-y-3 rounded-md bg-muted/30 p-3"
       data-testid="hr-hire-handover-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -85,7 +100,7 @@ export function HrHireHandoverPanel({
       </div>
 
       {offer && (
-        <div className="space-y-1.5 rounded-md border border-border bg-background p-2.5" data-testid="hr-hire-handover-offer">
+        <div className="space-y-1.5 rounded-md bg-background/70 p-2.5" data-testid="hr-hire-handover-offer">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-foreground">{t('offerTitle')}</span>
             <Badge variant={offer.status === 'accepted' ? 'success' : 'brand'}>
@@ -121,7 +136,7 @@ export function HrHireHandoverPanel({
       )}
 
       {preboarding && (
-        <div className="space-y-2 rounded-md border border-border bg-background p-2.5" data-testid="hr-hire-handover-preboarding">
+        <div className="space-y-2 rounded-md bg-background/70 p-2.5" data-testid="hr-hire-handover-preboarding">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-foreground">{t('preboardingTitle')}</span>
             <Badge variant={preboarding.status === 'approved' ? 'success' : 'brand'}>
@@ -169,6 +184,6 @@ export function HrHireHandoverPanel({
           </label>
         </div>
       )}
-    </Card>
+    </div>
   );
 }

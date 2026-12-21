@@ -2,7 +2,7 @@
 // Notebooks, 2-level stacks, wiki-link autocomplete, and RLS-safe backlinks (#3559, docs/plan/notes-v2.md V2-4 / E1).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTEBOOK_NAME_MAX,
@@ -30,6 +30,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import { listOfNote, normalizeWikiTitle, type NotesSearch } from '../lib/notes.ts';
 import { refreshNotes, VisibilityBadge } from './notes-panel.tsx';
+import { NotebookWikiShareDialog } from './notes/notebook-wiki-share-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 
 export interface StackGroup {
@@ -83,6 +84,7 @@ export function NotebooksSidebar({
   selectedNotebook,
   selectedStack,
   onSelectFilter,
+  advisorSlot,
 }: {
   slug: string;
   canWrite: boolean;
@@ -92,6 +94,7 @@ export function NotebooksSidebar({
   selectedNotebook: string | undefined;
   selectedStack: string | undefined;
   onSelectFilter: (filter: { notebook?: string; stack?: string }) => void;
+  advisorSlot?: ReactNode | undefined;
 }) {
   const t = useTranslations('notes');
   const api = useMemo(() => clientForOrg(slug), [slug]);
@@ -100,6 +103,7 @@ export function NotebooksSidebar({
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<NotebookSummary | null>(null);
   const [deleting, setDeleting] = useState<NotebookSummary | null>(null);
+  const [wikiShareTarget, setWikiShareTarget] = useState<NotebookSummary | null>(null);
   const [collapsedStacks, setCollapsedStacks] = useState<Record<string, boolean>>({});
 
   const [name, setName] = useState('');
@@ -219,7 +223,20 @@ export function NotebooksSidebar({
               >
                 <span aria-hidden="true">···</span>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuContent align="end" className="w-48">
+                {nb.visibility === 'org' && (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      closeForm();
+                      setDeleting(null);
+                      setWikiShareTarget(nb);
+                    }}
+                    data-testid="notebook-share-wiki-btn"
+                    className="max-md:min-h-11"
+                  >
+                    {t('notebooks.shareWikiBtn')}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => openEdit(nb)} data-testid="notebook-edit-btn" className="max-md:min-h-11">
                   {t('notebooks.editBtn')}
                 </DropdownMenuItem>
@@ -456,6 +473,52 @@ export function NotebooksSidebar({
           {stacks.length > 0 && <p className="px-2 text-xs font-medium text-subtle-foreground">{t('notebooks.standaloneGroup')}</p>}
           <ul className="space-y-0.5">{standalone.map((nb) => renderNotebookRow(nb, 'flat'))}</ul>
         </div>
+      )}
+
+      {selectedNotebook &&
+        selectedNotebook !== 'unfiled' &&
+        (() => {
+          const activeOrgNb = notebooks.find((n) => n.id === selectedNotebook && n.visibility === 'org');
+          if (!activeOrgNb || (!activeOrgNb.editable && !advisorSlot)) return null;
+          return (
+            <div
+              className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5"
+              data-testid="notebook-org-wiki-header"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="truncate text-xs font-medium text-foreground">{t('wikiShare.title')}</span>
+                {activeOrgNb.editable && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setWikiShareTarget(activeOrgNb)}
+                    className="max-md:min-h-11"
+                    data-testid="notebook-org-header-share-btn"
+                  >
+                    {t('wikiShare.triggerButton')}
+                  </Button>
+                )}
+              </div>
+              {advisorSlot && (
+                <div data-testid="notebook-org-advisor-slot">{advisorSlot}</div>
+              )}
+            </div>
+          );
+        })()}
+
+      {wikiShareTarget && (
+        <NotebookWikiShareDialog
+          open={wikiShareTarget !== null}
+          onOpenChange={(next) => {
+            if (!next) setWikiShareTarget(null);
+          }}
+          slug={slug}
+          notebookId={wikiShareTarget.id}
+          notebookName={wikiShareTarget.name}
+          notebookVisibility={wikiShareTarget.visibility}
+          advisorSlot={advisorSlot}
+        />
       )}
     </nav>
   );

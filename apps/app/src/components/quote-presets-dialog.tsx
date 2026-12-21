@@ -64,8 +64,24 @@ export function QuotePresetPicker({
 }) {
   const t = useTranslations('quotes.presets');
   const { locale } = useLocaleSetting();
-  const presets = useQuery(orpc.crm.quotes.presets.list.queryOptions({ input: { includeArchived: false } }));
-  const items = presets.data ?? [];
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const trimmedSearch = search.trim();
+  const presets = useQuery(
+    orpc.crm.quotes.presets.list.queryOptions({
+      input: {
+        includeArchived: false,
+        ...(trimmedSearch ? { q: trimmedSearch } : {}),
+        limit: QUOTE_PRESET_PAGE_SIZE + 1,
+        offset: page * QUOTE_PRESET_PAGE_SIZE,
+      },
+    }),
+  );
+  const rawList = presets.data ?? [];
+  const hasMore = rawList.length > QUOTE_PRESET_PAGE_SIZE;
+  const items = hasMore ? rawList.slice(0, QUOTE_PRESET_PAGE_SIZE) : rawList;
+  const hasActiveFilter = trimmedSearch !== '' || page > 0;
+  const showControls = items.length > 0 || hasActiveFilter;
 
   const handleSelect = (presetId: string) => {
     const found = items.find((item) => item.id === presetId);
@@ -76,29 +92,76 @@ export function QuotePresetPicker({
   return (
     <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3" data-testid="quote-preset-picker">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          {items.length > 0 ? (
-            <Field label={t('pickLabel')}>
-              {(c) => (
-                <NativeSelect
-                  {...c}
-                  className="w-full min-h-11 md:min-h-8"
-                  value=""
-                  disabled={room <= 0}
-                  onChange={(e) => {
-                    if (e.target.value) handleSelect(e.target.value);
-                  }}
-                  data-testid="quote-preset-select"
-                >
-                  <option value="">{t('pickPlaceholder')}</option>
-                  {items.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {`${item.name} (${formatMoney(item.unitPrice, locale, 'VND')}${item.unit ? ` / ${item.unit}` : ''})`}
-                    </option>
-                  ))}
-                </NativeSelect>
+        <div className="min-w-0 flex-1 space-y-2">
+          {showControls ? (
+            <>
+              <Input
+                type="search"
+                value={search}
+                maxLength={100}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(0);
+                }}
+                placeholder={t('searchPlaceholder')}
+                aria-label={t('searchPlaceholder')}
+                className="w-full min-h-11 md:min-h-8"
+                data-testid="quote-preset-picker-search"
+              />
+              {items.length > 0 ? (
+                <Field label={t('pickLabel')}>
+                  {(c) => (
+                    <NativeSelect
+                      {...c}
+                      className="w-full min-h-11 md:min-h-8"
+                      value=""
+                      disabled={room <= 0}
+                      onChange={(e) => {
+                        if (e.target.value) handleSelect(e.target.value);
+                      }}
+                      data-testid="quote-preset-select"
+                    >
+                      <option value="">{t('pickPlaceholder')}</option>
+                      {items.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {`${item.name} (${formatMoney(item.unitPrice, locale, 'VND')}${item.unit ? ` / ${item.unit}` : ''})`}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              ) : (
+                <p className="text-xs text-subtle-foreground" data-testid="quote-preset-picker-empty-search">
+                  {t('emptyList')}
+                </p>
               )}
-            </Field>
+              {(page > 0 || hasMore) && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 md:min-h-8"
+                    disabled={page === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    data-testid="quote-preset-picker-prev"
+                  >
+                    {t('prevPage')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 md:min-h-8"
+                    disabled={!hasMore}
+                    onClick={() => setPage((p) => p + 1)}
+                    data-testid="quote-preset-picker-next"
+                  >
+                    {t('nextPage')}
+                  </Button>
+                </div>
+              )}
+            </>
           ) : (
             <p className="text-xs text-subtle-foreground">{t('pickEmpty')}</p>
           )}

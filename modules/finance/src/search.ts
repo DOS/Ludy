@@ -11,6 +11,8 @@ import { z } from 'zod';
 import { zId, type DocumentDirection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { orgBookCurrency } from './book-currency.ts';
+import { minorUnits } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -46,19 +48,69 @@ export interface SearchResult {
   }>;
 }
 
-// What was typed, read as an amount in dong: digits with dots, commas or spaces between groups of three
-// ("1.234.567", "1,234,567", "1 234 567"), or digits alone, with an optional "đ" or "VND" after them. Null otherwise.
-// Decimals are not read: a dong amount has none, and "1,5" is not an amount anyone types to find an entry.
-export function searchAmount(text: string): string | null {
-  // The unit is cut first and the spaces before it after, so no pattern scans a run of spaces (CodeQL).
-  const t = text
-    .trim()
-    .replace(/(?:đ|vnd|vnđ)$/i, '')
-    .trim();
-  const grouped = /^\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*$/.test(t);
-  if (!grouped && !/^\d+$/.test(t)) return null;
-  const digits = t.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
-  return digits.length <= 15 ? digits : null;
+// What was typed, read as an amount in the org's book currency:
+// - For 0-decimal currencies (VND, JPY, KRW): digits with dots, commas or spaces between groups of three
+//   ("1.234.567", "1,234,567", "1 234 567"), or digits alone, with an optional "đ" or "VND" (or currency code) after them.
+//   Decimals are not read for 0-decimal currencies ("1,5" is not an amount anyone types to find a VND entry).
+// - For decimal currencies (USD, EUR, SGD, ...): also accepts a decimal fraction up to `minorUnits(bookCurrency)` digits
+//   (e.g. "$1,234.56", "1234.50 USD", "1.234,50 EUR") and leading/trailing currency symbols or codes.
+export function searchAmount(text: string, bookCurrency = 'VND'): string | null {
+  const code = bookCurrency.trim().toUpperCase();
+  const scale = minorUnits(code);
+  if (scale === 0) {
+    // The unit is cut first and the spaces before it after, so no pattern scans a run of spaces (CodeQL).
+    let t = text.trim();
+    if (code === 'VND') {
+      t = t.replace(/(?:đ|vnd|vnđ)$/i, '').trim();
+    } else {
+      t = t.replace(/^[¥₩]/, '').trim();
+      const upper = t.toUpperCase();
+      if (upper.endsWith(code)) t = t.slice(0, t.length - code.length).trim();
+      else if (upper.startsWith(code)) t = t.slice(code.length).trim();
+      t = t.replace(/[¥₩]$/, '').trim();
+    }
+    const grouped = /^\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*$/.test(t);
+    if (!grouped && !/^\d+$/.test(t)) return null;
+    const digits = t.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+    return digits.length <= 15 ? digits : null;
+  }
+
+  let t = text.trim().replace(/^[$€£¥]/, '').trim();
+  const upper = t.toUpperCase();
+  if (upper.endsWith(code)) {
+    t = t.slice(0, t.length - code.length).trim();
+  } else if (upper.startsWith(code)) {
+    t = t.slice(code.length).trim();
+  }
+  t = t.replace(/^[$€£¥]/, '').replace(/[$€£¥]$/, '').trim();
+  if (t.length === 0) return null;
+
+  // Determine whether the trailing separator is a decimal point (1..scale digits after '.' or ',').
+  let intPart = t;
+  let fracPart = '';
+  const dotIdx = t.lastIndexOf('.');
+  const commaIdx = t.lastIndexOf(',');
+  const sepIdx = Math.max(dotIdx, commaIdx);
+  if (sepIdx > 0) {
+    const after = t.slice(sepIdx + 1);
+    const sepChar = t.charAt(sepIdx);
+    const before = t.slice(0, sepIdx);
+    const sepCount = t.split(sepChar).length - 1;
+    const isGroupedInteger = /^\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*$/.test(t);
+    // Treat as decimal separator when: digits only after it, length 1..scale, not a repeated thousands separator,
+    // and (if length === 3 with scale >= 3) not a grouped integer unless another distinct thousands separator appears earlier.
+    if (/^\d+$/.test(after) && after.length >= 1 && after.length <= scale && sepCount === 1 && (!isGroupedInteger || before.includes(sepChar === '.' ? ',' : '.'))) {
+      intPart = before;
+      fracPart = after;
+    }
+  }
+
+  const intGrouped = /^\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*$/.test(intPart);
+  if (!intGrouped && !/^\d+$/.test(intPart)) return null;
+  const intDigits = intPart.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  if (intDigits.length === 0 || intDigits.length > 15) return null;
+  const trimmedFrac = fracPart.replace(/0+$/, '');
+  return trimmedFrac.length > 0 ? `${intDigits}.${trimmedFrac}` : intDigits;
 }
 
 // The stored search columns (migration 20261023060000), each with its GIN index.
@@ -182,7 +234,8 @@ async function searchDocuments(ctx: QueryContext, q: string, legalEntityId: stri
 }
 
 async function searchEntries(ctx: QueryContext, q: string, legalEntityId: string): Promise<SearchResult['entries']> {
-  const amount = searchAmount(q);
+  const bookCurrency = await orgBookCurrency(ctx);
+  const amount = searchAmount(q, bookCurrency);
   const base = () =>
     ctx.trx
       .selectFrom('ludy_finance.journal_entry as j')

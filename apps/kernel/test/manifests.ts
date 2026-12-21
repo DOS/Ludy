@@ -4,6 +4,7 @@ import { kernelManifest } from '@ludy/kernel';
 import type { ManifestTables } from '@ludy/kernel-runtime';
 import { adsManifest } from '@ludy/mod-ads';
 import { analyticsManifest } from '@ludy/mod-analytics';
+import { messengerManifest } from '@ludy/mod-messenger';
 import { crmManifest } from '@ludy/mod-crm';
 import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
@@ -27,4 +28,5 @@ export const TEST_MANIFESTS: readonly ManifestTables[] = [
   projectsManifest,
   signManifest,
   analyticsManifest,
+  messengerManifest,
 ].map((m) => m.tables);

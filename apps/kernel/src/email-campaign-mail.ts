@@ -79,13 +79,14 @@ export const emailCampaignMailTemplate: MailTemplate = {
       }
     }
 
+    const replyTo = rendered.replyTo ?? input.conversationAddress ?? undefined;
     return {
       subject: rendered.subject,
       text,
       html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
-      ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(rendered.listId ? { listId: rendered.listId } : {}),
       ...(rendered.feedbackId ? { feedbackId: rendered.feedbackId } : {}),
       ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),
@@ -116,13 +117,14 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
       unsubscribeUrl: null,
     });
     if (!rendered.sendable) return null;
+    const replyTo = rendered.replyTo ?? input.conversationAddress ?? undefined;
     return {
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
-      ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(rendered.senderDomainId ? { senderDomainId: rendered.senderDomainId } : {}),
       ...(rendered.dkimSelector ? { dkimSelector: rendered.dkimSelector } : {}),
     };

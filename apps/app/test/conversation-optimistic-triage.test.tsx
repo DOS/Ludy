@@ -50,6 +50,8 @@ const testState = vi.hoisted(() => ({
   createSavedReplyHandler: null as null | ((input: { title: string; body: string; keywords: string[] }) => Promise<{ id: string }>),
   updateSavedReplyHandler: null as null | ((input: { id: string; title: string; body: string; keywords: string[] }) => Promise<{ id: string }>),
   deleteSavedReplyHandler: null as null | ((input: { id: string }) => Promise<{ id: string }>),
+  setAutoDraftHandler: null as null | ((input: { autoDraft: boolean }) => Promise<unknown>),
+  setAutoAttachmentAiHandler: null as null | ((input: { autoAttachmentAi: boolean }) => Promise<unknown>),
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -297,6 +299,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'conversations.savedReplies') return { replies: testState.savedReplies };
                 if (route === 'conversations.tasks') return { tasks: [] };
                 if (route === 'conversations.autoDraft') return { autoDraft: false };
+                if (route === 'conversations.autoAttachmentAi') return { autoAttachmentAi: false };
                 if (route === 'search.query') return { parties: testState.parties };
                 if (route === 'crm.deals.list') return { items: [] };
                 if (route === 'chart.get') return { positions: [] };
@@ -348,6 +351,10 @@ vi.mock('../src/lib/api.ts', async () => {
           testState.updateSavedReplyHandler ? testState.updateSavedReplyHandler(input) : { id: input.id },
         deleteSavedReply: async (input: { id: string }) =>
           testState.deleteSavedReplyHandler ? testState.deleteSavedReplyHandler(input) : { id: input.id },
+        setAutoDraft: async (input: { autoDraft: boolean }) =>
+          testState.setAutoDraftHandler ? testState.setAutoDraftHandler(input) : input,
+        setAutoAttachmentAi: async (input: { autoAttachmentAi: boolean }) =>
+          testState.setAutoAttachmentAiHandler ? testState.setAutoAttachmentAiHandler(input) : input,
         markRead: async ({ conversationId }: { conversationId: string }) => ({ conversationId }),
         contactMatches: async () => ({ ai: 'off', candidates: [] }),
         composing: async () => ({ marked: false }),
@@ -409,7 +416,16 @@ const {
 } = await import('../src/components/conversation-inbox.tsx');
 const { AvailabilityControl, InboxScreen } = await import('../src/components/conversation-inbox-screen.tsx');
 const { ContactPanel } = await import('../src/components/conversation-contact-panel.tsx');
-const { DraftPanel, SavedRepliesManager, restoreQueryCaches, snapshotQueryCaches } = await import('../src/components/conversation-drafts.tsx');
+const {
+  DraftPanel,
+  SavedRepliesManager,
+  activeOrgEpoch,
+  isSameOrgEpoch,
+  restoreQueryCaches,
+  snapshotQueryCaches,
+  useAutoAttachmentAiState,
+  useAutoDraftState,
+} = await import('../src/components/conversation-drafts.tsx');
 restoreBootstrap();
 await bootstrapHarness.teardownScopedDom();
 
@@ -644,6 +660,48 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect((testState.qc.getQueryData(okDetailKey) as ConversationDetail).conversation.preview).toBe('Org B secret');
   });
 
+  it('blocks stale Org A rollbacks and cache restores after a rapid Org A -> B -> A round-trip (#9366)', async () => {
+    const c1 = makeSummary(id(1), { status: 'new', assigneeUserId: null, preview: 'Epoch 1' });
+    const listKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new' } }];
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    const countsKey: QueryKey = [['conversations', 'counts'], { type: 'query', input: {} }];
+
+    seedCache(listKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(detailKey, makeDetail(c1));
+    testState.qc.setQueryData(countsKey, { new: 1, pending: 0, resolved: 0, unread: 0 });
+
+    const epochBefore = activeOrgEpoch();
+    const orgASnap = await snapshotQueryCaches([orpc.conversations.get.key()]);
+    const orgAStatus = await applyOptimisticConversationStatus([id(1)], 'resolve', 'u1');
+    const orgAAssign = await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
+
+    // Simulate rapid Org A -> Org B -> Org A switch (matching router.tsx enterOrg cache clear).
+    testState.org = 'shop-b';
+    testState.qc.clear();
+    testState.org = 'shop-a';
+    testState.qc.clear();
+
+    expect(activeOrgEpoch()).toBeGreaterThan(epochBefore);
+    expect(isSameOrgEpoch('shop-a', epochBefore)).toBe(false);
+    expect(isSameOrgEpoch('shop-a', activeOrgEpoch())).toBe(true);
+
+    // Seed fresh Org A epoch-2 cache state.
+    const freshC1 = makeSummary(id(1), { status: 'resolved', assigneeUserId: 'u2', preview: 'Fresh Org A epoch 2' });
+    testState.qc.setQueryData(detailKey, makeDetail(freshC1));
+    testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+
+    // Stale epoch-1 rollbacks and cache restores must all be no-ops even though activeOrg() is 'shop-a' again.
+    rollbackOptimisticConversationStatus(orgAStatus);
+    rollbackOptimisticConversationAssignee(orgAAssign);
+    restoreQueryCaches(orgASnap);
+
+    const after = testState.qc.getQueryData(detailKey) as ConversationDetail;
+    expect(after.conversation.status).toBe('resolved');
+    expect(after.conversation.assigneeUserId).toBe('u2');
+    expect(after.conversation.preview).toBe('Fresh Org A epoch 2');
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
+  });
+
   it('optimistically updates assignees with filter-aware list pruning and surgical rollback', async () => {
     const c1 = makeSummary(id(1), { assigneeUserId: null });
     const noneKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
@@ -799,24 +857,99 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect(restoredAfterAssign[0]).toMatchObject({ assigneeUserId: null, intent: 'order_or_price', preview: 'Refetched list' });
   });
 
-  it('reverts detail status on failed reopen even when newer list forced statusKnown=false, and isolates or restarts cancelled fetches (#9224)', async () => {
+  it('reverts detail status and unfiltered lists on failed reopen even when newer list forced statusKnown=false, and isolates or restarts cancelled fetches (#9224, #9334)', async () => {
     const resolvedConv = makeSummary(id(12), { status: 'resolved', lastSeq: 4 });
     const d12Key = orpc.conversations.get.queryOptions({ input: { conversationId: id(12) } }).queryKey;
     const resolvedListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const unfilteredInfiniteKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: {} }];
+    const unfilteredSearchKey: QueryKey = [['conversations', 'list'], { type: 'query', input: { q: 'Khách' } }];
     const countsKey = orpc.conversations.counts.queryOptions({ input: {} }).queryKey;
 
     testState.qc.setQueryData(d12Key, makeDetail(resolvedConv), { updatedAt: 1000 });
     testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [resolvedConv], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(unfilteredInfiniteKey, { pages: [{ conversations: [resolvedConv], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(unfilteredSearchKey, { conversations: [resolvedConv] }, { updatedAt: 2000 });
     testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
 
     const reopenRes = await applyOptimisticConversationStatus([id(12)], 'reopen', 'u1');
     expect(reopenRes.statusMeta.get(id(12))?.statusKnown).toBe(false);
     expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('new');
     expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(unfilteredInfiniteKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('new');
+    expect((testState.qc.getQueryData(unfilteredSearchKey) as { conversations: ConversationSummary[] }).conversations[0]!.status).toBe('new');
 
     rollbackOptimisticConversationStatus(reopenRes);
     expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('resolved');
     expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
+    expect((testState.qc.getQueryData(unfilteredInfiniteKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('resolved');
+    expect((testState.qc.getQueryData(unfilteredSearchKey) as { conversations: ConversationSummary[] }).conversations[0]!.status).toBe('resolved');
+
+    // Unfiltered reopen with NO detail cache at all, partial onlyIds rollback, and concurrent status preservation.
+    const c13 = makeSummary(id(13), { status: 'resolved', lastSeq: 5 });
+    const c14 = makeSummary(id(14), { status: 'resolved', lastSeq: 6 });
+    const bulkUnfilteredKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { assignee: 'me' } }];
+    testState.qc.setQueryData(bulkUnfilteredKey, { pages: [{ conversations: [c13, c14], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    const noDetailReopen = await applyOptimisticConversationStatus([id(13), id(14)], 'reopen', 'u1');
+    expect(noDetailReopen.statusMeta.get(id(13))?.statusKnown).toBe(false);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.status)).toEqual(['new', 'new']);
+
+    // Partial rollback skips id(13) (stays 'new') and reverts id(14) back to 'resolved'.
+    rollbackOptimisticConversationStatus(noDetailReopen, [id(14)]);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.status)).toEqual(['new', 'resolved']);
+
+    // Concurrent server update to 'pending' on id(13) is not overwritten when id(13) later rolls back.
+    testState.qc.setQueryData(bulkUnfilteredKey, { pages: [{ conversations: [{ ...c13, status: 'pending' }, c14], more: false }], pageParams: [undefined] }, { updatedAt: 3000 });
+    rollbackOptimisticConversationStatus(noDetailReopen, [id(13)]);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('pending');
+
+    // Fresh server push with status='new' (even deeply equal at same lastSeq and updatedAt) must NOT revert back to 'resolved',
+    // while concurrent optimistic assignee apply/rollback on another list still reverts status cleanly (including entryUpdatedAt === 0).
+    const c15 = makeSummary(id(15), { status: 'resolved', lastSeq: 5 });
+    const c16 = makeSummary(id(16), { status: 'resolved', assigneeUserId: null, lastSeq: 5 });
+    const allListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: {} }];
+    const directListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { kind: 'comment_thread' } }];
+    const resolvedOnlyKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const c15DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(15) } }).queryKey;
+    testState.qc.setQueryData(allListKey, { pages: [{ conversations: [c15], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(resolvedOnlyKey, { pages: [{ conversations: [c15, c16], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(directListKey, { pages: [{ conversations: [c16], more: false }], pageParams: [undefined] }, { updatedAt: 0 });
+
+    const concurrentReopen = await applyOptimisticConversationStatus([id(15), id(16)], 'reopen', 'u1');
+    const assignC16 = await applyOptimisticConversationAssignee([id(16)], 'u2', 'u1');
+    // Server replaces allListKey with deeply equal status='new' (same lastSeq=5 and updatedAt=2000, bumping dataUpdateCount) AND pushes detail='new'.
+    const curAll = testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }>; pageParams: unknown[] };
+    testState.qc.setQueryData(
+      allListKey,
+      { ...curAll, pages: [{ conversations: [{ ...c15, status: 'new' }], more: false }] },
+      { updatedAt: 2000 },
+    );
+    testState.qc.setQueryData(c15DetailKey, makeDetail({ ...c15, status: 'new' }), { updatedAt: 2000 });
+    // Roll back assignee BEFORE rolling back status (directListKey stays in our epoch even from entryUpdatedAt=0).
+    rollbackOptimisticConversationAssignee(assignC16);
+
+    rollbackOptimisticConversationStatus(concurrentReopen);
+    const rolledAll = (testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    const rolledDirect = (testState.qc.getQueryData(directListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    const rolledResolved = (testState.qc.getQueryData(resolvedOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(rolledAll[0]!.status).toBe('new');
+    expect((testState.qc.getQueryData(c15DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect(rolledDirect[0]).toMatchObject({ id: id(16), status: 'resolved', assigneeUserId: null });
+    // Server confirmed c15 is 'new', so resolvedOnlyKey must NOT resurrect c15 as 'resolved', while c16 returns to resolvedOnlyKey.
+    expect(rolledResolved.map((c) => c.id)).toEqual([id(16)]);
+
+    // Reopen with cached fresh detail (statusKnown === true) also avoids resurrecting removed resolved rows or counts on external push.
+    const c17 = makeSummary(id(17), { status: 'resolved', lastSeq: 5 });
+    const c17DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(17) } }).queryKey;
+    testState.qc.setQueryData(c17DetailKey, makeDetail(c17), { updatedAt: 2000 });
+    testState.qc.setQueryData(resolvedOnlyKey, { pages: [{ conversations: [c17], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+    const knownReopen = await applyOptimisticConversationStatus([id(17)], 'reopen', 'u1');
+    expect(knownReopen.statusMeta.get(id(17))?.statusKnown).toBe(true);
+    testState.qc.setQueryData(c17DetailKey, makeDetail({ ...c17, status: 'new' }), { updatedAt: 2000 });
+    rollbackOptimisticConversationStatus(knownReopen);
+    expect((testState.qc.getQueryData(c17DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect((testState.qc.getQueryData(resolvedOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 1, pending: 0, resolved: 0, unread: 0 });
 
     // Completing A must NOT cancel unrelated conversation B's in-flight conversations.get fetch, while restarting A's own cancelled fetch on error.
     const convA = makeSummary(id(20), { status: 'new' });
@@ -872,6 +1005,8 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
     testState.createSavedReplyHandler = null;
     testState.updateSavedReplyHandler = null;
     testState.deleteSavedReplyHandler = null;
+    testState.setAutoDraftHandler = null;
+    testState.setAutoAttachmentAiHandler = null;
     testState.qc.clear();
   });
 
@@ -1380,6 +1515,184 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(searchButtons[0]!.className).toContain('pointer-coarse:min-h-11');
       expect(aside.querySelectorAll('select').some((s) => s.className.includes('min-h-[44px]'))).toBe(false);
     } finally {
+      restore();
+    }
+  });
+
+  it('ignores stale Org A saved-reply and auto-AI mutations after an Org A -> B -> A round-trip (#9366)', async () => {
+    seedDefaults();
+    const deferredDelete = createDeferred<{ id: string }>();
+    const deferredAutoDraft = createDeferred<unknown>();
+    const deferredAutoAttachment = createDeferred<unknown>();
+    testState.deleteSavedReplyHandler = () => deferredDelete.promise;
+    testState.setAutoDraftHandler = () => deferredAutoDraft.promise;
+    testState.setAutoAttachmentAiHandler = () => deferredAutoAttachment.promise;
+
+    function AutoAiTriggerHarness() {
+      const autoDraft = useAutoDraftState();
+      const autoAttachment = useAutoAttachmentAiState();
+      return (
+        <div>
+          <SavedRepliesManager canWrite />
+          <button type="button" data-testid="trigger-auto-draft" onClick={() => autoDraft.mutate(true)}>
+            autoDraft
+          </button>
+          <button type="button" data-testid="trigger-auto-attachment" onClick={() => autoAttachment.mutate(true)}>
+            autoAttachment
+          </button>
+        </div>
+      );
+    }
+
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <AutoAiTriggerHarness />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+
+      // Trigger Org A epoch-1 saved-reply delete, autoDraft, and autoAttachmentAi mutations while in shop-a.
+      const deleteBtn = container.querySelector('[data-testid="saved-reply"]')!.querySelectorAll('button')[1]!;
+      await act(async () => {
+        deleteBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        container.querySelector('[data-testid="trigger-auto-draft"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        container.querySelector('[data-testid="trigger-auto-attachment"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await flush();
+
+      // Rapid Org A -> Org B -> Org A round-trip clears cache and bumps epoch.
+      testState.org = 'shop-b';
+      testState.qc.clear();
+      testState.org = 'shop-a';
+      testState.qc.clear();
+
+      // Seed fresh Org A epoch-2 cache entries.
+      const savedKey = orpc.conversations.savedReplies.queryOptions({ input: {} }).queryKey;
+      const autoDraftKey = orpc.conversations.autoDraft.queryOptions({ input: {} }).queryKey;
+      const autoAttachmentKey = orpc.conversations.autoAttachmentAi.queryOptions({ input: {} }).queryKey;
+      const freshReply: SavedReplyView = { id: id(99), title: 'Fresh epoch 2', body: 'New body', keywords: [], useCount: 0 };
+      seedCache(savedKey, { replies: [freshReply] });
+      seedCache(autoDraftKey, { autoDraft: false });
+      seedCache(autoAttachmentKey, { autoAttachmentAi: false });
+
+      // Stale epoch-1 mutations finish after returning to shop-a: none may revert or overwrite epoch-2 caches.
+      await act(async () => {
+        deferredDelete.reject(new Error('Stale delete failed'));
+        deferredAutoDraft.resolve({});
+        deferredAutoAttachment.resolve({});
+      });
+      await flush();
+
+      expect((testState.qc.getQueryData(savedKey) as { replies: SavedReplyView[] }).replies.map((r) => r.id)).toEqual([id(99)]);
+      expect(testState.qc.getQueryData(autoDraftKey)).toEqual({ autoDraft: false });
+      expect(testState.qc.getQueryData(autoAttachmentKey)).toEqual({ autoAttachmentAi: false });
+    } finally {
+      testState.setAutoDraftHandler = null;
+      testState.setAutoAttachmentAiHandler = null;
+      restore();
+    }
+  });
+
+  it('ignores stale InboxScreen bulkResolve errors and invalidations after an Org A -> B -> A round-trip (#9366)', async () => {
+    seedDefaults();
+    const deferredBulkFail = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
+    testState.bulkResolveHandler = () => deferredBulkFail.promise;
+
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <InboxScreen search={{ status: 'new', c: id(1) }} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-resolve"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await flush();
+
+      // Rapid Org A -> Org B -> Org A round-trip bumps cache epoch and seeds fresh epoch-2 detail.
+      testState.org = 'shop-b';
+      testState.qc.clear();
+      testState.org = 'shop-a';
+      testState.qc.clear();
+      const c1DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+      testState.qc.setQueryData(c1DetailKey, makeDetail(makeSummary(id(1), { status: 'resolved', preview: 'Epoch 2 resolved' })));
+
+      await act(async () => {
+        deferredBulkFail.reject(new Error('Stale epoch-1 bulk error'));
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-bulk-error"]')).toBeNull();
+      expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.status).toBe('resolved');
+      expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.preview).toBe('Epoch 2 resolved');
+    } finally {
+      restore();
+    }
+  });
+
+  it('still surfaces InboxScreen bulkResolve errors when onMutate throws and context is undefined (#9366)', async () => {
+    seedDefaults();
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    let cancelSpy: ReturnType<typeof vi.spyOn> | null = null;
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <InboxScreen search={{ status: 'new', c: id(1) }} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      // Force onMutate's snapshotQueryCaches to throw so TanStack Query passes context=undefined into onError.
+      cancelSpy = vi.spyOn(testState.qc, 'cancelQueries').mockRejectedValueOnce(new Error('Snapshot aborted'));
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-resolve"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-bulk-error"]')?.textContent).toContain('Snapshot aborted');
+    } finally {
+      cancelSpy?.mockRestore();
       restore();
     }
   });

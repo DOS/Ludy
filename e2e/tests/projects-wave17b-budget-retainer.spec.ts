@@ -131,13 +131,23 @@ test('Wave 17B end-to-end: retainer budget, billable burn, rollover card, @Vy ri
   await briefDialog.getByRole('button', { name: 'Đóng' }).first().click();
   await expect(briefDialog).toBeHidden();
 
-  // 5) Open 1-click unbilled time -> Finance draft invoice handoff dialog
+  // 5) Submit & approve logged week time, then create a Finance draft invoice via the Wave 33D dialog
+  const timesheetCard = page.getByTestId('project-weekly-timesheet-card');
+  await expect(timesheetCard).toBeVisible();
+  await timesheetCard.getByTestId('timesheet-batch-submit-btn').click();
+  const batchApproveBtn = timesheetCard.getByTestId('timesheet-batch-approve-btn');
+  await expect(batchApproveBtn).toBeVisible();
+  await batchApproveBtn.click();
+  await expect(timesheetCard.getByTestId('timesheet-open-finance-draft-btn')).toBeVisible();
+
   await page.getByTestId('project-time-create-invoice-draft').click();
-  const handoffDialog = page.getByTestId('project-time-billing-handoff-dialog');
-  await expect(handoffDialog).toBeVisible();
-  await expect(handoffDialog.getByTestId('handoff-total-amount')).toContainText('9.000.000');
-  await handoffDialog.getByTestId('handoff-confirm-btn').click();
-  await expect(handoffDialog).toBeHidden();
+  const financeDialog = page.getByTestId('project-time-finance-invoice-dialog');
+  await expect(financeDialog).toBeVisible();
+  await expect(financeDialog.getByTestId('finance-preview-subtotal')).toContainText('9.000.000');
+  await financeDialog.getByTestId('finance-draft-submit-btn').click();
+  await expect(financeDialog.getByTestId('finance-dialog-receipt')).toBeVisible();
+  await financeDialog.getByRole('button', { name: 'Đóng' }).first().click();
+  await expect(financeDialog).toBeHidden();
 
   // 6) Return to ?view=time and run Desktop + 360px mobile light/dark WCAG 2.2 AA & overflow audits
   const problems: string[] = [];

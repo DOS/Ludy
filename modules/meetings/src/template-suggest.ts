@@ -27,12 +27,91 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { plainName } from './plain-name.ts';
-import { previousMeetingOf } from './series.ts';
+import { readingStage } from './reading-stage.ts';
+import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, userOf } from './transcript.ts';
 
 export const TEMPLATE_SUGGEST_FEATURE = 'meetings.template_suggest';
 type Trx = QueryContext['trx'];
+
+const TRIM_WHITESPACE_CHARS = ' \t\n\r\f\v\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const TITLE_CONTROL_WHITESPACE = /[\t\n\r\f\v\u0085]+/gu;
+const TITLE_INVISIBLE_CHARS = /[\p{Cc}\p{Cf}]+/gu;
+const SUGGESTABLE_TEMPLATE_SET: ReadonlySet<string> = new Set(SUGGESTABLE_TEMPLATES);
+
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to suggest the minutes template');
+const summaryOff = () => new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+
+export interface TemplateSuggestMeeting {
+  id: string;
+  recorder_user_id: string;
+  title: string;
+  summary_template: string;
+  series_id: string | null;
+  at: string;
+}
+
+// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime,
+// so honor a valid ctx.now whenever present and fall back to new Date() otherwise.
+export function clockNow(ctx: { now?: Date } | Pick<QueryContext, 'trx' | 'orgId'>): Date {
+  const now = 'now' in ctx ? ctx.now : undefined;
+  return now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the template-suggest DomainError code and HTTP status (fail closed). */
+export function assertTemplateSuggestVyReason(vy: string | null): void {
+  if (vy === null) return;
+  switch (vy) {
+    case 'forbidden':
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    case 'paused':
+    case 'budget':
+      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    case 'off':
+    default:
+      throw summaryOff();
+  }
+}
+
+function asSuggestableTemplate(value: unknown): SuggestableTemplate | null {
+  return typeof value === 'string' && SUGGESTABLE_TEMPLATE_SET.has(value) ? (value as SuggestableTemplate) : null;
+}
+
+// Loads the meeting metadata needed by template-suggest handlers in one query,
+// failing closed with 404 MEETING_NOT_FOUND when unreadable, deleted, or past its text retention date relative to `now`.
+export async function readTemplateSuggestMeeting(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
+  meetingId: string,
+  now: Date = clockNow(ctx),
+): Promise<TemplateSuggestMeeting> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select([
+      'id',
+      'recorder_user_id',
+      'title',
+      'summary_template',
+      'series_id',
+      sql<string>`coalesce(started_at, created_at)::text`.as('at'),
+      sql<string | null>`text_retention_date::text`.as('text_day'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(now))) {
+    throw notFound();
+  }
+  return {
+    id: meeting.id,
+    recorder_user_id: meeting.recorder_user_id,
+    title: meeting.title,
+    summary_template: meeting.summary_template,
+    series_id: meeting.series_id,
+    at: meeting.at,
+  };
+}
 
 // The words of a title that name a kind of meeting, in the accent-folded form plainName gives. A word counts whole (not inside another word). Short and fixed: a word code is unsure of is left out, and the
 // recorder can still ask Vy.
@@ -47,7 +126,10 @@ const TITLE_PATTERNS: ReadonlyArray<readonly [SuggestableTemplate, RegExp]> = SU
 
 /** The templates whose words a title holds, in the order of SUGGESTABLE_TEMPLATES. */
 export function titleTemplates(title: string): SuggestableTemplate[] {
-  const folded = plainName(title);
+  if (typeof title !== 'string') return [];
+  const cleaned = title.replace(TITLE_CONTROL_WHITESPACE, ' ').replace(TITLE_INVISIBLE_CHARS, '');
+  const folded = plainName(cleaned);
+  if (folded === '') return [];
   return TITLE_PATTERNS.filter(([, pattern]) => pattern.test(folded)).map(([template]) => template);
 }
 
@@ -66,16 +148,33 @@ export interface TemplateSignals {
 export function suggestTemplateFrom(signals: TemplateSignals): { state: 'suggested'; template: SuggestableTemplate; reasons: TemplateReason[] } | { state: 'unknown'; template: null; reasons: [] } {
   const votes = new Map<SuggestableTemplate, TemplateReason[]>();
   const vote = (template: SuggestableTemplate, reason: TemplateReason) => votes.set(template, [...(votes.get(template) ?? []), reason]);
-  if (signals.seriesTemplate !== null) vote(signals.seriesTemplate, 'series');
-  if (signals.hasDeal) vote('customer', 'deal');
+  const seriesTemplate = asSuggestableTemplate(signals.seriesTemplate);
+  if (seriesTemplate !== null) vote(seriesTemplate, 'series');
+  if (signals.hasDeal === true) vote('customer', 'deal');
   for (const template of titleTemplates(signals.title)) vote(template, 'title');
   if (votes.size !== 1) return { state: 'unknown', template: null, reasons: [] };
   const [template, reasons] = [...votes][0] as [SuggestableTemplate, TemplateReason[]];
-  if (template === 'one_on_one' && signals.people === 2) reasons.push('people');
+  if (template === 'one_on_one' && Number.isSafeInteger(signals.people) && signals.people === 2) reasons.push('people');
   return { state: 'suggested', template, reasons };
 }
 
 const notApplicable = (meetingId: string): TemplateSuggestion => zTemplateSuggestion.parse({ meetingId, state: 'not_applicable', template: null, reasons: [] });
+
+// Checks once whether the active reading stage ('draft' while any draft line exists, else 'published') holds at least one non-blank segment.
+// Never uses FOR SHARE because transcript_segment_update RLS rejects FOR SHARE on stage = 'published' rows.
+async function hasNonBlankTranscript(trx: Trx, orgId: string, meetingId: string): Promise<boolean> {
+  const stage = await readingStage(trx, orgId, meetingId);
+  const any = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', stage)
+    .where(sql<boolean>`pg_catalog.btrim(text, ${TRIM_WHITESPACE_CHARS}) <> ''`)
+    .limit(1)
+    .executeTakeFirst();
+  return any !== undefined;
+}
 
 // Code's answer for one meeting (see the header). Only the recorder of a meeting with a transcript that is still on the general summary gets anything but "not applicable".
 export const templateSuggest = defineQuery({
@@ -84,9 +183,13 @@ export const templateSuggest = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<TemplateSuggestion> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    const meeting = await readTemplateSuggestMeeting(ctx, input.meetingId, now);
     if (meeting.recorder_user_id !== userId) return notApplicable(input.meetingId);
-    const answer = await codeAnswerOf(ctx.trx, ctx.orgId, input.meetingId, meeting.recorder_user_id);
+    if (meeting.summary_template !== 'general') return notApplicable(input.meetingId);
+    const hasTranscript = await hasNonBlankTranscript(ctx.trx, ctx.orgId, input.meetingId);
+    if (!hasTranscript) return notApplicable(input.meetingId);
+    const answer = await codeAnswerOf(ctx, meeting, hasTranscript, now);
     if (answer === null) return notApplicable(input.meetingId);
     return zTemplateSuggestion.parse({ meetingId: input.meetingId, ...answer });
   },
@@ -94,32 +197,54 @@ export const templateSuggest = defineQuery({
 
 // Code's own answer for a meeting the caller records: null when it does not apply (a template other than the general summary, or no transcript), else the vote. Shared by the query and the
 // start of Vy's run, so the two cannot disagree about when Vy is needed.
-async function codeAnswerOf(trx: Trx, orgId: string, meetingId: string, recorderId: string) {
-  const row = await trx
-    .selectFrom('ludy_meetings.meeting')
-    .select(['title', 'summary_template', 'series_id', sql<Date>`coalesce(started_at, created_at)`.as('at')])
-    .where('org_id', '=', orgId)
-    .where('id', '=', meetingId)
-    .executeTakeFirstOrThrow();
-  if (row.summary_template !== 'general') return null;
-  const segment = await trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', orgId).where('meeting_id', '=', meetingId).limit(1).executeTakeFirst();
-  if (!segment) return null;
+async function codeAnswerOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
+  meeting: TemplateSuggestMeeting,
+  hasTranscript: boolean,
+  now: Date = clockNow(ctx),
+) {
+  if (meeting.summary_template !== 'general' || !hasTranscript) return null;
   const answer = suggestTemplateFrom({
-    seriesTemplate: await seriesTemplateOf(trx, orgId, meetingId, row.series_id, row.at),
-    hasDeal: (await trx.selectFrom('ludy_meetings.meeting_link').select('id').where('org_id', '=', orgId).where('meeting_id', '=', meetingId).where('deal_id', 'is not', null).limit(1).executeTakeFirst()) !== undefined,
-    title: row.title,
-    people: await peopleOf(trx, orgId, meetingId, recorderId),
+    seriesTemplate: await seriesTemplateOf(ctx.trx, ctx.orgId, meeting.id, meeting.series_id, meeting.at, now),
+    hasDeal:
+      (await ctx.trx
+        .selectFrom('ludy_meetings.meeting_link')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', meeting.id)
+        .where('deal_id', 'is not', null)
+        .limit(1)
+        .executeTakeFirst()) !== undefined,
+    title: meeting.title,
+    people: await peopleOf(ctx.trx, ctx.orgId, meeting.id, meeting.recorder_user_id),
   });
   return answer;
 }
 
-// The built-in template the previous meeting of the series (the latest earlier one this caller reads) is on, when it is one of the four.
-async function seriesTemplateOf(trx: Trx, orgId: string, meetingId: string, seriesId: string | null, at: Date): Promise<SuggestableTemplate | null> {
+// The built-in template the previous readable, unexpired meeting of the series is on, when it is one of the four.
+async function seriesTemplateOf(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+  seriesId: string | null,
+  at: string,
+  now: Date,
+): Promise<SuggestableTemplate | null> {
   if (seriesId === null) return null;
-  const previous = await previousMeetingOf(trx, orgId, seriesId, at, meetingId);
-  if (!previous) return null;
-  const used = await trx.selectFrom('ludy_meetings.meeting').select('summary_template').where('org_id', '=', orgId).where('id', '=', previous.id).executeTakeFirst();
-  return (SUGGESTABLE_TEMPLATES as readonly string[]).includes(used?.summary_template ?? '') ? (used?.summary_template as SuggestableTemplate) : null;
+  const previous = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select('summary_template')
+    .where('org_id', '=', orgId)
+    .where('series_id', '=', seriesId)
+    .where('id', '<>', meetingId)
+    .where(sql<boolean>`coalesce(started_at, created_at) < ${at}::timestamptz`)
+    // A meeting whose text period has ended is gone for every reader, as for the current one; the nightly purge may not have run yet.
+    .where(sql<boolean>`(text_retention_date IS NULL OR text_retention_date > ${vnDay(now)}::date)`)
+    .orderBy(sql`coalesce(started_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return asSuggestableTemplate(previous?.summary_template);
 }
 
 // The recorder and the people who may read the meeting, counted once each.
@@ -130,11 +255,18 @@ async function peopleOf(trx: Trx, orgId: string, meetingId: string, recorderId: 
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
     .where('user_id', '<>', recorderId)
-    .executeTakeFirstOrThrow();
-  return 1 + Number(readers.n);
+    .executeTakeFirst();
+  const count =
+    typeof readers?.n === 'string' && readers.n.trim() !== ''
+      ? Number(readers.n)
+      : typeof readers?.n === 'number'
+        ? readers.n
+        : Number.NaN;
+  if (!Number.isSafeInteger(count) || count < 0) return 1;
+  return count >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : 1 + count;
 }
 
-// Starts the recorder's own Vy run that suggests a template when code could not tell: the recorder only, with the deployment's switch on and a transcript to read, not while this meeting is being transcribed. The kernel's
+// Starts the recorder's own Vy run that suggests a template when code could not tell: the recorder only, with the deployment's switch on, Vy allowed and a non-blank transcript to read, not while this meeting is being transcribed. The kernel's
 // run.start then checks vy.use, the kill switches, the global ai switch and the budget, and makes the member's Vy and this run. Nothing is read or sent here.
 export const templateSuggestStart = defineCommand({
   name: 'meetings.template_suggest.start',
@@ -145,18 +277,66 @@ export const templateSuggestStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to suggest the minutes template');
+    const now = clockNow(ctx);
+    if (!isSummaryEnabled()) throw summaryOff();
+    const preMeeting = await readTemplateSuggestMeeting(ctx, input.meetingId, now);
+    if (preMeeting.recorder_user_id !== userId) throw recorderOnly();
+    assertTemplateSuggestVyReason(await vyReason(ctx));
     // The meeting's media lock and a FOR SHARE hold on the meeting, as the summary's, the chapters' and the commitments' start take them (#3187).
     await lockMeetingMedia(ctx, input.meetingId);
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select([
+        'id',
+        'recorder_user_id',
+        'title',
+        'summary_template',
+        'series_id',
+        sql<string>`coalesce(started_at, created_at)::text`.as('at'),
+        sql<string | null>`text_retention_date::text`.as('text_day'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forShare()
+      .executeTakeFirst();
+    if (!locked) {
+      // FOR SHARE evaluates both meeting_read and meeting_update RLS (which requires recorder_user_id = ctx_user_id()).
+      // Distinguish a concurrent recorder transfer on a still-readable, unexpired meeting (403) from delete/expiry/unreadable (404).
+      const readable = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirst();
+      if (
+        readable &&
+        (readable.text_day === null || dayText(readable.text_day) > vnDay(now)) &&
+        readable.recorder_user_id !== userId
+      ) {
+        throw recorderOnly();
+      }
+      throw notFound();
+    }
+    if (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now)) {
+      throw notFound();
+    }
+    if (locked.recorder_user_id !== userId) {
+      throw recorderOnly();
+    }
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
     if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
-    const any = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).limit(1).executeTakeFirst();
-    if (!any) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to read yet');
+    const hasTranscript = await hasNonBlankTranscript(ctx.trx, ctx.orgId, input.meetingId);
+    if (!hasTranscript) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to read yet');
     // Vy is for when code cannot tell: a meeting that already has a suggestion (or is not on the general summary) spends nothing here.
-    const code = await codeAnswerOf(ctx.trx, ctx.orgId, input.meetingId, meeting.recorder_user_id);
+    const lockedMeeting: TemplateSuggestMeeting = {
+      id: locked.id,
+      recorder_user_id: locked.recorder_user_id,
+      title: locked.title,
+      summary_template: locked.summary_template,
+      series_id: locked.series_id,
+      at: locked.at,
+    };
+    const code = await codeAnswerOf(ctx, lockedMeeting, hasTranscript, now);
     if (code === null || code.state === 'suggested') throw new DomainError('TEMPLATE_SUGGEST_NOT_NEEDED', 409, 'Code already suggests a template for this meeting, or the meeting is not on the general summary');
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: TEMPLATE_SUGGEST_FEATURE, subjectType: TEMPLATE_SUGGEST_FEATURE, subjectId: randomUUID() });
     // The answer rests on the transcript of the recording: it is in use from here on (#3187), under the media lock a replacement takes.
@@ -173,7 +353,7 @@ export const templateSuggestStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await readTemplateSuggestMeeting(ctx, input.meetingId);
     const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },

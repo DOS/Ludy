@@ -9,8 +9,8 @@ const row = (slug: string, name: string, dueDate: string | null): ClientRow => (
 });
 
 describe('landingFor', () => {
-  it('sends a user with several orgs to the home screen, with one to its Inbox, with none to onboarding', () => {
-    expect(landingFor([{ slug: 'a' }, { slug: 'b' }])).toEqual({ to: 'clients' });
+  it('sends a user with one or more orgs to the first org overview, and with none to onboarding (#11001)', () => {
+    expect(landingFor([{ slug: 'a' }, { slug: 'b' }])).toEqual({ to: 'overview', slug: 'a' });
     expect(landingFor([{ slug: 'a' }])).toEqual({ to: 'overview', slug: 'a' });
     expect(landingFor([])).toEqual({ to: 'onboarding' });
   });
@@ -24,14 +24,14 @@ describe('landingFor', () => {
     expect(landingFor(orgs, '00000000-0000-4000-8000-000000000001')).toEqual({ to: 'overview', slug: 'alpha' });
   });
 
-  it('falls back to default landing when activeOrgId is null, undefined, unmatched, or orgs is empty', () => {
+  it('falls back to the first org when activeOrgId is null, undefined, or unmatched, and onboarding when orgs is empty (#11001)', () => {
     const orgs = [
       { orgId: '00000000-0000-4000-8000-000000000001', slug: 'alpha' },
       { orgId: '00000000-0000-4000-8000-000000000002', slug: 'beta' },
     ];
-    expect(landingFor(orgs, null)).toEqual({ to: 'clients' });
-    expect(landingFor(orgs, undefined)).toEqual({ to: 'clients' });
-    expect(landingFor(orgs, '00000000-0000-4000-8000-000000000099')).toEqual({ to: 'clients' });
+    expect(landingFor(orgs, null)).toEqual({ to: 'overview', slug: 'alpha' });
+    expect(landingFor(orgs, undefined)).toEqual({ to: 'overview', slug: 'alpha' });
+    expect(landingFor(orgs, '00000000-0000-4000-8000-000000000099')).toEqual({ to: 'overview', slug: 'alpha' });
     expect(landingFor([orgs[0]!], '00000000-0000-4000-8000-000000000099')).toEqual({ to: 'overview', slug: 'alpha' });
     expect(landingFor([], '00000000-0000-4000-8000-000000000001')).toEqual({ to: 'onboarding' });
   });

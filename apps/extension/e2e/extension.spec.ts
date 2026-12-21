@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { scrapeLiveMeetingTitle } from '../src/meeting-detect.ts';
 import { snapshotDomPage } from '../src/page-capture.ts';
 import { startFakeLudy, type FakeLudy } from './fake-ludy.ts';
 
@@ -91,7 +92,12 @@ test('the default Cloud build locks to Ludy Cloud split origins and --origin sup
   expect([...(cloudManifest.permissions as string[])].sort()).toEqual(['identity', 'storage']);
   expect(cloudManifest.host_permissions).toEqual(['https://api.ludy.vn/*']);
   expect([...(cloudManifest.optional_permissions as string[])].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
-  expect('optional_host_permissions' in cloudManifest).toBe(false);
+  expect([...(cloudManifest.optional_host_permissions as string[])].sort()).toEqual([
+    'https://*.zoom.us/*',
+    'https://meet.google.com/*',
+    'https://teams.live.com/*',
+    'https://teams.microsoft.com/*',
+  ]);
   expect(cloudManifest.web_accessible_resources).toEqual([{ resources: ['connected.html'], matches: ['https://app.ludy.vn/*'] }]);
   const cloudAddressJs = readFileSync(join(cloudDist, 'ludy-address.js'), 'utf8');
   expect(cloudAddressJs).toMatch(/DEFAULT_APP_ADDRESS = ['"]https:\/\/app\.ludy\.vn['"]/);
@@ -105,12 +111,17 @@ test('the default Cloud build locks to Ludy Cloud split origins and --origin sup
   expect(singleAddressJs).toContain('DEFAULT_API_ADDRESS = "https://ludy.congty.vn"');
 });
 
-test('the installed e2e manifest stamps split app/api origins with zero optional_host_permissions', async () => {
+test('the installed e2e manifest stamps split app/api origins with the 4 pinned meeting optional_host_permissions', async () => {
   const manifest = await context.serviceWorkers()[0]!.evaluate(() => chrome.runtime.getManifest());
   expect([...(manifest.permissions ?? [])].sort()).toEqual(['identity', 'storage']);
   expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*']);
   expect([...(manifest.optional_permissions ?? [])].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
-  expect('optional_host_permissions' in manifest).toBe(false);
+  expect([...(manifest.optional_host_permissions ?? [])].sort()).toEqual([
+    'https://*.zoom.us/*',
+    'https://meet.google.com/*',
+    'https://teams.live.com/*',
+    'https://teams.microsoft.com/*',
+  ]);
   expect((manifest as { web_accessible_resources?: unknown }).web_accessible_resources).toEqual([{ resources: ['connected.html'], matches: ['http://localhost/*'] }]);
 });
 
@@ -522,34 +533,13 @@ test('a stop the member asks for carries no reason code', async () => {
   expect(fakeApi.uploads[0]).toMatchObject({ stopReason: null });
 });
 
-test('the consent step keeps notice collapsible, toggles language, copies, and disables Start until consent is complete (A1, #3159, #5224)', async () => {
+test('hides consent box by default for 1-click start and reveals written-only collapsible notice on strict org refusal (A1 #3159, A2 #3160, #5224, #9906)', async () => {
   await seed({ meetings: true });
   const page = await popupGranted();
-  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and plain-language draft disclaimer without internal issue numbers.
-  await expect(page.locator('#notice-text')).toBeHidden();
-  await page.locator('.notice-disclosure summary').click();
-  await expect(page.locator('#notice-text')).toContainText('Cuộc họp này đang được ghi âm để lập biên bản');
-  await expect(page.getByText('Bản nháp chờ luật sư duyệt. Bạn tự dán vào khung chat.')).toBeVisible();
-  await expect(page.getByText('#2585')).toHaveCount(0);
-  await expect(page.locator('#method option')).toHaveText(['Chọn...', 'Nói ở đầu cuộc họp', 'Ghi trong lời mời', 'Bằng văn bản', 'Đã dán thông báo vào khung chat cuộc họp']);
-  await page.evaluate(() => {
-    (window as unknown as { copied: string[] }).copied = [];
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void (window as unknown as { copied: string[] }).copied.push(text) }, configurable: true });
-  });
-  await page.locator('#copy-notice').click();
-  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
-  // The English one is one click away, and copying then copies that text.
-  await page.locator('#notice-lang').click();
-  await expect(page.locator('#notice-text')).toContainText('This meeting is being recorded to prepare the minutes');
-  await expect(page.locator('#copy-note')).toHaveCount(0);
-  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void (window as unknown as { copied: string[] }).copied.push(text) }, configurable: true }));
-  await page.locator('#copy-notice').click();
-  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
-  const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
-  expect(copied).toHaveLength(2);
-  expect(copied[0]).toContain('Cuộc họp này đang được ghi âm');
-  expect(copied[1]).toContain('This meeting is being recorded');
-  // Copying ticks nothing: #start stays disabled until title + consentMethod + consentAgreed are all completed.
+  // Default standard org: consent box is completely hidden; only meeting title blocks #start (1-click recording).
+  await expect(page.locator('.consent')).toHaveCount(0);
+  await expect(page.locator('#method')).toHaveCount(0);
+  await expect(page.locator('#agreed')).toHaveCount(0);
   const titleInput = page.locator('#title');
   await expect(titleInput).toBeEditable();
   await expect(page.locator('#start')).toBeDisabled();
@@ -560,12 +550,58 @@ test('the consent step keeps notice collapsible, toggles language, copies, and d
   expect(hintBox).not.toBeNull();
   expect(startBox).not.toBeNull();
   expect(hintBox!.y).toBeLessThan(startBox!.y);
-  // 1-click quick title fills a timestamped title and advances the blocker hint to consentMethod.
+  // 1-click quick title fills a timestamped title and enables #start immediately.
   await page.locator('#quick-title').click();
   await expect(titleInput).toHaveValue(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
-  await expect(page.locator('#start')).toBeDisabled();
-  await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
+  await expect(page.locator('#start')).toBeEnabled();
+  await expect(page.locator('#start-hint')).toBeHidden();
   await titleInput.fill('Họp thử');
+  await expect(page.locator('#start')).toBeEnabled();
+
+  // Trigger a strict-org refusal (422 CONSENT_METHOD_NOT_ALLOWED -> consentPolicy) on the 1-click attempt.
+  await page.evaluate(() => {
+    const win = window as unknown as { copied: string[]; sent: unknown[] };
+    win.copied = [];
+    win.sent = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => void win.copied.push(text) },
+      configurable: true,
+    });
+    (chrome.tabs as { query: unknown }).query = async () => [{ id: 1, url: 'https://meet.google.com/abc-defg-hij' }];
+    (chrome as unknown as { tabCapture: { getMediaStreamId: unknown } }).tabCapture = {
+      getMediaStreamId: async () => 'fake-stream',
+    };
+    (chrome.runtime as { sendMessage: unknown }).sendMessage = async (msg: unknown) => {
+      win.sent.push(msg);
+      return { ok: false, reason: 'consentPolicy' };
+    };
+  });
+  await page.locator('#start').click();
+  await expect(page.locator('.consent')).toBeVisible();
+  const sent = await page.evaluate(() => (window as unknown as { sent: unknown[] }).sent);
+  expect(sent[0]).toMatchObject({ type: 'start', title: 'Họp thử', consentMethod: 'told_at_start', consentAgreed: true });
+
+  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and plain-language draft disclaimer without internal issue numbers.
+  await expect(page.locator('#notice-text')).toBeHidden();
+  await page.locator('.notice-disclosure summary').click();
+  await expect(page.locator('#notice-text')).toContainText('Cuộc họp này đang được ghi âm để lập biên bản');
+  await expect(page.getByText('Bản nháp chờ luật sư duyệt. Bạn tự dán vào khung chat.')).toBeVisible();
+  await expect(page.getByText('#2585')).toHaveCount(0);
+  await expect(page.locator('#strict-note')).toBeVisible();
+  await expect(page.locator('#method option')).toHaveText(['Chọn...', 'Ghi trong lời mời', 'Bằng văn bản', 'Đã dán thông báo vào khung chat cuộc họp']);
+  await page.locator('#copy-notice').click();
+  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
+  // The English one is one click away, and copying then copies that text.
+  await page.locator('#notice-lang').click();
+  await expect(page.locator('#notice-text')).toContainText('This meeting is being recorded to prepare the minutes');
+  await expect(page.locator('#copy-note')).toHaveCount(0);
+  await page.locator('#copy-notice').click();
+  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
+  const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
+  expect(copied).toHaveLength(2);
+  expect(copied[0]).toContain('Cuộc họp này đang được ghi âm');
+  expect(copied[1]).toContain('This meeting is being recorded');
+  // Copying ticks nothing: in strict mode #start stays disabled until a written consentMethod and #agreed are completed.
   await expect(page.locator('#start')).toBeDisabled();
   await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
   await page.locator('#method').selectOption('in_call_chat');
@@ -781,5 +817,109 @@ test('Notes Quick Capture saves private note and to-do with zero optional permis
     fakeApi.scopes = ['meetings'];
     fakeApi.features = { meetings: true, notes: false };
     await page.close();
+  }
+});
+
+test('compact popup fits Start button inside 600px viewport, collapses options with language/visibility pickers, and extracts BD Meeting safely', async () => {
+  await seed({ meetings: true });
+  const page = await popupGranted();
+  try {
+    await page.setViewportSize({ width: 340, height: 600 });
+    await expect(page.locator('#start')).toBeVisible();
+    await expect(page.locator('#recording-options')).toBeVisible();
+    await expect(page.locator('#meeting-language')).toBeHidden();
+    await expect(page.locator('#meeting-visibility')).toBeHidden();
+
+    const startBox = await page.locator('#start').boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(startBox!.y + startBox!.height).toBeLessThanOrEqual(600);
+
+    await page.locator('#recording-options summary').click();
+    await expect(page.locator('#meeting-language')).toBeVisible();
+    await expect(page.locator('#meeting-visibility')).toBeVisible();
+    await expect(page.locator('#meeting-language')).toHaveValue('vi');
+    await expect(page.locator('#meeting-visibility')).toHaveValue('attendees');
+    await page.locator('#meeting-language').selectOption('en');
+    await page.locator('#meeting-visibility').selectOption('org');
+  } finally {
+    await page.close();
+  }
+
+  fakeApi.scopes = ['meetings', 'notes'];
+  fakeApi.features = { meetings: true, notes: true };
+  const dualPage = await popupGranted();
+  try {
+    await dualPage.setViewportSize({ width: 340, height: 600 });
+    await expect(dualPage.locator('#tab-meetings')).toBeVisible();
+    await expect(dualPage.locator('#start')).toBeVisible();
+    const dualStartBox = await dualPage.locator('#start').boundingBox();
+    expect(dualStartBox).not.toBeNull();
+    expect(dualStartBox!.y + dualStartBox!.height).toBeLessThanOrEqual(600);
+  } finally {
+    fakeApi.scopes = ['meetings'];
+    fakeApi.features = { meetings: true, notes: false };
+    await dualPage.close();
+  }
+
+  fakeApi.created.length = 0;
+  fakeApi.uploads.length = 0;
+  const offscreenPage = await context.newPage();
+  try {
+    await offscreenPage.goto(`chrome-extension://${extensionId}/offscreen.html`);
+    const createdResult = await offscreenPage.evaluate(
+      async ([base, address]) => {
+        const run = (await import(`${base}capture-run.js`)) as typeof import('../src/capture-run.ts');
+        const deps = run.browserDeps();
+        deps.getTabStream = async () => {
+          const ctx = new AudioContext();
+          const out = ctx.createMediaStreamDestination();
+          ctx.createOscillator().connect(out);
+          return new MediaStream(out.stream.getAudioTracks());
+        };
+        const started = await run.startCapture(
+          {
+            address,
+            token: 'crx_test',
+            orgId: 'org1',
+            uploads: 'direct',
+            title: 'BD Meeting',
+            consentMethod: 'in_call_chat',
+            consentAgreed: true,
+            keepVideo: false,
+            liveNotes: false,
+            language: 'en',
+            visibility: 'org',
+            streamId: 'fake',
+          },
+          deps,
+        );
+        if (!started.ok) return { ok: false };
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await started.running.stop();
+        return { ok: true };
+      },
+      [`chrome-extension://${extensionId}/`, apiOrigin] as const,
+    );
+    expect(createdResult).toEqual({ ok: true });
+    expect(fakeApi.created[0]).toMatchObject({ title: 'BD Meeting', language: 'en', visibility: 'org' });
+  } finally {
+    await offscreenPage.close();
+  }
+
+  const meetPage = await context.newPage();
+  try {
+    await meetPage.setContent(`
+      <title>Meet - upq-uhaz-ibm</title>
+      <div role="log"><span>7:59 PM | Chat Noise Title</span></div>
+      <div data-participant-id="p1"><span>Alice Nguyen</span></div>
+      <div style="position: fixed; top: 8px; left: 8px;">7:59 PM | <span role="log">Chat Subtree Leak</span></div>
+      <div style="position: fixed; bottom: 12px; left: 16px;">
+        <span>7:59 PM | BD Meeting</span>
+      </div>
+    `);
+    const extracted = await meetPage.evaluate(scrapeLiveMeetingTitle, 'google_meet' as const);
+    expect(extracted).toBe('BD Meeting');
+  } finally {
+    await meetPage.close();
   }
 });

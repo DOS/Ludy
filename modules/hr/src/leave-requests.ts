@@ -520,6 +520,12 @@ export const selfLeaveRequestSubmit = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'leave',
+      requestId: saved.id,
+      legalEntityId: emp.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: saved.id,
       employeeId: emp.id,

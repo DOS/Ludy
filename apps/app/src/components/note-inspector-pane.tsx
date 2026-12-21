@@ -2,6 +2,7 @@
 // Collapsible Right Inspector slide-over pane for Notes (Wave 14D Slice 1, #6953; Wave 20 Slice 3, Refs #9020):
 // Organizes TOC (Outline), Discussion Comments, Details (Notebook, Tags, Links, Backlinks, History, Templates),
 // and @Vy tools into 4 clean tabs while preserving all existing test selectors and RLS guards.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Note, NoteLinkTargetInput, NoteListView, NotebookSummary } from '@ludy/kernel-contract';
@@ -11,7 +12,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import type { NoteTocHeading } from '../lib/note-toc.ts';
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
@@ -20,7 +21,7 @@ import { NoteBacklinks, NoteNotebookPicker } from './note-notebooks.tsx';
 import { NoteCommentsPanel } from './notes/note-comments-panel.tsx';
 import { NoteTocPanel } from './notes/note-toc-panel.tsx';
 import { NoteTaskProposals } from './note-task-proposals.tsx';
-import { NoteVersionHistoryButton, SaveAsTemplateButton } from './note-templates-history.tsx';
+import { canRestoreNoteVersion, NoteVersionHistoryButton, SaveAsTemplateButton } from './note-templates-history.tsx';
 import { NoteVyPanel } from './note-vy-panel.tsx';
 import { NoteLastEditedAttribution } from './note-wiki-controls.tsx';
 import { ErrorText } from './ui.tsx';
@@ -133,6 +134,7 @@ export interface NoteInspectorPaneProps {
   note: Note;
   slug: string;
   role: string | undefined;
+  wholeOrgScope?: boolean | undefined;
   currentUserId?: string | undefined;
   currentList: NoteListView | undefined;
   notebooks: readonly NotebookSummary[];
@@ -213,6 +215,7 @@ export function NoteInspectorPane({
   note,
   slug,
   role,
+  wholeOrgScope,
   currentUserId,
   currentList,
   notebooks,
@@ -277,6 +280,20 @@ export function NoteInspectorPane({
     canShowOutline,
     canShowComments,
     canShowVy,
+  });
+
+  const orgDetail = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: wholeOrgScope === undefined && !onOpenHistory && !inTrash && role !== undefined,
+  });
+  const effectiveWholeOrgScope = wholeOrgScope ?? orgDetail.data?.wholeOrgScope;
+  const canRestoreHistory = canRestoreNoteVersion({
+    note,
+    role,
+    wholeOrgScope: effectiveWholeOrgScope,
+    editable,
+    locked,
+    saveConflictOrError,
   });
 
   const effectiveTitle = editable ? titleValue : note.title;
@@ -467,7 +484,7 @@ export function NoteInspectorPane({
                         currentTitle={effectiveTitle}
                         currentBody={effectiveBody}
                         currentTags={effectiveTags}
-                        canRestore={note.mine && editable && !locked && !saveConflictOrError}
+                        canRestore={canRestoreHistory}
                         disabled={blocked}
                         beforeOpen={beforeOpenHistory}
                         prepareRestore={beforeAction}

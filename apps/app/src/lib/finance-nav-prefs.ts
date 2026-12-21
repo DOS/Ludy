@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 export type FinanceSidebarGroup = 'documents' | 'sales' | 'tax' | 'stock' | 'books';
 export type FinanceDocumentsSubItem = 'inbox' | 'documents' | 'vouchers';
 export type FinanceSalesSubItem = 'salesInvoices' | 'customers' | 'paymentReminders';
-export type FinanceTaxSubItem = 'vat' | 'fct' | 'portalInvoices' | 'household';
+export type FinanceTaxSubItem = 'taxCalendar' | 'vat' | 'fct' | 'portalInvoices' | 'household';
 export type FinanceStockSubItem = 'stock' | 'marketplace';
 export type FinanceBooksSubItem = 'journal' | 'ledger' | 'fixedAssets' | 'budgets' | 'monthEnd' | 'riskControl';
 
@@ -100,6 +100,7 @@ export function activeFinanceSalesItem(pathname: string): FinanceSalesSubItem | 
 export function activeFinanceTaxItem(pathname: string): FinanceTaxSubItem | null {
   const rel = orgRelativePath(pathname);
   if (!rel) return null;
+  if (rel === 'accounting/tax-calendar' || rel.startsWith('accounting/tax-calendar/')) return 'taxCalendar';
   if (rel === 'vat' || rel.startsWith('vat/')) return 'vat';
   if (rel === 'accounting/fct' || rel.startsWith('accounting/fct/')) return 'fct';
   if (rel === 'portal-invoices' || rel.startsWith('portal-invoices/')) return 'portalInvoices';

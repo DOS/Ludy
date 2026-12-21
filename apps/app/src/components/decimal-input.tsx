@@ -16,6 +16,7 @@ export function DecimalInput({ value, onChange, signed = false, ...props }: Pass
   const read = readDecimal(value, locale, { signed });
   const understood = read.kind === 'ok' ? showDecimal(read.value, locale) : null;
   const note = read.kind === 'unclear' ? t('unclear') : understood !== null && understood !== value.trim() ? t('understood', { value: understood }) : null;
+  const describedBy = [props['aria-describedby'], note !== null ? noteId : null].filter(Boolean).join(' ') || undefined;
   return (
     <>
       <Input
@@ -24,7 +25,7 @@ export function DecimalInput({ value, onChange, signed = false, ...props }: Pass
         autoComplete="off"
         value={value}
         aria-invalid={props['aria-invalid'] === true || read.kind === 'unclear' ? true : props['aria-invalid']}
-        {...(note === null ? {} : { 'aria-describedby': noteId })}
+        aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
       />
       {note !== null && (

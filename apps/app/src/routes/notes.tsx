@@ -8,7 +8,7 @@
 // hides what can never succeed.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -47,7 +47,6 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
-import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import {
   NoteInspectorPane,
   NoteInspectorPaneEmpty,
@@ -55,15 +54,12 @@ import {
   type NoteInspectorTab,
 } from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
-import { NotePrintDialog } from '../components/note-print-dialog.tsx';
 import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
 import {
   NoteSelectionVyPanel,
   NoteSelectionVyTriggers,
   NoteSelectionVyUndoBar,
 } from '../components/note-selection-vy.tsx';
-import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
-import { NoteShareDialog } from '../components/note-share-dialog.tsx';
 import { NoteBreadcrumbs, NoteReparentPicker } from '../components/notes/note-breadcrumbs.tsx';
 import { countOpenNoteComments } from '../components/notes/note-comments-panel.tsx';
 import {
@@ -71,25 +67,85 @@ import {
   NoteTaskEmbedCard,
   NoteUnavailableEmbedCard,
 } from '../components/notes/note-embed-cards.tsx';
-import { NoteEmbedPickerDialog, type NoteEmbedPickerTab } from '../components/notes/note-embed-picker.tsx';
-import { NoteProjectKickoffDialog } from '../components/notes/note-project-kickoff-dialog.tsx';
-import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
-import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
-import { NoteWikiAuditDialog } from '../components/notes/note-wiki-audit-dialog.tsx';
+import type { NoteEmbedPickerTab } from '../components/notes/note-embed-picker.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
 import { NoteSopReadReceipt } from '../components/notes/note-sop-read-receipt.tsx';
-import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
+import { NoteWikiSopAdvisorTrigger } from '../components/notes/note-wiki-sop-advisor-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
-import { NewFromTemplateButton, NoteVersionHistoryButton, SaveAsTemplateButton } from '../components/note-templates-history.tsx';
+import {
+  canRestoreNoteVersion,
+  NewFromTemplateButton,
+  NoteVersionHistoryButton,
+  SaveAsTemplateButton,
+} from '../components/note-templates-history.tsx';
 import {
   NoteRevisionConflictBanner,
   NoteSubpageTreeList,
   NoteWikiToggle,
 } from '../components/note-wiki-controls.tsx';
-import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
-import { NotesVyOrganizerPanel } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
+
+const LazyNoteImportDialog = lazy(() =>
+  import('../components/note-import-dialog.tsx').then((m) => ({
+    default: m.NoteImportDialog,
+  })),
+);
+const LazyNotePrintDialog = lazy(() =>
+  import('../components/note-print-dialog.tsx').then((m) => ({
+    default: m.NotePrintDialog,
+  })),
+);
+const LazyNoteShareCommsDialog = lazy(() =>
+  import('../components/note-share-comms-dialog.tsx').then((m) => ({
+    default: m.NoteShareCommsDialog,
+  })),
+);
+const LazyNoteShareDialog = lazy(() =>
+  import('../components/note-share-dialog.tsx').then((m) => ({
+    default: m.NoteShareDialog,
+  })),
+);
+const LazyNoteEmbedPickerDialog = lazy(() =>
+  import('../components/notes/note-embed-picker.tsx').then((m) => ({
+    default: m.NoteEmbedPickerDialog,
+  })),
+);
+const LazyNoteProjectKickoffDialog = lazy(() =>
+  import('../components/notes/note-project-kickoff-dialog.tsx').then((m) => ({
+    default: m.NoteProjectKickoffDialog,
+  })),
+);
+const LazyNoteKnowledgeQaPanel = lazy(() =>
+  import('../components/notes/note-knowledge-qa-panel.tsx').then((m) => ({
+    default: m.NoteKnowledgeQaPanel,
+  })),
+);
+const LazyNotesGovernancePanel = lazy(() =>
+  import('../components/notes/note-governance-table.tsx').then((m) => ({
+    default: m.NotesGovernancePanel,
+  })),
+);
+const LazyNoteWikiAuditDialog = lazy(() =>
+  import('../components/notes/note-wiki-audit-dialog.tsx').then((m) => ({
+    default: m.NoteWikiAuditDialog,
+  })),
+);
+const LazyNoteSopVyDialog = lazy(() =>
+  import('../components/notes/note-sop-vy-dialog.tsx').then((m) => ({
+    default: m.NoteSopVyDialog,
+  })),
+);
+const LazyNotesMeetingsHub = lazy(() =>
+  import('../components/notes-meetings-hub.tsx').then((m) => ({
+    default: m.NotesMeetingsHub,
+  })),
+);
+const LazyNotesVyOrganizerPanel = lazy(() =>
+  import('../components/notes-vy-organizer.tsx').then((m) => ({
+    default: m.NotesVyOrganizerPanel,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -358,12 +414,22 @@ function Editor({
       },
     }),
   ).current;
+  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: role !== undefined });
+  const wholeOrgScope = orgDetail.data?.wholeOrgScope;
   const manager = role === 'owner' || role === 'admin';
   const writer = role !== undefined && role !== 'viewer';
   const mayManage = writer && (note.mine || (note.visibility === 'org' && manager));
   const inTrash = note.deletedAt !== null;
   const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
+  const canRestoreHistory = canRestoreNoteVersion({
+    note,
+    role,
+    wholeOrgScope,
+    editable,
+    locked,
+    saveConflictOrError: state === 'conflict' || state === 'error',
+  });
   // Derive mode from live `editable` unless the member explicitly picked a mode; prevents cold-load `role === undefined` from locking the editor into preview.
   const editorMode: NoteEditorMode = editable ? (userEditorMode ?? 'write') : 'preview';
   const isPreviewOnly = editorMode === 'preview';
@@ -2249,6 +2315,12 @@ function Editor({
                 error={sopUpdate.error}
                 todayIso={todayIso}
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
+                noteId={note.id}
+                noteTitle={note.title}
+                slug={slug}
+                projectsEnabled={hasProjects}
+                canConvertToPlaybook={hasProjects && writer && !inTrash}
+                isOrgManager={role === 'owner' || role === 'admin'}
                 readReceiptSlot={
                   note.visibility === 'org' && note.docKind === 'sop' && note.sopStatus === 'active' && writer ? (
                     <NoteSopReadReceipt note={note} slug={slug} role={role} inline />
@@ -2627,7 +2699,7 @@ function Editor({
                                 setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
                                 return;
                               }
-                              if (wikiFiltered.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                              if (wikiFiltered.length > 0 && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === 'Tab')) {
                                 e.preventDefault();
                                 const chosen = wikiFiltered[safeWikiIndex]!;
                                 const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;
@@ -2652,7 +2724,7 @@ function Editor({
                                 setSlashIndex((safeSlashIndex - 1 + slashFiltered.length) % slashFiltered.length);
                                 return;
                               }
-                              if (slashFiltered.length > 0 && e.key === 'Enter') {
+                              if (slashFiltered.length > 0 && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                                 e.preventDefault();
                                 const chosen = slashFiltered[safeSlashIndex]!;
                                 pickSlashCommand(chosen.id);
@@ -2775,114 +2847,128 @@ function Editor({
             {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
           </article>
         </div>
-        <NotePrintDialog
-          open={printOpen}
-          onOpenChange={setPrintOpen}
-          title={liveTitle}
-          body={liveBody}
-          visibility={note.visibility}
-          tags={liveTags}
-          updatedAt={note.updatedAt}
-          calloutLabels={calloutLabels}
-          renderEmbed={(embed) => renderResolvedEmbed(embed, false)}
-        />
-        {editable && (
-          <NoteEmbedPickerDialog
-            open={embedPicker.open}
-            onOpenChange={(nextOpen) => {
-              setEmbedPicker((prev) =>
-                nextOpen ? { ...prev, open: true } : { ...prev, open: false, range: null },
-              );
-              if (!nextOpen) {
-                requestAnimationFrame(() => {
-                  const target = bodyRef.current;
-                  if (target && document.activeElement !== target) {
-                    target.focus();
-                  }
-                });
-              }
-            }}
-            initialTab={embedPicker.tab}
-            projectsEnabled={hasProjects}
-            onPick={handlePickEmbed}
-          />
+        {printOpen && (
+          <Suspense fallback={null}>
+            <LazyNotePrintDialog
+              open={printOpen}
+              onOpenChange={setPrintOpen}
+              title={liveTitle}
+              body={liveBody}
+              visibility={note.visibility}
+              tags={liveTags}
+              updatedAt={note.updatedAt}
+              calloutLabels={calloutLabels}
+              renderEmbed={(embed) => renderResolvedEmbed(embed, false)}
+            />
+          </Suspense>
         )}
-        {canShareComms && (
-          <NoteShareCommsDialog
-            open={shareCommsState.open}
-            onOpenChange={(open) => setShareCommsState((prev) => ({ ...prev, open }))}
-            slug={slug}
-            noteVisibility={note.visibility}
-            initialTitle={liveTitle}
-            initialExcerpt={shareCommsState.excerpt}
-            fromSelection={shareCommsState.fromSelection}
-          />
-        )}
-        {mayManage && (
-          <NoteShareDialog
-            open={publicShareOpen}
-            onOpenChange={setPublicShareOpen}
-            slug={slug}
-            noteId={note.id}
-            noteVisibility={note.visibility}
-          />
-        )}
-        {hasProjects && writer && !inTrash && (
-          <NoteProjectKickoffDialog
-            open={kickoffDialogOpen}
-            onOpenChange={setKickoffDialogOpen}
-            slug={slug}
-            note={editable ? { ...note, title: liveTitle, body: liveBody } : note}
-            editable={editable}
-            beforeAction={beforeAction}
-            getNoteSnapshot={currentNoteSnapshot}
-            onEmbedApplied={(nextBody, nextRevision) => {
-              saver.reset(nextRevision);
-              latestBodyRef.current = nextBody;
-              setValues((prev) => ({ ...prev, body: nextBody }));
-              invalidateSelectionVy();
-              setVyUndoBody(null);
-            }}
-          />
-        )}
-        {editable && (
-          <NoteSopVyDialog
-            slug={slug}
-            noteId={note.id}
-            noteRevision={note.revision}
-            open={sopVyOpen}
-            onOpenChange={setSopVyOpen}
-            beforeAction={async () => {
-              await saver.settle();
-              if (saver.dirty()) {
-                throw new Error(t('conflict'));
-              }
-              return saver.revision();
-            }}
-            onApplied={async (nextRevision, { suggestedReviewDays }) => {
-              const originOrg = slug;
-              if ((note.docKind ?? 'note') !== 'sop' && mayManage) {
-                try {
-                  const reviewDueOn = addTodoLocalDays(todayIso, suggestedReviewDays);
-                  await api.notes.setSopStatus({
-                    noteId: note.id,
-                    expectedRevision: nextRevision,
-                    docKind: 'sop',
-                    sopStatus: 'draft',
-                    reviewDueOn,
+        {editable && embedPicker.open && (
+          <Suspense fallback={null}>
+            <LazyNoteEmbedPickerDialog
+              open={embedPicker.open}
+              onOpenChange={(nextOpen) => {
+                setEmbedPicker((prev) =>
+                  nextOpen ? { ...prev, open: true } : { ...prev, open: false, range: null },
+                );
+                if (!nextOpen) {
+                  requestAnimationFrame(() => {
+                    const target = bodyRef.current;
+                    if (target && document.activeElement !== target) {
+                      target.focus();
+                    }
                   });
-                } catch {
-                  // Degrade gracefully when caller lacks SOP management permission; never fail the saved text edit.
                 }
-              }
-              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
-              await reload();
-              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
-              await refreshNotes();
-              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
-              toast(t('sopVy.appliedToast'), 'success');
-            }}
-          />
+              }}
+              initialTab={embedPicker.tab}
+              projectsEnabled={hasProjects}
+              onPick={handlePickEmbed}
+            />
+          </Suspense>
+        )}
+        {canShareComms && shareCommsState.open && (
+          <Suspense fallback={null}>
+            <LazyNoteShareCommsDialog
+              open={shareCommsState.open}
+              onOpenChange={(open) => setShareCommsState((prev) => ({ ...prev, open }))}
+              slug={slug}
+              noteVisibility={note.visibility}
+              initialTitle={liveTitle}
+              initialExcerpt={shareCommsState.excerpt}
+              fromSelection={shareCommsState.fromSelection}
+            />
+          </Suspense>
+        )}
+        {mayManage && publicShareOpen && (
+          <Suspense fallback={null}>
+            <LazyNoteShareDialog
+              open={publicShareOpen}
+              onOpenChange={setPublicShareOpen}
+              slug={slug}
+              noteId={note.id}
+              noteVisibility={note.visibility}
+            />
+          </Suspense>
+        )}
+        {hasProjects && writer && !inTrash && kickoffDialogOpen && (
+          <Suspense fallback={null}>
+            <LazyNoteProjectKickoffDialog
+              open={kickoffDialogOpen}
+              onOpenChange={setKickoffDialogOpen}
+              slug={slug}
+              note={editable ? { ...note, title: liveTitle, body: liveBody } : note}
+              editable={editable}
+              beforeAction={beforeAction}
+              getNoteSnapshot={currentNoteSnapshot}
+              onEmbedApplied={(nextBody, nextRevision) => {
+                saver.reset(nextRevision);
+                latestBodyRef.current = nextBody;
+                setValues((prev) => ({ ...prev, body: nextBody }));
+                invalidateSelectionVy();
+                setVyUndoBody(null);
+              }}
+            />
+          </Suspense>
+        )}
+        {editable && sopVyOpen && (
+          <Suspense fallback={null}>
+            <LazyNoteSopVyDialog
+              slug={slug}
+              noteId={note.id}
+              noteRevision={note.revision}
+              open={sopVyOpen}
+              onOpenChange={setSopVyOpen}
+              beforeAction={async () => {
+                await saver.settle();
+                if (saver.dirty()) {
+                  throw new Error(t('conflict'));
+                }
+                return saver.revision();
+              }}
+              onApplied={async (nextRevision, { suggestedReviewDays }) => {
+                const originOrg = slug;
+                if ((note.docKind ?? 'note') !== 'sop' && mayManage) {
+                  try {
+                    const reviewDueOn = addTodoLocalDays(todayIso, suggestedReviewDays);
+                    await api.notes.setSopStatus({
+                      noteId: note.id,
+                      expectedRevision: nextRevision,
+                      docKind: 'sop',
+                      sopStatus: 'draft',
+                      reviewDueOn,
+                    });
+                  } catch {
+                    // Degrade gracefully when caller lacks SOP management permission; never fail the saved text edit.
+                  }
+                }
+                if (!isSameOrgContext(originOrg, activeSlugRef)) return;
+                await reload();
+                if (!isSameOrgContext(originOrg, activeSlugRef)) return;
+                await refreshNotes();
+                if (!isSameOrgContext(originOrg, activeSlugRef)) return;
+                toast(t('sopVy.appliedToast'), 'success');
+              }}
+            />
+          </Suspense>
         )}
         {!inTrash && role !== undefined && (
           <NoteVersionHistoryButton
@@ -2894,7 +2980,7 @@ function Editor({
             currentTitle={liveTitle}
             currentBody={liveBody}
             currentTags={liveTags}
-            canRestore={note.mine && editable && !locked && state !== 'conflict' && state !== 'error'}
+            canRestore={canRestoreHistory}
             disabled={blocked}
             beforeOpen={beforeOpenHistory}
             prepareRestore={beforeAction}
@@ -2928,6 +3014,7 @@ function Editor({
           note={note}
           slug={slug}
           role={role}
+          wholeOrgScope={wholeOrgScope}
           currentUserId={currentUserId}
           currentList={back.list}
           notebooks={notebooks}
@@ -3123,11 +3210,23 @@ export function NotesPage() {
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const workspaceMoreBtnRef = useRef<HTMLButtonElement>(null);
   const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  const [knowledgeQaInitialQuestion, setKnowledgeQaInitialQuestion] = useState(
+    search.askVy === '1' && search.askQ ? search.askQ : '',
+  );
+  const prevQaSlugRef = useRef(slug);
   const [wikiAuditOpen, setWikiAuditOpen] = useState(false);
   useEffect(() => {
+    if (prevQaSlugRef.current !== slug) {
+      prevQaSlugRef.current = slug;
+      setKnowledgeQaOpen(search.askVy === '1');
+      setKnowledgeQaInitialQuestion(search.askVy === '1' && search.askQ ? search.askQ : '');
+    }
     if (search.askVy === '1') {
+      if (search.askQ) {
+        setKnowledgeQaInitialQuestion(search.askQ);
+      }
       setKnowledgeQaOpen(true);
-      const { askVy: _ignored, ...rest } = search;
+      const { askVy: _ignored, askQ: _ignoredQ, ...rest } = search;
       void navigate({ to: '/$slug/notes', params: { slug }, search: rest, replace: true });
     }
   }, [search, navigate, slug]);
@@ -3555,15 +3654,17 @@ export function NotesPage() {
           }}
         />
       )}
-      {writer && (
+      {writer && organizeOpen && (
         <div className="px-4 md:px-6">
-          <NotesVyOrganizerPanel
-            slug={slug}
-            open={organizeOpen}
-            notebooks={notebooksList}
-            triggerRef={workspaceMoreBtnRef}
-            onClose={() => setOrganizeOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <LazyNotesVyOrganizerPanel
+              slug={slug}
+              open={organizeOpen}
+              notebooks={notebooksList}
+              triggerRef={workspaceMoreBtnRef}
+              onClose={() => setOrganizeOpen(false)}
+            />
+          </Suspense>
         </div>
       )}
       {create.error && (
@@ -3582,19 +3683,34 @@ export function NotesPage() {
         </div>
       )}
       {isGovernanceView ? (
-        <NotesGovernancePanel
-          slug={slug}
-          role={role}
-          todayIso={today}
-          onOpenNote={(note) => go({ list: listOfNote(note, undefined), note: note.id })}
-          onSubpageCreated={(noteId, targetList) => {
-            setCreated(noteId);
-            setFocusBodyNoteId(null);
-            go({ list: targetList, note: noteId });
-          }}
-          onCreateNote={writer ? () => create.mutate() : undefined}
-          onSwitchToDocuments={() => go({ list: view })}
-        />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyNotesGovernancePanel
+            slug={slug}
+            role={role}
+            todayIso={today}
+            onOpenNote={(note) => go({ list: listOfNote(note, undefined), note: note.id })}
+            onSubpageCreated={(noteId, targetList) => {
+              setCreated(noteId);
+              setFocusBodyNoteId(null);
+              go({ list: targetList, note: noteId });
+            }}
+            onCreateNote={writer ? () => create.mutate() : undefined}
+            onSwitchToDocuments={() => go({ list: view })}
+            onboardingAdvisorSlot={
+              writer ? (
+                <NoteWikiSopAdvisorTrigger
+                  slug={slug}
+                  compact
+                  onOpenNote={(noteId) => go({ list: 'shared', note: noteId })}
+                  onDraftCreated={(noteId) => {
+                    setCreated(noteId);
+                    setFocusBodyNoteId(null);
+                  }}
+                />
+              ) : undefined
+            }
+          />
+        </Suspense>
       ) : (
       <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col overflow-x-clip lg:flex-row">
         {!focusMode && (
@@ -3845,13 +3961,31 @@ export function NotesPage() {
                 </Button>
               </div>
             )}
-            {!search.q && bucket === 'meetings' && meetingsInstalled() && writer && (
-              <NotesMeetingsHub
-                slug={slug}
-                writer={writer}
-                existingNotes={hubExistingNotes}
-                onOpenNote={(noteId) => go({ list: 'mine', bucket: 'meetings', note: noteId })}
-              />
+            {!search.q && bucket === 'meetings' && writer && view !== 'trash' && (
+              <Suspense fallback={<ListSkeleton rows={2} />}>
+                <LazyNotesMeetingsHub
+                  slug={slug}
+                  writer={writer}
+                  inTrash={false}
+                  existingNotes={hubExistingNotes}
+                  notebooks={notebooksList}
+                  defaultNotebookId={selectedNotebookObj?.id ?? null}
+                  onOpenNote={(noteId, opts) =>
+                    go({
+                      list: opts?.visibility === 'org' ? 'shared' : 'mine',
+                      ...(opts?.notebookId ? { notebook: opts.notebookId } : { bucket: 'meetings' }),
+                      note: noteId,
+                    })
+                  }
+                  onTranscriptNoteCreated={(created) =>
+                    go({
+                      list: created.visibility === 'org' ? 'shared' : 'mine',
+                      ...(created.notebookId ? { notebook: created.notebookId } : { bucket: 'meetings' }),
+                      note: created.noteId,
+                    })
+                  }
+                />
+              </Suspense>
             )}
             <div className="mt-3">
               {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
@@ -3942,6 +4076,21 @@ export function NotesPage() {
                 selectedNotebook={search.notebook}
                 selectedStack={search.stack}
                 onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
+                advisorSlot={
+                  writer && selectedNotebookObj?.visibility === 'org' ? (
+                    <NoteWikiSopAdvisorTrigger
+                      slug={slug}
+                      notebookId={selectedNotebookObj.id}
+                      notebookName={selectedNotebookObj.name}
+                      compact
+                      onOpenNote={(noteId) => go({ list: 'shared', note: noteId })}
+                      onDraftCreated={(noteId) => {
+                        setCreated(noteId);
+                        setFocusBodyNoteId(null);
+                      }}
+                    />
+                  ) : undefined
+                }
               />
             )}
           </section>
@@ -4028,46 +4177,70 @@ export function NotesPage() {
       )}
       {role !== undefined && (
         <>
-          <NoteKnowledgeQaPanel
-            slug={slug}
-            open={knowledgeQaOpen}
-            onOpenChange={setKnowledgeQaOpen}
-            onSelectCitation={(citation) => {
-              go({
-                list: citation.visibility === 'org' ? 'shared' : 'mine',
-                note: citation.noteId,
-              });
-            }}
-          />
-          <NoteWikiAuditDialog
-            slug={slug}
-            open={wikiAuditOpen}
-            onOpenChange={setWikiAuditOpen}
-            canCreateTodo={writer}
-            onOpenNote={(noteId) => {
-              go({
-                list: 'shared',
-                note: noteId,
-              });
-            }}
-          />
+          {knowledgeQaOpen && (
+            <Suspense fallback={null}>
+              <LazyNoteKnowledgeQaPanel
+                slug={slug}
+                open={knowledgeQaOpen}
+                onOpenChange={(nextOpen) => {
+                  setKnowledgeQaOpen(nextOpen);
+                  if (!nextOpen) setKnowledgeQaInitialQuestion('');
+                }}
+                initialQuestion={knowledgeQaInitialQuestion}
+                notebooks={notebooksList}
+                canSaveAsNote={writer}
+                onSavedNoteCreated={() => {
+                  if (!isSameOrgContext(slug, activePageSlugRef)) return;
+                  void refreshNotes();
+                }}
+                onOpenSavedNote={(noteId) => {
+                  if (!isSameOrgContext(slug, activePageSlugRef)) return;
+                  go({ list: 'mine', note: noteId });
+                }}
+                onSelectCitation={(citation) => {
+                  go({
+                    list: citation.visibility === 'org' ? 'shared' : 'mine',
+                    note: citation.noteId,
+                  });
+                }}
+              />
+            </Suspense>
+          )}
+          {wikiAuditOpen && (
+            <Suspense fallback={null}>
+              <LazyNoteWikiAuditDialog
+                slug={slug}
+                open={wikiAuditOpen}
+                onOpenChange={setWikiAuditOpen}
+                canCreateTodo={writer}
+                onOpenNote={(noteId) => {
+                  go({
+                    list: 'shared',
+                    note: noteId,
+                  });
+                }}
+              />
+            </Suspense>
+          )}
         </>
       )}
-      {writer && (
-        <NoteImportDialog
-          mode="enex"
-          open={importOpen}
-          onOpenChange={setImportOpen}
-          slug={slug}
-          notebooks={notebooksList}
-          existingNotes={existingPrivateNotesForImport}
-          defaultNotebookId={selectedNotebookObj?.id ?? null}
-          onImported={(result, meta) => {
-            if (!isSameOrgContext(slug, activePageSlugRef)) return;
-            void refreshNotes();
-            go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
-          }}
-        />
+      {writer && importOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteImportDialog
+            mode="enex"
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            slug={slug}
+            notebooks={notebooksList}
+            existingNotes={existingPrivateNotesForImport}
+            defaultNotebookId={selectedNotebookObj?.id ?? null}
+            onImported={(result, meta) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              void refreshNotes();
+              go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -47,7 +47,7 @@ export function InvitePage() {
       onSuccess: async (org) => {
         forgetInvite();
         await queryClient.invalidateQueries();
-        await navigate({ to: '/$slug/overview', params: { slug: org.slug } });
+        await navigate({ to: '/$slug/vy', params: { slug: org.slug } });
       },
     }),
   );

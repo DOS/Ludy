@@ -48,10 +48,12 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
+import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { duplicateBankVoucherCheck } from './bank-voucher-link.ts';
 import {
   VOUCHER_LABELS,
@@ -64,6 +66,8 @@ import {
   type VoucherProblem,
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
+import { validateVoucherInvoiceAllocations } from './invoice-allocations.ts';
+import { validateVoucherFeeSettlement } from './bank-fee-settlement.ts';
 import { canonical } from './domain/money.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { firstNegativeAfter, negativeCashCheck } from './domain/cash-balance.ts';
@@ -117,9 +121,14 @@ function checkVoucher(voucher: {
 }
 
 // The accounts of a voucher, when it is asked for and again when it is posted: in the chart of the entity's books on the voucher's date (the org's TT133 chart and in use, or the regime's own chart, #1403).
-async function checkVoucherAccounts(ctx: QueryContext, voucher: { cashAccount: string; lines: CashVoucherProposal['lines'] }, books: { legalEntityId: string; date: string }) {
+async function checkVoucherAccounts(
+  ctx: QueryContext,
+  voucher: { cashAccount: string; lines: CashVoucherProposal['lines']; feeSettlement?: CashVoucherProposal['feeSettlement'] },
+  books: { legalEntityId: string; date: string },
+) {
   const extraFxAccounts = voucher.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
-  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account), ...extraFxAccounts], books);
+  const extraFeeAccounts = voucher.feeSettlement ? [voucher.feeSettlement.feeAccount] : [];
+  await assertUsableAccounts(ctx, [voucher.cashAccount, ...voucher.lines.map((l) => l.account), ...extraFxAccounts, ...extraFeeAccounts], books);
 }
 
 export const openForeignInvoices = defineQuery({
@@ -279,8 +288,9 @@ async function voucherChecks(
     if (dupFlag) checks.push(dupFlag);
   }
   if (type !== 'cash_payment' && type !== 'bank_debit') return checks;
+  const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
   if (partyId !== null) {
-    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
+    const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment', bookCurrency);
     if (flag) checks.push(flag);
   }
   // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
@@ -294,11 +304,11 @@ async function voucherChecks(
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
     if (payrollFlag) checks.push(payrollFlag);
-    if (type === 'cash_payment') {
+    if (type === 'cash_payment' && localizationPack === 'vn') {
       const lineMatches = lines.some((l) => isSupplierCashAccount(l.account));
       const atOrAboveThreshold = money(total).greaterThanOrEqualTo(money(nonCashThreshold(date).amount));
       const supplier = !lineMatches && atOrAboveThreshold && partyGroupId !== null ? await isSupplierParty(ctx, partyGroupId, legalEntityId) : false;
-      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines });
+      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines }, undefined, localizationPack);
       if (supplierCashFlag) checks.push(supplierCashFlag);
     }
   }
@@ -313,6 +323,18 @@ export async function buildVoucherProposal(
   extraChecks: readonly Check[] = [],
   options: { plainVoucher?: boolean } = {},
 ) {
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < input.lines.length; i += 1) {
+    const l = input.lines[i]!;
+    assertBookAmount(l.amount, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
+  if (input.invoiceAllocations) {
+    for (const a of input.invoiceAllocations) assertBookAmount(a.amount, bookCurrency);
+  }
+  if (input.feeSettlement) {
+    assertBookAmount(input.feeSettlement.feeAmount, bookCurrency, { account: input.feeSettlement.feeAccount });
+    assertBookAmount(input.feeSettlement.invoiceOpenAmount, bookCurrency);
+  }
   const partyId = input.partyId ?? null;
   checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines });
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
@@ -371,8 +393,33 @@ export async function buildVoucherProposal(
     ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
     ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
   }));
+  const invoiceAllocations = input.invoiceAllocations?.map((a) => ({ documentId: a.documentId, amount: a.amount }));
+  if (invoiceAllocations && invoiceAllocations.length > 0) {
+    await validateVoucherInvoiceAllocations(ctx, {
+      type: input.type,
+      date: input.date,
+      legalEntityId,
+      partyGroupId,
+      lines: proposalLines,
+      invoiceAllocations,
+    });
+  }
+  if (input.feeSettlement) {
+    await validateVoucherFeeSettlement(ctx, {
+      type: input.type,
+      date: input.date,
+      cashAccount: input.cashAccount,
+      legalEntityId,
+      partyGroupId,
+      bankLineId: input.bankLineId,
+      counterBankLineId: input.counterBankLineId,
+      lines: proposalLines,
+      hasInvoiceAllocations: Boolean(invoiceAllocations && invoiceAllocations.length > 0),
+      feeSettlement: input.feeSettlement,
+    });
+  }
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
-  await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
+  await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines, feeSettlement: input.feeSettlement }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
   const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true, input.bankLineId)), ...extraChecks];
   const built: CashVoucherProposal = {
@@ -384,6 +431,8 @@ export async function buildVoucherProposal(
     description: input.description.trim(),
     lines: proposalLines,
     total: voucherTotal(input.lines),
+    ...(invoiceAllocations && invoiceAllocations.length > 0 ? { invoiceAllocations } : {}),
+    ...(input.feeSettlement ? { feeSettlement: input.feeSettlement } : {}),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
     ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
@@ -403,7 +452,7 @@ export async function buildVoucherProposal(
     });
   }
   const payload = parsed.data;
-  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload), payload: await stampBooks(ctx, payload) };
+  return { kind: VOUCHER_KIND, command: VOUCHER_COMMAND, title: voucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
 }
 
 export const prepareVoucher = defineCommand({
@@ -424,12 +473,30 @@ export async function recordVoucherPayload(
   supplierPaymentId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < payload.lines.length; i += 1) {
+    const l = payload.lines[i]!;
+    assertBookAmount(l.amount, bookCurrency, { lineNo: i + 1, account: l.account });
+    if (l.fxSettlement) {
+      assertBookAmount(l.fxSettlement.bookVnd, bookCurrency, { lineNo: i + 1, account: l.account });
+      assertBookAmount(l.fxSettlement.paidVnd, bookCurrency, { lineNo: i + 1, account: l.account });
+      assertBookAmount(l.fxSettlement.fxDiffVnd, bookCurrency, { lineNo: i + 1, account: l.fxSettlement.fxDiffAccount ?? undefined });
+    }
+  }
+  if (payload.invoiceAllocations) {
+    for (const a of payload.invoiceAllocations) assertBookAmount(a.amount, bookCurrency);
+  }
+  if (payload.feeSettlement) {
+    assertBookAmount(payload.feeSettlement.feeAmount, bookCurrency, { account: payload.feeSettlement.feeAccount });
+    assertBookAmount(payload.feeSettlement.invoiceOpenAmount, bookCurrency);
+  }
+  assertBookAmount(payload.total, bookCurrency);
   const partyId = payload.party?.id ?? null;
   // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
   // refused here. The total is the lines' sum, never taken from the payload as is.
   checkVoucher({ type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines });
   const total = voucherTotal(payload.lines);
-  if (total !== payload.total) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
+  if (!money(total).equals(money(payload.total))) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
   // The line it settles is checked again: another voucher may have settled it since the proposal was made. The
   // database checks it once more under the line's lock when the voucher is inserted. The voucher is in the line's
   // legal entity (#1280), else in the one stored with the proposal (resolved again, so the approver must see it).
@@ -464,17 +531,21 @@ export async function recordVoucherPayload(
   // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
   await lockBooks(ctx, legalEntityId);
   const fxDocIds = [...new Set(payload.lines.flatMap((l) => (l.fxSettlement ? [l.fxSettlement.documentId.toLowerCase()] : [])))].sort();
+  const allocDocIds = [...new Set((payload.invoiceAllocations ?? []).map((a) => a.documentId.toLowerCase()))].sort();
+  const feeDocIds = payload.feeSettlement ? [payload.feeSettlement.documentId.toLowerCase()] : [];
+  const lockedDocIds = [...new Set([...fxDocIds, ...allocDocIds, ...feeDocIds])].sort();
   const extraFxAccounts = payload.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
-  await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account), ...extraFxAccounts]);
+  const extraFeeAccounts = payload.feeSettlement ? [payload.feeSettlement.feeAccount] : [];
+  await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account), ...extraFxAccounts, ...extraFeeAccounts]);
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
   const controlPrefix = isInflow(payload.type) ? '131' : '331';
   const touchesPartyLedger = payload.lines.some((l) => l.account.startsWith(controlPrefix));
-  if ((fxDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
+  if ((lockedDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
     await lockFxPartyBalance(ctx, legalEntityId, isInflow(payload.type) ? 'sale' : 'purchase', partyGroupId);
   }
-  for (const docId of fxDocIds) await lockFxDocument(ctx, docId);
+  for (const docId of lockedDocIds) await lockFxDocument(ctx, docId);
   if (fxDocIds.length > 0) {
     const recomputed = await resolveFxSettlements(ctx, {
       type: payload.type,
@@ -505,6 +576,32 @@ export async function recordVoucherPayload(
         throw new DomainError('FX_SETTLEMENT_STALE', 409, 'Số dư hoặc tỷ giá quy đổi của hóa đơn ngoại tệ đã thay đổi từ khi lập đề xuất; hãy lập lại chứng từ');
       }
     }
+  }
+  if (payload.invoiceAllocations && payload.invoiceAllocations.length > 0) {
+    await validateVoucherInvoiceAllocations(ctx, {
+      type: payload.type,
+      date: payload.date,
+      legalEntityId,
+      partyGroupId,
+      lines: payload.lines,
+      invoiceAllocations: payload.invoiceAllocations,
+      excludeProposalId: ctx.proposalId,
+    });
+  }
+  if (payload.feeSettlement) {
+    await validateVoucherFeeSettlement(ctx, {
+      type: payload.type,
+      date: payload.date,
+      cashAccount: payload.cashAccount,
+      legalEntityId,
+      partyGroupId,
+      bankLineId: payload.bankLineId,
+      counterBankLineId: payload.counterBankLineId,
+      lines: payload.lines,
+      hasInvoiceAllocations: Boolean(payload.invoiceAllocations && payload.invoiceAllocations.length > 0),
+      feeSettlement: payload.feeSettlement,
+      excludeProposalId: ctx.proposalId,
+    });
   }
   const journal = buildVoucherJournalEntries(payload);
   if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
@@ -587,9 +684,9 @@ export async function recordVoucherPayload(
       accountCode: j.accountCode,
       debit: j.debit,
       credit: j.credit,
-      // Every line but the cash line and auto-generated FX gain/loss lines (515/635) names the party, so 131 and 331
-      // per party (and an advance per employee on 141) follow the voucher.
-      partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff ? party.id : null,
+      // Every line but the cash line, auto-generated FX gain/loss lines (515/635), and net-of-fee bank fee lines
+      // names the party, so 131 and 331 per party (and an advance per employee on 141) follow the voucher.
+      partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff && !j.isFeeLine ? party.id : null,
       memo: j.memo,
     })),
   });
@@ -609,6 +706,15 @@ export async function recordVoucherPayload(
           accountCode: onlyLine.account,
         })
       : null;
+  const matchedDocumentId =
+    payload.invoiceAllocations?.length === 1
+      ? payload.invoiceAllocations[0]!.documentId
+      : payload.feeSettlement?.documentId;
+  const bankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
+  if (bankLineIds.length > 0) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
+  }
+
   ctx.audit({
     voucher_type: payload.type,
     number: voucher.number,

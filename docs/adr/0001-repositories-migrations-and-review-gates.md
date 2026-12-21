@@ -84,7 +84,7 @@ The plan's CI gates table (§10) records each gate's detail and which parts are 
 | G6 protected | "Invariant suite (from base)"; "Security review (agent)" | Section 4. |
 | e2e | "Playwright on docker compose" | Sign up, create an org, upload an e-invoice, approve, the lists and the export, on `docker compose up`. |
 | Images | "Kernel image (boots, no parser packages)"; "crove-extract image (parse in the container, no egress)"; "Split api and worker on S3 (end to end)"; "Backup and restore drill" | The built images and the split deployment, as ADR-0018 describes them. |
-| Code scanning | "Analyze (actions)", "Analyze (javascript-typescript)", "CodeQL" | GitHub's CodeQL, configured in GitHub, not in a workflow file of this repository. |
+| Code scanning | None (#9385) | CodeQL in Advanced Setup ([`codeql.yml`](../../.github/workflows/codeql.yml), config in `.github/codeql/codeql-config.yml`): the jobs "Analyze (actions)", "Analyze (javascript-typescript)" and "Analyze (c-cpp)" run on pushes to `dev` and `main` (one running and the newest pending per branch), weekly and on demand, never on a pull request, so the analysis is off the PR critical path; tests, end-to-end specs and generated types are not scanned. GitHub's Default Setup is switched off when this workflow lands, since both cannot upload together. |
 
 Other workflows: `ai-eval` runs the extraction eval on pull requests that change the extractor and passes without running when the AI secrets are missing, as on a fork; `nightly-canaries` runs the unit tests on Bun and the typecheck on the next TypeScript on a schedule and never blocks a pull request.
 
@@ -119,6 +119,8 @@ The invariant suite runs from the base branch, so a change that is meant to alte
 2. A second pull request makes the change, and may then require the new behavior.
 
 Two examples: #2039 then #2040 (the prober's new `extraction_health` function: the test first accepted it when present, then required it), and #2031 then #2025 (the archive health definer). Weakening tenancy, authentication, approval or the ledger's rules on purpose is the owner's decision.
+
+> **Amendment (owner decision 2026-12-18):** Agents may no longer merge over a failing required check or run `gh pr merge --admin` (see `AGENTS.md`). Intentional invariant changes must land via the two-step (Step 0 -> feature PR) path above; if a base branch is structurally deadlocked, agents stop and escalate to the owner rather than bypassing branch protection.
 
 ### 6. What "reviewed" means for a merge
 

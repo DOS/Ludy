@@ -114,6 +114,24 @@ describe('the events of an update', () => {
     }
   });
 
+  it('extracts voice, audio, video, video_note and document attachments by file_id (#9833)', () => {
+    expect(telegramChatEvents(message({ text: undefined, voice: { file_id: 'AwACAgIAAxkBA', duration: 18 } }))[0]?.attachments).toEqual([
+      { kind: 'audio', mediaRef: 'AwACAgIAAxkBA', durationSeconds: 18 },
+    ]);
+    expect(telegramChatEvents(message({ text: undefined, audio: { file_id: 'CQACAgIAAxkBA', file_name: 'note.mp3', duration: 42 } }))[0]?.attachments).toEqual([
+      { kind: 'audio', mediaRef: 'CQACAgIAAxkBA', fileName: 'note.mp3', durationSeconds: 42 },
+    ]);
+    expect(telegramChatEvents(message({ text: undefined, video: { file_id: 'BAACAgIAAxkBA', file_name: 'demo.mp4', duration: 9 } }))[0]?.attachments).toEqual([
+      { kind: 'video', mediaRef: 'BAACAgIAAxkBA', fileName: 'demo.mp4', durationSeconds: 9 },
+    ]);
+    expect(telegramChatEvents(message({ text: undefined, video_note: { file_id: 'DQACAgIAAxkBA', duration: 12 } }))[0]?.attachments).toEqual([
+      { kind: 'video', mediaRef: 'DQACAgIAAxkBA', durationSeconds: 12 },
+    ]);
+    expect(telegramChatEvents(message({ text: undefined, document: { file_id: 'BQACAgIAAxkBA', file_name: 'hop-dong.pdf' } }))[0]?.attachments).toEqual([
+      { kind: 'file', mediaRef: 'BQACAgIAAxkBA', fileName: 'hop-dong.pdf' },
+    ]);
+  });
+
   it('gives nothing for a group, a channel, a bot, an edit, a service message, a missing id or a date out of range', () => {
     expect(telegramChatEvents(message({ chat: { id: -100123, type: 'supergroup' } }))).toEqual([]);
     expect(telegramChatEvents(message({ chat: { id: -100123, type: 'channel' } }))).toEqual([]);

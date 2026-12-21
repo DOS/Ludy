@@ -46,28 +46,80 @@ import {
   type FollowupTextProblem,
   type FollowupWords,
 } from '@ludy/kernel-contract';
-import { createMailMessage, mailAddressHash } from '@ludy/kernel';
+import { createMailMessage, mailAddressHashes } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockFollowup } from './followup-erase.ts';
 import { followupItemFingerprint } from './followup-stamp.ts';
 import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
-import { recorderMeeting } from './results.ts';
-import { vnDay } from './retention.ts';
+import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 import { sourceSegments } from './minutes-segments.ts';
 
 export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
+export const FOLLOWUP_NOTE_START_LOCK_PREFIX = 'meetings.followup_note_start';
+export const FOLLOWUP_CANDIDATE_QUERY_LIMIT = 200;
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // A mail in these states went (or is going) to the person; a suppressed or failed one did not.
 const SENT_STATES = ['queued', 'sending', 'sent', 'delivered', 'ambiguous'] as const;
 // The mail table keeps a payload of at most 64 KB; one under this goes in whole.
 const PAYLOAD_MAX_BYTES = 60_000;
+const ORG_NAME_MAX_LEN = 200;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
 
 type Lang = 'vi' | 'en';
 type Trx = QueryContext['trx'];
+
+function isValidClockDate(value: Date): boolean {
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidClockDate(ctx.now) ? ctx.now : new Date();
+}
+
+function cutoff24h(now: Date): Date {
+  return new Date(Math.max(MIN_VALID_DATE_MS, now.getTime() - DAY_MS));
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.followup.note_start` calls per (org, meeting, user). */
+export function followupNoteStartLockKey(orgId: string, meetingId: string, userId: string): string {
+  return `${FOLLOWUP_NOTE_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
+async function lockFollowupNoteStart(trx: Trx, orgId: string, meetingId: string, userId: string): Promise<void> {
+  const key = followupNoteStartLockKey(orgId, meetingId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/**
+ * Sanitizes an org display name (NFKC + control/invisible strip via `followupClean`, NFC-normalized, trimmed)
+ * and truncates cleanly on Unicode code-point boundaries within the 200-unit `zFollowupMail.org` bound so
+ * astral-plane characters are never split into lone UTF-16 surrogates and `zFollowupMail.safeParse` never fails.
+ */
+export function cleanOrgName(raw: string): string {
+  const cleaned = followupClean(raw, true).normalize('NFC');
+  let out = '';
+  let count = 0;
+  for (const cp of cleaned) {
+    if (count >= ORG_NAME_MAX_LEN || out.length + cp.length > ORG_NAME_MAX_LEN) break;
+    out += cp;
+    count += 1;
+  }
+  return out.trim();
+}
+
+/** Sanitizes a recipient display name to one line (NFKC + control/invisible strip, NFC-normalized, trimmed). */
+export function cleanRecipientName(name: string): string {
+  return followupClean(name, true).normalize('NFC');
+}
 
 // The fixed words, the same whatever model is on: what a draft holds with AI off and what a person starts from.
 const WORDS: Record<Lang, { subject: (day: string) => string; greeting: string; lead: string; closing: string }> = {
@@ -90,6 +142,7 @@ export function followupFixedWords(lang: Lang, day: string): FollowupWords {
   return { subject: w.subject(day), greeting: w.greeting, lead: w.lead, closing: w.closing };
 }
 
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 const noSummary = () => new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi soạn thư cảm ơn');
 const noDraft = () => new DomainError('NO_DRAFT_SUMMARY', 409, 'Cuộc họp chưa có bản nháp tóm tắt hoặc việc cần làm để soạn thư cảm ơn');
 const staleFollowup = () =>
@@ -179,7 +232,9 @@ async function stageFacts(
       if (opts?.missingVersionAsStale) throw staleFollowup();
       throw versionNotFound();
     }
-    const parsedSegments = zMinutesVersionSegments.parse(version.body);
+    const parsedBody = zMinutesVersionSegments.safeParse(version.body);
+    if (!parsedBody.success) throw versionIncomplete(['body'], 409);
+    const parsedSegments = parsedBody.data;
     const byKey = new Map(parsedSegments.map((s) => [s.key, s.text]));
     // A version that lacks a part of the published minutes is refused (a stored one that predates the whole-text rule of the publish): the mail would leave a decision or an action item out without a word (#5784).
     const missing = missingVersionKeys(sourceSegments(result, items), new Set(byKey.keys()));
@@ -230,17 +285,42 @@ async function stageAvailable(trx: Trx, orgId: string, meetingId: string, stage:
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', stage)
+    .limit(1)
     .executeTakeFirst();
-  const items = await trx
+  if (stage === 'published') {
+    if (result) return true;
+    const anyItem = await trx
+      .selectFrom('ludy_meetings.action_item')
+      .select('id')
+      .where('org_id', '=', orgId)
+      .where('meeting_id', '=', meetingId)
+      .where('stage', '=', stage)
+      .limit(1)
+      .executeTakeFirst();
+    return anyItem !== undefined;
+  }
+  if (result?.tainted === true) return false;
+  if (!result) {
+    const anyItem = await trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['id', 'tainted'])
+      .where('org_id', '=', orgId)
+      .where('meeting_id', '=', meetingId)
+      .where('stage', '=', stage)
+      .limit(1)
+      .executeTakeFirst();
+    if (!anyItem || anyItem.tainted === true) return false;
+  }
+  const taintedItem = await trx
     .selectFrom('ludy_meetings.action_item')
-    .select(['id', 'tainted'])
+    .select('id')
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', stage)
-    .execute();
-  if (!result && items.length === 0) return false;
-  if (stage === 'draft' && (result?.tainted === true || items.some((i) => i.tainted === true))) return false;
-  return true;
+    .where('tainted', '=', true)
+    .limit(1)
+    .executeTakeFirst();
+  return taintedItem === undefined;
 }
 
 async function resolveStageFacts(
@@ -307,11 +387,19 @@ async function candidates(trx: Trx, orgId: string, meetingId: string, recorder: 
             .where('meeting_id', '=', meetingId)
             .orderBy('created_at')
             .orderBy('id')
+            .limit(FOLLOWUP_CANDIDATE_QUERY_LIMIT)
             .execute();
-          return memberProfiles(
-            trx,
-            readers.map((r) => r.user_id).filter((id) => id !== recorder),
-          );
+          const readerOrder = new Map<string, number>();
+          const readerIds: string[] = [];
+          for (const reader of readers) {
+            if (reader.user_id !== recorder && !readerOrder.has(reader.user_id)) {
+              readerOrder.set(reader.user_id, readerIds.length);
+              readerIds.push(reader.user_id);
+            }
+          }
+          const profiles = await memberProfiles(trx, readerIds);
+          profiles.sort((a, b) => (readerOrder.get(a.userId) ?? Number.MAX_SAFE_INTEGER) - (readerOrder.get(b.userId) ?? Number.MAX_SAFE_INTEGER));
+          return profiles;
         })()
       : [];
   const links = await trx
@@ -322,19 +410,30 @@ async function candidates(trx: Trx, orgId: string, meetingId: string, recorder: 
     .where('party_id', 'is not', null)
     .orderBy('created_at')
     .orderBy('id')
+    .limit(FOLLOWUP_CANDIDATE_QUERY_LIMIT)
     .execute();
-  const partyIds = links.flatMap((l) => (l.party_id ? [l.party_id] : []));
-  const parties =
+  const partyOrder = new Map<string, number>();
+  const partyIds: string[] = [];
+  for (const link of links) {
+    if (link.party_id && !partyOrder.has(link.party_id)) {
+      partyOrder.set(link.party_id, partyIds.length);
+      partyIds.push(link.party_id);
+    }
+  }
+  const fetchedParties =
     partyIds.length === 0
       ? []
       : await trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'email']).where('org_id', '=', orgId).where('id', 'in', partyIds).execute();
+  const parties = [...fetchedParties].sort(
+    (a, b) => (partyOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (partyOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+  );
   const out: Candidate[] = [];
   const seen = new Set<string>();
   const add = (candidate: Candidate) => {
     const email = followupAddress(candidate.email);
     if (email === null || seen.has(email)) return;
     seen.add(email);
-    out.push({ ...candidate, email });
+    out.push({ ...candidate, name: cleanRecipientName(candidate.name), email });
   };
   for (const p of people) add({ kind: 'attendee', id: p.userId, name: p.name, email: p.email });
   for (const p of parties) if (p.email) add({ kind: 'party', id: p.id, name: p.name, email: p.email });
@@ -342,11 +441,30 @@ async function candidates(trx: Trx, orgId: string, meetingId: string, recorder: 
 }
 
 // Which of these addresses already got a mail of this meeting (queued, sent or delivered): the repeat needs the recorder's tick.
-async function alreadySentTo(ctx: { trx: Trx; orgId: string }, meetingId: string, addresses: readonly string[]): Promise<Set<string>> {
+async function alreadySentTo(
+  ctx: { trx: Trx; orgId: string },
+  meetingId: string,
+  addresses: readonly string[],
+  precomputedHashes?: ReadonlyMap<string, string>,
+): Promise<Set<string>> {
   const out = new Set<string>();
   if (addresses.length === 0) return out;
-  const byHash = new Map<string, string>();
-  for (const address of addresses) byHash.set(await mailAddressHash({ trx: ctx.trx }, address), address);
+  let hashByAddress: ReadonlyMap<string, string>;
+  if (precomputedHashes) {
+    const missing = addresses.filter((address) => !precomputedHashes.has(address));
+    if (missing.length === 0) {
+      hashByAddress = precomputedHashes;
+    } else {
+      const extra = await mailAddressHashes({ trx: ctx.trx }, missing);
+      const merged = new Map(precomputedHashes);
+      for (const [address, hash] of extra) merged.set(address, hash);
+      hashByAddress = merged;
+    }
+  } else {
+    hashByAddress = await mailAddressHashes({ trx: ctx.trx }, addresses);
+  }
+  const hashes = [...new Set(addresses.map((address) => hashByAddress.get(address)).filter((h): h is string => h !== undefined))];
+  if (hashes.length === 0) return out;
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_message')
     .select('to_hash')
@@ -354,28 +472,30 @@ async function alreadySentTo(ctx: { trx: Trx; orgId: string }, meetingId: string
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
     .where('status', 'in', [...SENT_STATES])
-    .where('to_hash', 'in', [...byHash.keys()])
+    .where('to_hash', 'in', hashes)
     .execute();
-  for (const row of rows) {
-    const address = byHash.get(row.to_hash);
-    if (address) out.add(address);
+  const sentHashes = new Set(rows.map((row) => row.to_hash));
+  for (const address of addresses) {
+    const hash = hashByAddress.get(address);
+    if (hash !== undefined && sentHashes.has(hash)) out.add(address);
   }
   return out;
 }
 
 // The sends (batches) of this meeting in the last 24 hours, each counted once whatever its recipients.
-async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): Promise<number> {
-  const rows = await ctx.trx
+async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string, cutoff: Date): Promise<number> {
+  const row = await ctx.trx
     .selectFrom('ludy_kernel.mail_message')
     // A mail whose payload was dropped (a redaction, an erasure; #5923) has lost its batch id, but all the mails of one send are made in one transaction and share its time, so that time stands for the batch:
     // the dropped batches of a day are told apart and still count against the cap, not folded into one.
-    .select(sql<string>`coalesce(payload ->> 'batch', 'dropped:' || created_at::text)`.as('batch'))
+    .select(sql<string>`count(distinct coalesce(payload ->> 'batch', 'dropped:' || created_at::text))::text`.as('n'))
     .where('org_id', '=', ctx.orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
-    .where(sql<boolean>`created_at > pg_catalog.now() - interval '24 hours'`)
-    .execute();
-  return new Set(rows.map((r) => r.batch)).size;
+    .where('created_at', '>', cutoff)
+    .executeTakeFirst();
+  const parsed = Number(row?.n ?? 0);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 // The distinct addresses (by hash) this member mailed through follow-up in the last 24 hours, across every meeting they recorded (#8885): the per-member cap counts what a member sends out
@@ -383,13 +503,13 @@ async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): 
 // Two choices, both accepted by the Meetings PO: it counts every distinct recipient, not only the outsiders (a mail row does not record whether an address was an outsider when it was sent, and the
 // payload that could is erasable), which is the stricter side and still far above normal use at 50 a day; and it is a read, not a lock, so two sends from two meetings at the same moment may overshoot by
 // a few addresses, which is fine for an abuse cap on a P3 risk.
-async function addressesMailedToday(ctx: { trx: Trx; orgId: string }, userId: string): Promise<Set<string>> {
+async function addressesMailedToday(ctx: { trx: Trx; orgId: string }, userId: string, cutoff: Date): Promise<Set<string>> {
   const { rows } = await sql<{ to_hash: string }>`
     SELECT DISTINCT mm.to_hash
     FROM ludy_kernel.mail_message mm
     WHERE mm.org_id = ${ctx.orgId}::uuid
       AND mm.source = ${FOLLOWUP_MAIL_SOURCE}
-      AND mm.created_at > pg_catalog.now() - interval '24 hours'
+      AND mm.created_at > ${cutoff}
       AND mm.source_id IN (
         SELECT m.id FROM ludy_meetings.meeting m
         WHERE m.org_id = ${ctx.orgId}::uuid AND m.recorder_user_id = ${userId}::uuid)`.execute(ctx.trx);
@@ -403,7 +523,7 @@ export async function meetingFacts(trx: Trx, orgId: string, meetingId: string): 
 
 async function orgName(trx: Trx, orgId: string): Promise<string> {
   const row = await trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', orgId).executeTakeFirstOrThrow();
-  return followupClean(row.name, true).slice(0, 200);
+  return cleanOrgName(row.name);
 }
 
 export const followupDraft = defineQuery({
@@ -414,8 +534,10 @@ export const followupDraft = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<FollowupDraft> => {
+    const now = clockNow(ctx);
+    const cutoff = cutoff24h(now);
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can write its follow-up');
     const { lang: originalLang, day } = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
     const resolved = await resolveStageFacts(ctx.trx, ctx.orgId, input.meetingId, input.stage, input.versionLanguage, originalLang, input.bilingual);
@@ -439,7 +561,7 @@ export const followupDraft = defineQuery({
       facts: resolved.facts,
       words: resolved.secondary ? followupBilingualFixedWords(day) : followupFixedWords(lang, day),
       recipients,
-      sendsLeft: Math.max(0, FOLLOWUP_SENDS_PER_MEETING_PER_DAY - (await sendsToday(ctx, input.meetingId))),
+      sendsLeft: Math.max(0, FOLLOWUP_SENDS_PER_MEETING_PER_DAY - (await sendsToday(ctx, input.meetingId, cutoff))),
     });
   },
 });
@@ -450,8 +572,9 @@ export const followupNoteStatus = defineQuery({
   input: zMeetingRef,
   access: EDITORS,
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zFollowupNoteStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
@@ -467,11 +590,26 @@ export const followupNoteStart = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const userId = userOf(ctx.actor);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for a follow-up note');
-    const { lang: originalLang } = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
+    // Serialize concurrent note_start calls per (org, meeting, recorder) so double clicks cannot launch duplicate metered Vy runs.
+    await lockFollowupNoteStart(ctx.trx, ctx.orgId, input.meetingId, userId);
+    const lockedMeeting = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', 'language', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (!lockedMeeting || (lockedMeeting.text_day !== null && dayText(lockedMeeting.text_day) <= vnDay(now))) {
+      throw notFound();
+    }
+    if (lockedMeeting.recorder_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for a follow-up note');
+    }
+    const originalLang: Lang = lockedMeeting.language === 'en' ? 'en' : 'vi';
     const resolved = await resolveStageFacts(ctx.trx, ctx.orgId, input.meetingId, input.stage, input.versionLanguage, originalLang);
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: FOLLOWUP_NOTE_FEATURE,
@@ -495,19 +633,50 @@ export const followupSend = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<FollowupSent> => {
-    const { userId } = await recorderMeeting(ctx, input.meetingId, 'send its follow-up');
+    const now = clockNow(ctx);
+    const cutoff = cutoff24h(now);
+    const userId = userOf(ctx.actor);
+    const preMeeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (preMeeting.recorder_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can send its follow-up');
+    }
     // One send per meeting at a time: a double click waits here and then meets the first one's mails.
     await lockFollowup(ctx, input.meetingId);
     // Then the meeting row (the order the meeting delete commands and a redaction take: the follow-up lock, then the row), so a redaction running at the same moment has committed before the rows are read below,
     // and its drop of the follow-up mails has already seen every mail this send makes (#5923). A send never reads a draft a redaction is half way through.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    try {
+      await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+        // FOR NO KEY UPDATE evaluates meeting_update RLS (recorder_user_id = ctx_user_id()).
+        // Re-read unlocked to distinguish a concurrent recorder transfer on a readable unexpired meeting (403)
+        // from a deleted, unreadable, or expired meeting (404).
+        const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+        if (readable.recorder_user_id !== userId) {
+          throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can send its follow-up');
+        }
+      }
+      throw error;
+    }
+    const lockedMeeting = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', 'language', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (!lockedMeeting || (lockedMeeting.text_day !== null && dayText(lockedMeeting.text_day) <= vnDay(now))) {
+      throw notFound();
+    }
+    if (lockedMeeting.recorder_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can send its follow-up');
+    }
 
     // The facts are rebuilt from the chosen stage now; the recorder reviewed another version when the key differs (or when a draft was published since).
     if ((input.versionLanguage !== undefined || input.bilingual === true) && input.stage !== 'published') throw versionStageError();
     if (input.bilingual === true && input.style === 'personal_note') {
       throw new DomainError('FOLLOWUP_BILINGUAL_STYLE', 422, 'Thư song ngữ chỉ áp dụng cho bố cục có mục rõ ràng');
     }
-    const { lang: originalLang } = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
+    const originalLang: Lang = lockedMeeting.language === 'en' ? 'en' : 'vi';
     let loaded: StageFacts | null;
     if (input.stage === 'published') {
       loaded = await stageFacts(ctx.trx, ctx.orgId, input.meetingId, 'published', {
@@ -589,18 +758,19 @@ export const followupSend = defineCommand({
       throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });
     }
 
-    const batches = await sendsToday(ctx, input.meetingId);
+    const batches = await sendsToday(ctx, input.meetingId, cutoff);
     if (batches >= FOLLOWUP_SENDS_PER_MEETING_PER_DAY) {
       throw new DomainError('FOLLOWUP_LIMIT', 429, `Cuộc họp này đã gửi thư cảm ơn ${FOLLOWUP_SENDS_PER_MEETING_PER_DAY} lần trong 24 giờ qua; hãy thử lại sau`);
     }
     // The member's own daily cap on distinct addresses, across all their meetings (#8885): an address already mailed today costs nothing more, a new one counts. Refused with the rate-limit code and an
     // audit row of counts (never an address); the per-meeting limit above stays as it was.
-    const already = await addressesMailedToday(ctx, userId);
+    const already = await addressesMailedToday(ctx, userId, cutoff);
+    const hashByAddress = await mailAddressHashes({ trx: ctx.trx }, addresses);
     const fresh = new Set<string>();
     for (const address of addresses) {
       if (own.includes(address)) continue;
-      const hash = await mailAddressHash({ trx: ctx.trx }, address);
-      if (!already.has(hash)) fresh.add(hash);
+      const hash = hashByAddress.get(address);
+      if (hash && !already.has(hash)) fresh.add(hash);
     }
     if (fresh.size > 0 && already.size + fresh.size > FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY) {
       // 409 and not 429 on purpose: the runtime writes the audit row of a refusal only for 403, 404, 409 and 422, and the cap must leave one (the code stays the rate-limit code).
@@ -612,7 +782,7 @@ export const followupSend = defineCommand({
         { audit: { meetingId: input.meetingId, addressesToday: already.size, newAddresses: fresh.size, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY } },
       );
     }
-    const repeats = await alreadySentTo(ctx, input.meetingId, addresses);
+    const repeats = await alreadySentTo(ctx, input.meetingId, addresses, hashByAddress);
     if (repeats.size > 0 && !input.confirmRepeat) {
       throw new DomainError('ALREADY_SENT', 409, 'Đã gửi thư cảm ơn của cuộc họp này cho một số người nhận; gửi lại cần xác nhận', undefined, { audit: { repeated: repeats.size } });
     }

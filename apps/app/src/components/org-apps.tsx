@@ -89,7 +89,7 @@ export function OrgAppsCard() {
     return (
       <li
         key={row.id}
-        className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm"
+        className="flex items-center justify-between gap-3 px-3 py-1 text-sm"
         data-testid={`org-app-${row.id}`}
       >
         <span className={cn('min-w-0 text-foreground', isSingle ? 'font-medium' : 'font-normal')}>{label}</span>
@@ -119,7 +119,7 @@ export function OrgAppsCard() {
         <h2 className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
         <p className="mt-0.5 text-xs text-subtle-foreground">{t('hint')}</p>
       </div>
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         {sections.map((section) => {
           if (section.kind === 'single') {
             return (

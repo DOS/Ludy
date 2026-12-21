@@ -300,17 +300,23 @@ suite('Telegram photos as images on PostgreSQL (#3192)', () => {
     expect(await bodyOf(`${thread}:3`)).toBe('[Đã gửi ảnh]');
     const rowsNow = await pending();
     const created = rowsNow.slice(before);
-    // Exactly one new image row: the customer's own photo, in the business thread's message, from the file id of the larger size.
-    expect(created).toHaveLength(1);
-    expect(created[0]).toMatchObject({ state: 'pending', kind: 'direct', source_url: null, source_ref: BIG_ID });
-    const owner = (await rows<{ external_message_id: string }>('SELECT m.external_message_id FROM ludy_kernel.conversation_message m WHERE m.org_id = $1 AND m.id = $2', [orgId, (created[0] as { message_id: string }).message_id]))[0];
+    // Two new pending attachment rows: the customer's business photo (largest size under cap) and the bot PDF document (#9833).
+    // The account's own photo, the edit, the disallowed account, and the over-cap photo make no attachment row.
+    expect(created).toHaveLength(2);
+    const photoRow = created.find((r) => (r as { source_ref: string | null }).source_ref === BIG_ID) as { id: string; message_id: string } | undefined;
+    const docRow = created.find((r) => (r as { source_ref: string | null }).source_ref === 'doc-file-id') as { id: string; message_id: string } | undefined;
+    expect(photoRow).toMatchObject({ state: 'pending', kind: 'direct', source_url: null, source_ref: BIG_ID });
+    expect(docRow).toMatchObject({ state: 'pending', kind: 'direct', source_url: null, source_ref: 'doc-file-id' });
+    const owner = (await rows<{ external_message_id: string }>('SELECT m.external_message_id FROM ludy_kernel.conversation_message m WHERE m.org_id = $1 AND m.id = $2', [orgId, photoRow!.message_id]))[0];
     expect(owner?.external_message_id).toBe(`${thread}:2`);
-    // A document and a photo over the cap stay placeholder lines and make no image row.
+    const docOwner = (await rows<{ external_message_id: string }>('SELECT m.external_message_id FROM ludy_kernel.conversation_message m WHERE m.org_id = $1 AND m.id = $2', [orgId, docRow!.message_id]))[0];
+    expect(docOwner?.external_message_id).toBe('3203:4');
+    // The placeholder lines remain on both messages, while the photo over the cap makes no attachment row.
     expect(await bodyOf('3203:4')).toBe('[Khách gửi tệp]');
     expect(await bodyOf('3204:5')).toBe('[Khách gửi ảnh]');
     // The job fetches the business photo exactly as a bot chat's: the business connection id is no part of what is asked of Telegram.
     const bot = botApi();
-    expect((await fetchOne((created[0] as { id: string }).id, bot)).outcome).toBe('stored');
+    expect((await fetchOne(photoRow!.id, bot)).outcome).toBe('stored');
     expect(bot.fetched.map((f) => f.url).join(' ')).not.toContain(CONN);
   });
 
@@ -326,7 +332,7 @@ suite('Telegram photos as images on PostgreSQL (#3192)', () => {
       [botApi({ getFile: { status: 401, body: { ok: false, error_code: 401, description: `Unauthorized ${TOKEN}` } } }), 'dropped'],
       [botApi({ getFile: { status: 429, body: { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 5 } } } }), 'retry'],
       [botApi({ file: { status: 500, bytes: new Uint8Array(0) } }), 'retry'],
-      [botApi({ file: { status: 200, bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') } }), 'dropped'],
+      [botApi({ file: { status: 200, bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') } }), 'failed'],
       [botApi({ getFile: { body: { ok: true, result: { file_id: BIG_ID, file_unique_id: 'ub', file_path: '/var/lib/telegram-bot-api/x.jpg' } } } }), 'dropped'],
     ] as const;
     let n = 20;
@@ -335,8 +341,8 @@ suite('Telegram photos as images on PostgreSQL (#3192)', () => {
       expect((await fetchOne(id, bot)).outcome).toBe(expected);
     }
     // What a failed row leaves in the audit log is its outcome and a short code: never the token, the path of a file, an address, or Telegram's words.
-    const audits = await rows<{ detail: { outcome?: string; code?: string } }>("SELECT detail FROM ludy_kernel.audit_event WHERE detail->>'outcome' IN ('dropped', 'retry') AND detail ? 'attachment_id'");
-    expect(audits.map((a) => `${a.detail.outcome}:${a.detail.code}`)).toEqual(expect.arrayContaining(['dropped:TG_MEDIA_GONE', 'dropped:TELEGRAM_TOKEN_REFUSED', 'retry:TG_MEDIA_BUSY', 'retry:HTTP_500', 'dropped:NOT_AN_IMAGE', 'dropped:TG_MEDIA_PATH']));
+    const audits = await rows<{ detail: { outcome?: string; code?: string } }>("SELECT detail FROM ludy_kernel.audit_event WHERE detail->>'outcome' IN ('dropped', 'failed', 'retry') AND detail ? 'attachment_id'");
+    expect(audits.map((a) => `${a.detail.outcome}:${a.detail.code}`)).toEqual(expect.arrayContaining(['dropped:TG_MEDIA_GONE', 'dropped:TELEGRAM_TOKEN_REFUSED', 'retry:TG_MEDIA_BUSY', 'retry:HTTP_500', 'failed:UNSUPPORTED_TYPE', 'dropped:TG_MEDIA_PATH']));
     for (const a of audits) expect(a.detail.code).toMatch(/^[A-Za-z0-9_]{1,64}$/);
     expect(await whereIs(TOKEN_SECRET)).toEqual([]);
     expect(await whereIs('Bad Request: wrong file_id')).toEqual([]);

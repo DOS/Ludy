@@ -32,13 +32,17 @@ import {
   allStarterTemplates,
   allowedFieldsFor,
   builtinTemplateFor,
+  defaultQcLabelForPack,
   hashTemplateContent,
   lintEmailTemplate,
   renderEmailTemplate,
   resolveCampaignUtmParams,
+  resolveEmailDefaultPublicUrl,
   sampleMergeFields,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
+import { readOrgEmailLocale } from './org-locale.ts';
+import { deploymentPublicUrl } from './settings.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -51,6 +55,7 @@ interface TemplateRow {
   id: string;
   kind: EmailTemplateKind;
   slot: EmailTemplateSlot | null;
+  api_slug: string | null;
   locale: EmailTemplateLocale;
   name: string;
   subject: string;
@@ -80,6 +85,7 @@ const TEMPLATE_COLS = [
   'id',
   'kind',
   'slot',
+  'api_slug',
   'locale',
   'name',
   'subject',
@@ -115,6 +121,7 @@ function templateSummaryView(row: TemplateRow): EmailTemplateSummary {
     id: row.id,
     kind: row.kind,
     slot: row.slot,
+    apiSlug: row.api_slug,
     locale: row.locale,
     name: row.name,
     subject: row.subject,
@@ -173,18 +180,22 @@ function assertSaveConstraints(input: {
 // AI mark (`aiDrafted`) set by the caller and never by the input. A template starts unpublished either way: publishing is a person's own command.
 export async function insertTemplateDraftRow(
   ctx: CommandContext,
-  input: { kind: EmailTemplateKind; slot?: EmailTemplateSlot | null | undefined; locale: EmailTemplateLocale; name: string; subject: string; preheader: string; blocks: readonly EmailBlock[] },
+  input: { kind: EmailTemplateKind; slot?: EmailTemplateSlot | null | undefined; apiSlug?: string | null | undefined; locale: EmailTemplateLocale; name: string; subject: string; preheader: string; blocks: readonly EmailBlock[] },
   aiDrafted: boolean,
 ): Promise<EmailTemplateSummary> {
   if (ctx.actor.type !== 'user') {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới tạo được mẫu email');
   }
   const slot = input.kind === 'transactional' ? (input.slot ?? null) : null;
-  if (input.kind === 'transactional' && !slot) {
-    throw new DomainError('TEMPLATE_SLOT_REQUIRED', 422, 'Mẫu giao dịch phải gắn với một vị trí thư cụ thể');
+  const apiSlug = input.kind === 'transactional' ? (input.apiSlug ?? null) : null;
+  if (input.kind === 'transactional' && slot && apiSlug) {
+    throw new DomainError('TEMPLATE_SLOT_API_SLUG_CONFLICT', 422, 'Transactional templates cannot set both a built-in slot and an API slug');
   }
-  if (input.kind === 'campaign' && input.slot) {
-    throw new DomainError('TEMPLATE_SLOT_FORBIDDEN', 422, 'Mẫu chiến dịch tiếp thị không gắn vào vị trí giao dịch');
+  if (input.kind === 'transactional' && !slot && !apiSlug) {
+    throw new DomainError('TEMPLATE_SLOT_REQUIRED', 422, 'Mẫu giao dịch phải gắn với một vị trí thư cụ thể hoặc mã API (apiSlug)');
+  }
+  if (input.kind === 'campaign' && (input.slot || input.apiSlug)) {
+    throw new DomainError('TEMPLATE_SLOT_FORBIDDEN', 422, 'Mẫu chiến dịch tiếp thị không gắn vào vị trí giao dịch hoặc mã API');
   }
   assertSaveConstraints({
     kind: input.kind,
@@ -216,6 +227,7 @@ export async function insertTemplateDraftRow(
         org_id: ctx.orgId,
         kind: input.kind,
         slot,
+        api_slug: apiSlug,
         locale: input.locale,
         name: input.name,
         subject: input.subject,
@@ -228,13 +240,18 @@ export async function insertTemplateDraftRow(
       .executeTakeFirstOrThrow()) as TemplateRow;
   } catch (error) {
     const code = (error as { code?: string }).code;
+    const constraint = (error as { constraint?: string }).constraint;
+    const msg = error instanceof Error ? error.message : String(error);
     if (code === '23505') {
+      if (constraint === 'template_active_api_slug_uq' || msg.includes('template_active_api_slug_uq')) {
+        throw new DomainError('TEMPLATE_API_SLUG_EXISTS', 409, 'An active transactional template with this API slug already exists');
+      }
       throw new DomainError('TEMPLATE_SLOT_EXISTS', 409, 'Đã có một mẫu đang hoạt động cho vị trí và ngôn ngữ này');
     }
     throw error;
   }
 
-  ctx.audit({ templateId: inserted.id, kind: inserted.kind, slot: inserted.slot, locale: inserted.locale, ...(aiDrafted ? { aiDrafted: true } : {}) });
+  ctx.audit({ templateId: inserted.id, kind: inserted.kind, slot: inserted.slot, apiSlug: inserted.api_slug, locale: inserted.locale, ...(aiDrafted ? { aiDrafted: true } : {}) });
   return templateSummaryView(inserted);
 }
 
@@ -248,6 +265,7 @@ export const emailTemplateCreate = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'template', [
       'kind',
       'slot',
+      'api_slug',
       'locale',
       'name',
       'subject',
@@ -266,7 +284,7 @@ export const emailTemplateUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'template', ['name', 'subject', 'preheader', 'blocks', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'template', ['api_slug', 'name', 'subject', 'preheader', 'blocks', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailTemplateSummary> => {
     const existing = (await ctx.trx
       .selectFrom('ludy_email.template')
@@ -280,6 +298,20 @@ export const emailTemplateUpdate = defineCommand({
       throw new DomainError('TEMPLATE_ARCHIVED', 409, 'Mẫu email đã được lưu trữ, không thể chỉnh sửa');
     }
 
+    let nextApiSlug = existing.api_slug;
+    if (input.apiSlug !== undefined) {
+      if (existing.kind !== 'transactional' || existing.slot !== null) {
+        if (input.apiSlug !== null) {
+          throw new DomainError('TEMPLATE_API_SLUG_FORBIDDEN', 422, 'Only custom transactional templates can set an API slug');
+        }
+      } else {
+        if (input.apiSlug === null) {
+          throw new DomainError('TEMPLATE_API_SLUG_REQUIRED', 422, 'Custom transactional templates require an API slug');
+        }
+        nextApiSlug = input.apiSlug;
+      }
+    }
+
     assertSaveConstraints({
       kind: existing.kind,
       slot: existing.slot,
@@ -288,24 +320,92 @@ export const emailTemplateUpdate = defineCommand({
       blocks: input.blocks,
     });
 
-    const updated = (await ctx.trx
-      .updateTable('ludy_email.template')
-      .set({
-        name: input.name,
-        subject: input.subject,
-        preheader: input.preheader,
-        blocks: JSON.stringify(input.blocks),
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
-      .returning(TEMPLATE_COLS)
-      .executeTakeFirstOrThrow()) as TemplateRow;
+    let updated: TemplateRow;
+    try {
+      updated = (await ctx.trx
+        .updateTable('ludy_email.template')
+        .set({
+          api_slug: nextApiSlug,
+          name: input.name,
+          subject: input.subject,
+          preheader: input.preheader,
+          blocks: JSON.stringify(input.blocks),
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.id)
+        .returning(TEMPLATE_COLS)
+        .executeTakeFirstOrThrow()) as TemplateRow;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      const constraint = (error as { constraint?: string }).constraint;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (code === '23505' && (constraint === 'template_active_api_slug_uq' || msg.includes('template_active_api_slug_uq'))) {
+        throw new DomainError('TEMPLATE_API_SLUG_EXISTS', 409, 'An active transactional template with this API slug already exists');
+      }
+      throw error;
+    }
 
-    ctx.audit({ templateId: updated.id });
+    ctx.audit({ templateId: updated.id, ...(updated.api_slug !== existing.api_slug ? { apiSlug: updated.api_slug } : {}) });
     return templateSummaryView(updated);
   },
 });
+
+const CUSTOM_API_MERGE_TOKEN_RE = /\{\{([a-zA-Z0-9_]{1,40})\}\}/g;
+
+function withCustomApiTemplateSampleFields(
+  baseFields: Record<string, string>,
+  subject: string,
+  preheader: string,
+  blocks: readonly EmailBlock[],
+): Record<string, string> {
+  const fields: Record<string, string> = { ...baseFields };
+  const fillFromText = (raw: string | undefined, isUrl = false): void => {
+    if (!raw) return;
+    CUSTOM_API_MERGE_TOKEN_RE.lastIndex = 0;
+    for (let match = CUSTOM_API_MERGE_TOKEN_RE.exec(raw); match !== null; match = CUSTOM_API_MERGE_TOKEN_RE.exec(raw)) {
+      const key = match[1]!;
+      if (fields[key] === undefined) {
+        fields[key] = isUrl || key.toLowerCase().endsWith('url') ? 'https://example.com' : `[${key}]`;
+      }
+    }
+  };
+  fillFromText(subject);
+  fillFromText(preheader);
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'heading':
+      case 'text':
+      case 'footer':
+        fillFromText(block.text);
+        break;
+      case 'button':
+        fillFromText(block.label);
+        fillFromText(block.url, true);
+        break;
+      case 'image':
+        fillFromText(block.url, true);
+        fillFromText(block.alt);
+        break;
+      case 'columns':
+        for (const col of block.columns) {
+          fillFromText(col.heading);
+          fillFromText(col.text);
+        }
+        break;
+      case 'promo':
+        fillFromText(block.badge);
+        fillFromText(block.title);
+        fillFromText(block.body);
+        fillFromText(block.buttonLabel);
+        fillFromText(block.buttonUrl, true);
+        break;
+      case 'divider':
+        break;
+    }
+  }
+  return fields;
+}
 
 export const emailTemplatePublish = defineCommand({
   name: 'email.template.publish',
@@ -355,10 +455,21 @@ export const emailTemplatePublish = defineCommand({
       throw new DomainError('TEMPLATE_LINT_FAILED', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
-    // Publish persists a deterministic archival plain-text snapshot using canonical brand/URL defaults; runtime senders
+    const orgLocale = await readOrgEmailLocale(ctx);
+    // Publish persists a deterministic archival plain-text snapshot using org-pack/deployment URL defaults; runtime senders
     // resolve blocks via email.template.resolve and re-render with live org, deployment BRAND_NAME/PUBLIC_URL, and recipient fields.
-    const previewFields = sampleMergeFields(tenant?.name ?? 'Ludy', 'Ludy', 'https://ludy.vn');
+    const defaultPublicUrl = resolveEmailDefaultPublicUrl({
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
+    const basePreviewFields = sampleMergeFields(orgLocale.name ?? 'Ludy', 'Ludy', defaultPublicUrl, {
+      locale: row.locale,
+      localizationPack: orgLocale.localizationPack,
+    });
+    const previewFields =
+      row.kind === 'transactional' && row.slot === null
+        ? withCustomApiTemplateSampleFields(basePreviewFields, row.subject, row.preheader, blocks)
+        : basePreviewFields;
     const rendered = renderEmailTemplate(
       {
         kind: row.kind,
@@ -368,12 +479,19 @@ export const emailTemplatePublish = defineCommand({
         blocks,
       },
       previewFields,
+      undefined,
+      {
+        localizationPack: orgLocale.localizationPack,
+        countryCode: orgLocale.countryCode,
+        publicUrl: defaultPublicUrl,
+      },
     );
+    const textBody = rendered.text.trim().length > 0 ? rendered.text : row.subject.trim();
     const contentSha256 = hashTemplateContent({
       subject: row.subject,
       preheader: row.preheader,
       blocks,
-      textBody: rendered.text,
+      textBody,
     });
 
     const nextVersion = (row.published_version ?? 0) + 1;
@@ -386,7 +504,7 @@ export const emailTemplatePublish = defineCommand({
         subject: row.subject,
         preheader: row.preheader,
         blocks: JSON.stringify(blocks),
-        text_body: rendered.text,
+        text_body: textBody,
         content_sha256: contentSha256,
         published_by: ctx.actor.userId,
       })
@@ -508,9 +626,27 @@ export const emailTemplateStarters = defineQuery({
   name: 'email.template.starters',
   input: zEmailStarterTemplateListInput,
   access: MEMBERS,
-  handler: async (_ctx, input): Promise<EmailStarterTemplateList> => ({
-    starters: allStarterTemplates(input),
-  }),
+  handler: async (ctx, input): Promise<EmailStarterTemplateList> => {
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const settingRow = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select('qc_label_enabled')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const qcLabelEnabled = settingRow ? settingRow.qc_label_enabled : defaultQcLabelForPack(orgLocale.localizationPack);
+    const publicUrl = resolveEmailDefaultPublicUrl({
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
+    return {
+      starters: allStarterTemplates({
+        ...input,
+        localizationPack: orgLocale.localizationPack,
+        publicUrl,
+        qcLabelEnabled,
+      }),
+    };
+  },
 });
 
 export const emailTemplateGet = defineQuery({
@@ -598,18 +734,26 @@ export const emailTemplatePreviewHtml = defineQuery({
   input: z.strictObject({
     target: zEmailPreviewTicketInput,
     brandName: z.string().trim().min(1).max(120).default('Ludy'),
-    publicUrl: z.string().trim().min(1).max(340).default('https://ludy.vn'),
+    publicUrl: z.string().trim().min(1).max(340).optional(),
   }),
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ subject: string; html: string; text: string; blockRemoteImages?: boolean }> => {
     if (input.target.source !== 'campaign' && ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem trước mẫu email');
     }
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
-    const fields = sampleMergeFields(tenant?.name ?? input.brandName, input.brandName, input.publicUrl);
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const resolvedPublicUrl = resolveEmailDefaultPublicUrl({
+      explicitPublicUrl: input.publicUrl,
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
 
     if (input.target.source === 'builtin') {
       const spec = builtinTemplateFor(input.target.slot, input.target.locale);
+      const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+        locale: input.target.locale,
+        localizationPack: orgLocale.localizationPack,
+      });
       const rendered = renderEmailTemplate({ kind: 'transactional', ...spec }, fields);
       return { subject: rendered.subject, html: rendered.html, text: rendered.text };
     }
@@ -637,6 +781,10 @@ export const emailTemplatePreviewHtml = defineQuery({
         .where('c.id', '=', input.target.campaignId)
         .executeTakeFirst();
       if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+      const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+        locale: campaign.locale,
+        localizationPack: orgLocale.localizationPack,
+      });
       const utmParams = resolveCampaignUtmParams(
         {
           name: campaign.name,
@@ -659,7 +807,13 @@ export const emailTemplatePreviewHtml = defineQuery({
         },
         { ...fields, topic_name: campaign.topic_name },
         undefined,
-        { utm: utmParams },
+        {
+          utm: utmParams,
+          localizationPack: orgLocale.localizationPack,
+          countryCode: orgLocale.countryCode,
+          legalAddress: orgLocale.address,
+          publicUrl: resolvedPublicUrl,
+        },
       );
       // A draft an AI app wrote loads no remote image in the preview (the page's CSP follows this flag).
       return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(campaign.ai_drafted ? { blockRemoteImages: true } : {}) };
@@ -692,6 +846,10 @@ export const emailTemplatePreviewHtml = defineQuery({
       blocks = parseBlocks(versionRow.blocks);
     }
 
+    const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+      locale: template.locale,
+      localizationPack: orgLocale.localizationPack,
+    });
     const rendered = renderEmailTemplate(
       {
         kind: template.kind,
@@ -701,6 +859,13 @@ export const emailTemplatePreviewHtml = defineQuery({
         blocks,
       },
       fields,
+      undefined,
+      {
+        localizationPack: orgLocale.localizationPack,
+        countryCode: orgLocale.countryCode,
+        legalAddress: orgLocale.address,
+        publicUrl: resolvedPublicUrl,
+      },
     );
     // A template an AI app wrote loads no remote image in the preview either (the page's CSP follows this flag).
     return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(template.ai_drafted ? { blockRemoteImages: true } : {}) };

@@ -31,7 +31,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { queryDueBackCustomers } from './due-back.ts';
-import { queryQuietCustomers, QUIET_CUSTOMERS_MAX } from './quiet-customers.ts';
+import { queryQuietCustomers, QUIET_CUSTOMERS_MAX, quietCustomerDays } from './quiet-customers.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -81,6 +81,8 @@ export const crmWakeFacts = defineQuery({
     // Compute the full bounded quiet-customer candidate list at most once per wake pass (on page 0, and never
     // when the caller disabled it, e.g. Social app off, #8203). Mail suppression is hidden by `mcp_sealed_closed`
     // inside `mcp_company` and post-filtered by the sweep via SYSTEM-only `kernel.mail.suppressed_parties`.
+    const quietThresholdDays =
+      input.offset === 0 && input.includeQuietCustomers !== false ? (await quietCustomerDays(ctx)).quietCustomerDays : undefined;
     const quiet =
       input.offset === 0 && input.includeQuietCustomers !== false
         ? await queryQuietCustomers(ctx, {
@@ -88,6 +90,7 @@ export const crmWakeFacts = defineQuery({
             offset: 0,
             now,
             includeMailSuppression: ctx.actor.mcp === undefined,
+            thresholdDays: quietThresholdDays,
           })
         : [];
 

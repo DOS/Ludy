@@ -235,6 +235,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
       void queryClient.invalidateQueries({ queryKey: queueQueryKey });
       void queryClient.invalidateQueries({ queryKey: orpc.social.queues.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.social.channelSets.key() });
     },
   });
   if (queue.isLoading || !current) return <Spinner />;

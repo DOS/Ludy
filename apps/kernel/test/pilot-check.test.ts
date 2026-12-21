@@ -69,6 +69,38 @@ describe('pilot-check settings', () => {
       );
       expect(failing({ ...SPLIT, APP_URL: 'https://api.example.com' })).toEqual([expect.stringMatching(/^Split app and API: APP_URL is the same origin as PUBLIC_URL/)]);
     });
+
+    it('accepts APP_URL_ALIASES when listed in CORS_ALLOWED_ORIGINS and fails missing, extra, or non-https aliases (#11158)', () => {
+      const DUAL = {
+        ...SPLIT,
+        APP_URL_ALIASES: 'https://app.ludy.so',
+        CORS_ALLOWED_ORIGINS: 'https://app.example.com,https://app.ludy.so',
+      };
+      expect(failing(DUAL)).toEqual([]);
+      expect(checkEnv(DUAL).find((r) => r.item === 'Split app and API')?.status).toBe('pass');
+      expect(failing({ ...DUAL, CORS_ALLOWED_ORIGINS: 'https://app.example.com' })).toEqual([
+        expect.stringMatching(/^Split app and API: APP_URL_ALIASES lists https:\/\/app\.ludy\.so.*does not list it/),
+      ]);
+      expect(failing({ ...DUAL, CORS_ALLOWED_ORIGINS: 'https://app.example.com,https://app.ludy.so,https://other.example.com' })).toEqual([
+        expect.stringMatching(/^Split app and API: .*remove the others/),
+      ]);
+      expect(failing({ ...SPLIT, APP_URL_ALIASES: 'http://app.ludy.so', CORS_ALLOWED_ORIGINS: 'https://app.example.com' })).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^TLS: APP_URL_ALIASES is http:\/\/app\.ludy\.so/)]),
+      );
+      expect(failing({ ...SPLIT, APP_URL_ALIASES: 'https://app.ludy.so/path' })).toEqual([
+        expect.stringMatching(/^Split app and API: APP_URL_ALIASES/),
+      ]);
+    });
+
+    it('accepts https PUBLIC_URL_ALIASES and fails malformed or plain http entries (#11196)', () => {
+      expect(failing({ ...SPLIT, PUBLIC_URL_ALIASES: 'https://api.ludy.so' })).toEqual([]);
+      expect(failing({ ...SPLIT, PUBLIC_URL_ALIASES: 'http://api.ludy.so' })).toEqual([
+        expect.stringMatching(/^TLS: PUBLIC_URL_ALIASES is http:\/\/api\.ludy\.so/),
+      ]);
+      expect(failing({ ...SPLIT, PUBLIC_URL_ALIASES: 'https://api.ludy.so/path' })).toEqual([
+        expect.stringMatching(/^TLS: PUBLIC_URL_ALIASES/),
+      ]);
+    });
   });
 
   it('fails TLS when TRUSTED_PROXY_HOPS does not count the reverse proxy (#564)', () => {

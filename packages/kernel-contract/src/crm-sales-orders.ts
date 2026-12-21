@@ -9,9 +9,10 @@ import { zId } from './schemas.ts';
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
-// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign').
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
+// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign'; #9750 adds 'public_link').
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type QuoteAcceptedVia = (typeof QUOTE_ACCEPTED_VIA)[number];
+export const QUOTE_ACCEPTED_VIA_MANUAL = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
 const QUOTE_ACCEPTED_VIA_PROPOSAL = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
 export const SALES_ORDER_PAGE_SIZE = 50;
 export const SALES_ORDER_REASON_MAX = 200;
@@ -26,7 +27,7 @@ export const zQuoteAccept = z
     quoteId: zId,
     version: z.number().int().min(1),
     acceptedOn: zDate.optional(),
-    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).optional(),
+    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_MANUAL).optional(),
     acceptedEnvelopeId: zId.optional(),
   })
   .superRefine((v, ctx) => {
@@ -154,3 +155,76 @@ export const zSalesOrderHandoff = z.strictObject({
 });
 export type SalesOrderHandoff = z.infer<typeof zSalesOrderHandoff>;
 export type SalesOrderHandoffLine = z.infer<typeof zSalesOrderHandoffLine>;
+
+// Bounded read-only sales-order facts for HR Stage 39C commission attribution (#10856).
+// Zero buyer PII (no buyer name/tax code/address/email); capped at 500 rows per call.
+export const CRM_SALES_ORDER_COMMISSION_FACTS_MAX = 500;
+
+export const zSalesOrderCommissionFactsQuery = z
+  .strictObject({
+    periodMonth: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM')
+      .optional(),
+    fromDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+      .optional(),
+    toDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+      .optional(),
+    issuerEntityId: z.uuid().optional(),
+    orderIds: z
+      .array(z.uuid())
+      .min(1)
+      .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
+      .optional(),
+    excludeOrderIds: z.array(z.uuid()).max(2000).optional(),
+    ownerUserIds: z.array(z.uuid()).min(1).max(500).optional(),
+    cursor: z
+      .strictObject({
+        orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+        orderId: z.uuid(),
+      })
+      .optional(),
+    includeCancelled: z.boolean().default(true),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
+      .default(CRM_SALES_ORDER_COMMISSION_FACTS_MAX),
+  })
+  .refine(
+    (v) =>
+      v.periodMonth !== undefined ||
+      (v.fromDate !== undefined && v.toDate !== undefined) ||
+      (v.orderIds !== undefined && v.orderIds.length > 0),
+    { message: 'periodMonth, fromDate/toDate, or orderIds is required' },
+  );
+export type SalesOrderCommissionFactsQuery = z.input<typeof zSalesOrderCommissionFactsQuery>;
+
+export const zSalesOrderCommissionFact = z.strictObject({
+  orderId: z.uuid(),
+  orderNumber: z.string(),
+  dealId: z.uuid(),
+  partyId: z.uuid(),
+  issuerEntityId: z.uuid().nullable(),
+  ownerUserId: z.uuid().nullable(),
+  createdBy: z.uuid().nullable(),
+  orderDate: z.string(),
+  status: z.enum(SALES_ORDER_STATUSES),
+  subtotal: z.string(),
+  vatAmount: z.string(),
+  total: z.string(),
+  confirmedAt: z.string(),
+  cancelledAt: z.string().nullable(),
+});
+export type SalesOrderCommissionFact = z.infer<typeof zSalesOrderCommissionFact>;
+
+export const zSalesOrderCommissionFactsResult = z.strictObject({
+  items: z.array(zSalesOrderCommissionFact),
+  truncated: z.boolean(),
+});
+export type SalesOrderCommissionFactsResult = z.infer<typeof zSalesOrderCommissionFactsResult>;

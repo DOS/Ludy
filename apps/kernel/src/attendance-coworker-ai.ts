@@ -52,6 +52,7 @@ export async function generateAttendanceAnomaliesBrief(
   const pendingCorrections = snapshot.pendingCorrections ?? [];
   const ytdOvertimeAlerts = snapshot.ytdOvertimeAlerts ?? [];
   const compensatoryWorkdayOverlaps = snapshot.compensatoryWorkdayOverlaps ?? [];
+  const kioskAnomalies = snapshot.kioskAnomalies ?? [];
   const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const baseInput = {
     month: snapshot.month,
@@ -61,6 +62,7 @@ export async function generateAttendanceAnomaliesBrief(
     ...(snapshot.annualCapHours !== undefined ? { annualCapHours: snapshot.annualCapHours } : {}),
     ytdOvertimeAlerts,
     compensatoryWorkdayOverlaps,
+    kioskAnomalies,
   };
 
   let result;
@@ -68,7 +70,8 @@ export async function generateAttendanceAnomaliesBrief(
     snapshot.anomalies.length === 0 &&
     pendingCorrections.length === 0 &&
     ytdOvertimeAlerts.length === 0 &&
-    compensatoryWorkdayOverlaps.length === 0
+    compensatoryWorkdayOverlaps.length === 0 &&
+    kioskAnomalies.length === 0
   ) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
   } else if (!ai.reader) {
@@ -109,6 +112,7 @@ export async function generateAttendanceAnomaliesBrief(
     ...(snapshot.annualCapHours !== undefined ? { annualCapHours: snapshot.annualCapHours } : {}),
     ytdOvertimeAlerts,
     compensatoryWorkdayOverlaps,
+    kioskAnomalies,
     summary: result.summary,
     highlights: result.highlights,
     ai: result.ai,

@@ -15,8 +15,11 @@ import {
   prepareCapture,
   recordingExtension,
   startBlocker,
+  stopReasonForUpload,
   type ChunkStore,
   type RecordingMeta,
+  type RecordingStopReason,
+  type RecordingWriter,
 } from '../src/index.ts';
 
 function memoryStore(): ChunkStore & { failAfter: number | null } {
@@ -90,6 +93,15 @@ describe('startBlocker (the consent gate)', () => {
   it('blocks without a title', () => {
     expect(startBlocker({ ...ok, title: '   ' })).toBe('title');
   });
+  it('fails closed on whitespace-only consentMethod and non-string/non-boolean inputs (#10406)', () => {
+    expect(startBlocker({ ...ok, consentMethod: '   ' })).toBe('consentMethod');
+    expect(startBlocker({ ...ok, consentMethod: '\t\n' })).toBe('consentMethod');
+    expect(startBlocker({ ...ok, title: null as unknown as string })).toBe('title');
+    expect(startBlocker({ ...ok, consentMethod: 123 as unknown as string })).toBe('consentMethod');
+    expect(startBlocker({ ...ok, consentAgreed: 'true' as unknown as boolean })).toBe('consentAgreed');
+    expect(startBlocker({ ...ok, consentAgreed: 1 as unknown as boolean })).toBe('consentAgreed');
+    expect(startBlocker(null as unknown as typeof ok)).toBe('title');
+  });
 });
 
 describe('clock', () => {
@@ -106,10 +118,51 @@ describe('clock', () => {
     c.restore(3_600_000);
     expect(c.elapsedMs(9_999_999)).toBe(3_600_000);
   });
-  it('formats mm:ss and h:mm:ss, and reports whole seconds of at least one', () => {
+  it('resists NaN, Infinity, negative, and backwards timestamps without poisoning banked time (#10406)', () => {
+    const c = createClock();
+    c.restore(Number.NaN);
+    expect(c.elapsedMs(1_000)).toBe(0);
+    c.restore(-5_000);
+    expect(c.elapsedMs(1_000)).toBe(0);
+    c.restore(Number.POSITIVE_INFINITY);
+    expect(c.elapsedMs(1_000)).toBe(0);
+
+    c.start(Number.NaN);
+    expect(c.elapsedMs(5_000)).toBe(0);
+    c.start(-100);
+    expect(c.elapsedMs(5_000)).toBe(0);
+
+    c.start(10_000);
+    expect(c.elapsedMs(Number.NaN)).toBe(0);
+    expect(c.elapsedMs(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(c.elapsedMs(-1)).toBe(0);
+    expect(c.elapsedMs(5_000)).toBe(0);
+    expect(c.elapsedMs(15_000)).toBe(5_000);
+
+    c.pause(Number.NaN);
+    expect(c.elapsedMs(20_000)).toBe(0);
+    c.resume(Number.NaN);
+    expect(c.elapsedMs(25_000)).toBe(0);
+    c.resume(20_000);
+    c.pause(28_000);
+    expect(c.elapsedMs(50_000)).toBe(8_000);
+    c.resume(30_000);
+    c.pause(25_000);
+    expect(c.elapsedMs(50_000)).toBe(8_000);
+  });
+  it('formats mm:ss and h:mm:ss, returns 00:00 for non-finite or non-positive inputs, and reports whole seconds of at least one', () => {
+    expect(formatClock(0)).toBe('00:00');
+    expect(formatClock(-5_000)).toBe('00:00');
+    expect(formatClock(Number.NaN)).toBe('00:00');
+    expect(formatClock(Number.POSITIVE_INFINITY)).toBe('00:00');
+    expect(formatClock(Number.NEGATIVE_INFINITY)).toBe('00:00');
     expect(formatClock(65_000)).toBe('01:05');
     expect(formatClock(3_725_000)).toBe('1:02:05');
     expect(lengthSecondsOf(0)).toBe(1);
+    expect(lengthSecondsOf(-5000)).toBe(1);
+    expect(lengthSecondsOf(Number.NaN)).toBe(1);
+    expect(lengthSecondsOf(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(lengthSecondsOf(Number.NEGATIVE_INFINITY)).toBe(1);
     expect(lengthSecondsOf(3_599_600)).toBe(3600);
   });
 });
@@ -173,6 +226,203 @@ describe('a recording on the device', () => {
     expect(await store.list('acme:u1')).toHaveLength(0);
     expect(await store.chunks('r1')).toHaveLength(0);
   });
+
+  it('does not advance chunkCount when store.put fails inside addChunk (#9992)', async () => {
+    const store = memoryStore();
+    const writer = await beginRecording(store, base);
+    await writer.addChunk(new Blob(['a']), 5000);
+    expect(writer.meta().chunkCount).toBe(1);
+
+    const origPut = store.put;
+    let failNextPut = true;
+    store.put = (meta) => {
+      if (failNextPut) {
+        failNextPut = false;
+        return Promise.reject(new Error('QuotaExceededError'));
+      }
+      return origPut(meta);
+    };
+
+    await expect(writer.addChunk(new Blob(['b']), 10_000)).rejects.toThrow('QuotaExceededError');
+    expect(writer.meta().chunkCount).toBe(1);
+    expect(writer.meta().elapsedMs).toBe(5000);
+    expect((await store.list('acme:u1'))[0]?.chunkCount).toBe(1);
+
+    // Retrying the failed chunk reuses the uncommitted seq cleanly and advances metadata once persisted.
+    await writer.addChunk(new Blob(['b']), 10_000);
+    expect(writer.meta().chunkCount).toBe(2);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    const recovered = await assembleRecording(store, writer.meta());
+    expect(new TextDecoder().decode(await recovered!.file.arrayBuffer())).toBe('ab');
+  });
+
+  it('serializes concurrent markStopped calls behind a pending addChunk write (#9992)', async () => {
+    const store = memoryStore();
+    let releaseAppend: () => void = () => undefined;
+    let releaseStoppedPut: () => void = () => undefined;
+    let signalAppendStarted: () => void = () => undefined;
+    let signalStoppedPutStarted: () => void = () => undefined;
+    const appendStarted = new Promise<void>((resolve) => {
+      signalAppendStarted = resolve;
+    });
+    const stoppedPutStarted = new Promise<void>((resolve) => {
+      signalStoppedPutStarted = resolve;
+    });
+    const origAppend = store.append;
+    const origPut = store.put;
+
+    const writer = await beginRecording(store, base);
+
+    store.append = async (id, seq, chunk) => {
+      const gate = new Promise<void>((resolve) => {
+        releaseAppend = resolve;
+      });
+      signalAppendStarted();
+      await gate;
+      await origAppend(id, seq, chunk);
+    };
+    let postBeginPutCount = 0;
+    store.put = async (meta) => {
+      postBeginPutCount += 1;
+      if (postBeginPutCount === 2) {
+        // Hold markStopped's own queued store.put (put #2) while letting addChunk's store.put (put #1) finish.
+        const gate = new Promise<void>((resolve) => {
+          releaseStoppedPut = resolve;
+        });
+        signalStoppedPutStarted();
+        await gate;
+      }
+      await origPut(meta);
+    };
+
+    const chunkPromise = writer.addChunk(new Blob(['x']), 5000);
+    await appendStarted;
+
+    let firstResolved = false;
+    let secondResolved = false;
+    const firstStop = writer.markStopped('user').then(() => {
+      firstResolved = true;
+    });
+    const secondStop = writer.markStopped('mic_lost').then(() => {
+      secondResolved = true;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(writer.meta().stopped).toBe('user');
+    expect(firstResolved).toBe(false);
+    expect(secondResolved).toBe(false);
+
+    releaseAppend();
+    await chunkPromise;
+    await stoppedPutStarted;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(firstResolved).toBe(false);
+    expect(secondResolved).toBe(false);
+
+    releaseStoppedPut();
+    await Promise.all([firstStop, secondStop]);
+    expect(postBeginPutCount).toBe(2);
+    expect(firstResolved).toBe(true);
+    expect(secondResolved).toBe(true);
+    const [saved] = await store.list('acme:u1');
+    expect(saved?.chunkCount).toBe(1);
+    expect(saved?.stopped).toBe('user');
+  });
+
+  it('preserves stopped when markStopped runs while addChunk store.put is in flight (#9992)', async () => {
+    const store = memoryStore();
+    let releaseChunkPut: () => void = () => undefined;
+    let signalChunkPutStarted: () => void = () => undefined;
+    const chunkPutStarted = new Promise<void>((resolve) => {
+      signalChunkPutStarted = resolve;
+    });
+    let holdFirstChunkPut = true;
+    const origPut = store.put;
+    const writer = await beginRecording(store, base);
+
+    store.put = async (meta) => {
+      if (holdFirstChunkPut && meta.chunkCount === 1 && meta.stopped === undefined) {
+        holdFirstChunkPut = false;
+        const gate = new Promise<void>((resolve) => {
+          releaseChunkPut = resolve;
+        });
+        signalChunkPutStarted();
+        await gate;
+      }
+      await origPut(meta);
+    };
+
+    const chunkPromise = writer.addChunk(new Blob(['x']), 5000);
+    await chunkPutStarted;
+    const stopPromise = writer.markStopped('user');
+    releaseChunkPut();
+    await Promise.all([chunkPromise, stopPromise]);
+
+    expect(writer.meta().chunkCount).toBe(1);
+    expect(writer.meta().stopped).toBe('user');
+    const [saved] = await store.list('acme:u1');
+    expect(saved?.chunkCount).toBe(1);
+    expect(saved?.stopped).toBe('user');
+  });
+
+  it('keeps elapsedMs finite and monotonic across out-of-order or non-finite addChunk and touch calls (#10406)', async () => {
+    const store = memoryStore();
+    const writer = await beginRecording(store, base);
+    await writer.addChunk(new Blob(['a']), 10_000);
+    await writer.addChunk(new Blob(['b']), 4_000);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    await writer.addChunk(new Blob(['c']), Number.NaN);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    await writer.addChunk(new Blob(['d']), Number.POSITIVE_INFINITY);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    await writer.addChunk(new Blob(['e']), -500);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    await writer.touch(Number.NaN);
+    await writer.touch(Number.POSITIVE_INFINITY);
+    await writer.touch(-100);
+    expect(writer.meta().elapsedMs).toBe(10_000);
+    await writer.touch(15_000);
+    expect(writer.meta().elapsedMs).toBe(15_000);
+  });
+
+  it('returns null from assembleRecording for 0-byte or non-Blob chunks and sanitizes meetingId in filenames (#10406)', async () => {
+    const emptyOnlyStore: ChunkStore = {
+      ...memoryStore(),
+      chunks: async () => [new Blob([]), undefined as unknown as Blob, new Blob([])],
+    };
+    const meta: RecordingMeta = { ...base, meetingId: '../bad/id\\name\r\n 1', elapsedMs: 5_000, chunkCount: 2, updatedAt: 10 };
+    expect(await assembleRecording(emptyOnlyStore, meta)).toBeNull();
+
+    const mixedStore: ChunkStore = {
+      ...memoryStore(),
+      chunks: async () => [undefined as unknown as Blob, new Blob([]), new Blob(['ok'])],
+    };
+    const assembled = await assembleRecording(mixedStore, meta);
+    expect(assembled).not.toBeNull();
+    expect(assembled?.file.name).toBe('meeting-.._bad_id_name___1.webm');
+    expect(await assembled!.file.text()).toBe('ok');
+
+    const emptyIdAssembled = await assembleRecording(mixedStore, { ...meta, meetingId: '' });
+    expect(emptyIdAssembled?.file.name).toBe('meeting-unknown.webm');
+  });
+});
+
+describe('stopReasonForUpload (#10406)', () => {
+  it('returns undefined for user stop, preserves valid stop reason codes, and falls back to unknown for corrupt values', () => {
+    expect(stopReasonForUpload({ stopped: 'user' })).toBeUndefined();
+    expect(stopReasonForUpload({})).toBe('unknown');
+    expect(stopReasonForUpload({ stopped: 'mic_lost' })).toBe('mic_lost');
+    expect(stopReasonForUpload({ stopped: 'tab_closed' })).toBe('tab_closed');
+    expect(stopReasonForUpload({ stopped: 'permission_lost' })).toBe('permission_lost');
+    expect(stopReasonForUpload({ stopped: 'storage_full' })).toBe('storage_full');
+    expect(stopReasonForUpload({ stopped: 'left_screen' })).toBe('left_screen');
+    expect(stopReasonForUpload({ stopped: 'unknown' })).toBe('unknown');
+    expect(stopReasonForUpload({ stopped: 'corrupt_code' as unknown as RecordingStopReason })).toBe('unknown');
+    expect(stopReasonForUpload({ stopped: '' as unknown as RecordingStopReason })).toBe('unknown');
+    expect(stopReasonForUpload({ stopped: 42 as unknown as RecordingStopReason })).toBe('unknown');
+  });
 });
 
 describe('heartbeat', () => {
@@ -189,18 +439,30 @@ describe('heartbeat', () => {
 });
 
 describe('prepareCapture (setup order and cleanup, issue #2581 review finding 1)', () => {
-  function rig(opts: { unmountAfter?: 'stream' | 'meeting' | 'begin'; failAt?: 'store' | 'stream' | 'meeting' | 'recorder' | 'begin' } = {}) {
+  function rig(
+    opts: {
+      unmountAfter?: 'store' | 'stream' | 'meeting' | 'begin' | 'wakeLock';
+      failAt?: 'store' | 'stream' | 'meeting' | 'recorder' | 'begin' | 'wakeLock';
+      abortBegin?: (writer: RecordingWriter) => Promise<void> | void;
+      tracks?: Array<{ stop(): void }>;
+      wakeLockRelease?: () => unknown;
+    } = {},
+  ) {
     const log: string[] = [];
     let gone = false;
+    let wakeLockCalls = 0;
     const maybeLeave = (at: string) => {
       if (opts.unmountAfter === at) gone = true;
     };
     const track = { stop: () => void log.push('track.stop') };
-    const stream = { getTracks: () => [track] };
+    const stream = { getTracks: () => opts.tracks ?? [track] };
     const recorder = { state: 'inactive', stop: () => void log.push('recorder.stop') };
     const writer = { meta: () => ({}) as RecordingMeta, addChunk: () => Promise.resolve(), touch: () => Promise.resolve(), markStopped: () => Promise.resolve() };
     const deps = {
-      openStore: () => (opts.failAt === 'store' ? Promise.reject(new Error('idb')) : Promise.resolve()),
+      openStore: async () => {
+        if (opts.failAt === 'store') throw new Error('idb');
+        maybeLeave('store');
+      },
       getStream: async () => {
         if (opts.failAt === 'stream') throw new Error('denied');
         log.push('stream');
@@ -224,16 +486,33 @@ describe('prepareCapture (setup order and cleanup, issue #2581 review finding 1)
         maybeLeave('begin');
         return writer;
       },
-      wakeLock: () => Promise.resolve({ release: () => (log.push('wake.release'), Promise.resolve()) }),
+      ...(opts.abortBegin ? { abortBegin: opts.abortBegin } : {}),
+      wakeLock: async () => {
+        wakeLockCalls += 1;
+        if (opts.failAt === 'wakeLock') throw new Error('NotAllowedError');
+        maybeLeave('wakeLock');
+        return {
+          release: () => {
+            log.push('wake.release');
+            return (opts.wakeLockRelease ? opts.wakeLockRelease() : Promise.resolve()) as Promise<void>;
+          },
+        };
+      },
       unmounted: () => gone,
     };
-    return { deps, log };
+    return { deps, log, writer, getWakeLockCalls: () => wakeLockCalls };
   }
 
   it('hands back a ready capture and releases nothing', async () => {
     const { deps, log } = rig();
     expect((await prepareCapture(deps)).status).toBe('ready');
     expect(log).toEqual(['stream', 'meeting', 'recorder', 'begin']);
+  });
+
+  it('leaving the screen while opening the store aborts before requesting the microphone (#10406)', async () => {
+    const { deps, log } = rig({ unmountAfter: 'store' });
+    expect((await prepareCapture(deps)).status).toBe('aborted');
+    expect(log).toEqual([]);
   });
 
   it('leaving the screen after the microphone is open creates no meeting and stops the tracks', async () => {
@@ -249,7 +528,7 @@ describe('prepareCapture (setup order and cleanup, issue #2581 review finding 1)
   });
 
   it('leaving the screen at the last step releases the tracks and the wake lock', async () => {
-    const { deps, log } = rig({ unmountAfter: 'begin' });
+    const { deps, log } = rig({ unmountAfter: 'wakeLock' });
     expect((await prepareCapture(deps)).status).toBe('aborted');
     expect(log).toContain('track.stop');
     expect(log).toContain('wake.release');
@@ -271,6 +550,81 @@ describe('prepareCapture (setup order and cleanup, issue #2581 review finding 1)
     const { deps, log } = rig({ failAt });
     expect(await prepareCapture(deps)).toMatchObject({ status: 'failed', reason: 'setup' });
     expect(log).toContain('track.stop');
+  });
+
+  it('invokes abortBegin when unmounted after begin without requesting wakeLock and swallows abortBegin errors (#9992, #10406)', async () => {
+    const abortedWith: unknown[] = [];
+    const { deps, log, writer, getWakeLockCalls } = rig({
+      unmountAfter: 'begin',
+      abortBegin: async (w) => {
+        abortedWith.push(w);
+        log.push('abortBegin');
+        throw new Error('cleanup failed');
+      },
+    });
+    expect((await prepareCapture(deps)).status).toBe('aborted');
+    expect(abortedWith).toEqual([writer]);
+    expect(getWakeLockCalls()).toBe(0);
+    expect(log).toEqual(['stream', 'meeting', 'recorder', 'begin', 'track.stop', 'abortBegin']);
+  });
+
+  it('invokes abortBegin when unmounted after wakeLock and guards non-thenable or rejecting wakeLock.release() (#10406)', async () => {
+    const abortedWith: unknown[] = [];
+    const { deps, log, writer } = rig({
+      unmountAfter: 'wakeLock',
+      wakeLockRelease: () => undefined,
+      abortBegin: async (w) => {
+        abortedWith.push(w);
+        log.push('abortBegin');
+      },
+    });
+    expect((await prepareCapture(deps)).status).toBe('aborted');
+    expect(abortedWith).toEqual([writer]);
+    expect(log).toEqual(['stream', 'meeting', 'recorder', 'begin', 'track.stop', 'wake.release', 'abortBegin']);
+
+    const rejectingRig = rig({
+      unmountAfter: 'wakeLock',
+      wakeLockRelease: () => Promise.reject(new Error('release failed')),
+    });
+    expect((await prepareCapture(rejectingRig.deps)).status).toBe('aborted');
+    expect(rejectingRig.log).toContain('wake.release');
+  });
+
+  it('stops every remaining media track even when an earlier track.stop() throws (#10406)', async () => {
+    const stopped: string[] = [];
+    const { deps } = rig({
+      unmountAfter: 'stream',
+      tracks: [
+        {
+          stop: () => {
+            stopped.push('t1');
+            throw new Error('track 1 exploded');
+          },
+        },
+        {
+          stop: () => {
+            stopped.push('t2');
+          },
+        },
+      ],
+    });
+    expect((await prepareCapture(deps)).status).toBe('aborted');
+    expect(stopped).toEqual(['t1', 't2']);
+  });
+
+  it('invokes abortBegin when wakeLock rejects and swallows abortBegin errors (#9992)', async () => {
+    const abortedWith: unknown[] = [];
+    const { deps, log, writer } = rig({
+      failAt: 'wakeLock',
+      abortBegin: (w) => {
+        abortedWith.push(w);
+        log.push('abortBegin');
+        throw new Error('sync cleanup failed');
+      },
+    });
+    expect(await prepareCapture(deps)).toMatchObject({ status: 'failed', reason: 'setup' });
+    expect(abortedWith).toEqual([writer]);
+    expect(log).toEqual(['stream', 'meeting', 'recorder', 'begin', 'track.stop', 'abortBegin']);
   });
 });
 
@@ -476,6 +830,536 @@ describe('createIndexedDbChunkStore legacy migration (#3966)', () => {
       expect(await store.list('acme:u1')).toEqual([]);
       expect(fake.deleted).toEqual([]);
       expect(fake.databases.get(LEGACY_RECORDINGS_DB_NAME)?.recordings.has('rec-keep')).toBe(true);
+    } finally {
+      globalThis.IDBKeyRange = originalKeyRange;
+    }
+  });
+});
+
+interface MockDbHandle {
+  closed: boolean;
+  triggerVersionChange(): void;
+  triggerClose(): void;
+}
+
+function createRecoverableFakeIdb(openBehaviors: Array<'ok' | 'error' | 'blocked' | 'blocked-then-late-success' | 'sync-throw'>) {
+  const recordings = new Map<string, RecordingMeta>();
+  const handles: MockDbHandle[] = [];
+  let openCalls = 0;
+
+  const factory = {
+    databases: async () => [{ name: RECORDINGS_DB_NAME, version: 1 }],
+    deleteDatabase: () => ({ onsuccess: null, onerror: null, onblocked: null }),
+    open: () => {
+      openCalls += 1;
+      const behavior = openBehaviors.shift() ?? 'ok';
+      if (behavior === 'sync-throw') throw new Error('SecurityError');
+      let dbClosed = false;
+      const storeNames = new Set(['recordings', 'chunks']);
+      const db = {
+        onversionchange: null as (() => void) | null,
+        onclose: null as (() => void) | null,
+        close: () => {
+          dbClosed = true;
+        },
+        objectStoreNames: { contains: (s: string) => storeNames.has(s) },
+        createObjectStore: (s: string) => {
+          storeNames.add(s);
+          return {};
+        },
+        transaction: () => {
+          if (dbClosed) throw new Error('InvalidStateError: database connection is closing');
+          const tx = {
+            oncomplete: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+            onabort: null as (() => void) | null,
+            error: null as Error | null,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: undefined as unknown, error: null, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+                queueMicrotask(() => {
+                  req.result = [...recordings.values()];
+                  req.onsuccess?.();
+                  queueMicrotask(() => tx.oncomplete?.());
+                });
+                return req;
+              },
+              put: (value: RecordingMeta) => {
+                const req = { result: undefined as unknown, error: null, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+                queueMicrotask(() => {
+                  recordings.set(value.id, value);
+                  req.onsuccess?.();
+                  queueMicrotask(() => tx.oncomplete?.());
+                });
+                return req;
+              },
+            }),
+          };
+          return tx;
+        },
+      };
+      const handle: MockDbHandle = {
+        get closed() {
+          return dbClosed;
+        },
+        triggerVersionChange: () => {
+          db.onversionchange?.();
+        },
+        triggerClose: () => {
+          dbClosed = true;
+          db.onclose?.();
+        },
+      };
+      handles.push(handle);
+      const req = {
+        result: db,
+        error: behavior === 'error' ? new Error('TransientOpenError') : null,
+        onupgradeneeded: null as (() => void) | null,
+        onsuccess: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onblocked: null as (() => void) | null,
+      };
+      queueMicrotask(() => {
+        if (behavior === 'error') {
+          req.onerror?.();
+        } else if (behavior === 'blocked') {
+          req.onblocked?.();
+        } else if (behavior === 'blocked-then-late-success') {
+          req.onblocked?.();
+          queueMicrotask(() => req.onsuccess?.());
+        } else {
+          req.onsuccess?.();
+        }
+      });
+      return req;
+    },
+  };
+
+  return {
+    factory: factory as unknown as IDBFactory,
+    handles,
+    get openCalls() {
+      return openCalls;
+    },
+  };
+}
+
+describe('createIndexedDbChunkStore connection recovery (#9992)', () => {
+  const sampleMeta: RecordingMeta = {
+    id: 'rec-1',
+    scope: 'acme:u1',
+    meetingId: 'm1',
+    title: 'Họp nhóm',
+    kind: 'audio',
+    mimeType: 'audio/webm',
+    startedAt: 100,
+    elapsedMs: 5000,
+    chunkCount: 1,
+    updatedAt: 200,
+  };
+
+  it('opens lazily and recovers after onversionchange closes the previous connection', async () => {
+    const fake = createRecoverableFakeIdb(['ok', 'ok']);
+    const store = createIndexedDbChunkStore(fake.factory);
+    expect(fake.openCalls).toBe(0);
+
+    await store.put(sampleMeta);
+    expect(fake.openCalls).toBe(1);
+    expect(fake.handles[0]?.closed).toBe(false);
+
+    fake.handles[0]!.triggerVersionChange();
+    expect(fake.handles[0]?.closed).toBe(true);
+
+    const rows = await store.list('acme:u1');
+    expect(fake.openCalls).toBe(2);
+    expect(rows.map((r) => r.id)).toEqual(['rec-1']);
+  });
+
+  it('re-opens and succeeds after an unexpected db.onclose event', async () => {
+    const fake = createRecoverableFakeIdb(['ok', 'ok']);
+    const store = createIndexedDbChunkStore(fake.factory);
+    await store.put(sampleMeta);
+    expect(fake.openCalls).toBe(1);
+
+    fake.handles[0]!.triggerClose();
+    const rows = await store.list('acme:u1');
+    expect(fake.openCalls).toBe(2);
+    expect(rows.map((r) => r.id)).toEqual(['rec-1']);
+  });
+
+  it('rejects cleanly on open.onblocked, closes any late handle, and recovers on the next call', async () => {
+    const fake = createRecoverableFakeIdb(['blocked-then-late-success', 'ok']);
+    const store = createIndexedDbChunkStore(fake.factory);
+
+    await expect(store.put(sampleMeta)).rejects.toThrow(/blocked/i);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.handles[0]?.closed).toBe(true);
+
+    await store.put(sampleMeta);
+    expect(fake.openCalls).toBe(2);
+    expect((await store.list('acme:u1')).map((r) => r.id)).toEqual(['rec-1']);
+  });
+
+  it('recovers after a transient open.onerror and after a synchronous factory.open throw', async () => {
+    const fake = createRecoverableFakeIdb(['error', 'sync-throw', 'ok']);
+    const store = createIndexedDbChunkStore(fake.factory);
+
+    await expect(store.list('acme:u1')).rejects.toThrow('TransientOpenError');
+    await expect(store.list('acme:u1')).rejects.toThrow('SecurityError');
+    await store.put(sampleMeta);
+    expect(fake.openCalls).toBe(3);
+    expect((await store.list('acme:u1')).map((r) => r.id)).toEqual(['rec-1']);
+  });
+});
+
+describe('createIndexedDbChunkStore hardening (#10406)', () => {
+  it('migrates legacy recordings atomically in one readwrite transaction without a separate readonly probe', async () => {
+    const originalKeyRange = globalThis.IDBKeyRange;
+    const txModesOnNewDb: IDBTransactionMode[] = [];
+    const legacyMeta: RecordingMeta = {
+      id: 'rec-legacy',
+      scope: 'acme:u1',
+      meetingId: 'm-legacy',
+      title: 'Legacy meeting',
+      kind: 'audio',
+      mimeType: 'audio/webm',
+      startedAt: 100,
+      elapsedMs: 5_000,
+      chunkCount: 1,
+      updatedAt: 200,
+    };
+    const fake = createFakeIdbFactory({
+      [LEGACY_RECORDINGS_DB_NAME]: {
+        recordings: new Map([['rec-legacy', legacyMeta]]),
+        chunks: new Map([['rec-legacy:0', { id: 'rec-legacy', seq: 0, chunk: new Blob(['legacy']) }]]),
+      },
+      [RECORDINGS_DB_NAME]: {
+        recordings: new Map(),
+        chunks: new Map(),
+      },
+    });
+    const origOpen = fake.factory.open.bind(fake.factory);
+    const wrappedFactory = {
+      ...fake.factory,
+      open: (name: string, version?: number) => {
+        const req = version === undefined ? origOpen(name) : origOpen(name, version);
+        if (name === RECORDINGS_DB_NAME) {
+          const db = req.result;
+          const origTx = db.transaction.bind(db);
+          db.transaction = ((stores: string | Iterable<string>, mode?: IDBTransactionMode) => {
+            txModesOnNewDb.push(mode ?? 'readonly');
+            return mode === undefined ? origTx(stores) : origTx(stores, mode);
+          }) as typeof db.transaction;
+        }
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    globalThis.IDBKeyRange = { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) } as unknown as typeof IDBKeyRange;
+    try {
+      const store = createIndexedDbChunkStore(wrappedFactory);
+      const list = await store.list('acme:u1');
+      expect(list.map((m) => m.id)).toEqual(['rec-legacy']);
+      // First tx is the single atomic readwrite migration tx; second tx is store.list() readonly tx.
+      expect(txModesOnNewDb).toEqual(['readwrite', 'readonly']);
+    } finally {
+      globalThis.IDBKeyRange = originalKeyRange;
+    }
+  });
+
+  it('aborts openLegacyDb on onupgradeneeded when absent without creating an empty DB or calling deleteDatabase', async () => {
+    const deleted: string[] = [];
+    let legacyUpgradeAborted = false;
+    let legacyCreated = false;
+    const factory = {
+      // Simulate environments where indexedDB.databases() is unavailable.
+      deleteDatabase: (name: string) => {
+        deleted.push(name);
+        return { onsuccess: null, onerror: null, onblocked: null };
+      },
+      open: (name: string) => {
+        if (name === LEGACY_RECORDINGS_DB_NAME) {
+          const db = {
+            close: () => undefined,
+            objectStoreNames: { contains: () => false },
+          };
+          const req = {
+            result: db,
+            error: null as Error | null,
+            transaction: {
+              abort: () => {
+                legacyUpgradeAborted = true;
+              },
+            },
+            onupgradeneeded: null as ((event: IDBVersionChangeEvent) => void) | null,
+            onsuccess: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+            onblocked: null as (() => void) | null,
+          };
+          queueMicrotask(() => {
+            req.onupgradeneeded?.({ oldVersion: 0, newVersion: 1 } as unknown as IDBVersionChangeEvent);
+            if (legacyUpgradeAborted) {
+              req.error = new Error('AbortError');
+              req.onerror?.();
+            } else {
+              legacyCreated = true;
+              req.onsuccess?.();
+            }
+          });
+          return req;
+        }
+        const storeNames = new Set(['recordings', 'chunks']);
+        const db = {
+          onversionchange: null,
+          onclose: null,
+          close: () => undefined,
+          objectStoreNames: { contains: (s: string) => storeNames.has(s) },
+          createObjectStore: (s: string) => (storeNames.add(s), {}),
+          transaction: () => {
+            const tx = {
+              oncomplete: null as (() => void) | null,
+              onerror: null as (() => void) | null,
+              onabort: null as (() => void) | null,
+              error: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const req = { result: [] as unknown[], error: null, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+                  queueMicrotask(() => {
+                    req.onsuccess?.();
+                    queueMicrotask(() => tx.oncomplete?.());
+                  });
+                  return req;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const store = createIndexedDbChunkStore(factory);
+    expect(await store.list('acme:u1')).toEqual([]);
+    expect(legacyUpgradeAborted).toBe(true);
+    expect(legacyCreated).toBe(false);
+    expect(deleted).toEqual([]);
+  });
+
+  it('aborts transaction in run() when work(tx) throws synchronously before rethrowing', async () => {
+    let txAborted = false;
+    const factory = {
+      databases: async () => [{ name: RECORDINGS_DB_NAME, version: 1 }],
+      deleteDatabase: () => ({ onsuccess: null, onerror: null, onblocked: null }),
+      open: () => {
+        const db = {
+          onversionchange: null,
+          onclose: null,
+          close: () => undefined,
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx = {
+              oncomplete: null as (() => void) | null,
+              onerror: null as (() => void) | null,
+              onabort: null as (() => void) | null,
+              error: new Error('AbortError'),
+              abort: () => {
+                txAborted = true;
+                queueMicrotask(() => tx.onabort?.());
+              },
+              objectStore: () => ({
+                put: () => {
+                  throw new Error('DataCloneError');
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const store = createIndexedDbChunkStore(factory);
+    await expect(
+      store.put({
+        id: 'r1',
+        scope: 'acme:u1',
+        meetingId: 'm1',
+        title: 'Test',
+        kind: 'audio',
+        mimeType: 'audio/webm',
+        startedAt: 1,
+        elapsedMs: 0,
+        chunkCount: 0,
+        updatedAt: 1,
+      }),
+    ).rejects.toThrow('DataCloneError');
+    expect(txAborted).toBe(true);
+  });
+
+  it('awaits transaction completion in list() and chunks(), filters corrupt rows, and sorts chunks numerically', async () => {
+    const originalKeyRange = globalThis.IDBKeyRange;
+    const b0 = new Blob(['zero']);
+    const b1 = new Blob(['one']);
+    const b2 = new Blob(['two']);
+    let releaseTxComplete: () => void = () => undefined;
+    let signalGetAllSucceeded: () => void = () => undefined;
+    let getAllSucceeded = new Promise<void>((resolve) => {
+      signalGetAllSucceeded = resolve;
+    });
+    const resetGetAllGate = () => {
+      getAllSucceeded = new Promise<void>((resolve) => {
+        signalGetAllSucceeded = resolve;
+      });
+    };
+
+    const recordingsData: unknown[] = [
+      null,
+      { id: 'r-late', scope: 'acme:u1', meetingId: 'm2', title: 'Late', kind: 'audio', mimeType: 'audio/webm', startedAt: 200, elapsedMs: 1_000, chunkCount: 1, updatedAt: 200 },
+      { id: 'r-nan', scope: 'acme:u1', meetingId: 'm3', title: 'NaN', kind: 'audio', mimeType: 'audio/webm', startedAt: Number.NaN, elapsedMs: 1_000, chunkCount: 1, updatedAt: 200 },
+      { id: 'r-early', scope: 'acme:u1', meetingId: 'm1', title: 'Early', kind: 'audio', mimeType: 'audio/webm', startedAt: 100, elapsedMs: 1_000, chunkCount: 1, updatedAt: 200 },
+      { scope: 'acme:u1' },
+    ];
+    const chunksData: unknown[] = [
+      null,
+      { id: 'r1', seq: 2, chunk: b2 },
+      { id: 'r1', seq: 1, chunk: undefined },
+      { id: 'r1', seq: 1, chunk: 'not-a-blob' },
+      { id: 'r1', seq: 0, chunk: b0 },
+      { id: 'r1', seq: 1, chunk: b1 },
+    ];
+
+    const factory = {
+      databases: async () => [{ name: RECORDINGS_DB_NAME, version: 1 }],
+      deleteDatabase: () => ({ onsuccess: null, onerror: null, onblocked: null }),
+      open: () => {
+        const db = {
+          onversionchange: null,
+          onclose: null,
+          close: () => undefined,
+          objectStoreNames: { contains: () => true },
+          transaction: (stores: string[]) => {
+            const tx = {
+              mode: 'readonly' as IDBTransactionMode,
+              abort: () => undefined,
+              oncomplete: null as (() => void) | null,
+              onerror: null as (() => void) | null,
+              onabort: null as (() => void) | null,
+              error: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const req = { result: undefined as unknown, error: null, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+                  queueMicrotask(() => {
+                    req.result = stores.includes('recordings') ? recordingsData : chunksData;
+                    req.onsuccess?.();
+                    releaseTxComplete = () => tx.oncomplete?.();
+                    signalGetAllSucceeded();
+                  });
+                  return req;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    globalThis.IDBKeyRange = { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) } as unknown as typeof IDBKeyRange;
+    try {
+      const store = createIndexedDbChunkStore(factory);
+
+      let listResolved = false;
+      const listPromise = store.list('acme:u1').then((rows) => {
+        listResolved = true;
+        return rows;
+      });
+      await getAllSucceeded;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(listResolved).toBe(false);
+      releaseTxComplete();
+      const listed = await listPromise;
+      expect(listed.map((r) => r.id)).toEqual(['r-early', 'r-late', 'r-nan']);
+
+      resetGetAllGate();
+      let chunksResolved = false;
+      const chunksPromise = store.chunks('r1').then((rows) => {
+        chunksResolved = true;
+        return rows;
+      });
+      await getAllSucceeded;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chunksResolved).toBe(false);
+      releaseTxComplete();
+      const chunks = await chunksPromise;
+      expect(chunks).toEqual([b0, b1, b2]);
+    } finally {
+      globalThis.IDBKeyRange = originalKeyRange;
+    }
+  });
+
+  it('does not hang on minimal readonly IDB test doubles that omit tx lifecycle methods and never fire tx.oncomplete', async () => {
+    const originalKeyRange = globalThis.IDBKeyRange;
+    const sampleBlob = new Blob(['ok']);
+    const sampleMeta: RecordingMeta = {
+      id: 'r1',
+      scope: 'acme:u1',
+      meetingId: 'm1',
+      title: 'Minimal mock',
+      kind: 'audio',
+      mimeType: 'audio/webm',
+      startedAt: 10,
+      elapsedMs: 1_000,
+      chunkCount: 1,
+      updatedAt: 10,
+    };
+    const factory = {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null,
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            error: null,
+            objectStore: (name: string) => ({
+              getAll: () => {
+                const req = {
+                  result: name === 'recordings' ? [sampleMeta] : [{ id: 'r1', seq: 0, chunk: sampleBlob }],
+                  onsuccess: null as (() => void) | null,
+                  onerror: null as (() => void) | null,
+                };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const req = { result: db, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    globalThis.IDBKeyRange = { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) } as unknown as typeof IDBKeyRange;
+    try {
+      const store = createIndexedDbChunkStore(factory);
+      expect((await store.list('acme:u1')).map((m) => m.id)).toEqual(['r1']);
+      expect(await store.chunks('r1')).toEqual([sampleBlob]);
     } finally {
       globalThis.IDBKeyRange = originalKeyRange;
     }

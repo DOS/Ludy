@@ -4,10 +4,11 @@
 // receipt (the money handed back) pre-filled and dated today; both are proposals a person approves, nothing is posted here. Every role reads; owners, admins and members start a voucher. A household has no staff advances,
 // so the screen does not mount this card for one.
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AdvanceSettleCandidate, StaffAdvance, StaffAdvances } from '@ludy/kernel-contract';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdvanceSettlePanel } from '../components/advance-settle-panel.tsx';
@@ -115,10 +116,22 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
   const canSettle = canEnterVoucher(org.data?.role);
   return (
     <section aria-labelledby="overview-staff-advances" className="mt-8" data-testid="staff-advances">
-      <h2 id="overview-staff-advances" className="text-sm font-semibold">
-        {t('title')}
-      </h2>
-      <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 id="overview-staff-advances" className="text-sm font-semibold">
+            {t('title')}
+          </h2>
+          <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+        </div>
+        <Link
+          to="/$slug/accounting/advances"
+          params={{ slug }}
+          className={buttonVariants({ variant: 'outline', size: 'sm', className: 'min-h-11 md:min-h-0' })}
+          data-testid="staff-advances-open-workspace"
+        >
+          {t('openWorkspace')}
+        </Link>
+      </div>
       <Card className="mt-3 block p-4">
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />

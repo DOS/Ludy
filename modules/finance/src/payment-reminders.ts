@@ -40,6 +40,7 @@ import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext }
 import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
+import { orgBookCurrency, orgLocale } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   REMINDER_REPEAT_DAYS,
@@ -116,8 +117,8 @@ export interface CustomerBounds {
   entriesTo?: string;
   // At most this many customers are read, the largest balances first, and at most `documents` of their invoices, newest first (the cash forecast bounds its reads). `seen.documents` is
   // set to how many invoice rows the read found (the limit is one more than `documents`, so a caller can tell the bound was hit); only `documents` of them are laid under the balances.
-  customers: number;
-  documents: number;
+  customers?: number;
+  documents?: number;
   seen?: { documents: number };
 }
 
@@ -143,7 +144,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
       .innerJoin('ludy_finance.journal_entry as je', (join) => join.onRef('je.org_id', '=', 'l.org_id').onRef('je.id', '=', 'l.entry_id'))
       .where('je.entry_date', '<=', bounds.entriesTo);
   }
-  if (bounds !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
+  if (bounds?.customers !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
   if (typeof only === 'string') {
     balances = balances.where(
       sql<boolean>`coalesce(x.duplicate_of, x.id) = coalesce((SELECT p.duplicate_of FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${only}::uuid), ${only}::uuid)`,
@@ -167,26 +168,29 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .where('d.org_id', '=', ctx.orgId)
     .where('d.legal_entity_id', '=', entity)
     .where('d.direction', '=', 'sale')
-    .where('v.document_id', 'is', null)
+    .$if(bounds?.entriesTo === undefined, (q) => q.where('v.document_id', 'is', null))
     .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ANY(${sql.val(ids)}::uuid[])`)
-    // As of a day: the invoice is dated and its own entry is posted by then, the same boundary the balance above uses.
+    // As of a day: the invoice is dated and its own entry is posted by then, and not voided on or before that day, the same boundary the balance above uses.
     .$if(bounds?.entriesTo !== undefined, (q) =>
       q
+        .where(
+          sql<boolean>`(v.document_id IS NULL OR (v.reversal_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry rv WHERE rv.org_id = v.org_id AND rv.id = v.reversal_entry_id AND rv.entry_date > ${bounds?.entriesTo ?? ''}::date)))`,
+        )
         .where('d.invoice_date', '<=', bounds?.entriesTo ?? '')
         .where(
           sql<boolean>`exists (select 1 from ludy_finance.journal_entry e where e.org_id = d.org_id and e.source_type = 'finance.purchase_document' and e.source_id = d.id and e.entry_date <= ${bounds?.entriesTo ?? ''})`,
         ),
     )
-    .$if(bounds !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
+    .$if(bounds?.documents !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
     .execute();
   if (bounds?.seen) bounds.seen.documents = invoiceRows.length;
-  const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
+  const shownInvoiceRows = bounds?.documents !== undefined ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
   // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
   // and the balance settles them first.
-  const room = bounds ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
+  const room = bounds?.documents !== undefined ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
   const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
   const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
-  if (hit && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
+  if (hit && bounds?.seen && bounds.documents !== undefined) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();
   if (openingRows.length > 0) {
     const currency = await bookCurrency(ctx);
@@ -424,8 +428,7 @@ async function lastReminders(ctx: QueryContext, entity: string, partyIds: readon
 
 // The currency every amount of the books is in.
 export async function bookCurrency(ctx: QueryContext): Promise<string> {
-  const row = await ctx.trx.selectFrom('ludy_kernel.tenant').select('base_currency').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-  return row.base_currency;
+  return orgBookCurrency(ctx);
 }
 
 const STAGE_RANK: Record<ReminderStage, number> = { overdue: 0, due: 1, pre_due_3d: 2 };
@@ -437,6 +440,7 @@ function summary(
   currency: string,
   last: LastReminderInfo | undefined,
   zalo: ZaloAvailability,
+  localizationPack = 'vn',
 ): PaymentReminderCustomer {
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
@@ -450,7 +454,7 @@ function summary(
     level,
     stage,
     noticeLevel: trueNoticeLevel,
-    lang: reminderLang(invoices),
+    lang: reminderLang(invoices, localizationPack),
     invoiceCount: invoices.length,
     daysOverdue: Math.max(...invoices.map((i) => i.daysOverdue)),
     total: totalOf(invoices),
@@ -488,13 +492,13 @@ export const paymentRemindersList = defineQuery({
         a.partyId.localeCompare(b.partyId),
     );
     const shown = filtered.slice(0, PAYMENT_REMINDER_CUSTOMERS_MAX);
-    const currency = await bookCurrency(ctx);
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
     const book = currency.trim().toUpperCase();
     const shownIds = shown.map((c) => c.partyId);
     const [last, zalo] = await Promise.all([lastReminders(ctx, entity, shownIds), zaloAvailability(ctx, shownIds)]);
     return zPaymentReminderList.parse({
       currency,
-      customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo)),
+      customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack)),
       more: filtered.length > shown.length,
       termsDays: orgSetting.termsDays,
       preDueDays: orgSetting.preDueDays,
@@ -588,14 +592,15 @@ export const paymentReminderDraft = defineQuery({
     const stageInvoices = customer && stage ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || !stage || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
-    const [currency, org, lastMap, zalo, payToList] = await Promise.all([
-      bookCurrency(ctx),
+    const [locale, org, lastMap, zalo, payToList] = await Promise.all([
+      orgLocale(ctx),
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
       zaloAvailability(ctx, [customer.partyId]),
       payToOptions(ctx, entity),
     ]);
-    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo);
+    const currency = locale.baseCurrency;
+    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
     const inVnd = currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
@@ -731,7 +736,8 @@ export const paymentReminderSend = defineCommand({
         throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
       }
     }
-    const lang = reminderLang(stageInvoices);
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const lang = reminderLang(stageInvoices, localizationPack);
     const org = await orgName(ctx, entity);
     const customerName = oneLine(customer.name);
     const trustedGreetingCustomer = isSafeReminderDisplayName(customerName) ? [customerName] : [];
@@ -831,7 +837,6 @@ export const paymentReminderSend = defineCommand({
       chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
       memoCode = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level, day: today });
     }
-    const currency = await bookCurrency(ctx);
     const book = currency.trim().toUpperCase();
     const sentBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
 

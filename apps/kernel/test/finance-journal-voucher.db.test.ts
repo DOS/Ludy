@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -29,6 +30,18 @@ suite('general journal vouchers (#888)', () => {
   let vendor = '';
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+
+  let adInvoiceSourceMock: any = null;
+  const mockAdsInvoicePostingSource = {
+    name: 'ads.invoice.posting_source',
+    input: z.any(),
+    access: ['owner', 'admin', 'member'],
+    risk: 'R0',
+    handler: async () => {
+      if (!adInvoiceSourceMock) throw new Error('Not found');
+      return adInvoiceSourceMock;
+    }
+  } as any;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -78,7 +91,7 @@ suite('general journal vouchers (#888)', () => {
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, mockAdsInvoicePostingSource] });
 
     const owner = await person('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
@@ -207,5 +220,143 @@ suite('general journal vouchers (#888)', () => {
         await c.query('COMMIT');
       }),
     ).rejects.toThrow(/must be posted as a journal entry dated 2026-10-31/);
+  });
+  it('requires explicit supplierPartyId, converts foreign currency via decimal string rate, and refuses duplicates (Refs #9174, #9521, #9564)', async () => {
+    // Create a Meta party in the org; server must NEVER silently name-match it when supplierPartyId is omitted.
+    const metaPartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Meta Platforms')`, [o.orgId, metaPartyId]);
+    });
+
+    const adInvoiceId = randomUUID();
+    adInvoiceSourceMock = {
+      currency: 'VND',
+      amount: '500000',
+      legalEntityId: null,
+      provider: 'meta_ads',
+      expenseAccountCode: '6421',
+      externalInvoiceId: 'INV-9174',
+      month: '2026-10',
+      issueDate: '2026-10-31',
+      invoiceType: 'invoice',
+    };
+
+    // Omitting supplierPartyId must fail with PARTY_REQUIRED (422) rather than fuzzy-matching 'Meta Platforms'.
+    await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toMatchObject({ code: 'PARTY_REQUIRED', status: 422 });
+
+    // A supplierPartyId that does not belong to ctx.orgId must fail with PARTY_NOT_FOUND (404).
+    await expect(request({ adInvoicePosting: { adInvoiceId, supplierPartyId: randomUUID() } } as any)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+
+    // Explicit supplierPartyId succeeds and posts TK 331 against the confirmed party.
+    const req = await request({ adInvoicePosting: { adInvoiceId, supplierPartyId: metaPartyId } } as any);
+    const approved = await approve(req.proposalId);
+    expect(approved.code).toMatch(/^NVK00\d+$/);
+
+    const linkRows = await admin(async (c) => (await c.query('SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = $1 AND ad_invoice_id = $2', [o.orgId, adInvoiceId])).rows);
+    expect(linkRows[0]?.journal_voucher_id).toBe(approved.voucherId);
+
+    const lines = await admin(async (c) => (await c.query('SELECT account_code, party_id, debit::text, credit::text FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [approved.journalEntryId])).rows);
+    expect(lines).toEqual([
+      { account_code: '6421', party_id: null, debit: '500000.0000', credit: '0.0000' },
+      { account_code: '331', party_id: metaPartyId, debit: '0.0000', credit: '500000.0000' },
+    ]);
+
+    await expect(request({ adInvoicePosting: { adInvoiceId, supplierPartyId: metaPartyId } } as any)).rejects.toMatchObject({ code: 'AD_INVOICE_ALREADY_POSTED' });
+
+    // Foreign-currency ad invoice converts amount * decimal-string rate with ROUND_HALF_UP.
+    const fxInvoiceId = randomUUID();
+    adInvoiceSourceMock = {
+      currency: 'USD',
+      amount: '100',
+      legalEntityId: null,
+      provider: 'meta_ads',
+      expenseAccountCode: '6421',
+      externalInvoiceId: 'INV-9564-USD',
+      month: '2026-10',
+      issueDate: '2026-10-31',
+      invoiceType: 'invoice',
+    };
+    await expect(request({ adInvoicePosting: { adInvoiceId: fxInvoiceId, supplierPartyId: metaPartyId } } as any)).rejects.toMatchObject({ code: 'AD_INVOICE_RATE_REQUIRED', status: 422 });
+    const fxReq = await request({ adInvoicePosting: { adInvoiceId: fxInvoiceId, supplierPartyId: metaPartyId, rate: '25400.5' } } as any);
+    const fxApproved = await approve(fxReq.proposalId);
+    const fxLines = await admin(async (c) => (await c.query('SELECT account_code, party_id, debit::text, credit::text FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [fxApproved.journalEntryId])).rows);
+    expect(fxLines).toEqual([
+      { account_code: '6421', party_id: null, debit: '2540050.0000', credit: '0.0000' },
+      { account_code: '331', party_id: metaPartyId, debit: '0.0000', credit: '2540050.0000' },
+    ]);
+  });
+
+  it('picks effective-dated default expense account (6421 under TT133 vs 6418 under TT99) via booksOn() (Refs #9671)', async () => {
+    const switchOwner = await person('switch-owner');
+    const { orgId: switchOrgId } = await createOrg(rt, asUser(switchOwner), `Switch Org ${randomUUID().slice(0, 6)}`);
+    const supplierId = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`, [switchOrgId]);
+      const leId = rows[0]!.id;
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Google Asia Pacific')`, [switchOrgId, supplierId]);
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt133', '2026.1', '2026-01-01'), ($1, $2, 'tt99', '2026.1', '2027-01-01')`,
+        [switchOrgId, leId],
+      );
+    });
+
+    const requestInSwitchOrg = (adInvoiceId: string) =>
+      rt.execute<{ proposalId: string }>(
+        'kernel.proposal.request',
+        { command: 'finance.journal_voucher.record', input: { adInvoicePosting: { adInvoiceId, supplierPartyId: supplierId } } },
+        { actor: asUser(switchOwner), orgId: switchOrgId, idempotencyKey: randomUUID() },
+      );
+
+    const approveInSwitchOrg = async (proposalId: string) => {
+      const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(switchOwner), orgId: switchOrgId });
+      return rt.execute<{ journalEntryId: string; voucherId: string; code: string }>(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: detail.revision },
+        { actor: asMfa(switchOwner), orgId: switchOrgId },
+      );
+    };
+
+    // Before 2027-01-01 switch: TT133 -> default expense account 6421
+    const preSwitchInvoiceId = randomUUID();
+    adInvoiceSourceMock = {
+      currency: 'VND',
+      amount: '400000',
+      legalEntityId: null,
+      provider: 'google_ads',
+      expenseAccountCode: null,
+      externalInvoiceId: 'INV-PRE-TT99',
+      month: '2026-12',
+      issueDate: '2026-12-15',
+      invoiceType: 'invoice',
+    };
+    const preReq = await requestInSwitchOrg(preSwitchInvoiceId);
+    const preApproved = await approveInSwitchOrg(preReq.proposalId);
+    const preLines = await admin(async (c) => (await c.query('SELECT account_code, debit::text, credit::text FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [preApproved.journalEntryId])).rows);
+    expect(preLines).toEqual([
+      { account_code: '6421', debit: '400000.0000', credit: '0.0000' },
+      { account_code: '331', debit: '0.0000', credit: '400000.0000' },
+    ]);
+
+    // On/after 2027-01-01 switch: TT99 -> default expense account 6418
+    const postSwitchInvoiceId = randomUUID();
+    adInvoiceSourceMock = {
+      currency: 'VND',
+      amount: '600000',
+      legalEntityId: null,
+      provider: 'google_ads',
+      expenseAccountCode: null,
+      externalInvoiceId: 'INV-POST-TT99',
+      month: '2027-01',
+      issueDate: '2027-01-15',
+      invoiceType: 'invoice',
+    };
+    const postReq = await requestInSwitchOrg(postSwitchInvoiceId);
+    const postApproved = await approveInSwitchOrg(postReq.proposalId);
+    const postLines = await admin(async (c) => (await c.query('SELECT account_code, debit::text, credit::text FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [postApproved.journalEntryId])).rows);
+    expect(postLines).toEqual([
+      { account_code: '6418', debit: '600000.0000', credit: '0.0000' },
+      { account_code: '331', debit: '0.0000', credit: '600000.0000' },
+    ]);
   });
 });

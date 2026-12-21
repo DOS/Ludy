@@ -369,7 +369,7 @@ function normalizeJobTitle(raw: string): string | undefined {
 }
 
 // Mirror of normalizePartyWebsite from @ludy/kernel-contract (packages/agent does not depend on kernel-contract).
-function isPrivateOrReservedHostname(hostname: string): boolean {
+export function isPrivateOrReservedHostname(hostname: string): boolean {
   let end = hostname.length;
   while (end > 0 && hostname[end - 1] === '.') end -= 1;
   const host = hostname.slice(0, end).toLowerCase();

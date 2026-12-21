@@ -170,15 +170,23 @@ export const zHrApprovalDelegationList = z.strictObject({
 });
 export type HrApprovalDelegationList = z.input<typeof zHrApprovalDelegationList>;
 
+export const zHrApprovalManagedEntity = z.object({
+  id: zId,
+  name: z.string(),
+});
+export type HrApprovalManagedEntity = z.infer<typeof zHrApprovalManagedEntity>;
+
 export const zHrApprovalDelegationListResult = z.object({
   todayVn: zLocalDate,
   items: z.array(zHrApprovalDelegationView),
   memberOptions: z.array(zHrApprovalMemberOption),
+  managedEntities: z.array(zHrApprovalManagedEntity).optional(),
 });
 export type HrApprovalDelegationListResult = z.infer<typeof zHrApprovalDelegationListResult>;
 
 export const zHrApprovalDelegationCreate = z
   .strictObject({
+    legalEntityId: zId.optional(),
     delegatorUserId: zId.optional(),
     delegateUserId: zId,
     startsOn: zLocalDate,

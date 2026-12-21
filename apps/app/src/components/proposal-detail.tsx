@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageProposalKind, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, isInflow, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -16,6 +16,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
+import { AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
@@ -402,9 +403,24 @@ export function VoucherCard({
   const t = useTranslations('inboxDetail');
   const root = useTranslations();
   const f = useFormat();
-  const journal = previewVoucherJournal(voucher);
+  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo') });
   const pending = attribution?.pending ?? code === null;
   const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
+  const feeSettlement = voucher.lines.length === 1 ? voucher.feeSettlement : undefined;
+  const feeControlAccount = voucher.lines[0]?.account ?? (isInflow(voucher.type) ? '131' : '331');
+  const feeFormula = feeSettlement
+    ? isInflow(voucher.type)
+      ? t('voucherFeeFormulaAr', {
+          cashAccount: voucher.cashAccount,
+          feeAccount: feeSettlement.feeAccount,
+          controlAccount: feeControlAccount,
+        })
+      : t('voucherFeeFormulaAp', {
+          cashAccount: voucher.cashAccount,
+          feeAccount: feeSettlement.feeAccount,
+          controlAccount: feeControlAccount,
+        })
+    : null;
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="voucher-card">
       <CardProposalHeader
@@ -444,6 +460,33 @@ export function VoucherCard({
           </div>
         )}
       </div>
+      {feeSettlement && feeFormula && (
+        <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fee-settlement">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium text-subtle-foreground">{t('voucherFeeTitle')}</p>
+            <Badge
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal text-left font-mono text-xs"
+              data-testid="voucher-fee-formula"
+            >
+              {feeFormula}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-foreground tabular-nums">
+            <span>{t('voucherFeeBankAmount', { amount: f.money(voucher.total) })}</span>
+            <span className="font-medium text-warning">
+              {t('voucherFeeAmount', {
+                account: accountName(feeSettlement.feeAccount)
+                  ? `${feeSettlement.feeAccount} ${accountName(feeSettlement.feeAccount)}`
+                  : feeSettlement.feeAccount,
+                amount: f.money(feeSettlement.feeAmount),
+              })}
+            </span>
+            <span>{t('voucherFeeInvoiceAmount', { amount: f.money(feeSettlement.invoiceOpenAmount) })}</span>
+          </div>
+          {voucher.lines[0]?.memo && <p className="text-muted-foreground">{voucher.lines[0].memo}</p>}
+        </div>
+      )}
       {fxLines.length > 0 && (
         <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fx-settlements">
           <p className="font-medium text-subtle-foreground">{t('voucherFxTitle')}</p>
@@ -819,11 +862,14 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   // A general journal voucher (NVK, #888) is approved as shown too.
   const journalVoucher = item?.journalVoucher ?? null;
   const journalVoucherCode = (journalVoucher && item?.status === 'executed' && item.result?.voucherCode) || null;
+  // Standalone TK 141 employee advance request & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
+  const advanceRequest = item?.advanceRequest ?? null;
+  const expenseClaim = item?.expenseClaim ?? null;
   // What an AI coworker asks to do in an Engage line (E4 #3863): approved as shown, on its own card, like an ads change.
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
-  const engageHidden = item !== undefined && engage === null && isEngageProposalKind(item.kind);
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || ads || issue || engage !== null || engageHidden;
+  const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -1050,6 +1096,16 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             {t('approveJournalVoucher')}
           </Button>
         )}
+        {item.canApprove && advanceRequest && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveAdvanceRequest')}
+          </Button>
+        )}
+        {item.canApprove && expenseClaim && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveExpenseClaim')}
+          </Button>
+        )}
         {item.canApprove && ads && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {adsLaunch ? t(adsHeldOnly ? 'approveCampaignHeldOnly' : 'approveCampaignLaunch', { amount: f.money(adsLaunch.amount, adsLaunch.currency) }) : adsManage ? t('approveAdsManage', { amount: f.money(adsManage.amount, adsManage.currency) }) : t('approveAds')}
@@ -1142,7 +1198,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           ? journalVoucherCode
             ? t('journalVoucherSubtitlePosted', { code: journalVoucherCode, date: f.date(journalVoucher.date) })
             : t('journalVoucherSubtitle', { date: f.date(journalVoucher.date) })
-          : ads
+          : advanceRequest
+            ? t('advanceRequestSubtitle', { name: advanceRequest.partyName, date: f.date(advanceRequest.date) })
+            : expenseClaim
+              ? t('expenseClaimSubtitle', { name: expenseClaim.partyName, date: f.date(expenseClaim.date) })
+              : ads
             ? t(adsLaunch ? (adsHeldOnly ? 'adsLaunchHeldSubtitle' : 'adsLaunchSubtitle') : adsManage ? 'adsManageSubtitle' : 'adsSubtitle')
             : issue
               ? t('issueSubtitle')
@@ -1207,7 +1267,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       <StepUpDialog
         open={stepUp}
-        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
+        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
         onVerified={retryApproval}
         onCancel={() => approve.reset()}
         returnFocus={() => approveRef.current}
@@ -1318,6 +1378,24 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             proposalId={item.id}
             attribution={{ pending, requestedByAgent: item.requestedByAgent, requestedByMcp: item.requestedByMcp }}
           />
+        </div>
+      )}
+      {advanceRequest && (
+        <div className="mb-6">
+          {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
+          {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+            <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
+          )}
+          <AdvanceRequestProposalCard advance={advanceRequest} slug={slug} accountName={accountName} pending={pending} />
+        </div>
+      )}
+      {expenseClaim && (
+        <div className="mb-6">
+          {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
+          {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+            <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
+          )}
+          <ExpenseClaimProposalCard claim={expenseClaim} slug={slug} accountName={accountName} pending={pending} />
         </div>
       )}
       {ads && (

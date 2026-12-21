@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
+import { MEETING_TITLE_MAX, cleanTemplateText, type MeetingDetail, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -18,12 +20,13 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
-import { MeetingResults, memberLabel } from '../components/meeting-results.tsx';
+import { MeetingResults, isMeetingResultsAccessRevokedError, memberLabel } from '../components/meeting-results.tsx';
 import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
 import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
 import { MeetingBrief } from '../components/meeting-brief.tsx';
+import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { MeetingContextHistory } from '../components/meeting-context-history.tsx';
 import { MeetingTitleSuggest } from '../components/meeting-title.tsx';
@@ -52,9 +55,12 @@ import { MeetingSpeakingStyle } from '../components/meeting-speaking-style.tsx';
 import { MeetingTalkTime } from '../components/meeting-talk-time.tsx';
 import { MeetingTrackerHits } from '../components/meeting-trackers.tsx';
 import { MeetingTranscript, clock } from '../components/meeting-transcript.tsx';
-import { MeetingMiniPlayer } from '../components/meeting-mini-player.tsx';
+import {
+  MeetingMiniPlayer,
+  selectVisibleMiniPlayerChapters,
+  type MiniPlayerChapter,
+} from '../components/meeting-mini-player.tsx';
 import { SmoothDisclosure } from '../components/smooth-disclosure.tsx';
-import type { MeetingDetail, TranscriptRedacted } from '@ludy/kernel-contract';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { RoadmapSignalModal } from '../components/roadmap-signal-modal.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -62,6 +68,7 @@ import { RecordingStoppedNote } from '../components/recording-stopped.tsx';
 import { Empty, ErrorText, PageCanvas, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
 import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -69,6 +76,7 @@ import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } 
 import { toast } from '../lib/toast.ts';
 import type { TranscriptFocus } from '../lib/transcript-focus.ts';
 import { createVideoTicketPlayer, videoStreamUrl, type VideoTicketPlayer } from '../lib/video-ticket.ts';
+import { startSafeViewTransition } from '../lib/view-transition.ts';
 import '../styles/meetings-detail-ux.css';
 
 const LG_DESKTOP_QUERY = '(min-width: 64rem)';
@@ -82,10 +90,226 @@ const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
+export function canRenameMeeting(isRecorder: boolean, orgRole: string | undefined): boolean {
+  return isRecorder && Boolean(orgRole && orgRole !== 'viewer');
+}
+
+export function MeetingTitleRename({
+  meetingId,
+  title,
+  canRename,
+}: {
+  meetingId: string;
+  title: string;
+  canRename: boolean;
+}) {
+  const t = useTranslations('meetings.detail');
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(title);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasRenamingRef = useRef(false);
+  const wasRenamePendingRef = useRef(false);
+  const renameInFlightRef = useRef(false);
+  const prevRef = useRef({ meetingId, title });
+  const errorId = useId();
+
+  const renameMutation = useMutation({
+    mutationFn: (nextTitle: string) => orpc.meetings.rename.call({ meetingId, title: nextTitle }),
+    onSettled: () => {
+      renameInFlightRef.current = false;
+    },
+    onSuccess: (res) => {
+      const savedTitle = typeof res?.title === 'string' ? res.title : cleanTemplateText(titleDraft);
+      prevRef.current = { meetingId, title: savedTitle };
+      setTitleDraft(savedTitle);
+      setValidationError(null);
+      setRenaming(false);
+      queryClient.setQueryData<MeetingDetail>(
+        orpc.meetings.get.queryOptions({ input: { meetingId } }).queryKey,
+        (old) => (old ? { ...old, title: savedTitle } : old),
+      );
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
+      toast(t('renamed'), 'success');
+    },
+  });
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    if (prev.meetingId !== meetingId || prev.title !== title) {
+      wasRenamingRef.current = false;
+      prevRef.current = { meetingId, title };
+      setTitleDraft(title);
+      setValidationError(null);
+      setRenaming(false);
+      renameMutation.reset();
+    }
+  }, [meetingId, title, renameMutation.reset]);
+
+  useEffect(() => {
+    if (renaming) {
+      wasRenamingRef.current = true;
+      inputRef.current?.focus();
+    } else if (wasRenamingRef.current) {
+      wasRenamingRef.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [renaming]);
+
+  useEffect(() => {
+    if (renameMutation.isPending) {
+      wasRenamePendingRef.current = true;
+    } else if (wasRenamePendingRef.current) {
+      wasRenamePendingRef.current = false;
+      if (renameMutation.error && renaming) {
+        inputRef.current?.focus();
+      }
+    }
+  }, [renameMutation.isPending, renameMutation.error, renaming]);
+
+  if (!canRename) return null;
+
+  const cleaned = cleanTemplateText(titleDraft);
+  const isEmpty = cleaned === '';
+  const isTooLong = cleaned.length > MEETING_TITLE_MAX;
+  const errorText =
+    validationError ??
+    (isTooLong
+      ? t('renameTooLong', { max: String(MEETING_TITLE_MAX) })
+      : renameMutation.error
+        ? errorMessage(renameMutation.error)
+        : null);
+
+  const openRename = () => {
+    setTitleDraft(title);
+    setValidationError(null);
+    renameMutation.reset();
+    setRenaming(true);
+  };
+
+  const cancelRename = () => {
+    if (renameMutation.isPending) return;
+    setTitleDraft(title);
+    setValidationError(null);
+    renameMutation.reset();
+    setRenaming(false);
+  };
+
+  const submitRename = () => {
+    if (renameMutation.isPending || renameInFlightRef.current) return;
+    if (isEmpty) {
+      setValidationError(t('renameEmpty'));
+      inputRef.current?.focus();
+      return;
+    }
+    if (isTooLong) {
+      setValidationError(t('renameTooLong', { max: String(MEETING_TITLE_MAX) }));
+      inputRef.current?.focus();
+      return;
+    }
+    setValidationError(null);
+    if (cleaned === cleanTemplateText(title)) {
+      setRenaming(false);
+      return;
+    }
+    renameInFlightRef.current = true;
+    renameMutation.mutate(cleaned);
+  };
+
+  if (!renaming) {
+    return (
+      <Button
+        ref={triggerRef}
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={false}
+        aria-label={t('renameAria', { title })}
+        onClick={openRename}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-button"
+      >
+        {t('renameButton')}
+      </Button>
+    );
+  }
+
+  return (
+    <form
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+      data-testid="meeting-rename-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submitRename();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !isImeComposing(e) && !renameMutation.isPending) {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelRename();
+        }
+      }}
+    >
+      <Input
+        ref={inputRef}
+        aria-label={t('renameInputLabel')}
+        value={titleDraft}
+        maxLength={MEETING_TITLE_MAX + 50}
+        disabled={renameMutation.isPending}
+        aria-invalid={Boolean(errorText) || undefined}
+        {...(errorText ? { 'aria-describedby': errorId } : {})}
+        onChange={(e) => {
+          setTitleDraft(e.target.value);
+          if (validationError) setValidationError(null);
+          if (renameMutation.error) renameMutation.reset();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isImeComposing(e)) {
+            e.preventDefault();
+            submitRename();
+          }
+        }}
+        className="min-w-44 max-w-full flex-1 sm:w-64 max-md:min-h-11"
+        data-testid="meeting-rename-input"
+      />
+      <Button
+        type="submit"
+        size="sm"
+        loading={renameMutation.isPending}
+        disabled={isEmpty || isTooLong || renameMutation.isPending}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-save"
+      >
+        {t('renameSave')}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={renameMutation.isPending}
+        onClick={cancelRename}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-cancel"
+      >
+        {t('renameCancel')}
+      </Button>
+      {errorText && (
+        <div className="basis-full">
+          <ErrorText id={errorId}>{errorText}</ErrorText>
+        </div>
+      )}
+    </form>
+  );
+}
+
 export function MeetingDetailSkeleton({ label }: { label: string }) {
   return (
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
-      <div data-testid="meeting-detail-skeleton" aria-busy="true" className="meetings-detail-root min-w-0 space-y-6">
+      <div data-testid="meeting-detail-skeleton" aria-busy="true" className="meetings-detail-root meetings-shimmer min-w-0 space-y-6">
         <span className="sr-only">{label}</span>
         <div className="mb-3">
           <Skeleton className="h-5 w-32" />
@@ -171,7 +395,9 @@ interface MeetingSyncedMediaColumnProps {
   videoLoading: boolean;
   audioError: string | null;
   videoError: string | null;
+  onVideoLoaded: () => void;
   rate: PlaybackRate;
+  chapters: readonly MiniPlayerChapter[];
   onRateChange: (rate: PlaybackRate) => void;
   onTranscriptSeek: (second: number) => void;
   canHaveDraftRedactions: boolean;
@@ -200,7 +426,9 @@ function MeetingSyncedMediaColumn({
   videoLoading,
   audioError,
   videoError,
+  onVideoLoaded,
   rate,
+  chapters,
   onRateChange,
   onTranscriptSeek,
   canHaveDraftRedactions,
@@ -286,6 +514,9 @@ function MeetingSyncedMediaColumn({
       <MeetingMiniPlayer
         key={`mini-player-${id}`}
         containerRef={miniPlayerRef}
+        shortcutScopeRef={sidePaneRef}
+        shortcutsEnabled={showMediaAndTranscript}
+        chapters={chapters}
         audioRef={audioRef}
         videoRef={videoRef}
         hasAudioSource={Boolean(audioUrl)}
@@ -347,6 +578,7 @@ function MeetingSyncedMediaColumn({
                       onLoadedMetadata={() => {
                         applyRate(rate, [videoRef.current]);
                         videoPlayer.current?.mediaLoaded();
+                        onVideoLoaded();
                       }}
                       onError={() => videoPlayer.current?.mediaError()}
                     />
@@ -403,8 +635,11 @@ export function MeetingDetailPage() {
   });
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
-    setActiveTab(next);
     syncMeetingDetailTabUrl(next);
+    if (next === activeTab) return;
+    startSafeViewTransition(() => {
+      setActiveTab(next);
+    });
   };
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -511,8 +746,14 @@ export function MeetingDetailPage() {
   const labelsQuery = useQuery({ ...orpc.meetings.label.list.queryOptions({ input: { meetingId: id } }), enabled: isRecorder });
   const ownNotesQuery = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: id } }), staleTime: 5 * 60_000, refetchOnWindowFocus: false, enabled: isRecorder });
   const transcriptData = transcriptQuery.data;
-  const resultsData = resultsQuery.data;
+  const resultsData =
+    resultsQuery.error && isMeetingResultsAccessRevokedError(resultsQuery.error) ? undefined : resultsQuery.data;
   const chaptersData = chaptersQuery.data;
+  const visibleChaptersData = chaptersQuery.error ? undefined : chaptersData;
+  const miniPlayerChapters = useMemo(
+    () => selectVisibleMiniPlayerChapters(visibleChaptersData, isRecorder, id),
+    [visibleChaptersData, isRecorder, id],
+  );
   const hasAnyPublished = Boolean(
     transcriptData?.segments.some((s) => s.stage === 'published') ||
       (resultsData?.published !== null && resultsData?.published !== undefined) ||
@@ -545,10 +786,13 @@ export function MeetingDetailPage() {
     setAudioLoading(false);
     setVideoLoading(false);
     let createdAudioUrl: string | null = null;
+    let localVideoPlayer: VideoTicketPlayer | null = null;
+    const audioController = new AbortController();
 
     // Video is fetched after the audio finishes: the server allows one large transfer per member at a time.
     const loadVideo = () => {
-      if (!active || !meeting?.hasVideo) return;
+      if (!active) return;
+      if (!meeting?.hasVideo) return;
       setVideoLoading(true);
       setVideoError(null);
       // No download into memory: a ticket, then the <video> streams ranges from the kernel by itself.
@@ -560,11 +804,12 @@ export function MeetingDetailPage() {
           if (active) setVideoError(err instanceof Error && err.message === 'VIDEO_TICKET_INVALID' ? t('detail.videoPlayFailed') : errorMessage(err));
         },
       });
+      localVideoPlayer = player;
       videoPlayer.current = player;
       player
         .start()
         .then((url) => {
-          if (active) setVideoUrl(url);
+          if (active && url) setVideoUrl(url);
         })
         .catch((err: unknown) => {
           if (active) setVideoError(errorMessage(err));
@@ -577,12 +822,10 @@ export function MeetingDetailPage() {
     if (meeting?.hasAudio) {
       setAudioLoading(true);
       setAudioError(null);
-      apiFetch(`/api/meetings/${meeting.id}/audio`)
-        .then((res) => {
-          return res.blob();
-        })
+      apiFetch(`/api/meetings/${meeting.id}/audio`, { signal: audioController.signal })
+        .then((res) => (active ? res.blob() : null))
         .then((blob) => {
-          if (active) {
+          if (active && blob) {
             createdAudioUrl = URL.createObjectURL(blob);
             setAudioUrl(createdAudioUrl);
           }
@@ -591,7 +834,8 @@ export function MeetingDetailPage() {
           if (active) setAudioError(errorMessage(err));
         })
         .finally(() => {
-          if (active) setAudioLoading(false);
+          if (!active) return;
+          setAudioLoading(false);
           loadVideo();
         });
     }
@@ -600,8 +844,11 @@ export function MeetingDetailPage() {
 
     return () => {
       active = false;
-      videoPlayer.current?.stop();
-      videoPlayer.current = null;
+      audioController.abort();
+      localVideoPlayer?.stop();
+      if (videoPlayer.current === localVideoPlayer) {
+        videoPlayer.current = null;
+      }
       if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
     };
   }, [meeting?.id, meeting?.hasAudio, meeting?.hasVideo]);
@@ -692,6 +939,7 @@ export function MeetingDetailPage() {
   const showLinks = activeTab === 'summary' || activeTab === 'settings';
   const hasSideWorkspace = Boolean(meeting.hasAudio || meeting.hasVideo || hasTranscript || meeting.isRecorder);
   const isTwoColumnDesktop = activeTab === 'summary' && hasSideWorkspace;
+  const allowManualRename = canRenameMeeting(meeting.isRecorder, orgQuery.data?.role);
 
   return (
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
@@ -701,10 +949,11 @@ export function MeetingDetailPage() {
           <span aria-hidden="true">&larr;</span> {t('detail.back')}
         </Link>
       </div>
-      <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root min-w-0 gap-0">
+      <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root meetings-detail-loaded min-w-0 gap-0">
         <EntityHeaderBar
-          className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6"
+          className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6 [&>div:first-child]:max-w-full [&>div:first-child]:flex-wrap [&>div:first-child>div]:min-w-0 [&>div:first-child>div]:max-w-full [&>div:first-child>div]:shrink"
           title={meeting.title}
+          {...(allowManualRename ? { badge: <MeetingTitleRename key={`title-rename-${id}`} meetingId={meeting.id} title={meeting.title} canRename={allowManualRename} /> } : {})}
           tabs={
             <TabsList variant="line" className="h-auto w-full max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
               <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="flex-none max-sm:whitespace-normal">
@@ -729,7 +978,7 @@ export function MeetingDetailPage() {
                 title={meeting.title}
                 language={meeting.language}
                 isRecorder={meeting.isRecorder}
-                results={resultsQuery.data}
+                results={resultsData}
                 className="max-md:min-h-11"
               />
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
@@ -794,8 +1043,8 @@ export function MeetingDetailPage() {
                 sourceLabel: meeting.title,
                 quoteExcerpt:
                   (
-                    resultsQuery.data?.published?.summary ||
-                    (meeting.isRecorder ? resultsQuery.data?.draft?.summary : '') ||
+                    resultsData?.published?.summary ||
+                    (meeting.isRecorder ? resultsData?.draft?.summary : '') ||
                     ''
                   ).slice(0, 1000) || null,
               }}
@@ -827,6 +1076,7 @@ export function MeetingDetailPage() {
               <RedactionNudge
                 count={!hasTranscriptDraft && !hasResultsDraft ? (redactCandidatesQuery.data?.candidates.length ?? 0) : 0}
                 truncated={redactCandidatesQuery.data?.truncated ?? false}
+                candidates={!hasTranscriptDraft && !hasResultsDraft ? redactCandidatesQuery.data?.candidates : undefined}
                 onOpen={() => {
                   setNudgeOrigin('detail');
                   setRedactionOpen(true);
@@ -854,6 +1104,9 @@ export function MeetingDetailPage() {
             <MeetingLive meetingId={id} liveNotes={meeting.liveNotes} isRecorder={meeting.isRecorder} />
             {/* What to bring to the next meeting of a series (#3543): the previous meeting's decisions, the open items, the linked customer's open deals, and Vy's few sentences on a click */}
             <MeetingBrief slug={slug} meetingId={id} />
+            {installedModules().includes('crm') && (
+              <PreMeetingBriefSection slug={slug} meetingId={id} canEdit={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')} />
+            )}
             <MeetingResults
               key={`results-${id}`}
               meetingId={id}
@@ -893,6 +1146,7 @@ export function MeetingDetailPage() {
                 doneRef,
                 redactedEpoch,
               }}
+              onJump={jumpTo}
             />
             {meeting.isRecorder && (
               <MeetingNotes
@@ -1099,7 +1353,9 @@ export function MeetingDetailPage() {
             videoLoading={videoLoading}
             audioError={audioError}
             videoError={videoError}
+            onVideoLoaded={() => setVideoError(null)}
             rate={rate}
+            chapters={miniPlayerChapters}
             onRateChange={pickRate}
             onTranscriptSeek={seekTo}
             canHaveDraftRedactions={canHaveDraftRedactions}
