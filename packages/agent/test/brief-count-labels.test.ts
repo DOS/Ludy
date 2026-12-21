@@ -177,3 +177,31 @@ describe('count labels: open gaps (#11333)', () => {
   it.todo('drops a count with a wording that is not on the list when the free text of the same fact writes the same number ("cả 2 bên đều chốt" for "signed: 1 of 3" with a title that says "2 bên") #11333');
   it.todo('reads a lone "một" before a wording as a count ("một hóa đơn quá hạn" for 2 overdue), it is also the article #11333');
 });
+
+describe('the honest sentences the Codex review of #11328 found dropped (#11388)', () => {
+  const CONTRACT_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+  const RECEIVABLE_3 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
+  it('reads "nghĩa vụ" as a head noun: a qualifier beside it wins, and alone it is the pending count', () => {
+    expect(briefFiguresPaired('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 2 nghĩa vụ chờ xử lý.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 2 nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(sentenceCountsOf('Còn 1 nghĩa vụ quá hạn')).toEqual([{ value: '1', classes: ['overdue'] }]);
+  });
+
+  it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+  });
+
+  it('reads "tổng" as a total of the signers, except beside a wording of documents with no signing wording', () => {
+    expect(briefFiguresPaired('Khách có tổng 2 hóa đơn.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 bên.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng bơ mới có 1 trên tổng 2 người đã ký.', [SIGN])).toBe(true);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'] }]);
+  });
+});

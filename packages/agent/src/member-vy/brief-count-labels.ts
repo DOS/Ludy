@@ -137,13 +137,32 @@ function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; l
 }
 
 // A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
-const NOUNS = new Set(['hoa don', 'invoices', 'invoice', 'bills', 'bill']);
+// "nghĩa vụ" (an obligation) is a head noun too: "1 nghĩa vụ quá hạn" is an overdue one (#11388).
+const NOUNS = new Set(['hoa don', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+
+// What a class is about: the people who sign a contract, or the documents and obligations of an account. A wording of one does not label a count of the other ("3 hóa đơn mở và hợp đồng đã ký xong": the contract is not
+// about the invoices) (#11388). 'unknown' is about neither.
+type Domain = 'signing' | 'documents';
+function domainOf(cls: SentenceClass): Domain | null {
+  if (cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing') return 'signing';
+  return cls === 'unknown' ? null : 'documents';
+}
+
+/** The classes of `classes` that are about what the `reference` classes are about; all of them when the reference is about nothing a domain names (fail closed). */
+export function keepSameDomain(reference: readonly SentenceClass[], classes: readonly SentenceClass[]): SentenceClass[] {
+  const domains = new Set(reference.map(domainOf).filter((domain): domain is Domain => domain !== null));
+  return domains.size === 0 ? [...classes] : classes.filter((cls) => domains.has(domainOf(cls) as Domain));
+}
 
 interface Found {
   readonly cls: SentenceClass;
   /** Words from the figure: 1 is the word next to it. */
   readonly distance: number;
   readonly noun: boolean;
+  /** A wording of an orphan stretch (see `orphanAfter`): read only where it is about what the rest of the window is about. */
+  readonly orphan?: boolean;
+  /** "tổng" on its own: a total of the signers, except where a wording of documents stands beside it and no signing wording does ("tổng 2 hóa đơn" is a total of invoices). */
+  readonly weak?: boolean;
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
@@ -153,7 +172,8 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
     const hit = phraseAt(tokens, at);
     if (hit === null) continue;
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun });
+    const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(weak ? { weak } : {}) });
   }
 }
 
@@ -176,7 +196,7 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (token.figure) return;
     if (hard(token)) break;
     const hit = token.barrier ? null : phraseAt(tokens, k);
-    if (hit !== null && !NOUNS.has(tokens.slice(k, k + hit.length).map((t) => t.text).join(' '))) found.push({ cls: hit.cls, distance: k - from + 1, noun: false });
+    if (hit !== null && !NOUNS.has(tokens.slice(k, k + hit.length).map((t) => t.text).join(' '))) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
   }
   out.push(...found);
 }
@@ -194,8 +214,17 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number, qua
   if (!near) orphanAfter(tokens, afterFrom, found);
   const ownAfter = found.some((hit) => !hit.noun);
   if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);
-  const qualifiers = found.filter((hit) => !hit.noun);
-  const classes = new Set<SentenceClass>((qualifiers.length > 0 ? qualifiers : found).map((hit) => hit.cls));
+  // The wordings of the window itself: "tổng" alone is no word of signing unless a signing wording stands beside it, and an orphan stretch counts only where it is about what the window is about.
+  const own = found.filter((hit) => hit.orphan !== true);
+  const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
+  const signingBeside = own.some((hit) => !hit.noun && hit.weak !== true && signingFamily(hit.cls));
+  const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls));
+  const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
+  const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
+  const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
+  const orphans = keepSameDomain(ownClasses, found.filter((hit) => hit.orphan === true).map((hit) => hit.cls));
+  // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
+  const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
   if (classes.size === 0) return [];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
