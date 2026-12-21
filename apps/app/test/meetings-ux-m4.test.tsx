@@ -455,7 +455,7 @@ describe('Meetings M4 CTA hierarchy, header actions, Ask Vy full width, and alig
     client.current.setQueryData(orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }).queryKey, OK_METER);
 
     const html = renderSsr(<MeetingAsk slug="acme" />, 'en');
-    expect(html).toContain('id="meeting-ask-input"');
+    expect(html).toContain('data-testid="meeting-ask-input"');
     expect(html).not.toContain('max-w-2xl');
   });
 

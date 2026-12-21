@@ -381,8 +381,8 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
       () =>
         testRouter.state.location.pathname === '/acme/meetings' &&
         testRouter.state.location.searchStr === '?tool=ask' &&
-        container.querySelector('#meeting-ask-input') !== null &&
-        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('#meeting-ask-input'),
+        container.querySelector('[data-testid="meeting-ask-input"]') !== null &&
+        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('[data-testid="meeting-ask-input"]'),
       'VyDrawer askMeetings SPA navigation focuses #meeting-ask-input',
     );
 
@@ -443,8 +443,8 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
       () =>
         testRouter.state.location.pathname === '/acme/meetings' &&
         testRouter.state.location.searchStr === '?tool=ask' &&
-        container.querySelector('#meeting-ask-input') !== null &&
-        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('#meeting-ask-input'),
+        container.querySelector('[data-testid="meeting-ask-input"]') !== null &&
+        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('[data-testid="meeting-ask-input"]'),
       'HomeVyBar askMeetings SPA navigation focuses #meeting-ask-input',
     );
 
@@ -496,7 +496,7 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
         Boolean(container.querySelector('[data-testid="coworker-chat-input"]')),
       'Meetings today tab and VyDrawer composer mounted',
     );
-    expect(container.querySelector('#meeting-ask-input')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-ask-input"]')).toBeNull();
 
     const composer = container.querySelector('[data-testid="coworker-chat-input"]')!;
     await act(async () => {
@@ -516,8 +516,8 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
         testRouter.state.location.searchStr === '?tool=ask' &&
         container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected') === 'true' &&
         container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded') === 'true' &&
-        container.querySelector('#meeting-ask-input') !== null &&
-        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('#meeting-ask-input'),
+        container.querySelector('[data-testid="meeting-ask-input"]') !== null &&
+        (document as unknown as { activeElement: unknown }).activeElement === container.querySelector('[data-testid="meeting-ask-input"]'),
       'Same-route VyDrawer askMeetings navigation activates MeetingAsk and focuses #meeting-ask-input',
     );
   });
