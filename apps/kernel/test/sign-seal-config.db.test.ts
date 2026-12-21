@@ -143,33 +143,41 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     const orgId = randomUUID();
     const tag = orgId.slice(0, 8);
     return admin(async (c) => {
-      const ownerId = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
-           VALUES ('seal-test', $1, $2)
-           RETURNING id`,
-          [`owner-${tag}`, `owner-${tag}@example.com`],
-        )
-      ).rows[0]!.id;
-      const memberId = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
-           VALUES ('seal-test', $1, $2)
-           RETURNING id`,
-          [`member-${tag}`, `member-${tag}@example.com`],
-        )
-      ).rows[0]!.id;
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by)
-         VALUES ($1::uuid, $2, 'Seal Org', $3::uuid)`,
-        [orgId, `seal-${tag}`, ownerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'member')`,
-        [orgId, ownerId, memberId],
-      );
-      return { orgId, ownerId, memberId };
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      try {
+        const ownerId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('seal-test', $1, $2)
+             RETURNING id`,
+            [`owner-${tag}`, `owner-${tag}@example.com`],
+          )
+        ).rows[0]!.id;
+        const memberId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('seal-test', $1, $2)
+             RETURNING id`,
+            [`member-${tag}`, `member-${tag}@example.com`],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by)
+           VALUES ($1::uuid, $2, 'Seal Org', $3::uuid)`,
+          [orgId, `seal-${tag}`, ownerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+           VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'member')`,
+          [orgId, ownerId, memberId],
+        );
+        await c.query('COMMIT');
+        return { orgId, ownerId, memberId };
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
   }
 

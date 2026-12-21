@@ -697,19 +697,23 @@ export async function runSignPdfSealJob(
         sealConfig.mode === 'pkcs12' && Boolean(secretPayload.certPem && secretPayload.privateKeyPem);
       const canSignCsc =
         sealConfig.mode === 'csc' &&
-        Boolean(sealConfig.cscBaseUrl && sealConfig.cscCredentialId && secretPayload.cscApiSecret);
+        Boolean(
+          sealConfig.cscBaseUrl &&
+            sealConfig.cscCredentialId &&
+            secretPayload.cscApiSecret &&
+            secretPayload.certPem,
+        );
       if (!canSignLocal && !canSignCsc) {
         throw new DomainError(
           'SIGN_SEAL_CREDENTIAL_INCOMPLETE',
           422,
-          'Active BYO PDF seal configuration is missing signing key or CSC Cloud HSM credentials',
+          'Active BYO PDF seal configuration is missing signing key, X.509 certificate, or CSC Cloud HSM credentials',
         );
       }
       const signerName = sealConfig.label?.trim() || 'Ludy eSign BYO Seal';
       const reason = `Document seal for ${envelope.title.slice(0, 120)}`;
       const fieldName = `LudySeal_${envelope.id.replace(/-/g, '').slice(0, 16)}`;
-      const expectedSubFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached' =
-        canSignLocal || Boolean(secretPayload.certPem) ? 'ETSI.CAdES.detached' : 'adbe.pkcs7.detached';
+      const expectedSubFilter = 'ETSI.CAdES.detached' as const;
       const prepPayload = encodePdfEmbedCmsInput({
         pdfBase64: Buffer.from(sealedBytes).toString('base64'),
         cmsDerBase64: PLACEHOLDER_DER_SEQUENCE_BASE64,

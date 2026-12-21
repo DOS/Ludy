@@ -466,6 +466,7 @@ const signSealConfigUpsert = defineCommand({
 
     const requiresStepUp =
       nextEnabled ||
+      Boolean(existing && existing.enabled !== nextEnabled) ||
       hasNewSecret ||
       Boolean(input.clearCredential) ||
       nextCscBaseUrl !== (existing?.csc_base_url ?? null) ||

@@ -83,6 +83,13 @@ export function parseAndValidateSealCertPem(
   if (Number.isNaN(validFromDate.getTime()) || Number.isNaN(validUntilDate.getTime())) {
     throw new DomainError('SIGN_SEAL_INVALID_CERT', 422, 'Ngày hiệu lực chứng thư X.509 không hợp lệ');
   }
+  if (validFromDate.getTime() > now.getTime()) {
+    throw new DomainError(
+      'SIGN_SEAL_CERT_NOT_YET_VALID',
+      422,
+      'Chứng thư niêm phong PDF chưa đến ngày hiệu lực. Vui lòng dùng chứng thư đang có hiệu lực.',
+    );
+  }
   if (validUntilDate.getTime() <= now.getTime()) {
     throw new DomainError(
       'SIGN_SEAL_CERT_EXPIRED',
@@ -209,17 +216,25 @@ export function assertSafeCscBaseUrl(rawUrl: string): string {
       'URL dịch vụ CSC Cloud HSM bắt buộc dùng HTTPS và không chứa thông tin đăng nhập',
     );
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     host === 'localhost' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
     host === '::1' ||
-    host === '169.254.169.254' ||
+    host.startsWith('::ffff:') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('127.') ||
+    host.startsWith('169.254.') ||
     host.startsWith('10.') ||
     host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^(?:\d+|0x[0-9a-f]+)$/i.test(host)
   ) {
     throw new DomainError(
       'SIGN_SEAL_CSC_URL_BLOCKED',
@@ -244,7 +259,24 @@ export function sealOrgSealCredential(
       'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
     );
   }
-  const sealed = broker.seal(JSON.stringify(payload), {
+  let serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized, 'utf8') > 32 * 1024 && payload.pkcs12Base64 && payload.certPem && payload.privateKeyPem) {
+    const compact: OrgSealSecretPayload = {
+      mode: payload.mode,
+      ...(payload.pkcs12Passphrase !== undefined ? { pkcs12Passphrase: payload.pkcs12Passphrase } : {}),
+      certPem: payload.certPem,
+      privateKeyPem: payload.privateKeyPem,
+    };
+    serialized = JSON.stringify(compact);
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > 32 * 1024) {
+    throw new DomainError(
+      'SIGN_SEAL_CREDENTIAL_TOO_LARGE',
+      422,
+      'Dữ liệu chứng thư niêm phong vượt quá giới hạn lưu trữ an toàn (32 KB)',
+    );
+  }
+  const sealed = broker.seal(serialized, {
     orgId,
     provider: SIGN_ORG_SEAL_CREDENTIAL_PROVIDER,
     externalAccountId: orgId,
@@ -369,6 +401,14 @@ export async function signDigestWithCscCloudHsm(input: {
     hashHexToSign = prepared.signedAttrsSetSha256;
   }
 
+  let signAlgo = '1.2.840.113549.1.1.11';
+  if (certMeta && input.certPem) {
+    const leafBlock = extractPemCertificateBlocks(input.certPem)[0];
+    const leafCert = leafBlock ? new X509Certificate(leafBlock) : null;
+    if (leafCert?.publicKey.asymmetricKeyType === 'ec') {
+      signAlgo = '1.2.840.10045.4.3.2';
+    }
+  }
   const hashBase64 = Buffer.from(hashHexToSign, 'hex').toString('base64');
   const signUrl = `${safeBase}/csc/v1/signatures/signHash`;
   const response = await fetcher(signUrl, {
@@ -382,7 +422,7 @@ export async function signDigestWithCscCloudHsm(input: {
       credentialID: input.cscCredentialId,
       hash: [hashBase64],
       hashAlgo: '2.16.840.1.101.3.4.2.1',
-      signAlgo: '1.2.840.113549.1.1.11',
+      signAlgo,
     }),
   });
 

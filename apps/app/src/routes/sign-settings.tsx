@@ -663,9 +663,7 @@ export function SignSettingsView({
                             </Button>
                           ) : null}
                         </div>
-                        {provider === 'misa_wesign' &&
-                        conn?.status === 'active' &&
-                        conn.lastTestState === 'signing_needs_person' ? (
+                        {provider === 'misa_wesign' && conn?.status === 'active' ? (
                           <div
                             className="mt-3 space-y-2 rounded-md border border-border bg-muted/40 p-3"
                             data-testid="sign-ca-misa-otp-section"
@@ -2350,8 +2348,12 @@ export function SignSettingsPage() {
       setBusyProvider('misa_wesign');
       return signApi.verifyMisaCaOtp(input);
     },
-    onSuccess: async () => {
-      toast(t('misaOtpVerifiedToast'));
+    onSuccess: async (result) => {
+      if (result.lastTestState === 'works') {
+        toast(t('misaOtpVerifiedToast'));
+      } else {
+        toast(t('misaOtpPrompt'), 'error');
+      }
       await invalidateCa();
     },
     onError: (err) => toast(errorMessage(err), 'error'),
