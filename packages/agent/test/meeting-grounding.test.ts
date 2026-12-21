@@ -109,7 +109,7 @@ describe('meeting grounding checks', () => {
   it('keeps the honest phrasings of the Codex review: "năm nay" after a scale word, and "tỉ" in front of a word that does not end the number (#9390)', () => {
     // "năm" after a scale word and before a time word is the year: the number is "ba tỷ"
     expect(spokenNumbersIn('Doanh thu ba tỷ năm nay.')).toEqual(['ba tỷ']);
-    expect(spokenNumbersIn('Lãi hai triệu năm ngoái, ba trăm nghìn năm tới.')).toEqual(['hai triệu', 'ba trăm nghìn']);
+    expect(spokenNumbersIn('Lãi hai triệu năm ngoái, ba trăm nghìn năm nay.')).toEqual(['hai triệu', 'ba trăm nghìn']);
     expect(numberWordsGrounded('Doanh thu ba tỷ.', 'Doanh thu ba tỷ năm nay.')).toBe(true);
     expect(numberWordsGrounded('Doanh thu ba tỷ năm nay.', 'Doanh thu ba tỷ.')).toBe(true);
     // but "năm" is the digit where a number word or a mark follows, and never cut from "năm trăm"
@@ -126,6 +126,23 @@ describe('meeting grounding checks', () => {
   // The reverse, an honest sentence "hai tỷ" for a cited "hai tỉ cho thiết bị", stays dropped as before: reading the cited side the same way would let a cited "thứ năm tỉ giá" ground "năm tỷ" (a must-drop row of the
   // invariant). Not asserted as wanted behaviour: tracked in #11396.
   it.todo('keeps "Chi hai tỷ cho thiết bị." for a cited "Chi hai tỉ cho thiết bị." without grounding "năm tỷ" by a cited "thứ năm tỉ giá" #11396');
+
+  // "năm" after a scale word is the year only before "nay" or "ngoái": before the other time words it is as often a duration ("một trăm năm qua"), so it stays part of the number (fail closed, #11435). Not asserted as wanted behaviour.
+  it('keeps "năm" in a number before a time word that may be a duration (#9390, Codex review)', () => {
+    expect(spokenNumbersIn('Công ty đã hoạt động một trăm năm qua.')).toEqual(['một trăm năm']);
+    expect(spokenNumbersIn('Hai nghìn năm trước, ba trăm năm tới, hai trăm năm sau.')).toEqual(['hai nghìn năm', 'ba trăm năm', 'hai trăm năm']);
+    expect(numberWordsGrounded('Công ty đã hoạt động một trăm năm.', 'Công ty đã hoạt động một trăm năm qua.')).toBe(true);
+  });
+  it.todo('keeps "Doanh thu ba tỷ." for a cited "Doanh thu ba tỷ năm tới." and "một trăm năm" for a cited "một trăm năm qua" at once: tell a duration from a year #11435');
+
+  it('reads "mốt" after "mươi" as "một" whatever follows, and no other "mốt" (#9390, Codex review)', () => {
+    expect(numberWordsGrounded('Có hai mươi mốt khách đăng ký.', 'Có hai mươi một khách đăng ký.')).toBe(true);
+    expect(numberWordsGrounded('Có hai mươi một khách đăng ký.', 'Có hai mươi mốt khách đăng ký.')).toBe(true);
+    expect(numberWordsGrounded('Có hai mươi mốt khách đăng ký.', 'Có hai mươi hai khách đăng ký.')).toBe(false);
+    // a lone "mốt" (fashion, "ngày mốt") and "tư" before a plain word are no number
+    expect(spokenNumbersIn('Ngày mốt họp, theo mốt mới, hai mươi tư vấn viên.')).toEqual(['hai mươi tư']);
+    expect(spokenNumbersIn('Có hai mươi mốt khách đăng ký.')).toEqual(['hai mươi một']);
+  });
 
   it('unifies "mốt", "tư", "tỉ" only where they are a number, and "lăm" and "năm" never (#9390)', () => {
     // a lone "tư" or "mốt" is not a count; "tư" and "mốt" after "mươi" are; "tỉ" is "tỷ" after a number only; "lăm" stays "lăm"
