@@ -1047,10 +1047,10 @@ describe('background worker scope and lifecycle hardening (#11109)', () => {
     expect(bgTransientRead.storageData[RECORDING_KEY]).toMatchObject({ meetingId: MEETING_ID_1, paused: true });
   });
 
-  it('storage.onChanged org switch force-stops legacy unscoped RECORDING_KEY', async () => {
+  it('storage.onChanged org switch force-stops legacy unscoped RECORDING_KEY and transient state read failure keeps live capture', async () => {
     const { orgId: _o, address: _a, tokenId: _t, ...legacyRecording } = makeRecording(MEETING_ID_1);
-    const oldState = makeSignedInState();
-    const newState = makeSignedInState({ activeOrg: 'org-2' });
+    const oldState = makeTwoOrgState('org-1');
+    const newState = makeTwoOrgState('org-2');
     const bg = await bootBackground({
       omitTabs: true,
       storage: {
@@ -1072,5 +1072,33 @@ describe('background worker scope and lifecycle hardening (#11109)', () => {
     expect(bg.sentMessages.filter((m) => m.type === 'capture-stop')).toHaveLength(1);
     expect(bg.storageData[RECORDING_KEY]).toBeUndefined();
     expect(bg.getCloseDocumentCalls()).toBe(1);
+
+    // Transient STATE_KEY read error during storage.onChanged must not terminate an active recording.
+    const steadyState = makeSignedInState();
+    const bgTransient = await bootBackground({
+      omitTabs: true,
+      storage: {
+        'ludy-extension-state': steadyState,
+        [RECORDING_KEY]: makeRecording(MEETING_ID_1),
+      },
+      onStorageGet: async (keys, fallback) => {
+        if (keys === 'ludy-extension-state') {
+          throw new Error('transient state read error');
+        }
+        return fallback();
+      },
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-stop') return { ok: true, uploaded: true, meetingId: MEETING_ID_1 };
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    await bgTransient.fireStorageChanged({
+      'ludy-extension-state': { oldValue: steadyState, newValue: steadyState },
+    });
+    await settle();
+
+    expect(bgTransient.sentMessages.filter((m) => m.type === 'capture-stop')).toEqual([]);
+    expect(bgTransient.storageData[RECORDING_KEY]).toMatchObject({ meetingId: MEETING_ID_1 });
   });
 });

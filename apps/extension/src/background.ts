@@ -1398,6 +1398,7 @@ async function stopIfStoredRecordingInvalidated(
   seq: number,
   observedStartSeq: number,
   forceInvalidated = false,
+  forceInFlightInvalidated = forceInvalidated,
 ): Promise<void> {
   if (seq !== stateChangeSeq || stopInFlight !== null) return;
   const [storedRecBag, state] = await Promise.all([
@@ -1406,16 +1407,18 @@ async function stopIfStoredRecordingInvalidated(
   ]);
   if (seq !== stateChangeSeq || stopInFlight !== null) return;
   const effectiveForce = forceInvalidated && observedStartSeq === startSeq;
+  const effectiveForceInFlight = forceInFlightInvalidated && observedStartSeq === startSeq;
   const storedRec = readStoredRecording(readStorageProp(storedRecBag, RECORDING_KEY));
   const hasInvalidatedStart =
-    inFlightStartScope !== null && (effectiveForce || !state || !isScopeActiveInState(inFlightStartScope, state));
+    inFlightStartScope !== null &&
+    (effectiveForceInFlight || (state !== null && !isScopeActiveInState(inFlightStartScope, state)));
   const hasInvalidatedActive = [...activeRecordings.entries()].some(
-    ([id, rec]) => !stoppedRecordingIds.has(id) && (effectiveForce || !state || !isScopeActiveInState(rec, state)),
+    ([id, rec]) => !stoppedRecordingIds.has(id) && (effectiveForce || (state !== null && !isScopeActiveInState(rec, state))),
   );
   const hasInvalidatedStored =
     storedRec !== undefined &&
     !stoppedRecordingIds.has(storedRec.meetingId) &&
-    (effectiveForce || !state || !isScopeActiveInState(storedRec, state));
+    (effectiveForce || (state !== null && !isScopeActiveInState(storedRec, state)));
   if (hasInvalidatedStart || hasInvalidatedActive || hasInvalidatedStored) {
     void stop();
   }
@@ -1448,11 +1451,14 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
       (oldAddresses.appAddress !== undefined &&
         newAddresses.appAddress !== undefined &&
         oldAddresses.appAddress !== newAddresses.appAddress);
+    const tokenChanged = oldAccount !== null && newAccount !== null && oldAccount.token !== newAccount.token;
     const tokenRotated =
-      oldAccount !== null &&
-      newAccount !== null &&
-      (oldAccount.token !== newAccount.token ||
-        (oldAccount.tokenId !== undefined && newAccount.tokenId !== undefined && oldAccount.tokenId !== newAccount.tokenId));
+      tokenChanged ||
+      (oldAccount !== null &&
+        newAccount !== null &&
+        oldAccount.tokenId !== undefined &&
+        newAccount.tokenId !== undefined &&
+        oldAccount.tokenId !== newAccount.tokenId);
     const orgSwitched = oldState.activeOrg !== null && oldState.activeOrg !== newState.activeOrg;
     if (
       !newAccount ||
@@ -1465,19 +1471,20 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
       shouldClearLiveNotes = true;
     }
     const forceStopOnScopeChange = rawAddressChanged || tokenRotated || orgSwitched;
+    const forceStopInFlight = rawAddressChanged || tokenChanged;
     if (hasNewValue) {
       const hasInvalidatedInMemory =
-        (inFlightStartScope !== null && (forceStopOnScopeChange || !isScopeActiveInState(inFlightStartScope, newState))) ||
+        (inFlightStartScope !== null && (forceStopInFlight || !isScopeActiveInState(inFlightStartScope, newState))) ||
         [...activeRecordings.entries()].some(
           ([id, rec]) => !stoppedRecordingIds.has(id) && (forceStopOnScopeChange || !isScopeActiveInState(rec, newState)),
         );
       if (hasInvalidatedInMemory) {
         void stop();
       } else {
-        void stopIfStoredRecordingInvalidated(seq, observedStartSeq, forceStopOnScopeChange);
+        void stopIfStoredRecordingInvalidated(seq, observedStartSeq, forceStopOnScopeChange, forceStopInFlight);
       }
     } else {
-      void stopIfStoredRecordingInvalidated(seq, observedStartSeq, forceStopOnScopeChange);
+      void stopIfStoredRecordingInvalidated(seq, observedStartSeq, forceStopOnScopeChange, forceStopInFlight);
     }
   }
   if (hasRecordingChange) {
