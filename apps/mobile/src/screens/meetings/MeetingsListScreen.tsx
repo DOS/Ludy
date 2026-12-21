@@ -134,6 +134,13 @@ interface MeetingsCursor {
 
 type MeetingsSubTab = MeetingsListSubTab;
 
+function foldMeetingTitle(value: string): string {
+  return value
+    .normalize('NFC')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .toLowerCase();
+}
+
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
 }
@@ -207,6 +214,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
   const uploadedQueueIdsRef = useRef<Set<string>>(new Set());
+  const openingWebRef = useRef(false);
+  const copyingQuoteRef = useRef(false);
+  const initialMeetingIdRef = useRef(initialMeetingId);
+  initialMeetingIdRef.current = initialMeetingId;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -235,6 +246,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncedQueryRef.current = '';
     setRawQuery('');
     setDebouncedQuery('');
+    const deepLinkId = initialMeetingIdRef.current;
+    setSelectedMeetingId(isValidUuid(deepLinkId) ? deepLinkId : null);
+    setSelectedMeetingSummary(null);
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
     setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
@@ -251,6 +265,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
     quoteShareSeqRef.current += 1;
+    openingWebRef.current = false;
+    copyingQuoteRef.current = false;
     setSearchStageFilter('all');
     setSearchGroupedByMeeting(false);
     setCopyingQuoteSegmentId(null);
@@ -365,12 +381,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         initialized = true;
         setPendingAgendaIds(queuedAgenda);
         if (sawNewUpload) handleRecordingUploaded();
+      }).catch(() => {
+        if (cancelled) return;
+        setPendingUploadCount(0);
+        setPendingAgendaIds(new Set());
       });
     };
     syncCount();
     const unsub = meetingRecordingController.subscribe(syncCount);
     if (isActiveTab && !isReadOnly) {
-      void meetingRecordingController.drain(recordingScope, { isOffline: isReadOnly, isReadOnly });
+      void Promise.resolve(
+        meetingRecordingController.drain(recordingScope, { isOffline: isReadOnly, isReadOnly }),
+      ).catch(() => undefined);
     }
     return () => {
       cancelled = true;
@@ -378,22 +400,32 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     };
   }, [recordingScope, isActiveTab, isReadOnly, handleRecordingUploaded]);
 
-  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+  function isSessionBoundToScope(): boolean {
     const cur = session.state();
+    return (
+      Boolean(userId) &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      cur.userId === userId
+    );
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
     return (
       mountedRef.current &&
       scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      isSessionBoundToScope()
     );
   }
 
   function handleQueryChange(next: string) {
     setRawQuery(next);
+    const activeScope = scopeRef.current;
     debouncerRef.current.schedule(next, (normalized) => {
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
       setDebouncedQuery(normalizeMeetingSearchQuery(normalized));
     });
   }
@@ -440,7 +472,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            // Stale requests from an earlier org, user or epoch must never sign the user out.
+            if (isSameTenantEpoch(activeScope, startEpoch)) void session.reportKernelError(err);
+          },
         },
         {
           search: debouncedQuery,
@@ -449,14 +484,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         },
       );
 
-      const cur = session.state();
       const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
+        !signal.aborted && meetingsCache.epoch() === startEpoch && isSessionBoundToScope();
 
       if (!stillActive) {
         throw new Error('stale-session');
@@ -492,10 +521,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             items: outcome.value,
             expectedEpoch: startEpoch,
             signal,
-            isSessionStillActive: () => {
-              const s = session.state();
-              return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
-            },
+            isSessionStillActive: () => isSessionBoundToScope(),
           })
           .then((saved) => {
             if (saved && mountedRef.current && scopeRef.current === activeScope) {
@@ -536,7 +562,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            // Stale requests from an earlier org, user or epoch must never sign the user out.
+            if (isSameTenantEpoch(activeScope, startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role },
       );
@@ -595,7 +624,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            // Stale requests from an earlier org, user or epoch must never sign the user out.
+            if (isSameTenantEpoch(activeScope, startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role },
       );
@@ -707,29 +739,37 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     queryKey: prepQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
       const outcome = await loadAgendaPrep(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            // Stale requests from an earlier org, user or epoch must never sign the user out.
+            if (isSameTenantEpoch(activeScope, startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role },
       );
 
-      const cur = session.state();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
-
-      if (!stillActive) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: listQueryKey,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }
       return outcome.value;
@@ -771,7 +811,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            // Stale requests from an earlier org, user or epoch must never sign the user out.
+            if (isSameTenantEpoch(activeScope, startEpoch)) void session.reportKernelError(err);
+          },
         },
         {
           q: requestedQuery,
@@ -822,15 +865,29 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   });
 
   async function handleOpenWeb() {
-    setWebFeedback(null);
-    const url = buildWebUrl(serverUrl, orgSlug, buildMeetingsListWebPath(), SERVER_POLICY);
-    const allowedOrigin = normalizeServerUrl(serverUrl);
-    if (!url || !allowedOrigin) {
-      setWebFeedback(t('approvals.outcome.webError'));
-      return;
+    if (openingWebRef.current) return;
+    openingWebRef.current = true;
+    const activeScope = scopeRef.current;
+    try {
+      setWebFeedback(null);
+      const url = buildWebUrl(serverUrl, orgSlug, buildMeetingsListWebPath(), SERVER_POLICY);
+      const allowedOrigin = normalizeServerUrl(serverUrl);
+      if (!url || !allowedOrigin) {
+        setWebFeedback(t('approvals.outcome.webError'));
+        return;
+      }
+      let ok = false;
+      try {
+        ok = await externalBrowser.openWeb(url, allowedOrigin);
+      } catch {
+        ok = false;
+      }
+      if (!ok && mountedRef.current && scopeRef.current === activeScope) {
+        setWebFeedback(t('approvals.outcome.webError'));
+      }
+    } finally {
+      if (scopeRef.current === activeScope) openingWebRef.current = false;
     }
-    const ok = await externalBrowser.openWeb(url, allowedOrigin);
-    if (!ok) setWebFeedback(t('approvals.outcome.webError'));
   }
 
   function handleOpenMeetingById(targetMeetingId: string) {
@@ -850,10 +907,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }
 
   async function handleCopySearchQuote(hit: MeetingSearchHit) {
-    if (copyingQuoteSegmentId !== null) return;
+    if (copyingQuoteRef.current || copyingQuoteSegmentId !== null) return;
     const quoteText = formatSearchHitQuotePlainText(hit);
     if (quoteText === '') return;
 
+    copyingQuoteRef.current = true;
     const seq = ++quoteShareSeqRef.current;
     const activeScope = scopeRef.current;
     setCopyingQuoteSegmentId(hit.segmentId);
@@ -875,6 +933,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         setSearchQuoteFeedback({ tone: 'danger', text: t('meetings.search.quoteUnavailable') });
       }
     } finally {
+      if (quoteShareSeqRef.current === seq) copyingQuoteRef.current = false;
       if (mountedRef.current && scopeRef.current === activeScope && quoteShareSeqRef.current === seq) {
         setCopyingQuoteSegmentId(null);
       }
@@ -1021,7 +1080,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             if (!prev || prev.serverUrl !== serverUrl || prev.orgSlug !== orgSlug || prev.userId !== userId) {
               return prev;
             }
-            const existingDetail = prev.details[renamedId];
+            const existingDetail = Object.hasOwn(prev.details, renamedId) ? prev.details[renamedId] : undefined;
             return {
               ...prev,
               meetings: prev.meetings.map((m) =>
@@ -1049,7 +1108,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     : isOffline
       ? debouncedQuery
         ? (cachedSnapshot?.meetings ?? []).filter((m) =>
-            m.title.toLowerCase().includes(debouncedQuery.toLowerCase()),
+            foldMeetingTitle(m.title).includes(foldMeetingTitle(debouncedQuery)),
           )
         : (cachedSnapshot?.meetings ?? [])
       : liveItems;
