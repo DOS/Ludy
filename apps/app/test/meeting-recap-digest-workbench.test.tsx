@@ -887,8 +887,9 @@ describe('Cross-Meeting Brief, Digest, Chat Recap, Quick-Share & Next-Meeting Wo
     });
 
     expect(container.querySelector('[data-testid="brief-filter-all"]')?.getAttribute('aria-pressed')).toBe('true');
-    const fact1 = container.querySelector('#brief-fact-m-m-brief-1-1');
+    const fact1 = container.querySelector('[data-testid="brief-fact"][data-highlighted="true"]');
     expect(fact1).not.toBeNull();
+    expect(fact1?.id).toMatch(/^brief-fact-.+-acme-m-m-brief-1-1$/);
     expect(fact1?.getAttribute('data-highlighted')).toBe('true');
     expect(scrollSpy).toHaveBeenCalledTimes(1);
 
