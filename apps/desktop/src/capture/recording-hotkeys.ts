@@ -382,8 +382,14 @@ export function createRecordingHotkeysManager(options: {
     };
 
     const quickAddRaw = snapshot.quickAddAccelerator;
-    const quickAddChecked =
-      typeof quickAddRaw === 'string' && quickAddRaw.trim().length > 0 ? validateAccelerator(quickAddRaw) : null;
+    let quickAddChecked: ReturnType<typeof validateAccelerator> | null = null;
+    if (typeof quickAddRaw === 'string' && quickAddRaw.trim().length > 0) {
+      try {
+        quickAddChecked = validateAccelerator(quickAddRaw);
+      } catch {
+        quickAddChecked = null;
+      }
+    }
     const quickAddKey = quickAddChecked?.ok ? acceleratorConflictKey(quickAddChecked.accelerator, platform) : null;
     const retryFailed = snapshot.retryFailed === true;
 
