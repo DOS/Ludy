@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile meeting chapters card ("Mục lục cuộc họp"): published/draft chapter list with audio + transcript
 // jump, recorder-only manual editor (add/edit/delete/reorder with basedOn optimistic locking), Vy auto-chapters
-// tainted preview requiring explicit human tap to copy, and AI draft review confirmation (issue #9658, Refs #4889).
+// tainted preview requiring explicit human tap to copy, and AI draft review confirmation (issue #9658, Refs #4889,
+// hardened #11278).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -26,12 +27,14 @@ import {
   saveMeetingChapters,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildChapterAnchorOptions,
   buildChaptersSavePayload,
   canEditMeetingChapters,
   canRunVyChapters,
   canViewMeetingChapters,
+  CHAPTER_SECOND_MAX,
   CHAPTER_TITLE_MAX,
   CHAPTERS_MAX,
   chaptersToDraftRows,
@@ -76,6 +79,67 @@ type QueryReasonError = Error & {
 };
 
 const ANCHOR_PAGE_SIZE = 40;
+const BIND_WAIT_INTERVAL_MS = 250;
+const BIND_WAIT_ATTEMPTS = 40;
+
+/**
+ * Fail-closed user binding check: requires a non-null, non-empty userId and an
+ * exact match against session.boundUserId() (#11278).
+ */
+export function isStrictlyBoundChapterUser(
+  bound: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  return (
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    typeof bound === 'string' &&
+    bound.trim().length > 0 &&
+    bound === userId
+  );
+}
+
+/**
+ * Checks that the live session is active, writable, on the exact expected server/org,
+ * and strictly bound to the non-null expected userId (#11278).
+ */
+export function matchesBoundChapterSession(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null | undefined,
+  expected: { serverUrl: string; orgSlug: string; userId: string | null },
+): boolean {
+  return (
+    cur.status === 'active' &&
+    !cur.readOnly &&
+    expected.serverUrl.trim().length > 0 &&
+    expected.orgSlug.trim().length > 0 &&
+    cur.serverUrl === expected.serverUrl &&
+    cur.orgSlug === expected.orgSlug &&
+    isStrictlyBoundChapterUser(bound, expected.userId)
+  );
+}
+
+/**
+ * Identifies the internal `stale-session` sentinel thrown on tenant/epoch/binding mismatch
+ * or abort so transient switch states never flash a load-error banner (#11278).
+ */
+export function isStaleSessionError(
+  error: Pick<QueryReasonError, 'message' | 'reason'> | null | undefined,
+): boolean {
+  return error?.message === 'stale-session' && error.reason === undefined;
+}
+
+/**
+ * Validates and clamps a chapter jump timestamp to a finite non-negative second value
+ * (`[0, CHAPTER_SECOND_MAX]`), returning `null` for non-finite or negative inputs (#11278).
+ */
+export function sanitizeChapterStartSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  const normalized = value === 0 ? 0 : value;
+  return Math.min(normalized, CHAPTER_SECOND_MAX);
+}
 
 export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   const {
@@ -121,12 +185,19 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     tone: 'info' | 'warn' | 'danger';
     text: string;
   } | null>(null);
+  const [retryingChapters, setRetryingChapters] = useState(false);
+  const [retryingStatus, setRetryingStatus] = useState(false);
+  const [, setSessionBindRevision] = useState(0);
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const vyActingRef = useRef(false);
+  const retryingChaptersRef = useRef(false);
+  const retryingStatusRef = useRef(false);
   const actionSeqRef = useRef(0);
   const vyActionSeqRef = useRef(0);
+  const retryChaptersSeqRef = useRef(0);
+  const retryStatusSeqRef = useRef(0);
   const lastEpochRef = useRef(meetingsCache.epoch());
   const rowCounterRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
@@ -140,12 +211,62 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   onScopeRevokedRef.current = onScopeRevoked;
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   onMeetingNotFoundRef.current = onMeetingNotFound;
+  const qcRef = useRef(qc);
+  qcRef.current = qc;
+
+  const chaptersQueryKey = useMemo(
+    () => ['meetings', 'chapters', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  const chaptersStatusQueryKey = useMemo(
+    () => ['meetings', 'chapters-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  function matchesBoundSession(
+    cur: ReturnType<typeof session.state>,
+    bound: string | null,
+  ): boolean {
+    return matchesBoundChapterSession(cur, bound, { serverUrl, orgSlug, userId });
+  }
+
+  function purgeChapterCaches(
+    chaptersKey: readonly unknown[] = chaptersQueryKey,
+    statusKey: readonly unknown[] = chaptersStatusQueryKey,
+  ) {
+    const queryClient = qcRef.current;
+    try {
+      if (typeof queryClient.cancelQueries === 'function') {
+        void Promise.resolve(
+          queryClient.cancelQueries({ queryKey: chaptersKey, exact: true }),
+        ).catch(() => undefined);
+        void Promise.resolve(
+          queryClient.cancelQueries({ queryKey: statusKey, exact: true }),
+        ).catch(() => undefined);
+      }
+    } catch {
+      // Never block teardown or revocation on synchronous cancel failures.
+    }
+    try {
+      if (typeof queryClient.removeQueries === 'function') {
+        queryClient.removeQueries({ queryKey: chaptersKey, exact: true });
+        queryClient.removeQueries({ queryKey: statusKey, exact: true });
+      }
+    } catch {
+      // Never block teardown or revocation on synchronous cache purge failures.
+    }
+  }
 
   function resetTransientState() {
     actionSeqRef.current += 1;
     vyActionSeqRef.current += 1;
+    retryChaptersSeqRef.current += 1;
+    retryStatusSeqRef.current += 1;
     actingRef.current = false;
     vyActingRef.current = false;
+    retryingChaptersRef.current = false;
+    retryingStatusRef.current = false;
     rowCounterRef.current = 0;
     if (!mountedRef.current) return;
     setEditing(false);
@@ -162,6 +283,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     setVyReadyRunId(null);
     setCopyingVy(false);
     setVyFeedback(null);
+    setRetryingChapters(false);
+    setRetryingStatus(false);
   }
 
   useEffect(() => {
@@ -170,8 +293,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       mountedRef.current = false;
       actingRef.current = false;
       vyActingRef.current = false;
+      retryingChaptersRef.current = false;
+      retryingStatusRef.current = false;
       actionSeqRef.current += 1;
       vyActionSeqRef.current += 1;
+      retryChaptersSeqRef.current += 1;
+      retryStatusSeqRef.current += 1;
     };
   }, []);
 
@@ -181,33 +308,39 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     resetTransientState();
-  }, [currentScope]);
+    return () => {
+      purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
+    };
+  }, [currentScope, chaptersQueryKey, chaptersStatusQueryKey]);
 
   useEffect(() => {
     lastEpochRef.current = meetingsCache.epoch();
+    let wasValid = matchesBoundSession(session.state(), session.boundUserId());
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
       const curEpoch = meetingsCache.epoch();
       const epochChanged = curEpoch !== lastEpochRef.current;
       lastEpochRef.current = curEpoch;
-      const stillValid =
-        !epochChanged &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+      const nextBoundValid = matchesBoundSession(cur, bound);
+      const stillValid = !epochChanged && nextBoundValid;
       if (!stillValid) {
         resetTransientState();
+        purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
       }
+      if (mountedRef.current && nextBoundValid !== wasValid) {
+        setSessionBindRevision((n) => n + 1);
+      }
+      wasValid = nextBoundValid;
     });
-  }, [serverUrl, orgSlug, userId, meetingId]);
+  }, [serverUrl, orgSlug, userId, meetingId, chaptersQueryKey, chaptersStatusQueryKey]);
 
   useEffect(() => {
     if (!aiEnabled || isReadOnly) {
       // Bump vyActionSeqRef so any in-flight Vy run/copy drops its late result without aborting manual actions.
       vyActionSeqRef.current += 1;
+      retryStatusSeqRef.current += 1;
+      retryingStatusRef.current = false;
       if (vyActingRef.current) {
         vyActingRef.current = false;
         actingRef.current = false;
@@ -216,23 +349,73 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       setVyFeedback(null);
       setRunningVy(false);
       setCopyingVy(false);
+      setRetryingStatus(false);
+      if (!aiEnabled) {
+        const queryClient = qcRef.current;
+        try {
+          if (typeof queryClient.cancelQueries === 'function') {
+            void Promise.resolve(
+              queryClient.cancelQueries({ queryKey: chaptersStatusQueryKey, exact: true }),
+            ).catch(() => undefined);
+          }
+        } catch {
+          // Ignore cancel errors during AI-off cleanup.
+        }
+        try {
+          if (typeof queryClient.removeQueries === 'function') {
+            queryClient.removeQueries({ queryKey: chaptersStatusQueryKey, exact: true });
+          }
+        } catch {
+          // Ignore cache purge errors during AI-off cleanup.
+        }
+      }
     }
-  }, [aiEnabled, isReadOnly]);
+    if (isReadOnly) {
+      retryChaptersSeqRef.current += 1;
+      retryingChaptersRef.current = false;
+      setRetryingChapters(false);
+    }
+  }, [aiEnabled, isReadOnly, chaptersStatusQueryKey]);
 
   const canView = canViewMeetingChapters({ role });
   const canEdit = canEditMeetingChapters({ isRecorder, role, isReadOnly });
+  const hasStrictUserBinding = isStrictlyBoundChapterUser(session.boundUserId(), userId);
+  const awaitingBind =
+    canView &&
+    !isReadOnly &&
+    hasLiveDetail &&
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    !hasStrictUserBinding;
+
+  // session.bindUser() does not notify session.subscribe(); poll briefly while unbound on mount.
+  useEffect(() => {
+    if (!awaitingBind) return;
+    const activeScope = currentScope;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      timer = null;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
+      if (isStrictlyBoundChapterUser(session.boundUserId(), userId)) {
+        setSessionBindRevision((n) => n + 1);
+        return;
+      }
+      attempts += 1;
+      if (attempts < BIND_WAIT_ATTEMPTS) {
+        timer = setTimeout(check, BIND_WAIT_INTERVAL_MS);
+      }
+    };
+    timer = setTimeout(check, 0);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [awaitingBind, userId, currentScope]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
+    return meetingsCache.epoch() === startEpoch && matchesBoundSession(cur, bound);
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
@@ -250,7 +433,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       cur.status === 'active' &&
       (cur.serverUrl !== serverUrl ||
         cur.orgSlug !== orgSlug ||
-        (bound !== null && bound !== userId))
+        !isStrictlyBoundChapterUser(bound, userId))
     );
   }
 
@@ -276,23 +459,24 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     reason: MeetingActionFailureReason;
     retryAfterSeconds?: number | null | undefined;
   }): string {
-    if (outcome.reason === 'summary-busy' && outcome.retryAfterSeconds) {
+    const waitSeconds =
+      typeof outcome.retryAfterSeconds === 'number' &&
+      Number.isFinite(outcome.retryAfterSeconds) &&
+      outcome.retryAfterSeconds > 0
+        ? Math.max(1, Math.ceil(outcome.retryAfterSeconds))
+        : null;
+    if (outcome.reason === 'summary-busy' && waitSeconds !== null) {
       return t('meetings.detail.vy.error.busyWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(waitSeconds),
       });
     }
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+    if (outcome.reason === 'rate-limited' && waitSeconds !== null) {
       return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(waitSeconds),
       });
     }
     return t(safeMeetingErrorKey(outcome.reason));
   }
-
-  const chaptersQueryKey = useMemo(
-    () => ['meetings', 'chapters', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
 
   // `meetings.chapters.get` is an audited sensitive read: keep staleTime long and disable focus refetch.
   const chaptersQuery = useQuery<MeetingChapters, QueryReasonError>({
@@ -300,13 +484,16 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       let kernelErrorReportedForEpoch = false;
       const outcome = await loadMeetingChapters(
         {
           client,
           isOffline: isReadOnly,
           onKernelError: (err) => {
-            if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+            if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) return;
             kernelErrorReportedForEpoch = true;
             void session.reportKernelError(err);
           },
@@ -345,29 +532,27 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && hasLiveDetail,
+    enabled: canView && !isReadOnly && hasLiveDetail && hasStrictUserBinding,
     staleTime: 5 * 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
-
-  const chaptersStatusQueryKey = useMemo(
-    () => ['meetings', 'chapters-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
 
   const chaptersStatusQuery = useQuery<MeetingChaptersStatus, QueryReasonError>({
     queryKey: chaptersStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       let kernelErrorReportedForEpoch = false;
       const outcome = await loadMeetingChaptersStatus(
         {
           client,
           isOffline: isReadOnly,
           onKernelError: (err) => {
-            if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+            if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) return;
             kernelErrorReportedForEpoch = true;
             void session.reportKernelError(err);
           },
@@ -406,7 +591,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
       return outcome.value;
     },
-    enabled: canEdit && aiEnabled && !isReadOnly && hasLiveDetail,
+    enabled: canEdit && aiEnabled && !isReadOnly && hasLiveDetail && hasStrictUserBinding,
     staleTime: 30_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -423,12 +608,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       const cur = session.state();
       const bound = session.boundUserId();
       const curEpoch = meetingsCache.epoch();
-      const stillSameActiveTenant =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+      const stillSameActiveTenant = matchesBoundSession(cur, bound);
       for (const err of errors) {
         if (!err || !err.reason) continue;
         const scopeMatches = err.scope === undefined || err.scope === currentScope;
@@ -448,12 +628,14 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     }
     if (matchedRevoked && matchedRevoked !== revokedErrRef.current) {
       revokedErrRef.current = matchedRevoked;
+      purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
       onScopeRevokedRef.current();
     } else if (!matchedRevoked) {
       revokedErrRef.current = null;
     }
     if (matchedNotFound && matchedNotFound !== notFoundErrRef.current) {
       notFoundErrRef.current = matchedNotFound;
+      purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
       onMeetingNotFoundRef.current();
     } else if (!matchedNotFound) {
       notFoundErrRef.current = null;
@@ -467,6 +649,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     serverUrl,
     orgSlug,
     userId,
+    chaptersQueryKey,
+    chaptersStatusQueryKey,
   ]);
 
   const visible = useMemo(
@@ -489,14 +673,19 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
   // Non-recorders see published chapters only; hide the entire card when there are none to show.
   if (!isRecorder) {
-    if (isReadOnly || !hasLiveDetail) {
+    if (isReadOnly || !hasLiveDetail || !hasStrictUserBinding) {
       return null;
     }
     if (chaptersQuery.isPending) {
       return null;
     }
     const errReason = chaptersQuery.error?.reason;
-    if (errReason === 'module-disabled' || errReason === 'auth' || errReason === 'not-found') {
+    if (
+      isStaleSessionError(chaptersQuery.error) ||
+      errReason === 'module-disabled' ||
+      errReason === 'auth' ||
+      errReason === 'not-found'
+    ) {
       return null;
     }
     if (!chaptersQuery.isError && visible.published.length === 0) {
@@ -504,6 +693,10 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     }
   }
 
+  const chaptersHasVisibleError =
+    chaptersQuery.isError && !isStaleSessionError(chaptersQuery.error);
+  const statusHasVisibleError =
+    chaptersStatusQuery.isError && !isStaleSessionError(chaptersStatusQuery.error);
   const anyBusy = saving || reloading || confirmingRead || runningVy || copyingVy;
   const actionsDisabled =
     isReadOnly || isDetailPending || !hasLiveDetail || chaptersQuery.isPending || chaptersQuery.isError;
@@ -610,6 +803,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setSaving(true);
@@ -643,10 +839,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onMeetingNotFoundRef.current();
           return;
         }
@@ -691,9 +889,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleReloadLatestChapters() {
-    if (!mountedRef.current || actingRef.current || anyBusy || isReadOnly) return;
+    if (!mountedRef.current || actingRef.current || anyBusy || isReadOnly || !hasLiveDetail) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setReloading(true);
@@ -719,6 +920,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
             const cur = session.state();
             if (!(cur.status === 'active' && cur.readOnly) && revokedErrRef.current !== err) {
               revokedErrRef.current = err;
+              purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
               onScopeRevokedRef.current();
             }
           }
@@ -729,6 +931,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         if (err?.reason === 'module-disabled' || err?.reason === 'auth') {
           if (scopeMatches && epochMatches && revokedErrRef.current !== err) {
             revokedErrRef.current = err;
+            purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
             onScopeRevokedRef.current();
           }
           return;
@@ -736,8 +939,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         if (err?.reason === 'not-found') {
           if (scopeMatches && epochMatches && notFoundErrRef.current !== err) {
             notFoundErrRef.current = err;
+            purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
             onMeetingNotFoundRef.current();
           }
+          return;
+        }
+        if (isStaleSessionError(err)) {
           return;
         }
         setSaveFeedback({
@@ -771,6 +978,74 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     }
   }
 
+  async function handleRetryChapters() {
+    if (
+      !mountedRef.current ||
+      retryingChaptersRef.current ||
+      anyBusy ||
+      isReadOnly ||
+      !hasLiveDetail ||
+      Boolean(chaptersQuery.isFetching)
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const retrySeq = ++retryChaptersSeqRef.current;
+    retryingChaptersRef.current = true;
+    setRetryingChapters(true);
+    try {
+      await chaptersQuery.refetch();
+    } catch {
+      // Refetch failures surface through TanStack Query error state.
+    } finally {
+      if (retryChaptersSeqRef.current === retrySeq && scopeRef.current === activeScope) {
+        retryingChaptersRef.current = false;
+        if (mountedRef.current) {
+          setRetryingChapters(false);
+        }
+      }
+    }
+  }
+
+  async function handleRetryStatus() {
+    if (
+      !mountedRef.current ||
+      retryingStatusRef.current ||
+      anyBusy ||
+      isReadOnly ||
+      !hasLiveDetail ||
+      !aiEnabled ||
+      !canEdit ||
+      Boolean(chaptersStatusQuery.isFetching)
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const retrySeq = ++retryStatusSeqRef.current;
+    retryingStatusRef.current = true;
+    setRetryingStatus(true);
+    try {
+      await chaptersStatusQuery.refetch();
+    } catch {
+      // Refetch failures surface through TanStack Query error state.
+    } finally {
+      if (retryStatusSeqRef.current === retrySeq && scopeRef.current === activeScope) {
+        retryingStatusRef.current = false;
+        if (mountedRef.current) {
+          setRetryingStatus(false);
+        }
+      }
+    }
+  }
+
   async function handleConfirmChaptersReviewed() {
     if (
       !mountedRef.current ||
@@ -784,6 +1059,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     const actionSeq = ++actionSeqRef.current;
     const targetIds = [...visible.unreadDraftIds];
     actingRef.current = true;
@@ -817,10 +1095,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onMeetingNotFoundRef.current();
           return;
         }
@@ -869,6 +1149,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     if (!mountedRef.current || actingRef.current || anyBusy || !canRunVy) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
     vyActingRef.current = true;
@@ -899,17 +1182,18 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         return;
       }
 
-      void qc.invalidateQueries({ queryKey: chaptersStatusQueryKey, exact: true });
-
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onMeetingNotFoundRef.current();
           return;
         }
+        void qc.invalidateQueries({ queryKey: chaptersStatusQueryKey, exact: true });
         if (
           outcome.reason === 'chapters-already-copied' ||
           outcome.reason === 'chapters-stale' ||
@@ -920,6 +1204,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         setVyFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
+
+      void qc.invalidateQueries({ queryKey: chaptersStatusQueryKey, exact: true });
 
       if (outcome.value.state === 'failed') {
         setVyFeedback({
@@ -958,6 +1244,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     const targetRunId = vyReadyRunId;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
     const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
     vyActingRef.current = true;
@@ -989,10 +1278,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
           onMeetingNotFoundRef.current();
           return;
         }
@@ -1042,16 +1333,26 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     return (
       <View style={{ gap: 8 }}>
         {chapters.map((chapter) => {
-          const clock = formatTranscriptClock(chapter.startSeconds) ?? '00:00';
+          const safeStartSeconds = sanitizeChapterStartSeconds(chapter.startSeconds);
+          const clock =
+            (safeStartSeconds !== null ? formatTranscriptClock(safeStartSeconds) : null) ??
+            '00:00';
+          const safeTitle = sanitizeHermesDisplayLine(chapter.title);
           return (
             <Pressable
               key={`${prefix}-${chapter.id}`}
               accessibilityRole="button"
               accessibilityLabel={t('meetings.detail.chapters.jumpA11y', {
-                title: chapter.title,
+                title: safeTitle,
                 time: clock,
               })}
-              onPress={() => onJumpToChapter(chapter.startSeconds)}
+              accessibilityState={{ disabled: safeStartSeconds === null }}
+              disabled={safeStartSeconds === null}
+              onPress={() => {
+                if (safeStartSeconds !== null) {
+                  onJumpToChapter(safeStartSeconds);
+                }
+              }}
               style={{
                 minHeight: 48,
                 borderWidth: 1,
@@ -1063,12 +1364,13 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                 alignItems: 'center',
                 gap: 10,
                 backgroundColor: palette.background,
+                opacity: safeStartSeconds === null ? 0.55 : 1,
               }}
             >
               <Badge label={clock} tone="info" />
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                  {chapter.title}
+                  {safeTitle}
                 </Text>
                 {chapter.tainted && isRecorder ? (
                   <Badge label={t('meetings.detail.chapters.unreadBadge')} tone="warn" />
@@ -1105,32 +1407,51 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       </Body>
 
       {isReadOnly ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.detail.chapters.offlineNote')}</Body>
-        </Banner>
-      ) : chaptersQuery.isPending && hasLiveDetail ? (
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="warn">
+            <Body tone="warning">{t('meetings.detail.chapters.offlineNote')}</Body>
+          </Banner>
+        </View>
+      ) : chaptersQuery.isPending && hasLiveDetail && hasStrictUserBinding ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.chapters.loading')} />
           <Body tone="muted">{t('meetings.detail.chapters.loading')}</Body>
         </View>
-      ) : chaptersQuery.isError ? (
+      ) : chaptersHasVisibleError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {chaptersQuery.error.reason
-                ? formatOutcomeError({
-                    reason: chaptersQuery.error.reason,
-                    retryAfterSeconds: chaptersQuery.error.retryAfterSeconds ?? null,
-                  })
-                : t('meetings.detail.chapters.loadError')}
-            </Body>
-          </Banner>
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Banner tone="danger">
+              <Body tone="danger">
+                {chaptersQuery.error?.reason
+                  ? formatOutcomeError({
+                      reason: chaptersQuery.error.reason,
+                      retryAfterSeconds: chaptersQuery.error.retryAfterSeconds ?? null,
+                    })
+                  : t('meetings.detail.chapters.loadError')}
+              </Body>
+            </Banner>
+          </View>
           <SecondaryButton
             label={t('meetings.detail.chapters.retry')}
-            disabled={anyBusy}
-            onPress={() => void chaptersQuery.refetch()}
+            busy={retryingChapters}
+            disabled={
+              anyBusy ||
+              isReadOnly ||
+              !hasLiveDetail ||
+              !hasStrictUserBinding ||
+              retryingChapters ||
+              Boolean(chaptersQuery.isFetching)
+            }
+            onPress={() => void handleRetryChapters()}
           />
         </View>
+      ) : chaptersQuery.isError ? (
+        hasLiveDetail && hasStrictUserBinding && Boolean(chaptersQuery.isFetching) ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <ActivityIndicator accessibilityLabel={t('meetings.detail.chapters.loading')} />
+            <Body tone="muted">{t('meetings.detail.chapters.loading')}</Body>
+          </View>
+        ) : null
       ) : (
         <View style={{ gap: 12 }}>
           {visible.published.length > 0 ? (
@@ -1317,11 +1638,17 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                                 <>
                                   {displayedAnchors.map((option) => {
                                     const selected = row.startSeconds === option.second;
+                                    const safeClock =
+                                      sanitizeHermesDisplayLine(option.clock) || '00:00';
+                                    const safeSnippet = sanitizeHermesDisplayLine(option.snippet);
+                                    const safeOptionLabel = safeSnippet
+                                      ? `${safeClock} · ${safeSnippet}`
+                                      : safeClock;
                                     return (
                                       <Pressable
                                         key={`${row.key}-anc-${option.second}`}
                                         accessibilityRole="button"
-                                        accessibilityLabel={option.label}
+                                        accessibilityLabel={safeOptionLabel}
                                         accessibilityState={{ selected }}
                                         onPress={() => handleSelectRowAnchor(row.key, option.second)}
                                         style={{
@@ -1345,7 +1672,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                                             },
                                           ]}
                                         >
-                                          {option.label}
+                                          {safeOptionLabel}
                                         </Text>
                                       </Pressable>
                                     );
@@ -1380,9 +1707,11 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                   saveCheck.reason !== 'chapter-title-empty' &&
                   !staleConflict &&
                   !saveFeedback ? (
-                    <Banner tone="warn">
-                      <Body tone="warning">{t(safeMeetingErrorKey(saveCheck.reason))}</Body>
-                    </Banner>
+                    <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                      <Banner tone="warn">
+                        <Body tone="warning">{t(safeMeetingErrorKey(saveCheck.reason))}</Body>
+                      </Banner>
+                    </View>
                   ) : null}
 
                   <View style={styles.actionsRow}>
@@ -1413,32 +1742,39 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
               ) : null}
 
               {staleConflict ? (
-                <Banner tone="danger">
-                  <Body tone="danger">{t('meetings.detail.chapters.staleConflict')}</Body>
-                  <SecondaryButton
-                    label={t('meetings.detail.chapters.reloadLatest')}
-                    accessibilityLabel={t('meetings.detail.chapters.reloadA11y')}
-                    busy={reloading}
-                    disabled={anyBusy}
-                    onPress={() => void handleReloadLatestChapters()}
-                  />
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">{t('meetings.detail.chapters.staleConflict')}</Body>
+                    <SecondaryButton
+                      label={t('meetings.detail.chapters.reloadLatest')}
+                      accessibilityLabel={t('meetings.detail.chapters.reloadA11y')}
+                      busy={reloading}
+                      disabled={anyBusy || isReadOnly || !hasLiveDetail}
+                      onPress={() => void handleReloadLatestChapters()}
+                    />
+                  </Banner>
+                </View>
               ) : null}
 
               {saveFeedback ? (
-                <Banner tone={saveFeedback.tone}>
-                  <Body
-                    tone={
-                      saveFeedback.tone === 'danger'
-                        ? 'danger'
-                        : saveFeedback.tone === 'warn'
-                          ? 'warning'
-                          : 'normal'
-                    }
-                  >
-                    {saveFeedback.text}
-                  </Body>
-                </Banner>
+                <View
+                  accessibilityLiveRegion="polite"
+                  {...(saveFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                >
+                  <Banner tone={saveFeedback.tone}>
+                    <Body
+                      tone={
+                        saveFeedback.tone === 'danger'
+                          ? 'danger'
+                          : saveFeedback.tone === 'warn'
+                            ? 'warning'
+                            : 'normal'
+                      }
+                    >
+                      {saveFeedback.text}
+                    </Body>
+                  </Banner>
+                </View>
               ) : null}
 
               {/* Recorder-only Vy auto-chapters preview box: tainted preview, explicit human tap to copy. */}
@@ -1459,27 +1795,45 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                   <Body tone="muted">{t('meetings.detail.chapters.vy.aiOffHint')}</Body>
                 ) : !(hasTranscript || transcriptSegments.length > 0) ? (
                   <Body tone="muted">{t('meetings.detail.chapters.vy.noTranscriptHint')}</Body>
-                ) : chaptersStatusQuery.isPending && canEdit && !isReadOnly && hasLiveDetail ? (
+                ) : ((chaptersStatusQuery.isPending && hasStrictUserBinding) ||
+                    (chaptersStatusQuery.isError &&
+                      !statusHasVisibleError &&
+                      hasStrictUserBinding &&
+                      Boolean(chaptersStatusQuery.isFetching))) &&
+                  canEdit &&
+                  !isReadOnly &&
+                  hasLiveDetail ? (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <ActivityIndicator accessibilityLabel={t('meetings.detail.vy.checking')} />
                     <Body tone="muted">{t('meetings.detail.vy.checking')}</Body>
                   </View>
-                ) : chaptersStatusQuery.isError && !isReadOnly && hasLiveDetail ? (
+                ) : statusHasVisibleError && !isReadOnly && hasLiveDetail ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {chaptersStatusQuery.error.reason
-                          ? formatOutcomeError({
-                              reason: chaptersStatusQuery.error.reason,
-                              retryAfterSeconds: chaptersStatusQuery.error.retryAfterSeconds ?? null,
-                            })
-                          : t('meetings.detail.chapters.vy.codes.default')}
-                      </Body>
-                    </Banner>
+                    <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                      <Banner tone="danger">
+                        <Body tone="danger">
+                          {chaptersStatusQuery.error?.reason
+                            ? formatOutcomeError({
+                                reason: chaptersStatusQuery.error.reason,
+                                retryAfterSeconds: chaptersStatusQuery.error.retryAfterSeconds ?? null,
+                              })
+                            : t('meetings.detail.chapters.vy.codes.default')}
+                        </Body>
+                      </Banner>
+                    </View>
                     <SecondaryButton
                       label={t('meetings.detail.chapters.retry')}
-                      disabled={anyBusy || isReadOnly || !hasLiveDetail}
-                      onPress={() => void chaptersStatusQuery.refetch()}
+                      busy={retryingStatus}
+                      disabled={
+                        anyBusy ||
+                        isReadOnly ||
+                        !hasLiveDetail ||
+                        !canEdit ||
+                        !hasStrictUserBinding ||
+                        retryingStatus ||
+                        Boolean(chaptersStatusQuery.isFetching)
+                      }
+                      onPress={() => void handleRetryStatus()}
                     />
                   </View>
                 ) : chaptersStatus !== null && !chaptersStatus.enabled ? (
@@ -1536,19 +1890,24 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                 )}
 
                 {vyFeedback ? (
-                  <Banner tone={vyFeedback.tone}>
-                    <Body
-                      tone={
-                        vyFeedback.tone === 'danger'
-                          ? 'danger'
-                          : vyFeedback.tone === 'warn'
-                            ? 'warning'
-                            : 'normal'
-                      }
-                    >
-                      {vyFeedback.text}
-                    </Body>
-                  </Banner>
+                  <View
+                    accessibilityLiveRegion="polite"
+                    {...(vyFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+                  >
+                    <Banner tone={vyFeedback.tone}>
+                      <Body
+                        tone={
+                          vyFeedback.tone === 'danger'
+                            ? 'danger'
+                            : vyFeedback.tone === 'warn'
+                              ? 'warning'
+                              : 'normal'
+                        }
+                      >
+                        {vyFeedback.text}
+                      </Body>
+                    </Banner>
+                  </View>
                 ) : null}
               </View>
             </View>

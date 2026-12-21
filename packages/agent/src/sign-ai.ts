@@ -7435,6 +7435,7 @@ export interface SignTemplatePrefillSalesOrderContext {
   buyerTaxCode: string | null;
   buyerAddress: string | null;
   buyerEmail: string | null;
+  currency?: string | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -7450,6 +7451,7 @@ export interface SignTemplatePrefillQuoteContext {
   buyerTaxCode: string | null;
   buyerAddress: string | null;
   buyerEmail: string | null;
+  currency?: string | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -7736,7 +7738,7 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
         q.buyerTaxCode ? `buyerTaxCode=<<<${oneLine(q.buyerTaxCode, 60)}>>>` : null,
         q.buyerAddress ? `buyerAddress=<<<${oneLine(q.buyerAddress, 500)}>>>` : null,
         q.buyerEmail ? `buyerEmail=<<<${oneLine(q.buyerEmail, 254)}>>>` : null,
-        `subtotal=${oneLine(q.subtotal, 40)}, vatAmount=${oneLine(q.vatAmount, 40)}, total=${oneLine(q.total, 40)} VND`,
+        `subtotal=${oneLine(q.subtotal, 40)}, vatAmount=${oneLine(q.vatAmount, 40)}, total=${oneLine(q.total, 40)} ${oneLine(q.currency ?? 'VND', 10)}`,
         linesBlock ? `lines:\n${linesBlock}` : null,
       ]
         .filter(Boolean)
@@ -7762,7 +7764,7 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
         o.buyerTaxCode ? `buyerTaxCode=<<<${oneLine(o.buyerTaxCode, 60)}>>>` : null,
         o.buyerAddress ? `buyerAddress=<<<${oneLine(o.buyerAddress, 500)}>>>` : null,
         o.buyerEmail ? `buyerEmail=<<<${oneLine(o.buyerEmail, 254)}>>>` : null,
-        `subtotal=${oneLine(o.subtotal, 40)}, vatAmount=${oneLine(o.vatAmount, 40)}, total=${oneLine(o.total, 40)} VND`,
+        `subtotal=${oneLine(o.subtotal, 40)}, vatAmount=${oneLine(o.vatAmount, 40)}, total=${oneLine(o.total, 40)} ${oneLine(o.currency ?? 'VND', 10)}`,
         linesBlock ? `lines:\n${linesBlock}` : null,
       ]
         .filter(Boolean)
