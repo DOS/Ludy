@@ -29643,6 +29643,7 @@ export const vi = {
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
+      finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
       finance_advance_settle: 'Gợi ý chứng từ quyết toán tạm ứng',
       finance_intake_classify: 'Phân loại chứng từ tải lên (Ly AI)',
@@ -45438,6 +45439,9 @@ export const vi = {
         revise: 'Sửa chứng từ mua vào đã ghi sổ',
       },
       search: 'Tìm kiếm trong kế toán',
+      statement: {
+        line_drilldown: 'Xem chi tiết sổ cái theo chỉ tiêu báo cáo tài chính',
+      },
       statements: {
         export: 'Xuất báo cáo tài chính',
         htkk: 'Lập tệp báo cáo tài chính cho HTKK',

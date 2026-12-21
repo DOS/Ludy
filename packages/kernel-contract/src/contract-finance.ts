@@ -90,6 +90,12 @@ import {
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import { zCapitalizationGuardInput, zCapitalizationGuardReport } from './capitalization-guard.ts';
 import {
+  zStatementLineDrilldown,
+  zStatementLineDrilldownInput,
+  zStatementVarianceCommentaryInput,
+  zStatementVarianceCommentaryOut,
+} from './finance-statement-variance.ts';
+import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
   zIntakeBatch,
@@ -1625,6 +1631,9 @@ export const financeContractParts = {
     statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
     // Issue #967: HTKK XML export with optional B03-DNN (PL_LCTTTT) cash flow appendix (records finance.statements.export).
     statementsHtkkExport: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional(), cashFlowMethod: zCashFlowMethod.optional() })).output(zStatementsHtkkExport),
+    // Wave 7C-1A (#10958): line-item GL drilldown for B01/B02/B03 and metered PII-free Ly variance commentary.
+    statementLineDrilldown: oc.input(zStatementLineDrilldownInput).output(zStatementLineDrilldown),
+    statementVarianceCommentary: oc.input(zStatementVarianceCommentaryInput).output(zStatementVarianceCommentaryOut),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first
