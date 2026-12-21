@@ -2195,6 +2195,7 @@ export async function prefillSignTemplateVariables(
   let crmQuote: SignTemplatePrefillQuoteContext | null = null;
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
   let crmSourceLines: readonly QuoteLine[] = [];
+  let crmSourceCurrency: string | undefined;
 
   const hasCrmSelection = Boolean(input.crmContactId || input.crmQuoteId || input.crmSalesOrderId);
   const crmAvailable =
@@ -2248,6 +2249,7 @@ export async function prefillSignTemplateVariables(
         })),
       };
       crmSourceLines = quote.lines;
+      crmSourceCurrency = quote.currency;
     }
     if (input.crmSalesOrderId) {
       const order = await runtime.query<SalesOrder>(
@@ -2275,12 +2277,13 @@ export async function prefillSignTemplateVariables(
         })),
       };
       crmSourceLines = order.lines;
+      crmSourceCurrency = order.currency;
     }
   }
 
   const quoteItems = mapCrmLinesToSignQuoteItems(crmSourceLines);
   const computedQuote =
-    quoteItems.length > 0 ? computeSignQuoteTable({ rows: quoteItems, currency: 'VND' }) : null;
+    quoteItems.length > 0 ? computeSignQuoteTable({ rows: quoteItems, currency: crmSourceCurrency ?? 'VND' }) : null;
   const quoteTotals: SignQuoteTableTotals | undefined = computedQuote?.totals;
   const quoteExtras: Pick<SignTemplatePrefillResult, 'quoteItems' | 'quoteTotals'> =
     computedQuote && quoteTotals ? { quoteItems, quoteTotals } : {};
