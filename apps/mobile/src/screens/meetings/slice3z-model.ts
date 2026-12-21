@@ -281,14 +281,12 @@ export function sanitizeOrgAdminTemplates(
 
     if (typeof entry.archived !== 'boolean') return null;
     if (typeof entry.createdAt !== 'string' || typeof entry.updatedAt !== 'string') return null;
+    if (hasUnsafeTimestampChar(entry.createdAt) || hasUnsafeTimestampChar(entry.updatedAt)) {
+      return null;
+    }
     const createdAt = entry.createdAt.trim();
     const updatedAt = entry.updatedAt.trim();
-    if (
-      createdAt === '' ||
-      updatedAt === '' ||
-      hasUnsafeTimestampChar(createdAt) ||
-      hasUnsafeTimestampChar(updatedAt)
-    ) {
+    if (createdAt === '' || updatedAt === '') {
       return null;
     }
 
