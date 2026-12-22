@@ -28,7 +28,12 @@ import {
   hrOpsActionFeedScopeKey,
   type HrOpsPill,
 } from './ops-pulse-model.ts';
-import { purgePayrollCloseQueries } from './payroll-close-model.ts';
+import { purgeGlobalPayrollQueries, purgePayrollCloseQueries } from './payroll-close-model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 
 export interface HrOpsSectionRenderProps {
@@ -37,6 +42,8 @@ export interface HrOpsSectionRenderProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   canOpenTeam: boolean;
   isActive: boolean;
   isReadOnly: boolean;
@@ -64,6 +71,8 @@ const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
       userId={sectionProps.userId}
       role={sectionProps.role}
       locale={sectionProps.locale}
+      baseCurrency={sectionProps.baseCurrency}
+      localizationPack={sectionProps.localizationPack}
       isActiveTab={sectionProps.isActive}
       isReadOnly={sectionProps.isReadOnly}
       headerContent={sectionProps.headerContent}
@@ -80,6 +89,8 @@ export interface HrOpsCommandViewProps {
   selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   canOpenTeam: boolean;
   isActiveTab: boolean;
   isReadOnly: boolean;
@@ -98,6 +109,8 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     selfEmployeeId = null,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     canOpenTeam,
     isActiveTab,
     isReadOnly,
@@ -134,6 +147,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   useEffect(() => {
     if (!canAccessOps || !isActiveTab) {
       purgePayrollCloseQueries(qc);
+      purgeGlobalPayrollQueries(qc);
       purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
@@ -166,6 +180,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
+      purgeGlobalPayrollQueries(qc);
     }
     setSelectedPill(next);
   }
@@ -207,6 +222,8 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
               userId={userId}
               role={role}
               locale={locale}
+              baseCurrency={baseCurrency}
+              localizationPack={localizationPack}
               isActive={isActiveTab && activePill === 'pulse'}
               isReadOnly={isReadOnly}
               onScopeRevoked={onScopeRevoked}
@@ -218,6 +235,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             userId={userId}
             role={role}
             locale={locale}
+            baseCurrency={baseCurrency}
             mode="owner"
             isActive={isActiveTab && activePill === 'pulse'}
             isReadOnly={isReadOnly}
@@ -233,6 +251,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             selfEmployeeId={selfEmployeeId}
             role={role}
             locale={locale}
+            baseCurrency={baseCurrency}
             mode="owner"
             isActive={isActiveTab && activePill === 'pulse'}
             isReadOnly={isReadOnly}
@@ -255,6 +274,8 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     userId,
     role,
     locale,
+    baseCurrency,
+    localizationPack,
     canOpenTeam,
     isActive:
       activePill === 'payroll-close'
