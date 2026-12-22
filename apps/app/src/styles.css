@@ -4,10 +4,26 @@
 @import './styles/accounting-motion.css';
 @import './styles/motion.css';
 
+:root {
+  --app-topbar-height: 3rem;
+  --app-rail-width-collapsed: 3rem;
+  --app-rail-width-expanded: 200px;
+  --app-subsidebar-width: 12rem;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
 html,
 body,
 #root {
   height: 100%;
+}
+
+/* Reserve vertical scrollbar gutter on internal scroll panes so appearing scrollbars never shift content (#11741). */
+.app-shell-scroll {
+  scrollbar-gutter: stable;
 }
 
 /* Suppress transitions during dark/light theme toggles so colors switch atomically without flicker and without inline <style> tags (CSP style-src 'self', #9898). */

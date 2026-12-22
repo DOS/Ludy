@@ -57,6 +57,21 @@ export function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)
   notify();
 }
 
+export function resetAppRailCollapsed(): void {
+  const prev = memoryCollapsed;
+  memoryCollapsed = true;
+  storageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== true) notify();
+}
+
 function attachStorageSync(): void {
   if (stopStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   memoryCollapsed = readAppRailCollapsed();

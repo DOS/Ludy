@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
@@ -28,6 +28,9 @@ import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
 import { orpc } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { classifyShellRouteKind, reconcileShellCacheUser, writeShellChromeCache } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -43,6 +46,7 @@ import {
   type HrQuickActionRole,
 } from '../lib/palette-entries.ts';
 import {
+  clearRecentItems,
   detailSectionKeyForPath,
   isRecentItemVisible,
   normalizeOrgRelativePath,
@@ -88,10 +92,21 @@ function useSettled<T>(value: T, ms: number): T {
 }
 
 export function OrgLayout() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
   // The org's own apps (ADR-0053, slice d): the router read them before this screen opened; the stream's org_apps hint, or this tab's own switch, makes this read them again, and a change
   // rebuilds the menus and remounts the screen so every "is this app installed" question below it answers again. A failed read leaves the deployment's list.
   const appsLive = useStreamLive();
-  const orgApps = useQuery({ ...orpc.org.apps.queryOptions(), refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS) });
+  const orgApps = useQuery({
+    ...orpc.org.apps.queryOptions(),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
+  });
   useEffect(() => {
     if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
   }, [orgApps.data]);
@@ -110,7 +125,6 @@ export function OrgLayout() {
   const main = useRef<HTMLElement>(null);
   const screenName = useRouteFocus(main);
   useScrollRoom(topChrome, 'top');
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   // A change of the apps runs the router's guards and renders the screen again (router.invalidate): a screen of an app that was just switched off goes to the overview, as one opened
   // by address does (ADR-0053 section 3), and every other screen is rendered again with the new list, keeping what its user has typed. Not on the first render.
@@ -123,7 +137,15 @@ export function OrgLayout() {
   }, [modulesVersion, router]);
   const t = useTranslations('nav');
   const tc = useTranslations('common');
-  const me = useQuery(orpc.me.get.queryOptions());
+  const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
+  useEffect(() => {
+    if (me.data?.userId) {
+      reconcileShellCacheUser(me.data.userId, { onUserSwitch: clearRecentItems });
+    }
+  }, [me.data?.userId]);
+  useEffect(() => {
+    writeShellChromeCache({ lastRouteKind: classifyShellRouteKind(pathname) });
+  }, [pathname]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();
@@ -139,7 +161,12 @@ export function OrgLayout() {
   const attention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: socialOn, refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
   // And background work that failed (#1720), which only owners and admins see.
   const org = me.data?.orgs.find((o) => o.slug === slug);
-  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
+  const orgDetail = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: Boolean(org),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+  });
   const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
   const bookCurrency = normalizeOrgCurrency(orgDetail.data?.slug === slug ? orgDetail.data.baseCurrency : undefined);
   const roleHere = org?.role;
@@ -370,7 +397,8 @@ export function OrgLayout() {
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(org),
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
   });
   const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && !isVyWorkspace && Boolean(org) });
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
@@ -877,7 +905,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-12 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -979,7 +1007,7 @@ export function OrgLayout() {
             className={cn(
               'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
-              showVyDock && !fullBleed && 'md:pb-20',
+              !fullBleed && !isVyDockHiddenPath(pathname) && 'md:pb-20',
             )}
           >
             <OrgLeftNotice />

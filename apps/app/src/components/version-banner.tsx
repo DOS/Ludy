@@ -30,10 +30,21 @@ export function VersionBanner() {
     };
   }, []);
   if (!stale) return null;
+  // Render as a fixed floating overlay so an async /version mismatch never pushes the app shell down mid-load (zero CLS, #11741).
   return (
-    <div role="status" className="flex flex-wrap items-center justify-center gap-3 bg-primary px-4 py-2 text-sm text-primary-foreground">
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="version-banner"
+      className="fixed top-3 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-xl border border-primary/20 bg-primary px-4 py-2 text-sm text-primary-foreground shadow-lg print:hidden"
+    >
       <span>{t('newVersion')}</span>
-      <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="min-h-11 md:min-h-8"
+        onClick={() => window.location.reload()}
+      >
         {t('newVersionReload')}
       </Button>
     </div>

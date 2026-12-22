@@ -2,7 +2,7 @@
 // Ludy Messenger Phase 2B Web UI (/$slug/messenger, #9639, Refs #9274):
 // channels (public/private), 1:1 DMs, object-linked threads, 1-click inline Approval Cards,
 // optimistic send + rollback, real-time SSE refresh, and @Vy inline composer (Vy-only, DESIGN.md 1.1).
-import { useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -19,6 +19,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
 import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
@@ -30,10 +31,11 @@ import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thre
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
 import { TaskFromMessengerMessageDialog } from '../components/messenger/task-from-message-dialog.tsx';
 import { MessengerThreadPanel } from '../components/messenger/thread-panel.tsx';
-import { ErrorText, RowsSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { ErrorText, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import { useNotesAppEnabled, useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import {
@@ -105,8 +107,16 @@ export function MessengerPage() {
     },
   });
 
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
+
   const channelsQuery = useQuery({
     ...channelsQueryOptions,
+    staleTime: 30_000,
+    placeholderData: keepPreviousOrgData,
     refetchInterval: pollEvery(live, 20_000, SAFETY_POLL_MS),
   });
 
@@ -489,7 +499,7 @@ export function MessengerPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col overflow-hidden bg-background"
+      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)]"
       data-testid="messenger-page"
     >
       <ScreenTitle name={t('title')} />
@@ -524,6 +534,7 @@ export function MessengerPage() {
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}
+            isPending={channelsQuery.isPending}
           />
         </div>
 
@@ -627,11 +638,22 @@ export function MessengerPage() {
               </header>
 
               <div
-                className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4"
+                className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4"
                 data-testid="messenger-timeline"
               >
                 {messagesQuery.isPending ? (
-                  <RowsSkeleton />
+                  <div aria-busy="true" data-testid="messenger-timeline-skeleton" className="space-y-4 py-2">
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="flex items-start gap-3">
+                        <Skeleton className="size-8 shrink-0 rounded-full" />
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <Skeleton className="h-3.5 w-36" />
+                          <Skeleton className="h-4 w-4/5 max-w-md" />
+                          <Skeleton className="h-4 w-2/3 max-w-sm" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 ) : messagesQuery.error ? (
                   <div className="space-y-2 p-4">
                     <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
