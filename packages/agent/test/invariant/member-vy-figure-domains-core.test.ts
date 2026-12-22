@@ -240,6 +240,8 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 1 nghĩa vụ xuất hóa đơn quá hạn?', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn quá hạn…', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn ✗ quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ✗ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ❌ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],

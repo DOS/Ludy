@@ -493,8 +493,8 @@ export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCou
         return;
       }
     }
-    // The raw text from the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
-    const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i + 1]?.start ?? text.length));
+    // The raw text from the end of the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
+    const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
     const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
