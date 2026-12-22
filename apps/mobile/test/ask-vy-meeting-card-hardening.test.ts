@@ -495,9 +495,11 @@ function findBannerWrappers(
     parentView: ReactElement<Record<string, unknown>> | undefined;
     bodyTexts: string[];
   }> = [];
+  const bannerType: unknown = stubComponents.Banner;
+  const viewType: unknown = stubComponents.View;
   visitTree(node, (el, ancestors) => {
-    if (el.type === stubComponents.Banner) {
-      const parentView = [...ancestors].reverse().find((anc) => anc.type === stubComponents.View);
+    if ((el.type as unknown) === bannerType) {
+      const parentView = [...ancestors].reverse().find((anc) => (anc.type as unknown) === viewType);
       out.push({
         banner: el,
         parentView,
