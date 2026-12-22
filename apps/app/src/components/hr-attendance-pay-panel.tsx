@@ -58,13 +58,14 @@ export function buildDeterministicAttendancePayPanelBrief(
   preview: HrAttendancePayPreviewResult,
   locale: 'vi' | 'en',
   formatMoney: (value: string, currency?: string) => string,
+  currency?: string,
 ): HrAttendancePayBriefView {
   const { totals, month, rows } = preview;
   const isVi = locale === 'vi';
 
   const summary = isVi
-    ? `Kỳ lương ${month}: ${totals.qualifiedCount}/${totals.employeeCount} nhân sự đủ điều kiện thưởng Chuyên cần (${formatMoney(totals.computedAttendanceBonusTotal, 'VND')}), ${totals.nearMissCount} nhân sự sát ngưỡng, ${totals.mealPitCapExceededCount} nhân sự vượt trần miễn thuế ăn trưa 1.200.000 đ/tháng.`
-    : `Payroll ${month}: ${totals.qualifiedCount}/${totals.employeeCount} employees qualify for attendance bonus (${formatMoney(totals.computedAttendanceBonusTotal, 'VND')}), ${totals.nearMissCount} near-miss, and ${totals.mealPitCapExceededCount} exceeded the 1,200,000 VND/month meal PIT-exempt cap.`;
+    ? `Kỳ lương ${month}: ${totals.qualifiedCount}/${totals.employeeCount} nhân sự đủ điều kiện thưởng Chuyên cần (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} nhân sự sát ngưỡng, ${totals.mealPitCapExceededCount} nhân sự vượt trần miễn thuế ăn trưa 1.200.000 đ/tháng.`
+    : `Payroll ${month}: ${totals.qualifiedCount}/${totals.employeeCount} employees qualify for attendance bonus (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} near-miss, and ${totals.mealPitCapExceededCount} exceeded the 1,200,000 VND/month meal PIT-exempt cap.`;
 
   const highlights: string[] = [];
   for (const check of preview.deterministicChecks) {
@@ -600,7 +601,7 @@ export function HrAttendancePayPanel({
                   {formatScope(pol)}
                 </TableCell>
                 <TableCell data-label={t('colPolicyAmount')} className={NUM}>
-                  {f.money(pol.bonusAmount, 'VND')}
+                  {f.money(pol.bonusAmount)}
                 </TableCell>
                 <TableCell data-label={t('colPolicyRules')} className="text-xs text-muted-foreground">
                   <div className="flex flex-wrap gap-1.5">
@@ -787,12 +788,12 @@ export function HrAttendancePayPanel({
                 <StatCard
                   density="compact"
                   label={t('kpiAttendanceBonusTotal')}
-                  value={f.money(preview.totals.computedAttendanceBonusTotal, 'VND')}
+                  value={f.money(preview.totals.computedAttendanceBonusTotal)}
                 />
                 <StatCard
                   density="compact"
                   label={t('kpiPerDayAllowanceTotal')}
-                  value={f.money(preview.totals.computedPerDayAllowanceTotal, 'VND')}
+                  value={f.money(preview.totals.computedPerDayAllowanceTotal)}
                   hint={t('kpiMealPitCapHint', { count: String(preview.totals.mealPitCapExceededCount) })}
                 />
                 <StatCard
@@ -868,10 +869,10 @@ export function HrAttendancePayPanel({
                           </div>
                         </TableCell>
                         <TableCell data-label={t('colAttendanceBonus')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedAttendanceBonus, 'VND')}</div>
+                          <div className="font-medium">{f.money(row.computedAttendanceBonus)}</div>
                           {!money(row.attendanceBonusDiff).isZero() && (
                             <div className="text-xs text-muted-foreground">
-                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff, 'VND') })}
+                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff) })}
                             </div>
                           )}
                           {row.attendanceBonusManualOverride && (
@@ -881,12 +882,12 @@ export function HrAttendancePayPanel({
                           )}
                         </TableCell>
                         <TableCell data-label={t('colPerDayAllowances')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal, 'VND')}</div>
+                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal)}</div>
                           {money(row.computedPerDayTaxableTotal).greaterThan(0) && (
                             <div className="text-xs text-muted-foreground">
                               {t('taxSplitCompact', {
-                                exempt: f.money(row.computedPerDayTaxExemptTotal, 'VND'),
-                                taxable: f.money(row.computedPerDayTaxableTotal, 'VND'),
+                                exempt: f.money(row.computedPerDayTaxExemptTotal),
+                                taxable: f.money(row.computedPerDayTaxableTotal),
                               })}
                             </div>
                           )}

@@ -449,7 +449,7 @@ export function HrRecurringAllowancesPanel({
                 value={taxExemptAmount}
                 placeholder={
                   money(preview.capLimit).greaterThan(0)
-                    ? t('allowanceExemptAutoHint', { cap: f.money(preview.capLimit, 'VND') })
+                    ? t('allowanceExemptAutoHint', { cap: f.money(preview.capLimit) })
                     : '0'
                 }
                 onChange={(e) => setTaxExemptAmount(normalizeNumeric(e.target.value))}
@@ -498,9 +498,9 @@ export function HrRecurringAllowancesPanel({
             >
               <span className="font-medium text-foreground tabular-nums">
                 {t('allowancePerDayRatePreview', {
-                  rate: f.money(perDayPreview.dailyRate, 'VND'),
+                  rate: f.money(perDayPreview.dailyRate),
                   days: perDayPreview.effectiveDays,
-                  total: f.money(perDayPreview.estimatedMonthlyTotal, 'VND'),
+                  total: f.money(perDayPreview.estimatedMonthlyTotal),
                 })}
               </span>
               {money(perDayPreview.capLimit).greaterThan(0) ? (
@@ -509,9 +509,9 @@ export function HrRecurringAllowancesPanel({
                   data-testid="hr-allowance-per-day-pit-split"
                 >
                   {t('allowancePerDayPitSplitBadge', {
-                    exempt: f.money(perDayPreview.exemptAmount, 'VND'),
-                    taxable: f.money(perDayPreview.taxableAmount, 'VND'),
-                    cap: f.money(perDayPreview.capLimit, 'VND'),
+                    exempt: f.money(perDayPreview.exemptAmount),
+                    taxable: f.money(perDayPreview.taxableAmount),
+                    cap: f.money(perDayPreview.capLimit),
                   })}
                 </Badge>
               ) : (
@@ -531,7 +531,7 @@ export function HrRecurringAllowancesPanel({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge variant={money(preview.capLimit).greaterThan(0) ? 'secondary' : 'outline'}>
                 {money(preview.capLimit).greaterThan(0)
-                  ? t('allowanceCapBadge', { cap: f.money(preview.capLimit, 'VND') })
+                  ? t('allowanceCapBadge', { cap: f.money(preview.capLimit) })
                   : t('allowanceFullyTaxableBadge')}
               </Badge>
               <span className="text-muted-foreground" data-testid="hr-allowance-taxable-preview">
@@ -540,7 +540,6 @@ export function HrRecurringAllowancesPanel({
                     calcBasis === 'per_worked_day' && perDayPreview.valid
                       ? perDayPreview.taxableAmount
                       : preview.taxableAmount,
-                    'VND',
                   ),
                 })}
               </span>
@@ -609,13 +608,13 @@ export function HrRecurringAllowancesPanel({
                 </div>
               </TableCell>
               <TableCell className={NUM}>
-                {f.money(row.amount, 'VND')}
+                {f.money(row.amount)}
                 {row.calcBasis === 'per_worked_day' && (
                   <span className="ml-1 text-xs text-muted-foreground">{t('allowancePerDayUnit')}</span>
                 )}
               </TableCell>
-              <TableCell className={NUM}>{f.money(row.taxExemptAmount, 'VND')}</TableCell>
-              <TableCell className={NUM}>{f.money(row.taxableAmount, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(row.taxExemptAmount)}</TableCell>
+              <TableCell className={NUM}>{f.money(row.taxableAmount)}</TableCell>
               <TableCell>
                 <Badge variant={row.active ? 'success' : 'outline'}>
                   {row.active ? t('allowanceActive') : t('allowanceInactive')}
@@ -851,7 +850,7 @@ export function HrKpiCommissionsPanel({
               <TableCell className="font-medium">{row.employeeName}</TableCell>
               <TableCell>{t(`kpiKinds.${row.kind}`)}</TableCell>
               <TableCell className="text-xs text-muted-foreground">{row.title ?? '-'}</TableCell>
-              <TableCell className={NUM}>{f.money(row.amount, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(row.amount)}</TableCell>
               <TableCell>
                 <Badge variant={KPI_STATUS_BADGE[row.status]}>{t(`kpiStatuses.${row.status}`)}</Badge>
               </TableCell>
@@ -1186,10 +1185,10 @@ export function HrRaiseSimulatorPanel({
                   })}
                 </div>
                 <div className="font-medium tabular-nums">
-                  {t('simSummaryKpiMonthly', { amount: f.money(sim.totals.deltaEmployerCost, 'VND') })}
+                  {t('simSummaryKpiMonthly', { amount: f.money(sim.totals.deltaEmployerCost) })}
                 </div>
                 <div className="font-medium tabular-nums" data-testid="hr-sim-annual-delta">
-                  {t('simSummaryKpiAnnual', { amount: f.money(sim.totals.annualizedDeltaEmployerCost, 'VND') })}
+                  {t('simSummaryKpiAnnual', { amount: f.money(sim.totals.annualizedDeltaEmployerCost) })}
                 </div>
               </div>
 
@@ -1224,7 +1223,7 @@ export function HrRaiseSimulatorPanel({
                             className={`w-28 text-xs ${PHONE_TARGET}`}
                             inputMode="decimal"
                             placeholder={
-                              defaultMode === 'percent' ? `${defaultValue}%` : f.money(defaultValue || '0', 'VND')
+                              defaultMode === 'percent' ? `${defaultValue}%` : f.money(defaultValue || '0')
                             }
                             value={custom?.value ?? ''}
                             onChange={(e) => {
@@ -1243,26 +1242,26 @@ export function HrRaiseSimulatorPanel({
                           />
                         </div>
                       </TableCell>
-                      <TableCell className={NUM}>{f.money(row.currentBaseWage, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(row.currentBaseWage)}</TableCell>
                       <TableCell className={NUM}>
-                        <div className="font-medium">{f.money(row.proposedBaseWage, 'VND')}</div>
+                        <div className="font-medium">{f.money(row.proposedBaseWage)}</div>
                         <div className="text-xs text-muted-foreground">+{row.deltaBasePercent}%</div>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <div>{f.money(row.recurringAllowanceExempt, 'VND')}</div>
+                        <div>{f.money(row.recurringAllowanceExempt)}</div>
                         <div className="text-xs text-muted-foreground">
-                          {f.money(row.recurringAllowanceTaxable, 'VND')}
+                          {f.money(row.recurringAllowanceTaxable)}
                         </div>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <div>{f.money(row.deltaEmployerInsurance, 'VND')}</div>
-                        <div className="text-xs text-muted-foreground">{f.money(row.deltaPit, 'VND')}</div>
+                        <div>{f.money(row.deltaEmployerInsurance)}</div>
+                        <div className="text-xs text-muted-foreground">{f.money(row.deltaPit)}</div>
                       </TableCell>
-                      <TableCell className={NUM}>{f.money(row.proposedNet, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(row.proposedNet)}</TableCell>
                       <TableCell className={NUM}>
-                        <div className="font-medium">{f.money(row.deltaEmployerCost, 'VND')}</div>
+                        <div className="font-medium">{f.money(row.deltaEmployerCost)}</div>
                         <div className="text-xs text-muted-foreground">
-                          {f.money(row.annualizedDeltaEmployerCost, 'VND')}
+                          {f.money(row.annualizedDeltaEmployerCost)}
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
@@ -1362,15 +1361,15 @@ export function HrSelfCompensationCard({
                 <TableRow key={a.id} data-testid="hr-my-allowance-row">
                   <TableCell className="font-medium">{a.label}</TableCell>
                   <TableCell className={NUM}>
-                    {f.money(a.amount, 'VND')}
+                    {f.money(a.amount)}
                     {a.calcBasis === 'per_worked_day' && (
                       <span className="ml-1 text-xs text-muted-foreground">
                         {tStage8c('allowancePerDayUnit')}
                       </span>
                     )}
                   </TableCell>
-                  <TableCell className={NUM}>{f.money(a.taxExemptAmount, 'VND')}</TableCell>
-                  <TableCell className={NUM}>{f.money(a.taxableAmount, 'VND')}</TableCell>
+                  <TableCell className={NUM}>{f.money(a.taxExemptAmount)}</TableCell>
+                  <TableCell className={NUM}>{f.money(a.taxableAmount)}</TableCell>
                 </TableRow>
               ))}
             </DataTable>
@@ -1391,7 +1390,7 @@ export function HrSelfCompensationCard({
                   <TableCell>{c.periodMonth}</TableCell>
                   <TableCell>{t(`kinds.${c.kind}`)}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{c.title ?? '-'}</TableCell>
-                  <TableCell className={NUM}>{f.money(c.amount, 'VND')}</TableCell>
+                  <TableCell className={NUM}>{f.money(c.amount)}</TableCell>
                 </TableRow>
               ))}
             </DataTable>

@@ -400,12 +400,12 @@ export function HrPayrollRunBudgetAdvisoryBanner({
         <p className="tabular-nums">
           {data.budgetCapVnd !== null
             ? t('summaryWithCap', {
-                projected: f.money(data.projectedTotalPayrollVnd, 'VND'),
-                cap: f.money(data.budgetCapVnd, 'VND'),
+                projected: f.money(data.projectedTotalPayrollVnd),
+                cap: f.money(data.budgetCapVnd),
                 utilization: data.utilizationPct ?? '0',
               })
             : t('summaryWithoutCap', {
-                projected: f.money(data.projectedTotalPayrollVnd, 'VND'),
+                projected: f.money(data.projectedTotalPayrollVnd),
               })}
         </p>
         {data.varianceVnd !== null && (
@@ -1126,13 +1126,13 @@ export function HrPayrollBudgetPlannerPanel({
                 {seedNotice.createdCount + seedNotice.updatedCount > 0
                   ? t('seedDone', {
                       year: String(seedNotice.fiscalYear),
-                      cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      cap: f.money(seedNotice.baselineMonthlyCapVnd),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })
                   : t('seedKeptExisting', {
                       year: String(seedNotice.fiscalYear),
-                      keptCap: f.money(keptMonthlyCapFromSeedResult(seedNotice), 'VND'),
-                      proposedCap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      keptCap: f.money(keptMonthlyCapFromSeedResult(seedNotice), seedNotice.currency),
+                      proposedCap: f.money(seedNotice.baselineMonthlyCapVnd),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })}
               </span>
@@ -1255,7 +1255,7 @@ export function HrPayrollBudgetPlannerPanel({
                       data-testid="hr-budget-derived-cap-preview"
                     >
                       {t('onboarding.derivedCapPreview', {
-                        cap: f.money(derivedMonthlyCapPreview, 'VND'),
+                        cap: f.money(derivedMonthlyCapPreview),
                         year: String(fiscalYear),
                       })}
                     </p>
@@ -1302,7 +1302,7 @@ export function HrPayrollBudgetPlannerPanel({
               label={t('kpis.monthlyCap')}
               value={
                 data.currentMonthVariance.budgetCapVnd !== null ? (
-                  <MoneyText>{f.money(data.currentMonthVariance.budgetCapVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(data.currentMonthVariance.budgetCapVnd)}</MoneyText>
                 ) : (
                   t('kpis.notSet')
                 )
@@ -1312,7 +1312,7 @@ export function HrPayrollBudgetPlannerPanel({
             <StatCard
               density="compact"
               label={t('kpis.actualPlusCommitted')}
-              value={<MoneyText>{f.money(data.currentMonthVariance.actualPlusCommittedVnd, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.currentMonthVariance.actualPlusCommittedVnd)}</MoneyText>}
               hint={
                 data.currentMonthVariance.utilizationCommittedPct !== null
                   ? t('kpis.utilizationHint', { pct: data.currentMonthVariance.utilizationCommittedPct })
@@ -1332,7 +1332,7 @@ export function HrPayrollBudgetPlannerPanel({
             <StatCard
               density="compact"
               label={t('kpis.peakOutflow')}
-              value={<MoneyText>{f.money(data.totals.peakCashOutflowVnd, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.totals.peakCashOutflowVnd)}</MoneyText>}
               hint={t('kpis.peakMonthHint', { month: data.totals.peakMonth })}
             />
           </StatStrip>
@@ -1512,7 +1512,7 @@ export function HrPayrollBudgetPlannerPanel({
                 {data.revenueBridge.monthlyRevenueVnd !== null && (
                   <span className="tabular-nums text-foreground">
                     {t('revenueBridge.monthlyRevenue', {
-                      amount: f.money(data.revenueBridge.monthlyRevenueVnd, 'VND'),
+                      amount: f.money(data.revenueBridge.monthlyRevenueVnd),
                     })}
                   </span>
                 )}
@@ -1561,16 +1561,16 @@ export function HrPayrollBudgetPlannerPanel({
                 <TableRow key={`${row.scopeType}:${row.scopeId ?? 'org'}`} data-testid="hr-budget-variance-row">
                   <TableCell className="font-medium text-foreground">{row.scopeName}</TableCell>
                   <TableCell data-label={t('variance.colCap')} className={NUM}>
-                    {row.budgetCapVnd !== null ? <MoneyText>{f.money(row.budgetCapVnd, 'VND')}</MoneyText> : '-'}
+                    {row.budgetCapVnd !== null ? <MoneyText>{f.money(row.budgetCapVnd)}</MoneyText> : '-'}
                   </TableCell>
                   <TableCell data-label={t('variance.colActual')} className={NUM}>
-                    <MoneyText>{f.money(row.actualPayrollVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.actualPayrollVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colCommitted')} className={NUM}>
-                    <MoneyText>{f.money(row.committedOffersVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.committedOffersVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colForecast')} className={NUM}>
-                    <MoneyText>{f.money(row.totalForecastVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.totalForecastVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colVariance')} className={NUM}>
                     {row.varianceVsCommittedVnd !== null ? (
@@ -1653,38 +1653,38 @@ export function HrPayrollBudgetPlannerPanel({
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-active-gross"
                     >
-                      <MoneyText>{f.money(totalActiveGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(totalActiveGross)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colEmployerBurden')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-burden"
                     >
-                      <MoneyText>{f.money(data.totals.totalEmployerBurdenVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalEmployerBurdenVnd)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colOffersAndPlanned')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-offers-planned"
                     >
-                      <MoneyText>{f.money(totalOffersAndPlannedGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(totalOffersAndPlannedGross)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colTetAccrual')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-tet-accrual"
                     >
-                      <MoneyText>{f.money(data.totals.totalTetAccrualVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalTetAccrualVnd)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colTet')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-tet-payout"
                     >
-                      <MoneyText>{f.money(data.totals.totalTetPayoutCliffVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalTetPayoutCliffVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-semibold`}>
-                      <MoneyText>{f.money(data.totals.totalCashOutflowVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalCashOutflowVnd)}</MoneyText>
                     </TableCell>
                     <TableCell />
                     <TableCell />
@@ -1732,28 +1732,28 @@ export function HrPayrollBudgetPlannerPanel({
                       )}
                     </TableCell>
                     <TableCell data-label={t('timeline.colActiveRunRate')} className={NUM}>
-                      <MoneyText>{f.money(m.activeGrossVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.activeGrossVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colEmployerBurden')} className={NUM}>
-                      <MoneyText>{f.money(m.totalEmployerBurdenVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.totalEmployerBurdenVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colOffersAndPlanned')} className={NUM}>
-                      <MoneyText>{f.money(offersAndPlannedGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(offersAndPlannedGross)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTetAccrual')} className={NUM}>
-                      <MoneyText>{f.money(m.tetAccrualVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.tetAccrualVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTet')} className={NUM}>
                       {hasTetCliff ? (
                         <MoneyText className="font-semibold text-warning">
-                          {f.money(m.tetPayoutCliffVnd, 'VND')}
+                          {f.money(m.tetPayoutCliffVnd)}
                         </MoneyText>
                       ) : (
-                        <MoneyText>{f.money(m.tetPayoutCliffVnd, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(m.tetPayoutCliffVnd)}</MoneyText>
                       )}
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-medium`}>
-                      <MoneyText>{f.money(m.totalCashOutflowVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.totalCashOutflowVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colBudgetVariance')} className={NUM}>
                       {m.budgetVarianceVnd !== null ? (
@@ -1990,7 +1990,7 @@ export function HrPayrollBudgetPlannerPanel({
                       </TableCell>
                       <TableCell data-label={t('headcount.colPlannedGross')} className={NUM}>
                         {line.plannedMonthlyGrossVnd !== null ? (
-                          <MoneyText>{f.money(line.plannedMonthlyGrossVnd, 'VND')}</MoneyText>
+                          <MoneyText>{f.money(line.plannedMonthlyGrossVnd)}</MoneyText>
                         ) : (
                           '-'
                         )}

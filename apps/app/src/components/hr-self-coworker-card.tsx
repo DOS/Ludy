@@ -451,7 +451,7 @@ export function HrSelfCoworkerCard({
                         <span>
                           {t('draft.previewSalaryAdvanceMeta', {
                             month: d.month,
-                            amount: f.money(d.amount, 'VND'),
+                            amount: f.money(d.amount),
                             months: String(d.installmentMonths),
                           })}
                         </span>

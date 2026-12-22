@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 40 S40-3 (#11629, docs/plan/payroll.md section 42):
+// Web unit & SSR/RTL tests for:
+// 1. Org baseCurrency formatting helper (`hr-currency.ts`: USD 2dp, JPY 0dp, KWD 3dp, VND 0dp, zero float math)
+// 2. Global org (USD & JPY) `/hr/payroll`, `/hr/my`, `/hr/declarations`, and `/hr/attendance` holidays
+//    with zero leaked 'VND' labels and hidden VN statutory panels (VietQR, VN bank export, 13th month, BHXH, PIT, filing pack)
+// 3. Vietnam (vn) org 100% UI & formatting parity
+// 4. HrGlobalDeductionRulesDrawer CRUD payload builder, owner/admin gating, & zero-rule empty state
+// 5. HrGlobalPayrollClosePanel English PDF, step-up MFA generic CSV export, GL posting, Ly 3 badges + brief (AI-on & AI-off, #1210 compliant)
+// 6. SelfPayslipDetail English payslip PDF & baseCurrency display on /hr/my
+// 7. VyTasksRail watch routing (`global-payroll-draft-open`, `global-payroll-missing-payout-details`)
+// 8. EN/VI i18n key parity, zero em/en dashes, and zero "Ask Ly" / "Hỏi Ly" violations
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HrActionFeedItem,
+  HrGlobalDeductionRuleListResult,
+  HrGlobalPayrollBriefResult,
+  HrPayrollSettlement,
+  HrPayslip,
+  HrRunSheet,
+  HrRunSummary,
+} from '@ludy/kernel-contract';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import {
+  formatHrMoney,
+  formatHrSignedMoney,
+  hrCurrencyMinorUnits,
+  hrGrossSalaryPresets,
+  isValidHrCurrencyAmount,
+} from '../src/lib/hr-currency.ts';
+import {
+  HR_WATCH_ID_PREFIX,
+  hrWatchHref,
+  hrWatchStatus,
+  hrWatchesToTasks,
+  safeHrHref,
+  type HrWatchLabels,
+} from '../src/lib/vy-hr-watches.ts';
+import { VyTasksRail } from '../src/components/vy/vy-tasks-rail.tsx';
+
+const cache = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string; [k: string]: unknown }) =>
+    createElement('a', { href: typeof to === 'string' ? to : '#', ...rest }, children),
+  useParams: () => ({ slug: 'acme-us' }),
+  useRouter: () => ({ navigate: vi.fn() }),
+}));
+
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement('div', { 'data-slot': 'sheet' }, children) : null,
+  SheetContent: ({
+    closeLabel,
+    children,
+    ...rest
+  }: {
+    closeLabel?: string;
+    children?: ReactNode;
+    [k: string]: unknown;
+  }) =>
+    createElement(
+      'section',
+      { 'data-slot': 'sheet-content', 'aria-label': closeLabel, ...rest },
+      children,
+    ),
+  SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('header', { 'data-slot': 'sheet-header', ...rest }, children),
+  SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('h2', { 'data-slot': 'sheet-title', ...rest }, children),
+  SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('p', { 'data-slot': 'sheet-description', ...rest }, children),
+  SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('div', { 'data-slot': 'sheet-body', ...rest }, children),
+  SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('footer', { 'data-slot': 'sheet-footer', ...rest }, children),
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['hr', 'finance'] }),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  cache.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: [...path, opts?.input ?? {}],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: {
+      hr: {
+        globalDeduction: {
+          rule: {
+            list: vi.fn(),
+            upsert: vi.fn(),
+            archive: vi.fn(),
+          },
+        },
+        payroll: {
+          bankFileExportCsv: vi.fn(),
+          globalBrief: vi.fn(),
+          lines: {
+            payslipPdf: vi.fn(),
+          },
+        },
+        self: {
+          payslips: {
+            pdf: vi.fn(),
+            explain: vi.fn(),
+          },
+        },
+      },
+      inbox: {
+        request: vi.fn(),
+      },
+    },
+    clientForOrg: () => ({}),
+    apiFetch: vi.fn(),
+    queryClient: cache.current,
+    getCurrentOrg: () => 'acme-us',
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+  };
+});
+
+const {
+  HrGlobalDeductionRulesDrawer,
+  buildGlobalDeductionRulePayload,
+  draftFromGlobalDeductionRule,
+  emptyGlobalDeductionDraft,
+} = await import('../src/components/hr-global-deduction-rules-drawer.tsx');
+const { HrGlobalPayrollClosePanel } = await import(
+  '../src/components/hr-global-payroll-close-panel.tsx'
+);
+const { HrHolidayCalendarPanel } = await import(
+  '../src/components/hr-stage11a-holiday-ot-panels.tsx'
+);
+const { HrPayrollContent, Sheet, Payslip, resolvePayrollTabParam } = await import(
+  '../src/routes/hr-payroll.tsx'
+);
+const { SelfPayslipDetail, buildDeterministicPayslipExplanation } = await import(
+  '../src/routes/hr-my.tsx'
+);
+const { HrDeclarationsContent } = await import('../src/routes/hr-declarations.tsx');
+const { I18nProvider, OrgCurrencyProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+
+const LE_ID = '00000000-0000-7000-8000-000000004001';
+const RUN_USD = '00000000-0000-7000-8000-000000004011';
+const RUN_VN = '00000000-0000-7000-8000-000000004012';
+const LINE_USD = '00000000-0000-7000-8000-000000004021';
+const LINE_JPY = '00000000-0000-7000-8000-000000004022';
+const EMP_1 = '00000000-0000-7000-8000-000000004031';
+const RULE_1 = '00000000-0000-7000-8000-000000004041';
+const PROPOSAL_1 = '00000000-0000-7000-8000-000000004051';
+
+function renderUi(
+  ui: ReactNode,
+  options: { locale?: 'vi' | 'en'; currency?: string } = {},
+): string {
+  setActiveLocale(options.locale ?? 'en');
+  return renderToStaticMarkup(
+    <QueryClientProvider client={cache.current}>
+      <I18nProvider>
+        <OrgCurrencyProvider currency={options.currency ?? 'USD'}>{ui}</OrgCurrencyProvider>
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function makeGlobalBrief(aiOk: boolean): HrGlobalPayrollBriefResult {
+  return {
+    runId: RUN_USD,
+    month: '2026-12',
+    currency: 'USD',
+    localizationPack: 'global',
+    checks: [
+      {
+        code: 'global_missing_payout_details',
+        severity: 'warn',
+        count: 1,
+        llmCost: 0,
+        aliases: ['E2'],
+        summaryVi: '1 nhân sự có thực nhận chưa có thông tin tài khoản ngân hàng (E2).',
+        summaryEn: '1 payable employee is missing bank payout details (E2).',
+      },
+      {
+        code: 'global_net_variance_outlier',
+        severity: 'info',
+        count: 0,
+        llmCost: 0,
+        aliases: [],
+        summaryVi: 'Không có biến động thực nhận vượt ngưỡng +/-25%.',
+        summaryEn: 'No net pay variance outliers beyond +/-25%.',
+      },
+      {
+        code: 'global_vn_statutory_leak_guard',
+        severity: 'info',
+        count: 0,
+        llmCost: 0,
+        aliases: [],
+        summaryVi: 'Không phát hiện khoản khấu trừ luật định Việt Nam.',
+        summaryEn: 'Zero Vietnam statutory deductions detected on Global run lines.',
+      },
+    ],
+    summary: aiOk
+      ? 'Global payroll 2026-12 in USD has 1 employee missing bank payout details (E2).'
+      : 'Deterministic summary: 2026-12 USD run has 1 payout detail warning (E2); variance and VN guard clear.',
+    highlights: ['E2 requires bank payout details before CSV export.'],
+    nextActions: ['Collect payout account details for E2 and approve run before CSV export.'],
+    ai: aiOk ? { ok: true, reason: 'ok' } : { ok: false, reason: 'off' },
+    tainted: true,
+    humanApprovalRequired: true,
+  };
+}
+
+function makeGlobalPayslip(currency: 'USD' | 'JPY'): HrPayslip {
+  const isJpy = currency === 'JPY';
+  return {
+    lineId: isJpy ? LINE_JPY : LINE_USD,
+    runId: RUN_USD,
+    month: '2026-12',
+    status: 'approved',
+    currency,
+    localizationPack: 'global',
+    employerName: isJpy ? 'Tokyo Craft KK' : 'Acme Global Inc.',
+    employeeName: isJpy ? 'Kenji Sato' : 'Alice Morgan',
+    figures: {
+      gross: isJpy ? '500000' : '5000.00',
+      employeeInsurance: '0',
+      pit: isJpy ? '50000' : '500.00',
+      net: isJpy ? '450000' : '4500.00',
+      employerInsurance: '0',
+      unionFee: '0',
+      employerCost: isJpy ? '500000' : '5000.00',
+    },
+    breakdown: {
+      pay: {
+        baseWage: isJpy ? '500000' : '5000.00',
+        allowances: [],
+        overtime: [],
+        nightWork: null,
+        bonus: '0',
+        unpaidReduction: '0',
+      },
+      insurance: { funds: [], suspended: null },
+      tax: { mode: 'global_voluntary' },
+      deductions: { advance: '0', damage: '0', other: '0' },
+    } as unknown as HrPayslip['breakdown'],
+    inputs: {} as HrPayslip['inputs'],
+  };
+}
+
+function makeSheet(pack: 'global' | 'vn', currency: string): HrRunSheet {
+  const isGlobal = pack === 'global';
+  return {
+    run: {
+      id: isGlobal ? RUN_USD : RUN_VN,
+      legalEntityId: LE_ID,
+      month: '2026-12',
+      status: 'approved',
+      workingDays: '22',
+      employerName: isGlobal ? 'Acme Global Inc.' : 'Cong ty TNHH Minh Phat',
+      currency,
+      localizationPack: pack,
+    },
+    fingerprint: 'fp-test-1',
+    approvable: true,
+    obstacles: [],
+    blocking: [],
+    rules: [],
+    totals: {
+      gross: isGlobal ? '5000.00' : '25000000',
+      employeeInsurance: isGlobal ? '0' : '2625000',
+      pit: isGlobal ? '500.00' : '850000',
+      net: isGlobal ? '4500.00' : '21525000',
+      employerInsurance: isGlobal ? '0' : '5375000',
+      unionFee: isGlobal ? '0' : '500000',
+      employerCost: isGlobal ? '5000.00' : '30875000',
+    },
+    lines: [
+      {
+        id: LINE_USD,
+        employeeId: EMP_1,
+        employeeName: isGlobal ? 'Alice Morgan' : 'Nguyen Van An',
+        kind: 'pay',
+        status: 'calculated',
+        flags: [],
+        checks: [],
+        refusal: null,
+        note: null,
+        adjustsMonth: null,
+        exceededAnnualDays: null,
+        figures: {
+          gross: isGlobal ? '5000.00' : '25000000',
+          employeeInsurance: isGlobal ? '0' : '2625000',
+          pit: isGlobal ? '500.00' : '850000',
+          net: isGlobal ? '4500.00' : '21525000',
+          employerInsurance: isGlobal ? '0' : '5375000',
+          unionFee: isGlobal ? '0' : '500000',
+          employerCost: isGlobal ? '5000.00' : '30875000',
+        },
+        breakdown: makeGlobalPayslip(currency === 'JPY' ? 'JPY' : 'USD').breakdown as unknown as HrRunSheet['lines'][number]['breakdown'],
+        inputs: {} as HrRunSheet['lines'][number]['inputs'],
+      },
+    ],
+  };
+}
+
+describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payroll', () => {
+  beforeEach(() => {
+    cache.current.clear();
+  });
+
+  describe('1. Org baseCurrency formatting helper (hr-currency.ts)', () => {
+    it('formats USD (2dp), JPY (0dp), KWD (3dp), and VND (0dp) without JS float arithmetic', () => {
+      expect(hrCurrencyMinorUnits('USD')).toBe(2);
+      expect(hrCurrencyMinorUnits('EUR')).toBe(2);
+      expect(hrCurrencyMinorUnits('GBP')).toBe(2);
+      expect(hrCurrencyMinorUnits('SGD')).toBe(2);
+      expect(hrCurrencyMinorUnits('JPY')).toBe(0);
+      expect(hrCurrencyMinorUnits('KRW')).toBe(0);
+      expect(hrCurrencyMinorUnits('VND')).toBe(0);
+      expect(hrCurrencyMinorUnits('KWD')).toBe(3);
+
+      const usd = formatHrMoney('5000.5', { currency: 'USD', locale: 'en' });
+      expect(usd).toContain('5,000.50');
+      expect(usd).not.toContain('VND');
+      expect(usd).not.toContain('₫');
+
+      const jpy = formatHrMoney('500000', { currency: 'JPY', locale: 'en' });
+      expect(jpy).toContain('500,000');
+      expect(jpy).not.toContain('.00');
+      expect(jpy).not.toContain('VND');
+
+      const kwd = formatHrMoney('1250.375', { currency: 'KWD', locale: 'en' });
+      expect(kwd).toContain('1,250.375');
+
+      const vnd = formatHrMoney('15000000', { currency: 'VND', locale: 'vi' });
+      expect(vnd).toContain('15.000.000');
+
+      expect(formatHrSignedMoney('0.00', { currency: 'USD', locale: 'en' })).not.toMatch(/^[+-]/);
+      expect(formatHrSignedMoney('250.25', { currency: 'USD', locale: 'en' })).toMatch(/^\+/);
+      expect(formatHrSignedMoney('-100', { currency: 'JPY', locale: 'en' })).toMatch(/^-/);
+    });
+
+    it('validates amount decimal precision against CURRENCY_MINOR_UNITS and scales presets', () => {
+      expect(isValidHrCurrencyAmount('150.25', 'USD')).toBe(true);
+      expect(isValidHrCurrencyAmount('150.255', 'USD')).toBe(false);
+      expect(isValidHrCurrencyAmount('5000', 'JPY')).toBe(true);
+      expect(isValidHrCurrencyAmount('5000.5', 'JPY')).toBe(false);
+      expect(isValidHrCurrencyAmount('120.125', 'KWD')).toBe(true);
+      expect(isValidHrCurrencyAmount('120.1255', 'KWD')).toBe(false);
+
+      expect(hrGrossSalaryPresets('USD')).toEqual(['3000', '5000', '8000', '12000']);
+      expect(hrGrossSalaryPresets('JPY')).toEqual(['300000', '450000', '600000', '900000']);
+      expect(hrGrossSalaryPresets('VND')).toEqual(['10000000', '15000000', '25000000', '40000000']);
+    });
+  });
+
+  describe('2. HrGlobalDeductionRulesDrawer CRUD & zero-rule empty state', () => {
+    it('renders zero-setup empty state explaining 0 rules default and hides for non-admin', () => {
+      const emptyList: HrGlobalDeductionRuleListResult = {
+        legalEntityId: LE_ID,
+        currency: 'USD',
+        localizationPack: 'global',
+        rules: [],
+        truncated: false,
+      };
+      const html = renderUi(
+        <HrGlobalDeductionRulesDrawer
+          open={true}
+          onOpenChange={() => undefined}
+          isOwnerOrAdmin={true}
+          currency="USD"
+          listOverride={emptyList}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(html).toContain('data-testid="hr-global-deduction-rules-drawer"');
+      expect(html).toContain('data-testid="hr-global-deduction-empty"');
+      expect(html).toContain('Zero rules needed by default');
+      expect(html).toContain('0 rules by default');
+      expect(html).toContain('USD');
+      expect(html).not.toContain('VND');
+      expect(html).not.toContain('₫');
+
+      const hiddenForMember = renderUi(
+        <HrGlobalDeductionRulesDrawer
+          open={true}
+          onOpenChange={() => undefined}
+          isOwnerOrAdmin={false}
+          currency="USD"
+          listOverride={emptyList}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(hiddenForMember).toBe('');
+    });
+
+    it('renders active rules in org currency and validates flat/pct CRUD payloads', () => {
+      const ruleList: HrGlobalDeductionRuleListResult = {
+        legalEntityId: LE_ID,
+        currency: 'USD',
+        localizationPack: 'global',
+        rules: [
+          {
+            id: RULE_1,
+            legalEntityId: LE_ID,
+            code: 'HEALTH_PLAN',
+            label: 'Health Insurance Co-Pay',
+            kind: 'benefit_deduction',
+            calcMode: 'flat',
+            flatAmount: '150.00',
+            ratePct: null,
+            currency: 'USD',
+            appliesToAll: true,
+            employeeId: null,
+            employeeName: null,
+            active: true,
+            note: 'Monthly voluntary medical plan',
+            createdBy: null,
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        truncated: false,
+      };
+      const html = renderUi(
+        <HrGlobalDeductionRulesDrawer
+          open={true}
+          onOpenChange={() => undefined}
+          isOwnerOrAdmin={true}
+          currency="USD"
+          listOverride={ruleList}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(html).toContain('HEALTH_PLAN');
+      expect(html).toContain('Health Insurance Co-Pay');
+      expect(html).toContain('$150.00');
+      expect(html).toContain('data-testid="hr-global-rule-edit-HEALTH_PLAN"');
+      expect(html).toContain('data-testid="hr-global-rule-archive-HEALTH_PLAN"');
+      expect(html).toContain('max-md:min-h-11');
+
+      const draft = draftFromGlobalDeductionRule(ruleList.rules[0]!);
+      const validFlat = buildGlobalDeductionRulePayload(draft, 'USD', LE_ID);
+      expect('payload' in validFlat).toBe(true);
+      if ('payload' in validFlat) {
+        expect(validFlat.payload).toMatchObject({
+          id: RULE_1,
+          code: 'HEALTH_PLAN',
+          calcMode: 'flat',
+          flatAmount: '150.00',
+          ratePct: null,
+          appliesToAll: true,
+          employeeId: null,
+        });
+      }
+
+      // JPY rejects fractional flat amount
+      const badJpy = buildGlobalDeductionRulePayload(
+        { ...emptyGlobalDeductionDraft(), code: 'TAX', label: 'Tax', calcMode: 'flat', flatAmount: '50.5' },
+        'JPY',
+      );
+      expect(badJpy).toEqual({ errorKey: 'validation.flatAmount' });
+
+      // Specific employee requires employeeId
+      const missingEmp = buildGlobalDeductionRulePayload(
+        { ...emptyGlobalDeductionDraft(), code: 'TAX', label: 'Tax', calcMode: 'pct_of_gross', ratePct: '10', appliesToAll: false },
+        'USD',
+      );
+      expect(missingEmp).toEqual({ errorKey: 'validation.employeeId' });
+    });
+  });
+
+  describe('3. HrGlobalPayrollClosePanel: PDF, step-up CSV, GL posting, Ly 3 badges & #1210', () => {
+    it('renders USD run badge, English PDF, CSV export, GL posting, and Ly 3 checks (AI-on & AI-off, zero Ask Ly)', () => {
+      const settlement: HrPayrollSettlement = {
+        posting: { status: 'pending', proposalId: PROPOSAL_1 },
+        payments: {
+          net_pay: { status: 'none', proposalId: null },
+          social_insurance: { status: 'none', proposalId: null },
+          pit: { status: 'none', proposalId: null },
+          union_fee: { status: 'none', proposalId: null },
+        },
+      };
+      for (const aiOn of [true, false]) {
+        const html = renderUi(
+          <HrGlobalPayrollClosePanel
+            runId={RUN_USD}
+            month="2026-12"
+            runStatus="approved"
+            currency="USD"
+            orgSlug="acme-us"
+            isOwnerOrAdmin={true}
+            lines={[{ id: LINE_USD, employeeName: 'Alice Morgan', kind: 'pay', status: 'calculated', net: '4500.00' }]}
+            onOpenDeductionRules={() => undefined}
+            briefOverride={makeGlobalBrief(aiOn)}
+            aiStatusOverride={{ aiStopped: !aiOn, aiBudgetSpent: false }}
+            settlementOverride={settlement}
+            csvResultOverride={{
+              runId: RUN_USD,
+              month: '2026-12',
+              currency: 'USD',
+              filename: 'payroll-2026-12-usd.csv',
+              contentType: 'text/csv; charset=utf-8',
+              rowCount: 1,
+              missingBankCount: 1,
+              totalAmount: '4500.00',
+              csv: 'employee,amount\nAlice Morgan,4500.00\n',
+            }}
+          />,
+          { locale: 'en', currency: 'USD' },
+        );
+
+        expect(html).toContain('data-testid="hr-global-payroll-close-panel"');
+        expect(html).toContain('data-testid="hr-global-close-currency-badge"');
+        expect(html).toContain('USD (2 dp)');
+        expect(html).toContain('data-testid="hr-global-payslip-pdf-btn"');
+        expect(html).toContain('data-testid="hr-global-csv-export-btn"');
+        expect(html).toContain('$4,500.00');
+        expect(html).toContain('data-testid="hr-global-gl-proposal-link"');
+        expect(html).toContain('data-testid="hr-global-check-global_missing_payout_details"');
+        expect(html).toContain('data-testid="hr-global-check-global_net_variance_outlier"');
+        expect(html).toContain('data-testid="hr-global-check-global_vn_statutory_leak_guard"');
+        expect(html).toContain('E2');
+        if (aiOn) {
+          expect(html).toContain('AI draft - human review required');
+        } else {
+          expect(html).toContain('Deterministic summary (AI off)');
+        }
+        expect(html).not.toContain('VND');
+        expect(html).not.toContain('₫');
+        // #1210 Vy-only rule: strictly zero Ask Ly / Hỏi Ly / chatbot / assistant labels
+        expect(html).not.toMatch(/Ask Ly|Hỏi Ly|chatbot|assistant/i);
+      }
+    });
+  });
+
+  describe('4. /hr/payroll & /hr/declarations Global gating vs Vietnam parity', () => {
+    it('renders Global USD payroll sheet with zero VND leaks and hides VN statutory panels', () => {
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'sheet', { runId: RUN_USD }], makeSheet('global', 'USD'));
+      const html = renderUi(
+        <Sheet
+          runId={RUN_USD}
+          approvedRuns={[]}
+          onBack={() => undefined}
+          orgSlug="acme-us"
+          isOwnerOrAdmin={true}
+          isGlobalOrg={true}
+          orgCurrency="USD"
+          onOpenDeductionRules={() => undefined}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(html).toContain('$5,000.00');
+      expect(html).toContain('$4,500.00');
+      expect(html).toContain('data-testid="hr-run-currency-badge"');
+      expect(html).toContain('data-testid="hr-global-payroll-close-panel"');
+      expect(html).not.toContain('data-testid="hr-bank-file"');
+      expect(html).not.toContain('data-testid="hr-payroll-vietqr"');
+      expect(html).not.toContain('data-testid="hr-13th-month-toggle"');
+      expect(html).not.toContain('data-testid="hr-payroll-gl-reconcile-card"');
+      expect(html).not.toContain('VND');
+      expect(html).not.toContain('₫');
+    });
+
+    it('preserves 100% Vietnam (vn) payroll sheet UX including bank export & VietQR', () => {
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'sheet', { runId: RUN_VN }], makeSheet('vn', 'VND'));
+      const html = renderUi(
+        <Sheet
+          runId={RUN_VN}
+          approvedRuns={[]}
+          onBack={() => undefined}
+          orgSlug="minh-phat"
+          isOwnerOrAdmin={true}
+          isGlobalOrg={false}
+          orgCurrency="VND"
+        />,
+        { locale: 'vi', currency: 'VND' },
+      );
+      expect(html).toContain('25.000.000');
+      expect(html).toContain('21.525.000');
+      expect(html).toContain('data-testid="hr-bank-file"');
+      expect(html).toContain('data-testid="hr-payroll-gl-reconcile-card"');
+      expect(html).not.toContain('data-testid="hr-global-payroll-close-panel"');
+    });
+
+    it('renders /hr/payroll overview in JPY for Global org with zero VND and hides VN close hub', () => {
+      const jpyRun: HrRunSummary = {
+        id: RUN_USD,
+        legalEntityId: LE_ID,
+        month: '2026-12',
+        status: 'draft',
+        lines: 3,
+        currency: 'JPY',
+        localizationPack: 'global',
+        totals: {
+          gross: '1500000',
+          employeeInsurance: '0',
+          pit: '150000',
+          net: '1350000',
+          employerInsurance: '0',
+          unionFee: '0',
+          employerCost: '1500000',
+        },
+      };
+      cache.current.setQueryData(['org', 'get', {}], {
+        slug: 'tokyo-craft',
+        localizationPack: 'global',
+        countryCode: 'JP',
+        baseCurrency: 'JPY',
+      });
+      cache.current.setQueryData(['me', 'get', {}], {
+        orgs: [{ slug: 'tokyo-craft', role: 'owner' }],
+      });
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 24 }], [jpyRun]);
+      const html = renderUi(<HrPayrollContent orgSlug="tokyo-craft" />, {
+        locale: 'en',
+        currency: 'JPY',
+      });
+      expect(html).toContain('1,350,000');
+      expect(html).toContain('JPY (0 dp)');
+      expect(html).toContain('data-testid="hr-global-payroll-close-panel"');
+      expect(html).not.toContain('data-testid="hr-payroll-close-hub"');
+      expect(html).not.toContain('VND');
+      expect(html).not.toContain('₫');
+    });
+
+    it('hides Vietnam statutory BHXH/PIT/filing panels on /hr/declarations for Global orgs', () => {
+      cache.current.setQueryData(['org', 'get', {}], {
+        slug: 'acme-us',
+        localizationPack: 'global',
+        countryCode: 'US',
+        baseCurrency: 'USD',
+      });
+      const html = renderUi(<HrDeclarationsContent orgSlug="acme-us" />, {
+        locale: 'en',
+        currency: 'USD',
+      });
+      expect(html).toContain('data-testid="hr-declarations-global-hidden"');
+      expect(html).not.toContain('data-testid="hr-decl-kind"');
+      expect(html).not.toContain('data-testid="hr-filing-pack-card"');
+    });
+  });
+
+  describe('5. /hr/my self-service payslip in baseCurrency & English PDF download', () => {
+    it('renders USD and JPY self payslips with English PDF button and zero VN statutory lines', () => {
+      cache.current.setQueryData(['hr', 'self', 'payslips', 'get', { lineId: LINE_USD }], makeGlobalPayslip('USD'));
+      const usdHtml = renderUi(
+        <SelfPayslipDetail
+          lineId={LINE_USD}
+          onClose={() => undefined}
+          isGlobalOrg={true}
+          currency="USD"
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(usdHtml).toContain('$5,000.00');
+      expect(usdHtml).toContain('$4,500.00');
+      expect(usdHtml).toContain('data-testid="hr-my-payslip-pdf-download"');
+      expect(usdHtml).toContain('data-testid="hr-my-payslip-currency-badge"');
+      expect(usdHtml).toContain('Voluntary withholding');
+      expect(usdHtml).not.toContain('VND');
+      expect(usdHtml).not.toContain('₫');
+      expect(usdHtml).not.toContain('BHXH');
+
+      cache.current.setQueryData(['hr', 'self', 'payslips', 'get', { lineId: LINE_JPY }], makeGlobalPayslip('JPY'));
+      const jpyHtml = renderUi(
+        <SelfPayslipDetail
+          lineId={LINE_JPY}
+          onClose={() => undefined}
+          isGlobalOrg={true}
+          currency="JPY"
+        />,
+        { locale: 'en', currency: 'JPY' },
+      );
+      expect(jpyHtml).toContain('500,000');
+      expect(jpyHtml).toContain('450,000');
+      expect(jpyHtml).not.toContain('VND');
+
+      cache.current.setQueryData(['hr', 'payroll', 'lines', 'payslip', { lineId: LINE_USD }], makeGlobalPayslip('USD'));
+      const adminPayslipHtml = renderUi(
+        <Payslip lineId={LINE_USD} onClose={() => undefined} currency="USD" isGlobal={true} />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(adminPayslipHtml).toContain('data-testid="hr-payslip-pdf-download"');
+      expect(adminPayslipHtml).toContain('$4,500.00');
+      expect(adminPayslipHtml).not.toContain('VND');
+
+      const explained = buildDeterministicPayslipExplanation(
+        makeGlobalPayslip('USD'),
+        (v, c) => formatHrMoney(v, { currency: c ?? 'USD', locale: 'en' }),
+        ((key: string, vals?: Record<string, string>) =>
+          `${key}:${JSON.stringify(vals ?? {})}`) as unknown as Parameters<
+          typeof buildDeterministicPayslipExplanation
+        >[2],
+        { currency: 'USD', isGlobal: true },
+      );
+      expect(explained).toContain('payslips.explainSummaryGlobal');
+      expect(explained).toContain('$4,500.00');
+    });
+  });
+
+  describe('6. Country-neutral holiday empty state on HR Calendar/Holidays', () => {
+    it('shows explicit Global Mode holiday note and empty state without VN defaults', () => {
+      cache.current.setQueryData(['hr', 'attendance', 'holidays', 'list', { year: 2026, legalEntityId: LE_ID }], {
+        year: 2026,
+        holidays: [],
+        overrides: [],
+      });
+      const globalHtml = renderUi(
+        <HrHolidayCalendarPanel legalEntityId={LE_ID} year={2026} isGlobalPack={true} />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(globalHtml).toContain('data-testid="hr-holiday-global-note"');
+      expect(globalHtml).toContain('data-testid="hr-holiday-global-empty"');
+      expect(globalHtml).toContain('managed per organization');
+
+      const vnHtml = renderUi(
+        <HrHolidayCalendarPanel legalEntityId={LE_ID} year={2026} isGlobalPack={false} />,
+        { locale: 'vi', currency: 'VND' },
+      );
+      expect(vnHtml).not.toContain('data-testid="hr-holiday-global-note"');
+    });
+  });
+
+  describe('7. VyTasksRail watch routing (global-payroll-draft-open & global-payroll-missing-payout-details)', () => {
+    const labels: HrWatchLabels = {
+      ownerName: 'Ly',
+      title: (id) => enMessages.hrEmployees.actionFeed.items[id],
+      count: (count) => `${count} items`,
+      due: (date) => `Due ${date}`,
+      noDue: 'No due date',
+      sourceType: 'HR',
+      openStep: 'Open Global Payroll',
+    };
+
+    it('maps both Global payroll watches to validated /hr/payroll?tab=global_close paths with zero PII/amounts', () => {
+      const items: HrActionFeedItem[] = [
+        {
+          id: 'global-payroll-draft-open',
+          category: 'global_payroll_draft_open',
+          bucket: 'attention',
+          count: 1,
+          dueDate: null,
+          daysRemaining: null,
+          href: '/hr/payroll',
+          tabHint: 'global_close',
+          severity: 'warn',
+        },
+        {
+          id: 'global-payroll-missing-payout-details',
+          category: 'global_payroll_missing_payout_details',
+          bucket: 'attention',
+          count: 2,
+          dueDate: null,
+          daysRemaining: null,
+          href: '/hr/employees',
+          severity: 'warn',
+        },
+      ];
+
+      expect(hrWatchStatus(items[0]!)).toBe('readyForReview');
+      expect(hrWatchStatus(items[1]!)).toBe('needsInput');
+      expect(hrWatchHref(items[0]!)).toBe('/hr/payroll?tab=global_close');
+      expect(hrWatchHref(items[1]!)).toBe('/hr/payroll?tab=global_close');
+      expect(resolvePayrollTabParam('?tab=global_close')).toBe('payroll');
+
+      // Unsafe href is still rejected
+      expect(
+        hrWatchHref({
+          href: 'https://evil.example/hr/payroll',
+          category: 'global_payroll_draft_open',
+          tabHint: 'global_close',
+        }),
+      ).toBeNull();
+      expect(safeHrHref('/hr/payroll?tab=global_close')).toBe('/hr/payroll?tab=global_close');
+
+      const tasks = hrWatchesToTasks(items, labels);
+      expect(tasks).toHaveLength(2);
+      expect(tasks[0]).toMatchObject({
+        id: `${HR_WATCH_ID_PREFIX}global-payroll-draft-open`,
+        href: '/hr/payroll?tab=global_close',
+        status: 'readyForReview',
+        owner: 'Ly',
+      });
+      expect(tasks[1]).toMatchObject({
+        id: `${HR_WATCH_ID_PREFIX}global-payroll-missing-payout-details`,
+        href: '/hr/payroll?tab=global_close',
+        status: 'needsInput',
+        owner: 'Ly',
+      });
+
+      const railHtml = renderUi(
+        <VyTasksRail filter="all" onFilterChange={() => undefined} tasks={tasks} onSelectTask={() => undefined} />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(railHtml).toContain('Open draft Global payroll runs');
+      expect(railHtml).toContain('Employees missing bank payout details');
+      expect(railHtml).toContain('data-testid="vy-rail-hr-watch"');
+      expect(railHtml).not.toContain('VND');
+    });
+  });
+
+  describe('8. i18n EN/VI parity, zero em/en dashes, and #1210 compliance', () => {
+    it('maintains identical EN and VI keys for Stage 40 strings with zero em/en dashes or Ask Ly labels', () => {
+      const keyPaths = (obj: Record<string, unknown>, prefix = ''): string[] =>
+        Object.entries(obj)
+          .flatMap(([k, v]) => {
+            const next = prefix ? `${prefix}.${k}` : k;
+            return v && typeof v === 'object' && !Array.isArray(v)
+              ? keyPaths(v as Record<string, unknown>, next)
+              : [next];
+          })
+          .sort();
+
+      expect(keyPaths(enMessages.hrPayroll.globalDeductionRules)).toEqual(
+        keyPaths(viMessages.hrPayroll.globalDeductionRules),
+      );
+      expect(keyPaths(enMessages.hrPayroll.globalClose)).toEqual(
+        keyPaths(viMessages.hrPayroll.globalClose),
+      );
+      expect(keyPaths(enMessages.hrAttendance.holidayCalendar)).toEqual(
+        keyPaths(viMessages.hrAttendance.holidayCalendar),
+      );
+      expect(keyPaths(enMessages.hrMy.payslips)).toEqual(keyPaths(viMessages.hrMy.payslips));
+
+      const serialized = JSON.stringify([
+        enMessages.hrPayroll.globalDeductionRules,
+        viMessages.hrPayroll.globalDeductionRules,
+        enMessages.hrPayroll.globalClose,
+        viMessages.hrPayroll.globalClose,
+        enMessages.hrAttendance.holidayCalendar,
+        viMessages.hrAttendance.holidayCalendar,
+      ]);
+      expect(serialized).not.toMatch(/[–—]/);
+      expect(serialized).not.toMatch(/Ask Ly|Hỏi Ly|chatbot|assistant|trợ lý/i);
+    });
+  });
+});

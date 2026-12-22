@@ -7,11 +7,13 @@ import { useTranslations } from 'use-intl';
 import {
   HR_HOLIDAY_OVERRIDE_KINDS,
   HR_OVERTIME_ANNUAL_CAP_OPTIONS,
+  isGlobalPack as isGlobalPackOrg,
   vietnamToday,
   type HrHolidayOverrideKind,
   type HrOvertimeAnnualCapHours,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -90,16 +92,29 @@ function HrAnnualOvertimeCapSkeleton() {
 export interface HrHolidayCalendarPanelProps {
   legalEntityId: string;
   year: number;
+  isGlobalPack?: boolean | undefined;
   onChanged?: () => void;
 }
 
-export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHolidayCalendarPanelProps) {
+export function HrHolidayCalendarPanel({
+  legalEntityId,
+  year,
+  isGlobalPack: isGlobalPackProp,
+  onChanged,
+}: HrHolidayCalendarPanelProps) {
   const t = useTranslations('hrAttendance.holidayCalendar');
   const f = useFormat();
   const [overrideDate, setOverrideDate] = useState(() => vietnamToday(new Date()));
   const [kind, setKind] = useState<HrHolidayOverrideKind>('holiday');
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
+
+  const orgDetailQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: isGlobalPackProp === undefined,
+    ...ONCE,
+  });
+  const isGlobal = isGlobalPackProp ?? (orgDetailQ.data !== undefined && isGlobalPackOrg(orgDetailQ.data));
 
   const q = useQuery({
     ...orpc.hr.attendance.holidays.list.queryOptions({
@@ -176,6 +191,13 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
           {t('overrideCountBadge', { count: String(overrides.length) })}
         </Badge>
       </div>
+
+      {isGlobal && (
+        <Alert data-testid="hr-holiday-global-note">
+          <AlertTitle>{t('globalModeNoteTitle')}</AlertTitle>
+          <AlertDescription>{t('globalModeNote')}</AlertDescription>
+        </Alert>
+      )}
 
       <form onSubmit={handleSubmit} className="grid gap-3 sm:grid-cols-4" data-testid="hr-holiday-override-form">
         <div className="space-y-1">
@@ -257,7 +279,12 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
       {q.isLoading ? (
         <HrHolidayCalendarSkeleton />
       ) : q.isError ? null : holidays.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('empty')}</p>
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid={isGlobal ? 'hr-holiday-global-empty' : 'hr-holiday-empty'}
+        >
+          {isGlobal ? t('globalEmpty', { year: String(year) }) : t('empty')}
+        </p>
       ) : (
         <DataTable stacked head={[t('colDate'), t('colName'), t('colKind'), t('colActions')]}>
           {holidays.map((item) => {

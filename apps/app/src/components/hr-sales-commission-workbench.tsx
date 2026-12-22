@@ -1887,7 +1887,7 @@ export function HrSalesCommissionWorkbench({
               duplicates: String(generateResult.skippedDuplicateCount),
               unmapped: String(generateResult.skippedUnmappedCount),
               ineligible: String(generateResult.skippedIneligibleCount),
-              total: f.money(generateResult.totalCreatedCommissionVnd, 'VND'),
+              total: f.money(generateResult.totalCreatedCommissionVnd),
             })}
           </p>
           {generateResult.truncated && (
@@ -1911,7 +1911,7 @@ export function HrSalesCommissionWorkbench({
                   attributed: String(previewResult.alreadyAttributedCount),
                   unmapped: String(previewResult.skippedUnmappedCount),
                   ineligible: String(previewResult.skippedIneligibleCount),
-                  total: f.money(previewResult.totalProjectedCommissionVnd, 'VND'),
+                  total: f.money(previewResult.totalProjectedCommissionVnd),
                 })}
               </p>
             </div>
@@ -1957,7 +1957,7 @@ export function HrSalesCommissionWorkbench({
                     </Badge>
                   </TableCell>
                   <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                    <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('colRateAttainment')} className={NUM}>
                     <div>{line.effectiveRatePct}%</div>
@@ -1966,7 +1966,7 @@ export function HrSalesCommissionWorkbench({
                     )}
                   </TableCell>
                   <TableCell data-label={t('colCommission')} className={NUM}>
-                    <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('colPreviewOutcome')}>
                     {line.eligible ? (
@@ -2695,7 +2695,7 @@ export function HrSalesCommissionWorkbench({
                       <NativeSelectOption key={orig.id} value={orig.id}>
                         {(orig.sourceOrderNumber ?? orig.periodMonth) +
                           ' - ' +
-                          f.money(orig.commissionAmountVnd, 'VND')}
+                          f.money(orig.commissionAmountVnd)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -2812,7 +2812,7 @@ export function HrSalesCommissionWorkbench({
               {t('clawbackCreatedNotice', {
                 created: String(clawbackCreateResult.createdCount),
                 skipped: String(clawbackCreateResult.skippedDuplicateCount),
-                total: f.money(clawbackCreateResult.totalClawbackVnd, 'VND'),
+                total: f.money(clawbackCreateResult.totalClawbackVnd),
               })}
             </p>
           )}
@@ -2869,8 +2869,8 @@ export function HrSalesCommissionWorkbench({
                           <p className="text-muted-foreground tabular-nums">
                             {t('clawbackCandidateDetail', {
                               period: cand.originalPeriodMonth,
-                              original: f.money(cand.originalCommissionAmountVnd, 'VND'),
-                              suggested: f.money(cand.suggestedClawbackAmountVnd, 'VND'),
+                              original: f.money(cand.originalCommissionAmountVnd),
+                              suggested: f.money(cand.suggestedClawbackAmountVnd),
                             })}
                           </p>
                         </div>
@@ -3061,25 +3061,25 @@ export function HrSalesCommissionWorkbench({
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryGross')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.grossCommissionVnd, 'VND')}</MoneyText>
+                <MoneyText>{f.money(summary.grossCommissionVnd)}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryClawback')}</dt>
               <dd className="mt-0.5 font-semibold text-warning tabular-nums">
-                <MoneyText>{f.money(summary.totalClawbackVnd, 'VND')}</MoneyText>
+                <MoneyText>{f.money(summary.totalClawbackVnd)}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryPayable')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.payableCommissionVnd, 'VND')}</MoneyText>
+                <MoneyText>{f.money(summary.payableCommissionVnd)}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryCarryover')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.carryoverClawbackVnd, 'VND')}</MoneyText>
+                <MoneyText>{f.money(summary.carryoverClawbackVnd)}</MoneyText>
               </dd>
             </div>
           </dl>
@@ -3093,7 +3093,7 @@ export function HrSalesCommissionWorkbench({
               <p className="font-medium text-warning">{t('art102Title')}</p>
               <p className="mt-0.5 tabular-nums">
                 {t('art102CarryoverDetail', {
-                  carryover: f.money(summary.carryoverClawbackVnd, 'VND'),
+                  carryover: f.money(summary.carryoverClawbackVnd),
                 })}
               </p>
             </div>
@@ -3171,7 +3171,7 @@ export function HrSalesCommissionWorkbench({
                     <span className="text-xs font-medium text-foreground tabular-nums">
                       {t('syncConfirmPrompt', {
                         count: String(summary.unsyncedApprovedCount),
-                        payable: f.money(summary.payableCommissionVnd, 'VND'),
+                        payable: f.money(summary.payableCommissionVnd),
                       })}
                     </span>
                     <Button
@@ -3218,8 +3218,8 @@ export function HrSalesCommissionWorkbench({
                     {t('syncSuccessSummary', {
                       lines: String(syncResult.syncedLineCount),
                       employees: String(syncResult.updatedEmployeeCount),
-                      payable: f.money(syncResult.totalPayableCommissionVnd, 'VND'),
-                      carryover: f.money(syncResult.totalCarryoverClawbackVnd, 'VND'),
+                      payable: f.money(syncResult.totalPayableCommissionVnd),
+                      carryover: f.money(syncResult.totalCarryoverClawbackVnd),
                     })}
                   </p>
                 </div>
@@ -3241,7 +3241,7 @@ export function HrSalesCommissionWorkbench({
             filename: exportNotice.filename,
             lines: String(exportNotice.lineCount),
             employees: String(exportNotice.employeeCount),
-            payable: f.money(exportNotice.payableCommissionVnd, 'VND'),
+            payable: f.money(exportNotice.payableCommissionVnd),
           })}
         </p>
       )}
@@ -3395,7 +3395,7 @@ export function HrSalesCommissionWorkbench({
                 </TableCell>
 
                 <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                  <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
                 </TableCell>
 
                 <TableCell data-label={t('colRateAttainment')} className={NUM}>
@@ -3411,7 +3411,7 @@ export function HrSalesCommissionWorkbench({
                   data-label={t('colCommission')}
                   className={`${NUM} font-medium ${isNegative ? 'text-warning' : 'text-foreground'}`}
                 >
-                  <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
                 </TableCell>
 
                 <TableCell data-label={t('colStatus')}>

@@ -650,9 +650,9 @@ export function HrSelfStaffExpensesCard({
         {linked && (
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-self-staff-expense-totals">
             {t('totalsSummary', {
-              draft: f.money(totals.draftTotal, 'VND'),
-              submitted: f.money(totals.submittedTotal, 'VND'),
-              approved: f.money(totals.approvedTotal, 'VND'),
+              draft: f.money(totals.draftTotal),
+              submitted: f.money(totals.submittedTotal),
+              approved: f.money(totals.approvedTotal),
             })}
           </p>
         )}
@@ -878,7 +878,7 @@ export function HrSelfStaffExpensesCard({
                   data-testid="hr-self-staff-expense-vat-hint"
                 >
                   {t('missingVatThresholdHint', {
-                    threshold: f.money(effectivePolicy.vatInvoiceThresholdVnd, 'VND'),
+                    threshold: f.money(effectivePolicy.vatInvoiceThresholdVnd),
                   })}
                 </p>
               )}
@@ -1001,7 +1001,7 @@ export function HrSelfStaffExpensesCard({
                   <div className="flex flex-wrap items-center gap-1.5 font-medium">
                     <span>
                       {t(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                      <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                      <span className="tabular-nums">{f.money(item.amount)}</span>
                     </span>
                     {item.workLocationName && (
                       <Badge variant="outline" data-testid="hr-self-staff-expense-item-branch">

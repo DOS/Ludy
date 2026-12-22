@@ -521,32 +521,32 @@ export function HrSelfAdvanceTripCards({
                 <dl className="grid gap-2 text-xs sm:grid-cols-3">
                   <div>
                     <dt className="text-muted-foreground">{t('previewMonthlyBasis')}</dt>
-                    <dd className="font-medium tabular-nums">{f.money(preview.monthlySalaryBasis, 'VND')}</dd>
+                    <dd className="font-medium tabular-nums">{f.money(preview.monthlySalaryBasis)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">
                       {t('previewPolicyCeiling', { percent: preview.capPolicyPercent })}
                     </dt>
-                    <dd className="font-medium tabular-nums">{f.money(preview.statutoryMaxAmount, 'VND')}</dd>
+                    <dd className="font-medium tabular-nums">{f.money(preview.statutoryMaxAmount)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">{t('previewActiveExposure')}</dt>
-                    <dd className="font-medium tabular-nums">{f.money(preview.activeUnOffsetBalance, 'VND')}</dd>
+                    <dd className="font-medium tabular-nums">{f.money(preview.activeUnOffsetBalance)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">{t('previewHeadroom')}</dt>
-                    <dd className="font-medium tabular-nums">{f.money(preview.remainingCapHeadroom, 'VND')}</dd>
+                    <dd className="font-medium tabular-nums">{f.money(preview.remainingCapHeadroom)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">
                       {t('previewEarnedWage', { earned: preview.earnedDays, std: preview.standardWorkingDays })}
                     </dt>
-                    <dd className="font-medium tabular-nums">{f.money(preview.earnedSalaryEstimate, 'VND')}</dd>
+                    <dd className="font-medium tabular-nums">{f.money(preview.earnedSalaryEstimate)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">{t('previewNetImpact')}</dt>
                     <dd className="font-medium tabular-nums">
-                      {f.money(preview.estimatedNetBeforeAdvance, 'VND')} -&gt; {f.money(preview.estimatedNetAfterFirstInstallment, 'VND')}
+                      {f.money(preview.estimatedNetBeforeAdvance)} -&gt; {f.money(preview.estimatedNetAfterFirstInstallment)}
                     </dd>
                   </div>
                 </dl>
@@ -578,7 +578,7 @@ export function HrSelfAdvanceTripCards({
                           {t('previewInstallmentRow', {
                             no: String(row.installmentNo),
                             month: row.month,
-                            amount: f.money(row.amount, 'VND'),
+                            amount: f.money(row.amount),
                           })}
                         </Badge>
                       ))}
@@ -665,7 +665,7 @@ export function HrSelfAdvanceTripCards({
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 font-medium">
                       <span>
-                        {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                        {item.month} | <span className="tabular-nums">{f.money(item.amount)}</span>
                       </span>
                       {(item.installmentMonths ?? 1) > 1 && (
                         <Badge variant="outline">
@@ -686,7 +686,7 @@ export function HrSelfAdvanceTripCards({
                             {t('previewInstallmentRow', {
                               no: String(inst.installmentNo),
                               month: inst.month,
-                              amount: f.money(inst.amount, 'VND'),
+                              amount: f.money(inst.amount),
                             })}
                             {' · '}
                             {t(`installmentStatuses.${inst.status}`)}
@@ -738,7 +738,7 @@ export function HrSelfAdvanceTripCards({
                   testId="hr-self-advance-l1-item"
                   title={
                     <>
-                      {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                      {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount)}</span>
                     </>
                   }
                   subtitle={item.reason ?? item.departmentName ?? ''}
@@ -779,7 +779,7 @@ export function HrSelfAdvanceTripCards({
                   peek={advL1Peek}
                   testId="hr-self-advance-peek-sheet"
                   title={activeSelfAdvance.employeeName}
-                  description={`${activeSelfAdvance.month} · ${f.money(activeSelfAdvance.amount, 'VND')}`}
+                  description={`${activeSelfAdvance.month} · ${f.money(activeSelfAdvance.amount)}`}
                   badges={<Badge variant={STATUS_BADGE[activeSelfAdvance.status]}>{t(`statuses.${activeSelfAdvance.status}`)}</Badge>}
                   fields={[
                     { label: th('peek.employee'), value: activeSelfAdvance.employeeName },
@@ -787,7 +787,7 @@ export function HrSelfAdvanceTripCards({
                       ? [{ label: th('peek.department'), value: activeSelfAdvance.departmentName }]
                       : []),
                     { label: th('peek.status'), value: t(`statuses.${activeSelfAdvance.status}`) },
-                    { label: t('advanceAmountLabel'), value: f.money(activeSelfAdvance.amount, 'VND'), money: true },
+                    { label: t('advanceAmountLabel'), value: f.money(activeSelfAdvance.amount), money: true },
                     { label: t('advanceMonthLabel'), value: activeSelfAdvance.month, mono: true },
                     ...(activeSelfAdvance.reason ? [{ label: th('peek.reason'), value: activeSelfAdvance.reason, span2: true }] : []),
                   ]}
@@ -955,7 +955,7 @@ export function HrSelfAdvanceTripCards({
                       {item.destination ?? '-'} | {item.startOn} - {item.endOn}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {item.purpose ?? ''} | <span className="tabular-nums">{f.money(item.estimatedAllowance, 'VND')}</span>
+                      {item.purpose ?? ''} | <span className="tabular-nums">{f.money(item.estimatedAllowance)}</span>
                     </p>
                     {item.decisionNote && (
                       <p className="text-xs text-muted-foreground">{t('decisionNotePrefix', { note: item.decisionNote })}</p>
@@ -1038,7 +1038,7 @@ export function HrSelfAdvanceTripCards({
                   { label: th('peek.employee'), value: activeSelfTrip.employeeName },
                   { label: th('peek.status'), value: t(`statuses.${activeSelfTrip.status}`) },
                   { label: t('tripDestinationLabel'), value: activeSelfTrip.destination ?? '-' },
-                  { label: t('tripAllowanceLabel'), value: f.money(activeSelfTrip.estimatedAllowance, 'VND'), money: true },
+                  { label: t('tripAllowanceLabel'), value: f.money(activeSelfTrip.estimatedAllowance), money: true },
                   { label: t('tripStartLabel'), value: f.date(activeSelfTrip.startOn), mono: true },
                   { label: t('tripEndLabel'), value: f.date(activeSelfTrip.endOn), mono: true },
                   ...(activeSelfTrip.purpose ? [{ label: th('peek.reason'), value: activeSelfTrip.purpose, span2: true }] : []),
@@ -1386,7 +1386,7 @@ export function HrStage6bApprovalQueues(
                     title={
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span>
-                          {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                          {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount)}</span>
                         </span>
                         {item.capWarning && (
                           <Badge variant="warning" data-testid="hr-advance-queue-cap-warning">
@@ -1399,7 +1399,7 @@ export function HrStage6bApprovalQueues(
                       item.installments && item.installments.length > 1
                         ? `${item.reason ?? item.departmentName ?? ''} · ${t('installmentsSummary', {
                             count: String(item.installments.length),
-                            schedule: item.installments.map((i) => `${i.month}: ${f.money(i.amount, 'VND')}`).join(', '),
+                            schedule: item.installments.map((i) => `${i.month}: ${f.money(i.amount)}`).join(', '),
                           })}`
                         : (item.reason ?? item.departmentName ?? '')
                     }
@@ -1446,7 +1446,7 @@ export function HrStage6bApprovalQueues(
                 peek={advPeek}
                 testId="hr-advance-peek-sheet"
                 title={activeAdvance.employeeName}
-                description={`${activeAdvance.month} · ${f.money(activeAdvance.amount, 'VND')}`}
+                description={`${activeAdvance.month} · ${f.money(activeAdvance.amount)}`}
                 badges={<Badge variant={STATUS_BADGE[activeAdvance.status]}>{tm(`statuses.${activeAdvance.status}`)}</Badge>}
                 fields={[
                   { label: th('peek.employee'), value: activeAdvance.employeeName },
@@ -1454,7 +1454,7 @@ export function HrStage6bApprovalQueues(
                     ? [{ label: th('peek.department'), value: activeAdvance.departmentName }]
                     : []),
                   { label: th('peek.status'), value: tm(`statuses.${activeAdvance.status}`) },
-                  { label: tm('advanceAmountLabel'), value: f.money(activeAdvance.amount, 'VND'), money: true },
+                  { label: tm('advanceAmountLabel'), value: f.money(activeAdvance.amount), money: true },
                   { label: tm('advanceMonthLabel'), value: activeAdvance.month, mono: true },
                   ...(activeAdvance.reason ? [{ label: th('peek.reason'), value: activeAdvance.reason, span2: true }] : []),
                 ]}
@@ -1546,7 +1546,7 @@ export function HrStage6bApprovalQueues(
                 }
                 subtitle={
                   <>
-                    {item.purpose ?? ''} | <span className="tabular-nums">{f.money(item.estimatedAllowance, 'VND')}</span>
+                    {item.purpose ?? ''} | <span className="tabular-nums">{f.money(item.estimatedAllowance)}</span>
                   </>
                 }
                 status={item.status}
@@ -1594,7 +1594,7 @@ export function HrStage6bApprovalQueues(
               { label: th('peek.employee'), value: activeTrip.employeeName },
               { label: th('peek.status'), value: tm(`statuses.${activeTrip.status}`) },
               { label: tm('tripDestinationLabel'), value: activeTrip.destination ?? '-' },
-              { label: tm('tripAllowanceLabel'), value: f.money(activeTrip.estimatedAllowance, 'VND'), money: true },
+              { label: tm('tripAllowanceLabel'), value: f.money(activeTrip.estimatedAllowance), money: true },
               { label: tm('tripStartLabel'), value: f.date(activeTrip.startOn), mono: true },
               { label: tm('tripEndLabel'), value: f.date(activeTrip.endOn), mono: true },
               ...(activeTrip.purpose ? [{ label: th('peek.reason'), value: activeTrip.purpose, span2: true }] : []),
@@ -1874,7 +1874,7 @@ export function HrPayrollAdjustmentsPanel(props: {
                 <div>
                   <div className="font-medium">
                     {item.employeeName} | {t(`kinds.${item.kind}`)} |{' '}
-                    <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <span className="tabular-nums">{f.money(item.amount)}</span>
                   </div>
                   {item.reason && <p className="text-xs text-muted-foreground">{item.reason}</p>}
                 </div>
@@ -1944,13 +1944,13 @@ export function HrPayrollAdjustmentsPanel(props: {
           peek={adjPeek}
           testId="hr-adj-peek-sheet"
           title={activeAdj.employeeName}
-          description={`${t(`kinds.${activeAdj.kind}`)} · ${f.money(activeAdj.amount, 'VND')}`}
+          description={`${t(`kinds.${activeAdj.kind}`)} · ${f.money(activeAdj.amount)}`}
           badges={<Badge variant={STATUS_BADGE[activeAdj.status]}>{t(`statuses.${activeAdj.status}`)}</Badge>}
           fields={[
             { label: th('peek.employee'), value: activeAdj.employeeName },
             { label: th('peek.status'), value: t(`statuses.${activeAdj.status}`) },
             { label: t('kindLabel'), value: t(`kinds.${activeAdj.kind}`) },
-            { label: t('amountLabel'), value: f.money(activeAdj.amount, 'VND'), money: true },
+            { label: t('amountLabel'), value: f.money(activeAdj.amount), money: true },
             ...(activeAdj.reason ? [{ label: th('peek.reason'), value: activeAdj.reason, span2: true }] : []),
           ]}
           extraContent={

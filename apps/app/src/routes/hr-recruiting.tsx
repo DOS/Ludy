@@ -2041,11 +2041,11 @@ export function CandidateDetailPanel({
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('fields.expectedWage')}</dt>
-          <dd className="tabular-nums">{activeCandidate.expectedWage ? f.money(activeCandidate.expectedWage, 'VND') : '-'}</dd>
+          <dd className="tabular-nums">{activeCandidate.expectedWage ? f.money(activeCandidate.expectedWage) : '-'}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('fields.agreedWage')}</dt>
-          <dd className="tabular-nums">{activeCandidate.agreedWage ? f.money(activeCandidate.agreedWage, 'VND') : '-'}</dd>
+          <dd className="tabular-nums">{activeCandidate.agreedWage ? f.money(activeCandidate.agreedWage) : '-'}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('sourceLabel')}</dt>
@@ -2506,11 +2506,11 @@ export function HrRecruitingContent() {
             {visibleOpenings.map((o) => {
               const band =
                 o.budgetMinWage && o.budgetMaxWage
-                  ? `${f.money(o.budgetMinWage, 'VND')} - ${f.money(o.budgetMaxWage, 'VND')}`
+                  ? `${f.money(o.budgetMinWage)} - ${f.money(o.budgetMaxWage)}`
                   : o.budgetMinWage
-                    ? `>= ${f.money(o.budgetMinWage, 'VND')}`
+                    ? `>= ${f.money(o.budgetMinWage)}`
                     : o.budgetMaxWage
-                      ? `<= ${f.money(o.budgetMaxWage, 'VND')}`
+                      ? `<= ${f.money(o.budgetMaxWage)}`
                       : '-';
               return (
                 <TableRow key={o.id} data-testid="hr-opening-row">
@@ -2671,9 +2671,9 @@ export function HrRecruitingContent() {
                   </TableCell>
                   <TableCell data-label={t('fields.expectedWage')} className={NUM}>
                     {c.agreedWage ? (
-                      <MoneyText>{f.money(c.agreedWage, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(c.agreedWage)}</MoneyText>
                     ) : c.expectedWage ? (
-                      <MoneyText>{f.money(c.expectedWage, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(c.expectedWage)}</MoneyText>
                     ) : (
                       '-'
                     )}

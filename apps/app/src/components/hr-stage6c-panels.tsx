@@ -633,8 +633,8 @@ export function HrAddendumPanel({
                     {(item.previousPayRate !== null || item.newPayRate !== null) && (
                       <span>
                         {t('payDeltaSummary', {
-                          prev: item.previousPayRate ? f.money(item.previousPayRate, 'VND') : '-',
-                          next: item.newPayRate ? f.money(item.newPayRate, 'VND') : '-',
+                          prev: item.previousPayRate ? f.money(item.previousPayRate) : '-',
+                          next: item.newPayRate ? f.money(item.newPayRate) : '-',
                         })}
                       </span>
                     )}
@@ -724,7 +724,7 @@ export function HrCareerTimelinePanel({ employeeId }: { employeeId: string }) {
               {ev.subtitle && (
                 <p className="text-xs text-subtle-foreground">
                   {ev.kind === 'employment_started' && typeof ev.metadata.baseWage === 'string'
-                    ? f.money(ev.metadata.baseWage, 'VND')
+                    ? f.money(ev.metadata.baseWage)
                     : ev.subtitle}
                 </p>
               )}

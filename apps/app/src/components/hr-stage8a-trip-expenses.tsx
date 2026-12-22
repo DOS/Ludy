@@ -367,9 +367,9 @@ export function HrSelfTripExpensesCard() {
         {linked && (
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-self-trip-expense-totals">
             {t('totalsSummary', {
-              draft: f.money(totals.draftTotal, 'VND'),
-              submitted: f.money(totals.submittedTotal, 'VND'),
-              approved: f.money(totals.approvedTotal, 'VND'),
+              draft: f.money(totals.draftTotal),
+              submitted: f.money(totals.submittedTotal),
+              approved: f.money(totals.approvedTotal),
             })}
           </p>
         )}
@@ -469,8 +469,8 @@ export function HrSelfTripExpensesCard() {
                       destination: tr.destination ?? '-',
                       start: tr.startOn,
                       end: tr.endOn,
-                      reimbursed: f.money(tr.reimbursedApprovedTotal, 'VND'),
-                      allowance: f.money(tr.estimatedAllowance, 'VND'),
+                      reimbursed: f.money(tr.reimbursedApprovedTotal),
+                      allowance: f.money(tr.estimatedAllowance),
                     })}
                   </NativeSelectOption>
                 ))}
@@ -619,7 +619,7 @@ export function HrSelfTripExpensesCard() {
                 <div className="space-y-0.5">
                   <div className="font-medium">
                     {t(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                    <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <span className="tabular-nums">{f.money(item.amount)}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {item.tripDestination ?? '-'}
@@ -807,9 +807,9 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-trip-expense-totals">
             {t('totalsSummary', {
-              submitted: f.money(totals.submittedTotal, 'VND'),
-              approved: f.money(totals.approvedTotal, 'VND'),
-              rejected: f.money(totals.rejectedTotal, 'VND'),
+              submitted: f.money(totals.submittedTotal),
+              approved: f.money(totals.approvedTotal),
+              rejected: f.money(totals.rejectedTotal),
             })}
           </p>
           <div className={`flex items-center gap-2 ${PHONE_SELECT_TARGET}`}>
@@ -863,7 +863,7 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-medium">
                     {item.employeeName} | {tm(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                    <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <span className="tabular-nums">{f.money(item.amount)}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {item.duplicateWarning && (
@@ -900,7 +900,7 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                       destination: item.tripDestination ?? '-',
                       start: item.tripStartOn,
                       end: item.tripEndOn,
-                      allowance: f.money(item.tripEstimatedAllowance, 'VND'),
+                      allowance: f.money(item.tripEstimatedAllowance),
                     })}
                   </p>
                   {(item.vendorName || item.invoiceNumber || item.description) && (

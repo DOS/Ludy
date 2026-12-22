@@ -235,12 +235,12 @@ export function HrBranchSummaryCard({
                       {branch.laborCost ? (
                         <div className="space-y-0.5">
                           <div className="font-medium text-foreground">
-                            {f.money(branch.laborCost.estimatedTotalLaborCostVnd, 'VND')}
+                            {f.money(branch.laborCost.estimatedTotalLaborCostVnd)}
                           </div>
                           <div className="text-xs text-muted-foreground">
                             {t('costBreakdown', {
-                              normal: f.money(branch.laborCost.estimatedNormalCostVnd, 'VND'),
-                              ot: f.money(branch.laborCost.estimatedOvertimeCostVnd, 'VND'),
+                              normal: f.money(branch.laborCost.estimatedNormalCostVnd),
+                              ot: f.money(branch.laborCost.estimatedOvertimeCostVnd),
                             })}
                           </div>
                         </div>
@@ -283,7 +283,7 @@ export function HrBranchSummaryCard({
                     className="tabular-nums whitespace-nowrap"
                     data-testid="hr-branch-summary-totals-cost"
                   >
-                    {totals.laborCost ? f.money(totals.laborCost.estimatedTotalLaborCostVnd, 'VND') : '-'}
+                    {totals.laborCost ? f.money(totals.laborCost.estimatedTotalLaborCostVnd) : '-'}
                   </TableCell>
                 )}
               </TableRow>

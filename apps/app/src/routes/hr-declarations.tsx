@@ -3,13 +3,13 @@
 // 03/TNCN certificates for a year. The page shows the document the server built from approved pay runs; "Print or save as PDF" opens the browser's print dialog (the same way the payslip is
 // a PDF), "Download xlsx" fetches the file from the authenticated export route. Nothing is filed or sent; every document says it is a list to declare from, its layout version and, while the
 // accountant has not confirmed the plan rows it rests on, that it is a draft. Owners and admins only. Every read is a sensitive query that leaves an audit row and needs a second factor used in the last 5 minutes: the page reads on a click, never on its own.
-import { useMutation } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { HR_DECLARATION_KINDS, hrDeclarationPeriodOk, vietnamToday, zHrDeclarationDocument, type HrDeclarationDocument, type HrDeclarationKind, type HrLaborCheckKind, type HrLaborCheckResult } from '@ludy/kernel-contract';
-import { Alert } from '@ludy/ui/components/alert';
-import { Button } from '@ludy/ui/components/button';
+import { HR_DECLARATION_KINDS, hrDeclarationPeriodOk, isGlobalPack, vietnamToday, zHrDeclarationDocument, type HrDeclarationDocument, type HrDeclarationKind, type HrLaborCheckKind, type HrLaborCheckResult } from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -28,7 +28,8 @@ import { HrPitAnnualReconcilePanel } from '../components/hr-pit-annual-reconcile
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
+import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { toast } from '../lib/toast.ts';
 
 export interface DeclarationSelection {
@@ -107,7 +108,7 @@ function SheetTable({ sheet, noRows }: { sheet: Sheet; noRows: string }) {
   const numeric = sheet.columns.flatMap((c, i) => (c.kind === 'text' ? [] : [i]));
   const cell = (kind: Sheet['columns'][number]['kind'], value: string | undefined) => {
     const v = value ?? '';
-    if (kind === 'money' && v !== '') return <MoneyText>{f.money(v, 'VND')}</MoneyText>;
+    if (kind === 'money' && v !== '') return <MoneyText>{f.money(v)}</MoneyText>;
     return v;
   };
   return (
@@ -153,6 +154,16 @@ export function HrDeclarationsContent({
   const t = useTranslations('hrDeclarations');
   const tCommon = useTranslations('common');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
+  const orgDetailQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const isGlobalOrg =
+    orgDetailQ.data !== undefined &&
+    (!orgSlug || orgDetailQ.data.slug === orgSlug) &&
+    isGlobalPack(orgDetailQ.data);
   const today = vietnamToday();
   const [kind, setKind] = useState<HrDeclarationKind>('kk');
   const [month, setMonth] = useState(today.slice(0, 7));
@@ -306,6 +317,31 @@ export function HrDeclarationsContent({
       status: shownActionNotice ? ('completed' as const) : shown ? ('current' as const) : ('upcoming' as const),
     },
   ] as const;
+  if (isGlobalOrg) {
+    return (
+      <PageCanvas>
+        <div className="print:hidden">
+          <PageHeader title={t('title')} subtitle={t('globalModeHiddenTitle')} />
+        </div>
+        <Alert data-testid="hr-declarations-global-hidden">
+          <AlertTitle>{t('globalModeHiddenTitle')}</AlertTitle>
+          <AlertDescription className="space-y-3">
+            <p>{t('globalModeHiddenBody')}</p>
+            {orgSlug && (
+              <Link
+                to="/$slug/hr/payroll"
+                params={{ slug: orgSlug }}
+                className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                data-testid="hr-declarations-global-back-payroll"
+              >
+                {t('globalModeBackToPayroll')}
+              </Link>
+            )}
+          </AlertDescription>
+        </Alert>
+      </PageCanvas>
+    );
+  }
   return (
     <PageCanvas>
       <div className="print:hidden">

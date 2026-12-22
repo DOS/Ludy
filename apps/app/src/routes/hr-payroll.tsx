@@ -15,6 +15,7 @@ import {
   HR_INSURANCE_FUNDS,
   HR_OVERTIME_DAY_KINDS,
   PAYROLL_PAYMENT_KINDS,
+  isGlobalPack,
   vietnamToday,
   type HrLineView,
   type HrPayrollAllowanceCode,
@@ -53,6 +54,8 @@ import {
   HrPayrollRunBudgetAdvisoryBanner,
 } from '../components/hr-payroll-budget-planner-panel.tsx';
 import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.tsx';
+import { HrGlobalDeductionRulesDrawer } from '../components/hr-global-deduction-rules-drawer.tsx';
+import { HrGlobalPayrollClosePanel } from '../components/hr-global-payroll-close-panel.tsx';
 import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
@@ -69,8 +72,10 @@ import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { downloadBase64File, normalizeHrCurrency, useHrCurrency } from '../lib/hr-currency.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { toast } from '../lib/toast.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
 const invalidateCloseHub = () => {
@@ -87,8 +92,8 @@ const refresh = async () => {
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
-const amountOk = (v: string) => /^\d{1,16}(\.\d{1,2})?$/.test(v);
-const signedOk = (v: string) => /^-?\d{1,16}(\.\d{1,2})?$/.test(v);
+const amountOk = (v: string) => /^\d{1,16}(\.\d{1,4})?$/.test(v);
+const signedOk = (v: string) => /^-?\d{1,16}(\.\d{1,4})?$/.test(v);
 
 type Money = (value: string | null | undefined, currency?: string) => string;
 
@@ -196,7 +201,17 @@ export { expenseReimbursementOf, splitBonusAndRetroPay };
 
 const isPositiveMoney = (value: string): boolean => money(value).greaterThan(0);
 
-export function Breakdown({ line, money: formatMoney }: { line: HrLineView; money: Money }) {
+export function Breakdown({
+  line,
+  money: formatMoney,
+  currency,
+  isGlobal = false,
+}: {
+  line: HrLineView;
+  money: Money;
+  currency?: string | undefined;
+  isGlobal?: boolean | undefined;
+}) {
   const t = useTranslations('hrPayroll');
   const b = line.breakdown as unknown as PayrollBreakdown | null;
   if (!b) return <p className="text-sm text-muted-foreground">{line.refusal ?? t('noBreakdown')}</p>;
@@ -205,7 +220,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
   const row = (label: string, value: string, key: string, testId?: string) => (
     <div key={key} className="flex justify-between gap-4 py-0.5" data-testid={testId}>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums">{formatMoney(value, 'VND')}</dd>
+      <dd className="tabular-nums">{formatMoney(value, currency)}</dd>
     </div>
   );
   const f = line.figures;
@@ -222,22 +237,26 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
         {isPositiveMoney(kpiCommissionAmount) && row(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-breakdown-kpi-commission')}
         {isPositiveMoney(reimbursementAmount) && row(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-breakdown-expense-reimbursement')}
         {row(t('bd.unpaidReduction'), b.pay.unpaidReduction, 'unpaid')}
-        {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && row(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
-        {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && row(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
+        {!isGlobal && b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && row(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
+        {!isGlobal && b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && row(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
       </div>
       <div>
         <h4 className="mb-1 font-medium text-foreground">{t('bd.deductions')}</h4>
-        {b.insurance.funds.map((fund) => row(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
-        {b.insurance.suspended === 'sickness_leave' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
-        {b.insurance.suspended === 'maternity_leave' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.insuranceSuspendedMaternity')}</p>}
-        {row(t('bd.pit'), f?.pit ?? '0', 'pit')}
-        {b.tax.mode === 'non_resident_flat' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
+        {!isGlobal && b.insurance.funds.map((fund) => row(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
+        {!isGlobal && b.insurance.suspended === 'sickness_leave' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
+        {!isGlobal && b.insurance.suspended === 'maternity_leave' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.insuranceSuspendedMaternity')}</p>}
+        {row(isGlobal ? t('bd.withholdingTax') : t('bd.pit'), f?.pit ?? '0', 'pit')}
+        {!isGlobal && b.tax.mode === 'non_resident_flat' && <p className="py-0.5 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
         {row(t('bd.advance'), b.deductions.advance, 'advance')}
         {row(t('bd.damage'), b.deductions.damage, 'damage')}
         {row(t('bd.other'), b.deductions.other, 'other')}
-        <h4 className="mb-1 mt-3 font-medium text-foreground">{t('bd.employer')}</h4>
-        {row(t('employerInsurance'), f?.employerInsurance ?? '0', 'ei')}
-        {row(t('unionFee'), f?.unionFee ?? '0', 'union')}
+        {!isGlobal && (
+          <>
+            <h4 className="mb-1 mt-3 font-medium text-foreground">{t('bd.employer')}</h4>
+            {row(t('employerInsurance'), f?.employerInsurance ?? '0', 'ei')}
+            {row(t('unionFee'), f?.unionFee ?? '0', 'union')}
+          </>
+        )}
       </div>
     </dl>
   );
@@ -540,29 +559,75 @@ function MonthCoworker({ runId }: { runId: string }) {
 }
 
 // The payslip of Labor Code Art. 95(3): only stored facts. "Print" opens the browser's print dialog, where the person saves it as a PDF; nothing is emailed.
-export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => void }) {
+export function Payslip({
+  lineId,
+  onClose,
+  currency: currencyProp,
+  isGlobal = false,
+}: {
+  lineId: string;
+  onClose: () => void;
+  currency?: string | undefined;
+  isGlobal?: boolean | undefined;
+}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const orgCurrency = useHrCurrency(currencyProp);
   const [printNotice, setPrintNotice] = useState(false);
+  const [pdfDownloadedName, setPdfDownloadedName] = useState<string | null>(null);
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
+  const downloadPdf = useMutation({
+    mutationFn: async () => {
+      const res = await client.hr.payroll.lines.payslipPdf({ lineId });
+      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
+      return res;
+    },
+    onMutate: () => setPdfDownloadedName(null),
+    onSuccess: (res) => {
+      setPdfDownloadedName(res.filename);
+      toast(t('payslipPdfDownloaded', { filename: res.filename }), 'success');
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const p: HrPayslip = q.data;
+  const currency = normalizeHrCurrency(p.currency ?? orgCurrency);
+  const isGlobalPayslip = isGlobal || p.localizationPack === 'global';
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <TableRow key={key} data-testid={testId}>
       <TableCell>{label}</TableCell>
-      <TableCell className={NUM}>{f.money(value, 'VND')}</TableCell>
+      <TableCell className={NUM}>{f.money(value, currency)}</TableCell>
     </TableRow>
   );
   return (
     <Card className="mb-6 block p-6 print:border-0 print:shadow-none" aria-label={t('payslip')} data-testid="hr-payslip">
-      <div className="mb-3 flex items-start justify-between gap-3 print:hidden">
-        <h2 className="text-base font-medium">{t('payslip')}</h2>
-        <div className="flex gap-2">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3 print:hidden">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-base font-medium">{t('payslip')}</h2>
+          {isGlobalPayslip && (
+            <Badge variant="outline" data-testid="hr-payslip-currency-badge">
+              {currency}
+            </Badge>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
           <Button
+            type="button"
+            variant="outline"
+            className={PHONE_TARGET}
+            loading={downloadPdf.isPending}
+            onClick={() => downloadPdf.mutate()}
+            data-testid="hr-payslip-pdf-download"
+          >
+            {t('downloadPayslipPdf')}
+          </Button>
+          <Button
+            type="button"
+            className={PHONE_TARGET}
             onClick={() => {
               setPrintNotice(true);
               window.print();
@@ -571,11 +636,21 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           >
             {t('printPayslip')}
           </Button>
-          <Button variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={onClose}>
             {t('close')}
           </Button>
         </div>
       </div>
+      {downloadPdf.error && (
+        <div className="mb-3 print:hidden">
+          <ErrorText>{errorMessage(downloadPdf.error)}</ErrorText>
+        </div>
+      )}
+      {pdfDownloadedName && (
+        <div className="mb-3 print:hidden" data-testid="hr-payslip-pdf-notice">
+          <Notice>{t('payslipPdfDownloaded', { filename: pdfDownloadedName })}</Notice>
+        </div>
+      )}
       {printNotice && (
         <div className="mb-3 print:hidden" data-testid="hr-payslip-print-notice">
           <Notice>{t('printPayslipNotice')}</Notice>
@@ -595,26 +670,26 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
             {line(t('bd.bonus'), bonusAmount, 'bonus')}
             {money(retroPayAmount).greaterThan(0) && line(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-payslip-retro-pay')}
             {money(kpiCommissionAmount).greaterThan(0) && line(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-payslip-kpi-commission')}
-            {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
-            {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
+            {!isGlobalPayslip && b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
+            {!isGlobalPayslip && b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
             {line(t('gross'), p.figures.gross, 'gross')}
-            {b.insurance.funds.map((fund) => line(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
-            {line(t('bd.pit'), p.figures.pit, 'pit')}
+            {!isGlobalPayslip && b.insurance.funds.map((fund) => line(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
+            {line(isGlobalPayslip ? t('bd.withholdingTax') : t('bd.pit'), p.figures.pit, 'pit')}
             {line(t('bd.advance'), b.deductions.advance, 'advance')}
             {line(t('bd.damage'), b.deductions.damage, 'damage')}
             {line(t('bd.other'), b.deductions.other, 'other')}
             {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
             <TableRow className="border-t font-semibold">
               <TableCell>{t('net')}</TableCell>
-              <TableCell className={NUM}>{f.money(p.figures.net, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(p.figures.net, currency)}</TableCell>
             </TableRow>
           </TableBody>
         </Table>
       </div>
-      {b.tax.mode === 'non_resident_flat' && <p className="mt-2 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
-      {b.insurance.suspended === 'sickness_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
-      {b.insurance.suspended === 'maternity_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedMaternity')}</p>}
-      <ExplainPayslip lineId={lineId} />
+      {!isGlobalPayslip && b.tax.mode === 'non_resident_flat' && <p className="mt-2 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
+      {!isGlobalPayslip && b.insurance.suspended === 'sickness_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
+      {!isGlobalPayslip && b.insurance.suspended === 'maternity_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedMaternity')}</p>}
+      {!isGlobalPayslip && <ExplainPayslip lineId={lineId} />}
     </Card>
   );
 }
@@ -636,7 +711,17 @@ function BlockingRules({ rules }: { rules: readonly HrRuleView[] }) {
   );
 }
 
-function AdjustForm({ sheet, approvedRuns, onClose }: { sheet: HrRunSheet; approvedRuns: readonly { id: string; month: string }[]; onClose: () => void }) {
+function AdjustForm({
+  sheet,
+  approvedRuns,
+  onClose,
+  isGlobal = false,
+}: {
+  sheet: HrRunSheet;
+  approvedRuns: readonly { id: string; month: string }[];
+  onClose: () => void;
+  isGlobal?: boolean | undefined;
+}) {
   const t = useTranslations('hrPayroll');
   const [runId, setRunId] = useState(approvedRuns[0]?.id ?? '');
   const [employeeId, setEmployeeId] = useState(sheet.lines.find((l) => l.kind === 'pay')?.employeeId ?? '');
@@ -702,30 +787,32 @@ function AdjustForm({ sheet, approvedRuns, onClose }: { sheet: HrRunSheet; appro
           <Label htmlFor="adj-pit">{t('adjustPit')}</Label>
           <Input id="adj-pit" value={pit} inputMode="decimal" onChange={(e) => setPit(e.target.value.replace(/[^\d.-]/g, ''))} />
         </div>
-        <fieldset className="space-y-2 sm:col-span-3" data-testid="hr-adjust-funds">
-          <legend className="text-sm font-medium">{t('adjustFunds')}</legend>
-          <p className="text-xs text-subtle-foreground">{t('adjustFundsHint')}</p>
-          {HR_INSURANCE_FUNDS.map((fund) => (
-            <div key={fund} className="grid items-end gap-2 sm:grid-cols-[1fr_10rem_10rem]">
-              <span className="text-sm">{t(`fund.${fund}`)}</span>
-              <div className="space-y-1">
-                <Label htmlFor={`adj-${fund}-employee`} className="text-xs">
-                  {t('adjustFundEmployee')}
-                </Label>
-                <Input id={`adj-${fund}-employee`} value={split[fund].employee} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employee: e.target.value.replace(/[^\d.-]/g, '') } })} />
+        {!isGlobal && (
+          <fieldset className="space-y-2 sm:col-span-3" data-testid="hr-adjust-funds">
+            <legend className="text-sm font-medium">{t('adjustFunds')}</legend>
+            <p className="text-xs text-subtle-foreground">{t('adjustFundsHint')}</p>
+            {HR_INSURANCE_FUNDS.map((fund) => (
+              <div key={fund} className="grid items-end gap-2 sm:grid-cols-[1fr_10rem_10rem]">
+                <span className="text-sm">{t(`fund.${fund}`)}</span>
+                <div className="space-y-1">
+                  <Label htmlFor={`adj-${fund}-employee`} className="text-xs">
+                    {t('adjustFundEmployee')}
+                  </Label>
+                  <Input id={`adj-${fund}-employee`} value={split[fund].employee} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employee: e.target.value.replace(/[^\d.-]/g, '') } })} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`adj-${fund}-employer`} className="text-xs">
+                    {t('adjustFundEmployer')}
+                  </Label>
+                  <Input id={`adj-${fund}-employer`} value={split[fund].employer} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employer: e.target.value.replace(/[^\d.-]/g, '') } })} />
+                </div>
               </div>
-              <div className="space-y-1">
-                <Label htmlFor={`adj-${fund}-employer`} className="text-xs">
-                  {t('adjustFundEmployer')}
-                </Label>
-                <Input id={`adj-${fund}-employer`} value={split[fund].employer} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employer: e.target.value.replace(/[^\d.-]/g, '') } })} />
-              </div>
-            </div>
-          ))}
-          <p className="text-xs text-muted-foreground" data-testid="hr-adjust-funds-total">
-            {t('adjustFundsTotal', { employee: sumOf('employee'), employer: sumOf('employer') })}
-          </p>
-        </fieldset>
+            ))}
+            <p className="text-xs text-muted-foreground" data-testid="hr-adjust-funds-total">
+              {t('adjustFundsTotal', { employee: sumOf('employee'), employer: sumOf('employer') })}
+            </p>
+          </fieldset>
+        )}
         <div className="space-y-1 sm:col-span-3">
           <Label htmlFor="adj-note">{t('adjustNote')}</Label>
           <Input id="adj-note" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
@@ -831,7 +918,7 @@ function SettlementPayment({ runId, kind, step, canAsk }: { runId: string; kind:
   );
 }
 
-export function Settlement({ runId }: { runId: string }) {
+export function Settlement({ runId, isGlobal = false }: { runId: string; isGlobal?: boolean | undefined }) {
   const t = useTranslations('hrPayroll');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const state = useQuery(orpc.hr.payroll.settlement.queryOptions({ input: { runId } }));
@@ -843,6 +930,9 @@ export function Settlement({ runId }: { runId: string }) {
     onSettled: () => void queryClient.invalidateQueries(),
   });
   const s = state.data;
+  const visiblePaymentKinds = isGlobal
+    ? PAYROLL_PAYMENT_KINDS.filter((kind) => kind === 'net_pay' || kind === 'pit')
+    : PAYROLL_PAYMENT_KINDS;
   return (
     <Card id="hr-payroll-settlement" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
       <h3 className="mb-1 text-sm font-semibold">{t('settleTitle')}</h3>
@@ -867,9 +957,9 @@ export function Settlement({ runId }: { runId: string }) {
           </div>
           {post.error && <ErrorText>{errorMessage(post.error)}</ErrorText>}
           {s.posting.status === 'reversed' && <p className="mt-2 text-sm text-muted-foreground">{t('settleReversedNote')}</p>}
-          {s.posting.status === 'posted' || PAYROLL_PAYMENT_KINDS.some((k) => s.payments[k].status !== 'none') ? (
+          {s.posting.status === 'posted' || visiblePaymentKinds.some((k) => s.payments[k].status !== 'none') ? (
             <ul className="mt-3 divide-y border-t" data-testid="hr-settle-payments">
-              {PAYROLL_PAYMENT_KINDS.map((kind) => (
+              {visiblePaymentKinds.map((kind) => (
                 <SettlementPayment key={kind} runId={runId} kind={kind} step={s.payments[kind]} canAsk={s.posting.status === 'posted'} />
               ))}
             </ul>
@@ -894,10 +984,10 @@ const REASON_BADGE_VARIANT: Record<HrPayrollDiffReason, 'success' | 'destructive
   expense_reimbursement: 'secondary',
 };
 
-export function formatSignedMoney(f: { money: Money }, value: string): string {
+export function formatSignedMoney(f: { money: Money }, value: string, currency?: string): string {
   const d = money(value);
-  if (d.isZero()) return f.money('0', 'VND');
-  const formatted = f.money(value, 'VND');
+  if (d.isZero()) return f.money('0', currency);
+  const formatted = f.money(value, currency);
   return d.greaterThan(0) ? `+${formatted}` : formatted;
 }
 
@@ -905,16 +995,21 @@ function formatHeadcountDelta(delta: number): string {
   return delta > 0 ? `+${delta}` : String(delta);
 }
 
-export function localDiffSummary(diff: HrPayrollPreviewDiff, f: { money: Money }, locale: string): string {
+export function localDiffSummary(
+  diff: HrPayrollPreviewDiff,
+  f: { money: Money },
+  locale: string,
+  currency?: string,
+): string {
   if (diff.prior === null) {
     const baseReimb = !money(diff.totals.expenseReimbursement).isZero()
       ? locale === 'en'
-        ? `, non-taxable trip reimbursement ${f.money(diff.totals.expenseReimbursement, 'VND')}`
-        : `, hoàn chi công tác không chịu thuế ${f.money(diff.totals.expenseReimbursement, 'VND')}`
+        ? `, non-taxable trip reimbursement ${f.money(diff.totals.expenseReimbursement, currency)}`
+        : `, hoàn chi công tác không chịu thuế ${f.money(diff.totals.expenseReimbursement, currency)}`
       : '';
     return locale === 'en'
-      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, 'VND')}, net pay ${f.money(diff.totals.net, 'VND')}${baseReimb}.`
-      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, 'VND')}, thực nhận ${f.money(diff.totals.net, 'VND')}${baseReimb}.`;
+      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, currency)}, net pay ${f.money(diff.totals.net, currency)}${baseReimb}.`
+      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, currency)}, thực nhận ${f.money(diff.totals.net, currency)}${baseReimb}.`;
   }
   const changed = diff.rows.filter((r) => r.changed);
   if (
@@ -930,16 +1025,16 @@ export function localDiffSummary(diff: HrPayrollPreviewDiff, f: { money: Money }
   }
   const reimbDeltaNote = !money(diff.deltas.expenseReimbursementDelta).isZero()
     ? locale === 'en'
-      ? `, non-taxable trip reimbursement ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
-      : `, hoàn chi công tác không chịu thuế ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
+      ? `, non-taxable trip reimbursement ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta, currency)}`
+      : `, hoàn chi công tác không chịu thuế ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta, currency)}`
     : '';
   const movers = changed
     .slice(0, 2)
     .map((r) => r.employeeName)
     .join(', ');
   return locale === 'en'
-    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; top movers: ${movers}` : ''}.`
-    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; biến động chính: ${movers}` : ''}.`;
+    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta, currency)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta, currency)}${reimbDeltaNote}${movers ? `; top movers: ${movers}` : ''}.`
+    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta, currency)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta, currency)}${reimbDeltaNote}${movers ? `; biến động chính: ${movers}` : ''}.`;
 }
 
 export function PayrollDiffNarration({
@@ -1081,13 +1176,13 @@ export function PayrollDiffPanel({
     {
       key: 'gross',
       label: t('diff.kpi.gross'),
-      value: f.money(diff.totals.gross, 'VND'),
+      value: f.money(diff.totals.gross),
       delta: formatSignedMoney(f, diff.deltas.grossDelta),
     },
     {
       key: 'deductions',
       label: t('diff.kpi.deductions'),
-      value: f.money(diff.totals.employeeDeductions, 'VND'),
+      value: f.money(diff.totals.employeeDeductions),
       delta: formatSignedMoney(f, diff.deltas.employeeDeductionDelta),
     },
     ...(hasReimbursement
@@ -1095,7 +1190,7 @@ export function PayrollDiffPanel({
           {
             key: 'expenseReimbursement',
             label: t('diff.kpi.expenseReimbursement'),
-            value: f.money(diff.totals.expenseReimbursement, 'VND'),
+            value: f.money(diff.totals.expenseReimbursement),
             delta: formatSignedMoney(f, diff.deltas.expenseReimbursementDelta),
           },
         ]
@@ -1103,13 +1198,13 @@ export function PayrollDiffPanel({
     {
       key: 'net',
       label: t('diff.kpi.net'),
-      value: f.money(diff.totals.net, 'VND'),
+      value: f.money(diff.totals.net),
       delta: formatSignedMoney(f, diff.deltas.netDelta),
     },
     {
       key: 'employerCost',
       label: t('diff.kpi.employerCost'),
-      value: f.money(diff.totals.employerCost, 'VND'),
+      value: f.money(diff.totals.employerCost),
       delta: formatSignedMoney(f, diff.deltas.employerCostDelta),
     },
   ];
@@ -1199,8 +1294,8 @@ export function PayrollDiffPanel({
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{row.prior ? f.money(row.prior.net, 'VND') : '-'}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{row.current ? f.money(row.current.net, 'VND') : '-'}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{row.prior ? f.money(row.prior.net) : '-'}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{row.current ? f.money(row.current.net) : '-'}</TableCell>
                 <TableCell className={`${NUM} whitespace-nowrap font-medium`}>{formatSignedMoney(f, row.netDelta)}</TableCell>
                 <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.grossDelta)}</TableCell>
                 <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.employeeDeductionDelta)}</TableCell>
@@ -1211,8 +1306,8 @@ export function PayrollDiffPanel({
           <TableFooter className={`${TOTAL_RULE} [&_tr]:hover:bg-transparent`}>
             <TableRow>
               <TableCell colSpan={2}>{t('diff.totalRow', { count: diff.totals.headcount })}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{diff.priorTotals ? f.money(diff.priorTotals.net, 'VND') : f.money('0', 'VND')}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{f.money(diff.totals.net, 'VND')}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{diff.priorTotals ? f.money(diff.priorTotals.net) : f.money('0')}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{f.money(diff.totals.net)}</TableCell>
               <TableCell className={`${NUM} whitespace-nowrap font-semibold`}>{formatSignedMoney(f, diff.deltas.netDelta)}</TableCell>
               <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.grossDelta)}</TableCell>
               <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.employeeDeductionDelta)}</TableCell>
@@ -1233,6 +1328,9 @@ export function Sheet({
   pendingAnchor,
   onAnchorHandled,
   isOwnerOrAdmin = false,
+  isGlobalOrg = false,
+  orgCurrency: orgCurrencyProp,
+  onOpenDeductionRules,
 }: {
   runId: string;
   approvedRuns: readonly { id: string; month: string }[];
@@ -1241,9 +1339,13 @@ export function Sheet({
   pendingAnchor?: string | null | undefined;
   onAnchorHandled?: (() => void) | undefined;
   isOwnerOrAdmin?: boolean | undefined;
+  isGlobalOrg?: boolean | undefined;
+  orgCurrency?: string | undefined;
+  onOpenDeductionRules?: (() => void) | undefined;
 }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const contextCurrency = useHrCurrency(orgCurrencyProp);
   const orgSlug = orgSlugProp ?? '';
   const q = useQuery({ ...orpc.hr.payroll.runs.sheet.queryOptions({ input: { runId } }), ...ONCE });
   const [editing, setEditing] = useState<string | null>(null);
@@ -1362,6 +1464,8 @@ export function Sheet({
   }
   const s = q.data;
   const draft = s.run.status === 'draft';
+  const isGlobalRun = s.run.localizationPack === 'global' || isGlobalOrg;
+  const runCurrency = normalizeHrCurrency(s.run.currency ?? contextCurrency);
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
   const flagged = s.lines.some((l) => l.flags.some((x) => x === 'check_minimum_wage' || x === 'check_deduction_cap' || x === 'check_overtime_cap'));
   const payrollStep = !draft
@@ -1393,11 +1497,28 @@ export function Sheet({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold" data-testid="hr-sheet-title">
-            {t('sheetTitle', { month: s.run.month })} <Badge variant={draft ? 'secondary' : 'brand'}>{t(`status.${s.run.status}`)}</Badge>
+            {t('sheetTitle', { month: s.run.month })}{' '}
+            <Badge variant={draft ? 'secondary' : 'brand'}>{t(`status.${s.run.status}`)}</Badge>
+            {(isGlobalRun || runCurrency !== 'VND') && (
+              <Badge variant="outline" className="ml-2" data-testid="hr-run-currency-badge">
+                {runCurrency}
+              </Badge>
+            )}
           </h2>
           <p className="text-sm text-muted-foreground">{t('sheetMeta', { employer: s.run.employerName, days: s.run.workingDays })}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isGlobalRun && isOwnerOrAdmin && onOpenDeductionRules && (
+            <Button
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={onOpenDeductionRules}
+              data-testid="hr-sheet-global-deduction-rules"
+            >
+              {t('globalDeductionRulesBtn')}
+            </Button>
+          )}
           {draft && hasPayLines && (
             <>
               <Button
@@ -1442,9 +1563,11 @@ export function Sheet({
               >
                 {t('syncStage8c')}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => setThirteenthOpen((v) => !v)} data-testid="hr-13th-month-toggle">
-                {t('thirteenthMonth.toggle')}
-              </Button>
+              {!isGlobalRun && (
+                <Button variant="outline" size="sm" onClick={() => setThirteenthOpen((v) => !v)} data-testid="hr-13th-month-toggle">
+                  {t('thirteenthMonth.toggle')}
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={() => setImporting((v) => !v)} data-testid="hr-timekeeping-toggle">
                 {t('timekeeping.toggle')}
               </Button>
@@ -1465,7 +1588,26 @@ export function Sheet({
         />
       </Card>
       {s.blocking.length > 0 && <BlockingRules rules={s.blocking} />}
-      {draft && s.lines.length > 0 && <MonthCoworker runId={runId} />}
+      {isGlobalRun && (
+        <HrGlobalPayrollClosePanel
+          id="hr-global-payroll-close"
+          runId={runId}
+          month={s.run.month}
+          runStatus={s.run.status}
+          currency={runCurrency}
+          orgSlug={orgSlug}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          lines={s.lines.map((l) => ({
+            id: l.id,
+            employeeName: l.employeeName,
+            kind: l.kind,
+            status: l.status,
+            net: l.figures?.net ?? null,
+          }))}
+          onOpenDeductionRules={onOpenDeductionRules}
+        />
+      )}
+      {draft && !isGlobalRun && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} headingLevel="h3" />
       <HrPayrollVariancePanel runId={runId} />
       <HrPayrollAdjustmentsPanel
@@ -1499,7 +1641,7 @@ export function Sheet({
         initialMonth={s.run.month}
         legalEntityId={s.run.legalEntityId}
       />
-      {draft && hasPayLines && thirteenthOpen && (
+      {draft && !isGlobalRun && hasPayLines && thirteenthOpen && (
         <ThirteenthMonthPanel
           runId={runId}
           month={s.run.month}
@@ -1538,8 +1680,8 @@ export function Sheet({
         </p>
       )}
       {draft && s.obstacles.includes('refused_lines') && <ErrorText>{t('refusedLines')}</ErrorText>}
-      {payslip && <Payslip key={payslip} lineId={payslip} onClose={() => setPayslip(null)} />}
-      {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} onClose={() => setAdjusting(false)} />}
+      {payslip && <Payslip key={payslip} lineId={payslip} currency={runCurrency} isGlobal={isGlobalRun} onClose={() => setPayslip(null)} />}
+      {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} isGlobal={isGlobalRun} onClose={() => setAdjusting(false)} />}
       <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-payroll-lines-card">
         <FilterBar
           variant="embedded"
@@ -1586,17 +1728,25 @@ export function Sheet({
         <DataTable
           stickyFirstCol
           stacked
-          head={[t('employee'), t('gross'), t('employeeInsurance'), t('pit'), t('net'), t('employerCost'), '']}
+          head={[
+            t('employee'),
+            t('gross'),
+            t('employeeInsurance'),
+            isGlobalRun ? t('bd.withholdingTax') : t('pit'),
+            t('net'),
+            t('employerCost'),
+            '',
+          ]}
           numeric={[1, 2, 3, 4, 5]}
           foot={
             <TableRow>
               <TableCell className="font-medium">{t('totals')}</TableCell>
-              <TableCell data-label={t('gross')} className={NUM}><MoneyText>{f.money(s.totals.gross, 'VND')}</MoneyText></TableCell>
-              <TableCell data-label={t('employeeInsurance')} className={NUM}><MoneyText>{f.money(s.totals.employeeInsurance, 'VND')}</MoneyText></TableCell>
-              <TableCell data-label={t('pit')} className={NUM}><MoneyText>{f.money(s.totals.pit, 'VND')}</MoneyText></TableCell>
-              <TableCell data-label={t('net')} className={NUM}><MoneyText>{f.money(s.totals.net, 'VND')}</MoneyText></TableCell>
+              <TableCell data-label={t('gross')} className={NUM}><MoneyText>{f.money(s.totals.gross, runCurrency)}</MoneyText></TableCell>
+              <TableCell data-label={t('employeeInsurance')} className={NUM}><MoneyText>{f.money(s.totals.employeeInsurance, runCurrency)}</MoneyText></TableCell>
+              <TableCell data-label={isGlobalRun ? t('bd.withholdingTax') : t('pit')} className={NUM}><MoneyText>{f.money(s.totals.pit, runCurrency)}</MoneyText></TableCell>
+              <TableCell data-label={t('net')} className={NUM}><MoneyText>{f.money(s.totals.net, runCurrency)}</MoneyText></TableCell>
               <TableCell data-label={t('employerCost')} className={`${NUM} font-medium`} data-testid="hr-employer-total">
-                <MoneyText>{f.money(s.totals.employerCost, 'VND')}</MoneyText>
+                <MoneyText>{f.money(s.totals.employerCost, runCurrency)}</MoneyText>
               </TableCell>
               <TableCell />
             </TableRow>
@@ -1622,11 +1772,11 @@ export function Sheet({
                     );
                   })}
                 </TableCell>
-                <TableCell data-label={t('gross')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.gross, 'VND')}</MoneyText> : '-'}</TableCell>
-                <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employeeInsurance, 'VND')}</MoneyText> : '-'}</TableCell>
-                <TableCell data-label={t('pit')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.pit, 'VND')}</MoneyText> : '-'}</TableCell>
-                <TableCell data-label={t('net')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.net, 'VND')}</MoneyText> : '-'}</TableCell>
-                <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employerCost, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('gross')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.gross, runCurrency)}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employeeInsurance, runCurrency)}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={isGlobalRun ? t('bd.withholdingTax') : t('pit')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.pit, runCurrency)}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('net')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.net, runCurrency)}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employerCost, runCurrency)}</MoneyText> : '-'}</TableCell>
                 <TableCell className="text-right">
                   <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setShown(open ? null : l.id)} data-testid="hr-line-open">
                     {open ? t('close') : t('detail')}
@@ -1638,10 +1788,10 @@ export function Sheet({
               rows.push(
                 <TableRow key={`${l.id}-detail`}>
                   <TableCell colSpan={7} className="py-3">
-                    {l.kind === 'adjustment' ? <p className="text-sm">{l.note}</p> : <Breakdown line={l} money={f.money} />}
+                    {l.kind === 'adjustment' ? <p className="text-sm">{l.note}</p> : <Breakdown line={l} money={f.money} currency={runCurrency} isGlobal={isGlobalRun} />}
                     {l.checks.filter((c) => !c.ok).map((c) => (
                       <p key={c.id} className="mt-2 text-xs text-destructive">
-                        {t(`check.${c.id}`, c.id === 'overtime_cap' ? { actual: c.actual, limit: c.limit } : { actual: f.money(c.actual, 'VND'), limit: f.money(c.limit, 'VND') })}
+                        {t(`check.${c.id}`, c.id === 'overtime_cap' ? { actual: c.actual, limit: c.limit } : { actual: f.money(c.actual, runCurrency), limit: f.money(c.limit, runCurrency) })}
                       </p>
                     ))}
                     {l.refusal && <p className="mt-2 text-xs text-destructive">{l.refusal}</p>}
@@ -1662,8 +1812,8 @@ export function Sheet({
                             <li key={ov.field} data-testid={`hr-line-stage6b-override-${ov.field}`}>
                               {t('stage6b.lineManualOverrideItem', {
                                 field: t(`in.${ov.field}`),
-                                lineAmount: f.money(ov.lineAmount, 'VND'),
-                                approvedAmount: f.money(ov.approvedAmount, 'VND'),
+                                lineAmount: f.money(ov.lineAmount, runCurrency),
+                                approvedAmount: f.money(ov.approvedAmount, runCurrency),
                               })}
                             </li>
                           ))}
@@ -1752,8 +1902,8 @@ export function Sheet({
         </Card>
       )}
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
-      {s.run.status === 'approved' && <Settlement runId={runId} />}
-      {!draft && orgSlug && (
+      {s.run.status === 'approved' && <Settlement runId={runId} isGlobal={isGlobalRun} />}
+      {!draft && !isGlobalRun && orgSlug && (
         <Card
           id="hr-payroll-gl-reconcile"
           tabIndex={-1}
@@ -1780,7 +1930,7 @@ export function Sheet({
           </a>
         </Card>
       )}
-      {s.run.status === 'approved' && (
+      {s.run.status === 'approved' && !isGlobalRun && (
         <div id="hr-payroll-disbursement" tabIndex={-1} className="rounded-xl outline-none">
           <div id="hr-payroll-bank-export" tabIndex={-1} className="rounded-xl outline-none">
             <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />
@@ -1818,7 +1968,7 @@ export function Sheet({
           status={
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>{t('sticky.draftSummary', { count: String(s.lines.length) })}</span>
-              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, 'VND')}</MoneyText>
+              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, runCurrency)}</MoneyText>
               {flagged && !accept && <span className="text-xs text-warning">{t('sticky.draftFlaggedHint')}</span>}
             </span>
           }
@@ -1847,7 +1997,7 @@ export function Sheet({
           status={
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>{t('sticky.approvedReady')}</span>
-              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, 'VND')}</MoneyText>
+              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, runCurrency)}</MoneyText>
             </span>
           }
           actions={
@@ -1868,12 +2018,15 @@ export function Sheet({
                 type="button"
                 size="sm"
                 onClick={() =>
-                  scrollAndHighlightTarget(document.getElementById('hr-payroll-bank-file'), {
-                    focus: true,
-                  })
+                  scrollAndHighlightTarget(
+                    document.getElementById(isGlobalRun ? 'hr-global-payroll-close' : 'hr-payroll-bank-file'),
+                    {
+                      focus: true,
+                    },
+                  )
                 }
               >
-                {t('bankFileTitle')}
+                {isGlobalRun ? t('globalClose.exportCsvBtn') : t('bankFileTitle')}
               </Button>
             </>
           }
@@ -1903,12 +2056,20 @@ export function resolvePayrollTabParam(search: string): HrPayrollTab {
 export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const contextCurrency = useHrCurrency();
   const [activeTab, setActiveTab] = useState<HrPayrollTab>(() =>
     typeof window !== 'undefined' ? resolvePayrollTabParam(window.location?.search ?? '') : 'payroll',
   );
+  const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
+  const orgDetailQ = useQuery({ ...orpc.org.get.queryOptions(), ...ONCE });
   const orgRole = orgSlugProp ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role : undefined;
   const isOwnerOrAdmin = orgRole === 'owner' || orgRole === 'admin';
+  const orgMatchesSlug =
+    orgDetailQ.data !== undefined && (!orgSlugProp || orgDetailQ.data.slug === orgSlugProp);
+  const orgCurrency = normalizeHrCurrency(
+    (orgMatchesSlug ? orgDetailQ.data?.baseCurrency : undefined) ?? contextCurrency,
+  );
   const workLocationsQ = useQuery({
     ...orpc.hr.workLocations.list.queryOptions({ input: { includeArchived: false } }),
     enabled: isOwnerOrAdmin,
@@ -1923,6 +2084,11 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
 
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const entitiesQ = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
+  const employeesQ = useQuery({
+    ...orpc.hr.employees.list.queryOptions({ input: { includeInactive: false } }),
+    enabled: deductionRulesOpen && isOwnerOrAdmin,
+    ...ONCE,
+  });
   const [open, setOpen] = useState<string | null>(null);
   const [attendancePayRunId, setAttendancePayRunId] = useState<string>('');
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
@@ -2041,6 +2207,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   });
   const hasRunFilters = runMonthSearch.trim() !== '' || runStatusFilter !== 'all';
   const openRunSummary = open ? rows.find((r) => r.id === open) : undefined;
+  const isGlobalOrg = orgMatchesSlug
+    ? isGlobalPack(orgDetailQ.data)
+    : openRunSummary?.localizationPack === 'global' || rows[0]?.localizationPack === 'global';
   const sheetMonth = openRunSummary?.month;
   const approvedRuns = rows.filter((r) => r.status !== 'draft' && (sheetMonth === undefined || r.month < sheetMonth)).map((r) => ({ id: r.id, month: r.month }));
   const matchingMonthRuns = rows.filter((r) => r.month === month);
@@ -2051,9 +2220,22 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     openRunSummary ??
     rows.find((r) => r.status === 'draft') ??
     latestRun;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isGlobalOrg) return;
+    const params = new URLSearchParams(window.location?.search ?? '');
+    if (params.get('tab') === 'global_close') {
+      scrollIntoViewDeferred('hr-global-payroll-close');
+    }
+  }, [isGlobalOrg, scrollIntoViewDeferred]);
+
   return (
     <PageCanvas>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
+      <PageHeader
+        title={t('title')}
+        subtitle={isGlobalOrg ? t('subtitleGlobal') : t('subtitle')}
+        info={t('subtitleInfo')}
+      />
       <Tabs
         value={effectiveTab}
         onValueChange={(next) => {
@@ -2177,15 +2359,17 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
         </TabsContent>
 
         <TabsContent value="payroll" className="min-w-0">
-          <HrPayrollCloseHubPanel
-            orgSlug={orgSlugProp}
-            legalEntities={entities}
-            selectedLegalEntityId={openRunSummary?.legalEntityId}
-            activeRunMonth={openRunSummary?.month}
-            onSelectRun={handleSelectRun}
-            onJumpToLocalAnchor={handleJumpToLocalAnchor}
-            onScopeChange={handleCloseHubScopeChange}
-          />
+          {!isGlobalOrg && (
+            <HrPayrollCloseHubPanel
+              orgSlug={orgSlugProp}
+              legalEntities={entities}
+              selectedLegalEntityId={openRunSummary?.legalEntityId}
+              activeRunMonth={openRunSummary?.month}
+              onSelectRun={handleSelectRun}
+              onJumpToLocalAnchor={handleJumpToLocalAnchor}
+              onScopeChange={handleCloseHubScopeChange}
+            />
+          )}
           {open ? (
             <Sheet
               key={open}
@@ -2199,9 +2383,24 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               pendingAnchor={pendingAnchor}
               onAnchorHandled={handleClearPendingAnchor}
               isOwnerOrAdmin={isOwnerOrAdmin}
+              isGlobalOrg={isGlobalOrg}
+              orgCurrency={orgCurrency}
+              onOpenDeductionRules={isGlobalOrg && isOwnerOrAdmin ? () => setDeductionRulesOpen(true) : undefined}
             />
           ) : (
             <div className="space-y-6">
+              {isGlobalOrg && (
+                <HrGlobalPayrollClosePanel
+                  id="hr-global-payroll-close"
+                  runId={latestRun?.id ?? null}
+                  month={latestRun?.month}
+                  runStatus={latestRun?.status}
+                  currency={latestRun?.currency ?? orgCurrency}
+                  orgSlug={orgSlugProp}
+                  isOwnerOrAdmin={isOwnerOrAdmin}
+                  onOpenDeductionRules={isOwnerOrAdmin ? () => setDeductionRulesOpen(true) : undefined}
+                />
+              )}
               {latestRun && (
                 <StatStrip columns={4} data-testid="hr-payroll-stat-strip">
                   <StatCard
@@ -2218,7 +2417,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                   <StatCard
                     density="compact"
                     label={t('net')}
-                    value={<MoneyText>{f.money(latestRun.totals.net, 'VND')}</MoneyText>}
+                    value={<MoneyText>{f.money(latestRun.totals.net, latestRun.currency ?? orgCurrency)}</MoneyText>}
                   />
                   <StatCard
                     density="compact"
@@ -2308,7 +2507,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                             <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
                           </TableCell>
                           <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
-                          <TableCell data-label={t('net')} className={NUM}><MoneyText>{f.money(r.totals.net, 'VND')}</MoneyText></TableCell>
+                          <TableCell data-label={t('net')} className={NUM}>
+                            <MoneyText>{f.money(r.totals.net, r.currency ?? orgCurrency)}</MoneyText>
+                          </TableCell>
                           <TableCell className="text-right">
                             <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
                               {t('open')}
@@ -2352,6 +2553,17 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
           )}
         </TabsContent>
       </Tabs>
+      {isGlobalOrg && isOwnerOrAdmin && (
+        <HrGlobalDeductionRulesDrawer
+          open={deductionRulesOpen}
+          onOpenChange={setDeductionRulesOpen}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          legalEntityId={openRunSummary?.legalEntityId ?? entities[0]?.id}
+          currency={openRunSummary?.currency ?? orgCurrency}
+          employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.fullName }))}
+          onChanged={refresh}
+        />
+      )}
     </PageCanvas>
   );
 }

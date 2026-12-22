@@ -58,10 +58,11 @@ const COMPONENT_KEYS: ReadonlyArray<keyof HrPayrollVarianceComponentDeltas> = [
 function formatSignedMoney(
   formatMoney: (value: string | null | undefined, currency?: string) => string,
   amount: string,
+  currency?: string,
 ): string {
   const dec = money(amount);
-  if (dec.isZero()) return formatMoney('0', 'VND');
-  const absFormatted = formatMoney(dec.abs().toFixed(), 'VND');
+  if (dec.isZero()) return formatMoney('0', currency);
+  const absFormatted = formatMoney(dec.abs().toFixed(), currency);
   return dec.isNegative() ? `-${absFormatted}` : `+${absFormatted}`;
 }
 
@@ -293,7 +294,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.net')}
-          value={<MoneyText>{f.money(data.totals.net.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.net.current)}</MoneyText>}
           delta={formatMetricDelta(data.totals.net.deltaAmount, data.totals.net.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.net.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-net"
@@ -301,7 +302,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.gross')}
-          value={<MoneyText>{f.money(data.totals.gross.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.gross.current)}</MoneyText>}
           delta={formatMetricDelta(data.totals.gross.deltaAmount, data.totals.gross.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.gross.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-gross"
@@ -309,7 +310,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.employerCost')}
-          value={<MoneyText>{f.money(data.totals.employerCost.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.employerCost.current)}</MoneyText>}
           delta={formatMetricDelta(data.totals.employerCost.deltaAmount, data.totals.employerCost.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.employerCost.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-employer-cost"
@@ -433,10 +434,10 @@ export function HrPayrollVariancePanel({
                         </div>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{f.money(row.baselineNet, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.baselineNet)}</MoneyText>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{f.money(row.currentNet, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.currentNet)}</MoneyText>
                       </TableCell>
                       <TableCell className={`${NUM} font-medium ${deltaColorClass(row.deltaNet)}`}>
                         <div>

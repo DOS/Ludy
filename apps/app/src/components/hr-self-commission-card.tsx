@@ -96,15 +96,16 @@ export function shouldHideSelfCommissionCard(
   return data.activePlan === null && data.items.length === 0;
 }
 
-/** Formats a progressive VND bracket or quota-attainment percentage bracket for display. */
+/** Formats a progressive money bracket or quota-attainment percentage bracket for display. */
 export function formatCommissionTierLabel(
   tier: HrCommissionTier,
-  formatMoney: (value: string, currency: string) => string,
+  formatMoney: (value: string, currency?: string) => string,
   aboveLabel: string,
+  currency?: string,
 ): string {
   if ('minVnd' in tier) {
-    const minText = formatMoney(tier.minVnd, 'VND');
-    const range = tier.maxVnd !== null ? `${minText} - ${formatMoney(tier.maxVnd, 'VND')}` : `${aboveLabel} ${minText}`;
+    const minText = formatMoney(tier.minVnd, currency);
+    const range = tier.maxVnd !== null ? `${minText} - ${formatMoney(tier.maxVnd, currency)}` : `${aboveLabel} ${minText}`;
     return `${range}: ${tier.ratePct}%`;
   }
   const minText = `${tier.minAttainmentPct}%`;
@@ -333,13 +334,13 @@ export function HrSelfCommissionStatementCard({
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryEligibleRevenue')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-eligible-revenue">
-            <MoneyText>{f.money(ownEligibleRevenueVnd, 'VND')}</MoneyText>
+            <MoneyText>{f.money(ownEligibleRevenueVnd)}</MoneyText>
           </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryGrossCommission')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-gross">
-            <MoneyText>{f.money(summary.grossCommissionVnd, 'VND')}</MoneyText>
+            <MoneyText>{f.money(summary.grossCommissionVnd)}</MoneyText>
           </dd>
         </div>
         <div>
@@ -348,13 +349,13 @@ export function HrSelfCommissionStatementCard({
             className={`mt-0.5 font-semibold tabular-nums ${hasClawbacks ? 'text-warning' : 'text-foreground'}`}
             data-testid="hr-self-commission-clawback"
           >
-            <MoneyText>{f.money(summary.totalClawbackVnd, 'VND')}</MoneyText>
+            <MoneyText>{f.money(summary.totalClawbackVnd)}</MoneyText>
           </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryPayable')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-payable">
-            <MoneyText>{f.money(summary.payableCommissionVnd, 'VND')}</MoneyText>
+            <MoneyText>{f.money(summary.payableCommissionVnd)}</MoneyText>
           </dd>
         </div>
       </dl>
@@ -369,7 +370,7 @@ export function HrSelfCommissionStatementCard({
           <p className="font-medium text-warning">{t('art102FloorTitle')}</p>
           <p className="mt-0.5 tabular-nums">
             {t('art102CarryoverDetail', {
-              carryover: f.money(summary.carryoverClawbackVnd, 'VND'),
+              carryover: f.money(summary.carryoverClawbackVnd),
             })}
           </p>
         </div>
@@ -430,7 +431,7 @@ export function HrSelfCommissionStatementCard({
                   </div>
                 </TableCell>
                 <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                  <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colRateAttainment')} className={NUM}>
                   <div>{line.effectiveRatePct}%</div>
@@ -444,7 +445,7 @@ export function HrSelfCommissionStatementCard({
                   data-label={t('colCommission')}
                   className={`${NUM} font-medium ${isNegative ? 'text-warning' : 'text-foreground'}`}
                 >
-                  <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colStatus')}>
                   <div className="flex flex-wrap items-center gap-1">

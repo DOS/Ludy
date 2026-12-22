@@ -528,13 +528,13 @@ export function HrContractorPayoutsPanel({
                   <div>
                     <span className="text-muted-foreground">{t('payouts.pitAmountLabel')}: </span>
                     <span className="font-semibold tabular-nums text-foreground">
-                      {f.money(livePreview.pitAmount, 'VND')}
+                      {f.money(livePreview.pitAmount)}
                     </span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('payouts.netAmountLabel')}: </span>
                     <span className="font-semibold tabular-nums text-foreground">
-                      {f.money(livePreview.netAmount, 'VND')}
+                      {f.money(livePreview.netAmount)}
                     </span>
                   </div>
                 </div>
@@ -544,7 +544,7 @@ export function HrContractorPayoutsPanel({
                     data-testid="hr-ctv-payout-split-warning-preview"
                   >
                     {t('payouts.splitWarningHint', {
-                      cumulative: f.money(livePreview.monthlyCumulativeGross, 'VND'),
+                      cumulative: f.money(livePreview.monthlyCumulativeGross),
                     })}
                   </p>
                 )}
@@ -664,7 +664,7 @@ export function HrContractorPayoutsPanel({
                 <div>
                   <span className="text-muted-foreground">{t('payouts.netAmountLabel')}: </span>
                   <span className="font-semibold tabular-nums text-foreground">
-                    {f.money(activeVietQr.amount, 'VND')}
+                    {f.money(activeVietQr.amount)}
                   </span>
                 </div>
                 <div>
@@ -773,16 +773,16 @@ export function HrContractorPayoutsPanel({
                 </div>
               </TableCell>
               <TableCell className="tabular-nums" data-label={t('payouts.grossLabel')}>
-                {f.money(p.grossAmount, 'VND')}
+                {f.money(p.grossAmount, p.currency)}
               </TableCell>
               <TableCell className="tabular-nums" data-label={t('payouts.pitAmountLabel')}>
-                <div>{f.money(p.pitAmount, 'VND')}</div>
+                <div>{f.money(p.pitAmount, p.currency)}</div>
                 <div className="text-xs text-muted-foreground">
                   {money(p.pitRate).times(100).toFixed(0)}%
                 </div>
               </TableCell>
               <TableCell className="font-semibold tabular-nums" data-label={t('payouts.netAmountLabel')}>
-                {f.money(p.netAmount, 'VND')}
+                {f.money(p.netAmount, p.currency)}
               </TableCell>
               <TableCell data-label={t('filterStatus')}>
                 <Badge variant={PAYOUT_STATUS_VARIANT[p.status]} data-testid={`hr-ctv-payout-status-${p.id}`}>
@@ -970,8 +970,8 @@ export function HrContractorPayoutsPanel({
                   <CodeText>{line.account}</CodeText>
                   <MoneyText>
                     {line.debit !== '0'
-                      ? `${t('payouts.debitShort')}: ${f.money(line.debit, 'VND')}`
-                      : `${t('payouts.creditShort')}: ${f.money(line.credit, 'VND')}`}
+                      ? `${t('payouts.debitShort')}: ${f.money(line.debit, postingResult.currency)}`
+                      : `${t('payouts.creditShort')}: ${f.money(line.credit, postingResult.currency)}`}
                   </MoneyText>
                 </div>
               ))}

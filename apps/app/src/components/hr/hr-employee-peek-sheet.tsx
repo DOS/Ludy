@@ -240,15 +240,15 @@ function formatContractAlert(t: ReturnType<typeof useTranslations<'hrEmployees'>
 
 export function formatPaySummary(t: ReturnType<typeof useTranslations<'hrEmployees'>>, f: ReturnType<typeof useFormat>, row: HrEmploymentView): string {
   if (row.payBasis === 'hourly') {
-    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0', 'VND') });
+    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0') });
     if (row.scheduledHoursPerDay !== null) {
       const hours = row.scheduledHoursPerDay.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
       return t('hourlyRateWithSchedule', { base, hours });
     }
     return base;
   }
-  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0', 'VND') });
-  return f.money(row.baseWage, 'VND');
+  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0') });
+  return f.money(row.baseWage);
 }
 
 export function ContractAlertBadges({
@@ -290,7 +290,7 @@ function formatProbationSummary(t: ReturnType<typeof useTranslations<'hrEmployee
   const parts: string[] = [];
   if (row.probationRoleTier !== null) parts.push(t(`probationTiersShort.${row.probationRoleTier}`));
   if (row.probationEndOn !== null) parts.push(f.date(row.probationEndOn));
-  if (row.probationWage !== null) parts.push(f.money(row.probationWage, 'VND'));
+  if (row.probationWage !== null) parts.push(f.money(row.probationWage));
   return parts.length > 0 ? parts.join(' - ') : '-';
 }
 

@@ -866,7 +866,7 @@ export function HrRecognitionDisciplineWorkspace({
                     )}
                     {item.spotBonusAmount && (
                       <span className="font-medium text-foreground tabular-nums">
-                        {t('spotBonusInline', { amount: f.money(item.spotBonusAmount, 'VND') })}
+                        {t('spotBonusInline', { amount: f.money(item.spotBonusAmount) })}
                         {item.adjustmentStatus
                           ? ` (${t(`adjustmentStatuses.${item.adjustmentStatus}`)})`
                           : ''}
@@ -1006,7 +1006,7 @@ export function HrEmployeeRecognitionDisciplinePanel({
                 {item.summary && <p className="text-xs text-subtle-foreground">{item.summary}</p>}
                 {item.spotBonusAmount && (
                   <p className="text-xs font-medium text-foreground tabular-nums">
-                    {t('spotBonusInline', { amount: f.money(item.spotBonusAmount, 'VND') })}
+                    {t('spotBonusInline', { amount: f.money(item.spotBonusAmount) })}
                   </p>
                 )}
                 <ExpungementMeta
@@ -1191,7 +1191,7 @@ export function HrSelfRecognitionDisciplineCard() {
                     )}
                     {rec.spotBonusAmount && (
                       <span className="font-medium text-foreground">
-                        {t('spotBonusInline', { amount: f.money(rec.spotBonusAmount, 'VND') })}
+                        {t('spotBonusInline', { amount: f.money(rec.spotBonusAmount) })}
                       </span>
                     )}
                   </div>

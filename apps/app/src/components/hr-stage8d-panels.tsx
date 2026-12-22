@@ -344,7 +344,7 @@ export function HrOffboardingPanel({
             <div>
               <div className="text-xs text-muted-foreground">{t('settlementLeaveLabel')}</div>
               <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                {f.money(view.settlement.estimatedLeavePayoutAmount, 'VND')}
+                {f.money(view.settlement.estimatedLeavePayoutAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">
                 {t('unusedLeaveMeta', { days: view.settlement.unusedLeaveDays })}
@@ -353,7 +353,7 @@ export function HrOffboardingPanel({
             <div>
               <div className="text-xs text-muted-foreground">{t('settlementSeveranceLabel')}</div>
               <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                {f.money(view.settlement.severanceAmount, 'VND')}
+                {f.money(view.settlement.severanceAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">{t('statutoryPreviewHint')}</div>
             </div>
@@ -363,7 +363,7 @@ export function HrOffboardingPanel({
                 className="mt-0.5 text-sm font-semibold tabular-nums text-foreground"
                 data-testid="hr-offboarding-settlement-total"
               >
-                {f.money(view.settlement.totalEstimatedSettlementAmount, 'VND')}
+                {f.money(view.settlement.totalEstimatedSettlementAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">
                 {t('asOfDateMeta', { date: view.settlement.asOfDate })}
@@ -441,7 +441,7 @@ export function HrOffboardingPanel({
               >
                 {t('blockerAdvances', {
                   count: f.number(view.preExitReadiness.openSalaryAdvancesCount),
-                  amount: f.money(view.preExitReadiness.openSalaryAdvanceAmount, 'VND'),
+                  amount: f.money(view.preExitReadiness.openSalaryAdvanceAmount),
                 })}
               </Badge>
             </div>
@@ -499,7 +499,7 @@ export function HrOffboardingPanel({
               >
                 {t('syncSettlementDone', {
                   month: syncSettlementResult.month,
-                  amount: f.money(syncSettlementResult.syncedTotalAmount, 'VND'),
+                  amount: f.money(syncSettlementResult.syncedTotalAmount),
                 })}
               </Badge>
             )}
@@ -547,7 +547,7 @@ export function HrOffboardingPanel({
                 <Badge variant="success" data-testid="hr-offboarding-settle-leave-done">
                   {t('settleLeaveDone', {
                     days: settledLeaveResult.payoutDays,
-                    amount: f.money(settledLeaveResult.payoutAmount, 'VND'),
+                    amount: f.money(settledLeaveResult.payoutAmount),
                     month: settledLeaveResult.adjustmentMonth,
                   })}
                 </Badge>
@@ -650,7 +650,7 @@ export function HrOffboardingPanel({
                       )}
                       {task.settlementAmount && (
                         <span className="tabular-nums">
-                          {t('taskAmountMeta', { amount: f.money(task.settlementAmount, 'VND') })}
+                          {t('taskAmountMeta', { amount: f.money(task.settlementAmount) })}
                         </span>
                       )}
                       {task.dueOn && <span>{t('dueOnMeta', { date: task.dueOn })}</span>}

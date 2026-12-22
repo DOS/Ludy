@@ -80,8 +80,10 @@ import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
 import { HrSelfTimesheetCard, readDeepLinkedTimesheetPeriodId } from '../components/hr-self-timesheet-card.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { downloadBase64File, normalizeHrCurrency } from '../lib/hr-currency.ts';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -113,10 +115,13 @@ export function isValidSelfLeaveDays(kind: HrLeaveRequestKind, raw: string): boo
 
 export function buildDeterministicPayslipExplanation(
   p: HrPayslip,
-  formatMoney: (value: string, currency: string) => string,
+  formatMoney: (value: string, currency?: string) => string,
   t: ReturnType<typeof useTranslations<'hrMy'>>,
+  options?: { currency?: string | undefined; isGlobal?: boolean | undefined },
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
+  const currency = normalizeHrCurrency(options?.currency ?? p.currency);
+  const isGlobal = options?.isGlobal === true || p.localizationPack === 'global';
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const extrasTotal = toMoney(
@@ -132,26 +137,38 @@ export function buildDeterministicPayslipExplanation(
   );
   const extrasNote =
     !money(extrasTotal).isZero()
-      ? t('payslips.explainExtras', { amount: formatMoney(extrasTotal, 'VND') })
+      ? t('payslips.explainExtras', { amount: formatMoney(extrasTotal, currency) })
       : '';
   const deductionsNote =
     !money(deductionsTotal).isZero()
-      ? t('payslips.explainDeductions', { amount: formatMoney(deductionsTotal, 'VND') })
+      ? t('payslips.explainDeductions', { amount: formatMoney(deductionsTotal, currency) })
       : '';
   const reimbursementNote =
     money(reimbursementAmount).greaterThan(0)
-      ? t('payslips.explainReimbursement', { amount: formatMoney(reimbursementAmount, 'VND') })
+      ? t('payslips.explainReimbursement', { amount: formatMoney(reimbursementAmount, currency) })
       : '';
+  if (isGlobal) {
+    return t('payslips.explainSummaryGlobal', {
+      month: p.month,
+      gross: formatMoney(p.figures.gross, currency),
+      baseWage: formatMoney(b.pay.baseWage, currency),
+      extrasNote,
+      pit: formatMoney(p.figures.pit, currency),
+      deductionsNote,
+      reimbursementNote,
+      net: formatMoney(p.figures.net, currency),
+    });
+  }
   return t('payslips.explainSummary', {
     month: p.month,
-    gross: formatMoney(p.figures.gross, 'VND'),
-    baseWage: formatMoney(b.pay.baseWage, 'VND'),
+    gross: formatMoney(p.figures.gross, currency),
+    baseWage: formatMoney(b.pay.baseWage, currency),
     extrasNote,
-    insurance: formatMoney(p.figures.employeeInsurance, 'VND'),
-    pit: formatMoney(p.figures.pit, 'VND'),
+    insurance: formatMoney(p.figures.employeeInsurance, currency),
+    pit: formatMoney(p.figures.pit, currency),
     deductionsNote,
     reimbursementNote,
-    net: formatMoney(p.figures.net, 'VND'),
+    net: formatMoney(p.figures.net, currency),
   });
 }
 
@@ -167,17 +184,23 @@ export function SelfPayslipDetail({
   onClose,
   initialExplained = false,
   receipt = null,
+  isGlobalOrg = false,
+  currency: currencyProp,
 }: {
   lineId: string;
   onClose: () => void;
   initialExplained?: boolean;
   receipt?: HrSelfPayslipReceiptView | null;
+  isGlobalOrg?: boolean | undefined;
+  currency?: string | undefined;
 }) {
   const t = useTranslations('hrMy');
   const tp = useTranslations('hrPayroll');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const [explained, setExplained] = useState(initialExplained);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const q = useQuery({
     ...orpc.hr.self.payslips.get.queryOptions({ input: { lineId } }),
@@ -189,25 +212,58 @@ export function SelfPayslipDetail({
     mutationFn: () => client.hr.self.payslips.explain({ lineId, lang }),
   });
 
+  const pdfDownloadMut = useMutation({
+    mutationFn: async () => {
+      const res = await client.hr.self.payslips.pdf({ lineId });
+      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
+      return res;
+    },
+    onMutate: () => setPdfNotice(null),
+    onSuccess: (res) => {
+      setPdfNotice(res.filename);
+      toast(t('payslips.pdfDownloaded', { filename: res.filename }), 'success');
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
 
   const p = q.data;
+  const currency = normalizeHrCurrency(p.currency ?? currencyProp ?? orgCurrency);
+  const isGlobalPayslip = isGlobalOrg || p.localizationPack === 'global';
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <TableRow key={key} data-testid={testId}>
       <TableCell>{label}</TableCell>
-      <TableCell className={NUM}>{f.money(value, 'VND')}</TableCell>
+      <TableCell className={NUM}>{f.money(value, currency)}</TableCell>
     </TableRow>
   );
 
   return (
     <Card className="mt-4 block p-6 print:border-0 print:shadow-none" data-testid="hr-my-payslip-detail">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3 print:hidden">
-        <h3 className="text-base font-medium">{t('payslips.open')}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-medium">{t('payslips.open')}</h3>
+          {isGlobalPayslip && (
+            <Badge variant="outline" data-testid="hr-my-payslip-currency-badge">
+              {currency}
+            </Badge>
+          )}
+        </div>
         <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className={PHONE_TARGET}
+            loading={pdfDownloadMut.isPending}
+            onClick={() => pdfDownloadMut.mutate()}
+            data-testid="hr-my-payslip-pdf-download"
+          >
+            {t('payslips.downloadPdf')}
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -238,6 +294,17 @@ export function SelfPayslipDetail({
         </div>
       </div>
 
+      {pdfDownloadMut.error && (
+        <div className="mb-3 print:hidden">
+          <ErrorText>{errorMessage(pdfDownloadMut.error)}</ErrorText>
+        </div>
+      )}
+      {pdfNotice && (
+        <div className="mb-3 print:hidden" data-testid="hr-my-payslip-pdf-notice">
+          <p className="text-xs text-muted-foreground">{t('payslips.pdfDownloaded', { filename: pdfNotice })}</p>
+        </div>
+      )}
+
       <p className="text-lg font-semibold">{p.employerName}</p>
       <p className="text-sm text-muted-foreground">{t('payslips.period', { month: p.month })}</p>
       <p className="mt-1 text-sm">{t('payslips.forEmployee', { name: p.employeeName })}</p>
@@ -261,15 +328,15 @@ export function SelfPayslipDetail({
             {money(retroPayAmount).greaterThan(0) && line(tp('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-my-payslip-retro-pay')}
             {money(kpiCommissionAmount).greaterThan(0) && line(tp('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-my-payslip-kpi-commission')}
             {line(tp('gross'), p.figures.gross, 'gross')}
-            {b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
-            {line(tp('bd.pit'), p.figures.pit, 'pit')}
+            {!isGlobalPayslip && b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
+            {line(isGlobalPayslip ? tp('bd.withholdingTax') : tp('bd.pit'), p.figures.pit, 'pit')}
             {line(tp('bd.advance'), b.deductions.advance, 'advance')}
             {line(tp('bd.damage'), b.deductions.damage, 'damage')}
             {line(tp('bd.other'), b.deductions.other, 'other')}
             {money(reimbursementAmount).greaterThan(0) && line(tp('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-my-payslip-expense-reimbursement')}
             <TableRow className="border-t font-semibold">
               <TableCell>{tp('net')}</TableCell>
-              <TableCell className={NUM}>{f.money(p.figures.net, 'VND')}</TableCell>
+              <TableCell className={NUM}>{f.money(p.figures.net, currency)}</TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -278,7 +345,7 @@ export function SelfPayslipDetail({
       {explained && (
         <div className="mt-4 space-y-2 rounded-md border bg-muted/40 p-3 text-sm print:hidden" data-testid="hr-my-payslip-explanation">
           <p className="text-xs font-medium text-muted-foreground">{t('payslips.explainTitle')}</p>
-          <p className="mt-1">{buildDeterministicPayslipExplanation(p, f.money, t)}</p>
+          <p className="mt-1">{buildDeterministicPayslipExplanation(p, f.money, t, { currency, isGlobal: isGlobalPayslip })}</p>
           {lyExplainMut.isPending && <p className="text-xs text-muted-foreground">{t('payslips.lyAsking')}</p>}
           {lyExplainMut.error && <ErrorText>{errorMessage(lyExplainMut.error)}</ErrorText>}
           {lyExplainMut.data?.ai === 'used' && lyExplainMut.data.text && (
@@ -852,7 +919,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   />
                   <StatCard
                     label={t('payslips.net')}
-                    value={latestPayslip ? f.money(latestPayslip.net, 'VND') : '-'}
+                    value={latestPayslip ? f.money(latestPayslip.net, latestPayslip.currency) : '-'}
                     {...(latestPayslip ? { hint: latestPayslip.month } : {})}
                   />
                   <StatCard
@@ -1480,7 +1547,9 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               <Card id="hr-my-payslips-section" className="block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
-            <p className="mt-1 text-xs text-subtle-foreground">{t('payslips.subtitle')}</p>
+            <p className="mt-1 text-xs text-subtle-foreground">
+              {isGlobalOrg ? t('payslips.subtitleGlobal') : t('payslips.subtitle')}
+            </p>
           </div>
           {payslipReceiptsQ.error && <LoadError error={payslipReceiptsQ.error} refetch={payslipReceiptsQ.refetch} isFetching={payslipReceiptsQ.isFetching} />}
           {payslipsQ.isPending ? (
@@ -1506,8 +1575,8 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell data-label={t('payslips.gross')} className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
-                  <TableCell data-label={t('payslips.net')} className={NUM}>{f.money(p.net, 'VND')}</TableCell>
+                  <TableCell data-label={t('payslips.gross')} className={NUM}>{f.money(p.gross, p.currency)}</TableCell>
+                  <TableCell data-label={t('payslips.net')} className={NUM}>{f.money(p.net, p.currency)}</TableCell>
                   <TableCell className="text-right">
                     <Button
                       type="button"
@@ -1525,7 +1594,16 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               })}
             </DataTable>
           )}
-          {openLineId && <SelfPayslipDetail key={openLineId} lineId={openLineId} receipt={openReceipt} onClose={() => setOpenLineId(null)} />}
+          {openLineId && (
+            <SelfPayslipDetail
+              key={openLineId}
+              lineId={openLineId}
+              receipt={openReceipt}
+              isGlobalOrg={isGlobalOrg}
+              currency={orgDetailQ.data?.slug === slug ? orgDetailQ.data.baseCurrency : undefined}
+              onClose={() => setOpenLineId(null)}
+            />
+          )}
               </Card>
               </div>
             )}

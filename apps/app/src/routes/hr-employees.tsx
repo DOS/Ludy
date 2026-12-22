@@ -531,7 +531,7 @@ export function DepartmentsSection({
                   {d.activeEmployees}
                 </TableCell>
                 <TableCell data-label={t('departments.activeBaseWageTotal')} className={NUM} data-testid="hr-department-wage-total">
-                  {f.money(d.activeBaseWageTotal, 'VND')}
+                  {f.money(d.activeBaseWageTotal)}
                 </TableCell>
                 <TableCell className="text-right">
                   {d.archivedAt === null && (

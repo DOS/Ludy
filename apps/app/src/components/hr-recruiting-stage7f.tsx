@@ -983,7 +983,7 @@ export function JobOffersPanel({
 
           {totalCompPreview && (
             <p className="text-xs font-medium tabular-nums text-foreground">
-              {t('totalCompLabel', { amount: f.money(totalCompPreview, 'VND') })}
+              {t('totalCompLabel', { amount: f.money(totalCompPreview) })}
             </p>
           )}
 
@@ -1064,7 +1064,7 @@ export function JobOffersPanel({
                   </Badge>
                 </div>
                 <span className="font-medium tabular-nums text-foreground">
-                  {t('totalCompLabel', { amount: f.money(offer.totalMonthlyCompensation, 'VND') })}
+                  {t('totalCompLabel', { amount: f.money(offer.totalMonthlyCompensation) })}
                 </span>
               </div>
               <p className="text-muted-foreground">
