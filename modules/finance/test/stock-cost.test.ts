@@ -6,6 +6,7 @@ import {
   foldOpenMonthsWithLayers,
   monthFigures,
   monthFiguresWithLayers,
+  monthFiguresWithMoveCosts,
   nextMonth,
   type CostMove,
 } from '../src/domain/stock-cost.ts';
@@ -287,5 +288,289 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
 
     // Empty moves without opening balance -> empty map
     expect(foldOpenMonthsWithLayers([], '2026-06').size).toBe(0);
+  });
+
+  it('tracks exact per-move unit costs under FIFO, moving average, and weighted average (#11700)', () => {
+    const fifoMoves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '10', value: '1000000' },
+      { id: 'p2', date: '2026-10-03', quantity: '10', value: '1500000' },
+      { id: 'outA', date: '2026-10-05', quantity: '-10', value: null },
+      { id: 'outB', date: '2026-10-06', quantity: '-10', value: null },
+    ];
+    const fifo = monthFiguresWithMoveCosts(fifoMoves, '2026-10', { method: 'fifo', scale: 4 });
+    expect(fifo?.figures.unitCost).toBe('125000');
+    expect(fifo?.moveUnitCosts.get('outA')).toBe('100000');
+    expect(fifo?.moveUnitCosts.get('outB')).toBe('150000');
+
+    // Multi-layer split issue: 4 @ 100k + 2 @ 150k = 700k / 6 = 116666.666666..., then 4 @ 150k.
+    const splitMoves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '4', value: '400000' },
+      { id: 'p2', date: '2026-10-02', quantity: '6', value: '900000' },
+      { id: 'outA', date: '2026-10-05', quantity: '-6', value: null },
+      { id: 'outB', date: '2026-10-06', quantity: '-4', value: null },
+    ];
+    const split = monthFiguresWithMoveCosts(splitMoves, '2026-10', { method: 'fifo', scale: 4 });
+    expect(money(split?.moveUnitCosts.get('outA') ?? '0').toDecimalPlaces(6).toFixed()).toBe('116666.666667');
+    expect(split?.moveUnitCosts.get('outB')).toBe('150000');
+
+    // Intra-month shortfall covered by later receipt still assigns exact per-move cost.
+    const shortfallMoves: CostMove[] = [
+      { id: 'out1', date: '2026-10-02', quantity: '-5', value: null },
+      { id: 'p1', date: '2026-10-08', quantity: '10', value: '1400000' },
+    ];
+    const covered = monthFiguresWithMoveCosts(shortfallMoves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(covered?.moveUnitCosts.get('out1')).toBe('140000');
+
+    // Reversing a partial-shortfall FIFO issue nets strictly to zero with no inventory inflation.
+    const shortfallRevMoves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '1', value: '100' },
+      { id: 'out1', date: '2026-10-02', quantity: '-2', value: null },
+      { id: 'rev1', date: '2026-10-03', quantity: '2', value: null, sourceType: 'reversal', reversesMoveId: 'out1' },
+      { id: 'p2', date: '2026-10-04', quantity: '1', value: '300' },
+    ];
+    const shortfallRev = monthFiguresWithMoveCosts(shortfallRevMoves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(shortfallRev?.unpricedMove).toBe(false);
+    expect(shortfallRev?.figures).toMatchObject({
+      inQuantity: '2',
+      inValue: '400',
+      outQuantity: '0',
+      outValue: '0',
+      closingQuantity: '2',
+      closingValue: '400',
+    });
+
+    // Same-day FIFO issue and linked void/reversal net strictly to zero (never fall back to queueAverage).
+    const sameDayVoid = monthFiguresWithMoveCosts(
+      [
+        { id: 'p1', date: '2026-10-01', quantity: '10', value: '1000000' },
+        { id: 'p2', date: '2026-10-02', quantity: '10', value: '1500000' },
+        { id: 'out1', date: '2026-10-05', quantity: '-10', value: null },
+        { id: 'rev1', date: '2026-10-05', quantity: '10', value: null, sourceType: 'reversal', reversesMoveId: 'out1' },
+      ],
+      '2026-10',
+      { method: 'fifo', scale: 0 },
+    );
+    expect(sameDayVoid?.unpricedMove).toBe(false);
+    expect(sameDayVoid?.figures).toMatchObject({
+      outQuantity: '0',
+      outValue: '0',
+      closingQuantity: '20',
+      closingValue: '2500000',
+    });
+
+    // Moving average: same-day sell -> void -> resell with a later different-price receipt gives identical
+    // COGS (1,000) and closing (2,000) regardless of whether the voided sale's id sorts before or after the resale.
+    for (const [idA, idB] of [
+      ['a-sale', 'b-resale'],
+      ['z-sale', 'b-resale'],
+    ] as const) {
+      const mavgSameDay = monthFiguresWithMoveCosts(
+        [
+          { id: idA, date: '2026-10-05', quantity: '-10', value: null },
+          { id: 'rev-a', date: '2026-10-05', quantity: '10', value: null, sourceType: 'reversal', reversesMoveId: idA },
+          { id: idB, date: '2026-10-05', quantity: '-10', value: null },
+          { id: 'p-later', date: '2026-10-20', quantity: '10', value: '2000' },
+        ],
+        '2026-10',
+        { method: 'moving_average', scale: 0, opening: { quantity: '10', value: '1000' } },
+      );
+      expect(mavgSameDay?.unpricedMove).toBe(false);
+      expect(mavgSameDay?.figures).toMatchObject({
+        outQuantity: '10',
+        outValue: '1000',
+        closingQuantity: '10',
+        closingValue: '2000',
+      });
+    }
+
+    // Full precision preserved in moveUnitCosts so reversing a large repeating-decimal issue loses 0 dong.
+    const highQtyM1 = monthFiguresWithMoveCosts(
+      [
+        { id: 'p1', date: '2026-10-01', quantity: '3000000', value: '4000000' },
+        { id: 'out1', date: '2026-10-02', quantity: '-3000000', value: null },
+      ],
+      '2026-10',
+      { method: 'fifo', scale: 0 },
+    );
+    const highQtyM2 = monthFiguresWithMoveCosts(
+      [{ id: 'rev1', date: '2026-11-01', quantity: '3000000', value: null, sourceType: 'reversal', reversesMoveId: 'out1' }],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: highQtyM1!.moveUnitCosts,
+      },
+    );
+    expect(highQtyM2?.figures).toMatchObject({ outValue: '-4000000', closingValue: '4000000' });
+
+    // Moving average assigns running average at each issue time.
+    const movingMoves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '10', value: '1000000' },
+      { id: 'outA', date: '2026-10-04', quantity: '-4', value: null },
+      { id: 'p2', date: '2026-10-10', quantity: '10', value: '2000000' },
+      { id: 'outB', date: '2026-10-15', quantity: '-6', value: null },
+    ];
+    const moving = monthFiguresWithMoveCosts(movingMoves, '2026-10', { method: 'moving_average', scale: 0 });
+    expect(moving?.moveUnitCosts.get('outA')).toBe('100000');
+    expect(moving?.moveUnitCosts.get('outB')).toBe('162500');
+  });
+
+  it('prices cross-period returns after an exhausted closed month using priorMoveUnitCosts across all 3 methods (#11700)', () => {
+    const priorMoveUnitCosts = new Map<string, string>([['m1-out-a', '100000']]);
+    const exhaustedOpening = { quantity: '0', value: '0' };
+    const retMove: CostMove = {
+      id: 'm2-ret-a',
+      date: '2026-11-05',
+      quantity: '4',
+      value: null,
+      sourceType: 'manual_return',
+      returnOfMoveId: 'm1-out-a',
+    };
+
+    for (const method of ['monthly_weighted_average', 'moving_average', 'fifo'] as const) {
+      const res = monthFiguresWithMoveCosts([retMove], '2026-11', {
+        method,
+        scale: 0,
+        opening: exhaustedOpening,
+        priorMoveUnitCosts,
+      });
+      expect(res?.unpricedMove).toBe(false);
+      expect(res?.figures).toMatchObject({
+        openingQuantity: '0',
+        openingValue: '0',
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '4',
+        closingValue: '400000',
+        unitCost: '100000',
+      });
+      expect(res?.moveUnitCosts.get('m2-ret-a')).toBe('100000');
+      if (method === 'fifo') {
+        expect(res?.layers).toEqual([
+          {
+            sourceDate: '2026-11-05',
+            sourceMoveId: 'm2-ret-a',
+            remainingQuantity: '4',
+            unitCost: '100000',
+            remainingValue: '400000',
+          },
+        ]);
+      }
+
+      // Returning 4 and re-issuing all 4 in the same month keeps unitCost non-null and unpricedMove false.
+      const netZero = monthFiguresWithMoveCosts(
+        [retMove, { id: 'm2-out-b', date: '2026-11-10', quantity: '-4', value: null }],
+        '2026-11',
+        { method, scale: 0, opening: exhaustedOpening, priorMoveUnitCosts },
+      );
+      expect(netZero?.unpricedMove).toBe(false);
+      expect(netZero?.figures).toMatchObject({
+        outQuantity: '0',
+        outValue: '0',
+        closingQuantity: '0',
+        closingValue: '0',
+        unitCost: '100000',
+      });
+
+      // Returning 4 from prior month, issuing 2, then reversing that same-month issue succeeds under all 3 methods.
+      const sameMonthRev = monthFiguresWithMoveCosts(
+        [
+          retMove,
+          { id: 'm2-out-c', date: '2026-11-08', quantity: '-2', value: null },
+          { id: 'm2-rev-c', date: '2026-11-09', quantity: '2', value: null, sourceType: 'reversal', reversesMoveId: 'm2-out-c' },
+        ],
+        '2026-11',
+        { method, scale: 0, opening: exhaustedOpening, priorMoveUnitCosts },
+      );
+      expect(sameMonthRev?.unpricedMove).toBe(false);
+      expect(sameMonthRev?.figures).toMatchObject({
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '4',
+        closingValue: '400000',
+      });
+
+      // An unlinked manual positive move with zero opening still flags unpricedMove.
+      const unlinked = monthFiguresWithMoveCosts(
+        [{ id: 'm2-loose', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual' }],
+        '2026-11',
+        { method, scale: 0, opening: exhaustedOpening, priorMoveUnitCosts },
+      );
+      expect(unlinked?.unpricedMove).toBe(true);
+    }
+
+    // Weighted average zero-pool fallback MUST NOT run when pool < 0 (unreconciled purchase reversal).
+    const negPool = monthFiguresWithMoveCosts(
+      [
+        { id: 'm2-rev-p', date: '2026-11-02', quantity: '-1', value: '-200', sourceType: 'reversal' },
+        { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'sale_return', returnOfMoveId: 'm1-out-a' },
+      ],
+      '2026-11',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: exhaustedOpening,
+        priorMoveUnitCosts: new Map([['m1-out-a', '150']]),
+      },
+    );
+    expect(negPool?.unpricedMove).toBe(true);
+    expect(negPool?.figures.unitCost).toBeNull();
+
+    // Cross-period returns at a different cost from current stock must NOT distort display unitCost
+    // (nor produce a negative unitCost) while keeping exact outValue / closingValue for GL COGS.
+    for (const method of ['fifo', 'moving_average'] as const) {
+      // Case 1: Opening 10 @ 200,000, issue 10, return 9 @ 10,000 from closed Month 1.
+      // Net outQty = 1, outVal = 1,910,000, closing = 9 @ 90,000; display unitCost stays 200,000 (never 1,910,000).
+      const highToLow = monthFiguresWithMoveCosts(
+        [
+          { id: 'm2-out', date: '2026-11-02', quantity: '-10', value: null },
+          { id: 'm2-ret', date: '2026-11-05', quantity: '9', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-cheap' },
+        ],
+        '2026-11',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '10', value: '2000000' },
+          ...(method === 'fifo'
+            ? { openingLayers: [{ sourceDate: '2026-10-20', sourceMoveId: 'm1-p', remainingQuantity: '10', unitCost: '200000', remainingValue: '2000000' }] }
+            : {}),
+          priorMoveUnitCosts: new Map([['m1-cheap', '10000']]),
+        },
+      );
+      expect(highToLow?.unpricedMove).toBe(false);
+      expect(highToLow?.figures).toMatchObject({
+        outQuantity: '1',
+        outValue: '1910000',
+        closingQuantity: '9',
+        closingValue: '90000',
+        unitCost: '200000',
+      });
+
+      // Case 2: Buy 10 @ 10,000, issue 5, return 4 @ 100,000 from closed Month 1.
+      // Net outQty = 1, outVal = -350,000, closing = 9 @ 450,000; display unitCost stays 10,000 (never -350,000).
+      const lowToHigh = monthFiguresWithMoveCosts(
+        [
+          { id: 'm2-p', date: '2026-11-01', quantity: '10', value: '100000' },
+          { id: 'm2-out', date: '2026-11-02', quantity: '-5', value: null },
+          { id: 'm2-ret', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-expensive' },
+        ],
+        '2026-11',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '0', value: '0' },
+          priorMoveUnitCosts: new Map([['m1-expensive', '100000']]),
+        },
+      );
+      expect(lowToHigh?.unpricedMove).toBe(false);
+      expect(lowToHigh?.figures).toMatchObject({
+        outQuantity: '1',
+        outValue: '-350000',
+        closingQuantity: '9',
+        closingValue: '450000',
+        unitCost: '10000',
+      });
+    }
   });
 });
