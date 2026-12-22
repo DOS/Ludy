@@ -200,6 +200,9 @@ export const QUEUES = {
   // Created by the External Email API v1.1 webhooks migration (20270603030000): signed HMAC outbound delivery webhook and its minute sweep (#10370).
   emailHookDeliver: 'email-hook-deliver',
   emailHookSweep: 'email-hook-sweep',
+  // Created by the Messenger Pillar 2 apps & webhooks migration (20270604180000): signed HMAC outbound webhook delivery and its minute sweep (#11757).
+  messengerHookDeliver: 'messenger-hook-deliver',
+  messengerHookSweep: 'messenger-hook-sweep',
   // Created by the eSign hash anchor receipt migration (20270526170000): two-stage post-seal Merkle hash anchoring sweep ('none') and submit (['tenant_url']) (ADR-0069, #9230).
   signAnchorSweep: 'sign-anchor-sweep',
   signAnchorSubmit: 'sign-anchor-submit',
@@ -391,6 +394,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // External Email API v1.1 outbound webhooks (#10370): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
   [QUEUES.emailHookDeliver]: ['tenant_url'],
   [QUEUES.emailHookSweep]: 'none',
+  // Messenger Pillar 2 outbound webhooks (#11757): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
+  [QUEUES.messengerHookDeliver]: ['tenant_url'],
+  [QUEUES.messengerHookSweep]: 'none',
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
@@ -468,6 +474,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.emailHookDeliver]: 'stately',
+  [QUEUES.messengerHookDeliver]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.crmDyBundleGenerate]: 'stately',
   [QUEUES.meetingHook]: 'stately',
