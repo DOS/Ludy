@@ -39,17 +39,25 @@ export interface GlobalBooksSettingsCardProps {
   ready?: boolean | undefined;
 }
 
+function configureErrorText(error: unknown, t: ReturnType<typeof useTranslations<'globalBooks'>>): string {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  if (code === 'FISCAL_YEAR_END_LOCKED') return t('errors.fiscalYearEndLocked');
+  return errorMessage(error);
+}
+
 function GlobalBooksSettingsEditor({
   effective,
   countryCode,
   legalEntityId,
   entityKind,
+  hasSavedFiscalYear,
   onSaved,
 }: {
   effective: BooksEffective;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
   entityKind?: string | undefined;
+  hasSavedFiscalYear: boolean;
   onSaved: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
@@ -66,7 +74,7 @@ function GlobalBooksSettingsEditor({
   const initialFyEndMonth =
     entityKind === 'household'
       ? 12
-      : effective.isInternational || effective.fiscalYearEndMonth !== 12
+      : effective.isInternational || hasSavedFiscalYear
         ? effective.fiscalYearEndMonth
         : preset.fiscalYearEndMonth;
 
@@ -174,7 +182,7 @@ function GlobalBooksSettingsEditor({
         </Button>
       </div>
 
-      {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+      {save.error && <ErrorText>{configureErrorText(save.error, t)}</ErrorText>}
     </form>
   );
 }
@@ -197,8 +205,13 @@ export function GlobalBooksSettingsCard({
     }),
     enabled: ready,
   });
+  const taxProfileQuery = useQuery({
+    ...orpc.org.taxProfile.queryOptions(),
+    enabled: ready && isGlobalOrg,
+  });
 
   const effective = effectiveQuery.data;
+  const hasSavedFiscalYear = taxProfileQuery.data?.since !== null && taxProfileQuery.data?.since !== undefined;
   const canConfigure = isGlobalOrg && (role === 'owner' || role === 'admin');
 
   return (
@@ -236,13 +249,13 @@ export function GlobalBooksSettingsCard({
           <ErrorText>{errorMessage(effectiveQuery.error)}</ErrorText>
         </div>
       )}
-      {(!ready || (effectiveQuery.isPending && !effectiveQuery.error)) && (
+      {(!ready || (effectiveQuery.isPending && !effectiveQuery.error) || (isGlobalOrg && taxProfileQuery.isPending)) && (
         <div className="mt-3">
           <RowsSkeleton rows={2} />
         </div>
       )}
 
-      {effective && (
+      {effective && (!isGlobalOrg || !taxProfileQuery.isPending) && (
         <>
           <dl className="mt-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
             <div>
@@ -271,11 +284,12 @@ export function GlobalBooksSettingsCard({
             </p>
           ) : canConfigure ? (
             <GlobalBooksSettingsEditor
-              key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}`}
+              key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}:${hasSavedFiscalYear ? '1' : '0'}`}
               effective={effective}
               countryCode={countryCode}
               legalEntityId={legalEntityId ?? effective.legalEntityId}
               entityKind={entityKind}
+              hasSavedFiscalYear={hasSavedFiscalYear}
               onSaved={setSavedNotice}
             />
           ) : (

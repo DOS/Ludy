@@ -27380,6 +27380,9 @@ export const vi = {
       m12: 'Tháng 12',
     },
     ownerAdminOnly: 'Chỉ chủ sở hữu hoặc quản trị viên mới có thể cấu hình chuẩn mực kế toán.',
+    errors: {
+      fiscalYearEndLocked: 'Không thể thay đổi tháng kết thúc năm tài chính vì tổ chức đã có bút toán ghi sổ.',
+    },
     setup: {
       title: 'Thiết lập chuẩn mực kế toán',
       subtitle: 'Xác nhận hệ thống tài khoản và tháng kết thúc năm tài chính đề xuất trước khi ghi bút toán đầu tiên.',

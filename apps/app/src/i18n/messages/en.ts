@@ -27360,6 +27360,9 @@ export const en = {
       m12: 'December',
     },
     ownerAdminOnly: 'Only an owner or admin can configure the accounting standard.',
+    errors: {
+      fiscalYearEndLocked: 'The fiscal year end month cannot be changed because this organization already has posted journal entries.',
+    },
     setup: {
       title: 'Set up your accounting standard',
       subtitle: 'Confirm the recommended chart of accounts and fiscal year end before posting your first journal entry.',

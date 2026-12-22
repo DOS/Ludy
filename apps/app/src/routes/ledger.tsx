@@ -800,6 +800,15 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   }
   if (isGlobalOrg) {
     if (globalEffectiveQuery.isPending) return <TableSkeleton columns={4} />;
+    if (globalEffectiveQuery.error) {
+      return (
+        <LoadError
+          error={globalEffectiveQuery.error}
+          refetch={globalEffectiveQuery.refetch}
+          isFetching={globalEffectiveQuery.isFetching}
+        />
+      );
+    }
     if (globalEffectiveQuery.data?.locked) {
       return (
         <Empty

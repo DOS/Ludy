@@ -38,12 +38,19 @@ export interface GlobalFinanceSetupCardProps {
   ready?: boolean | undefined;
 }
 
+function configureErrorText(error: unknown, t: ReturnType<typeof useTranslations<'globalBooks'>>): string {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  if (code === 'FISCAL_YEAR_END_LOCKED') return t('errors.fiscalYearEndLocked');
+  return errorMessage(error);
+}
+
 function GlobalFinanceSetupForm({
   effective,
   canConfigure,
   countryCode,
   legalEntityId,
   entityKind,
+  hasSavedFiscalYear,
   onConfirmed,
 }: {
   effective: BooksEffective;
@@ -51,6 +58,7 @@ function GlobalFinanceSetupForm({
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
   entityKind?: string | undefined;
+  hasSavedFiscalYear: boolean;
   onConfirmed: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
@@ -64,12 +72,12 @@ function GlobalFinanceSetupForm({
   const initialRegime: InternationalAccountingRegime = isInternationalRegime(effective.regime)
     ? effective.regime
     : recommendedRegime;
-  // Respect an already-configured entity, a household entity (always December), or a non-default org FY end month
+  // Respect a household entity (always December), an already-configured entity, or an explicitly saved org tax profile
   // before falling back to the country preset for first-time setup.
   const initialFyEndMonth =
     entityKind === 'household'
       ? 12
-      : effective.isInternational || effective.fiscalYearEndMonth !== 12
+      : effective.isInternational || hasSavedFiscalYear
         ? effective.fiscalYearEndMonth
         : preset.fiscalYearEndMonth;
 
@@ -192,7 +200,7 @@ function GlobalFinanceSetupForm({
         <p className="text-xs text-subtle-foreground">{t('setup.lockHint')}</p>
       </div>
 
-      {configure.error && <ErrorText>{errorMessage(configure.error)}</ErrorText>}
+      {configure.error && <ErrorText>{configureErrorText(configure.error, t)}</ErrorText>}
     </form>
   );
 }
@@ -215,12 +223,17 @@ export function GlobalFinanceSetupCard({
     }),
     enabled: isGlobalOrg && ready,
   });
+  const taxProfileQuery = useQuery({
+    ...orpc.org.taxProfile.queryOptions(),
+    enabled: isGlobalOrg && ready,
+  });
 
   if (!isGlobalOrg) return null;
-  if (effectiveQuery.isPending || !effectiveQuery.data) return null;
+  if (effectiveQuery.isPending || !effectiveQuery.data || taxProfileQuery.isPending) return null;
   if (effectiveQuery.data.locked) return null;
 
   const effective = effectiveQuery.data;
+  const hasSavedFiscalYear = taxProfileQuery.data?.since !== null && taxProfileQuery.data?.since !== undefined;
   const canConfigure = role === 'owner' || role === 'admin';
   const preset = getCountryFinancePreset(countryCode ?? effective.countryPreset.countryCode);
   const recommendedRegime: InternationalAccountingRegime = isInternationalRegime(preset.defaultRegime)
@@ -250,12 +263,13 @@ export function GlobalFinanceSetupCard({
       </div>
 
       <GlobalFinanceSetupForm
-        key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}`}
+        key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}:${hasSavedFiscalYear ? '1' : '0'}`}
         effective={effective}
         canConfigure={canConfigure}
         countryCode={countryCode}
         legalEntityId={legalEntityId ?? effective.legalEntityId}
         entityKind={entityKind}
+        hasSavedFiscalYear={hasSavedFiscalYear}
         onConfirmed={setConfirmed}
       />
 

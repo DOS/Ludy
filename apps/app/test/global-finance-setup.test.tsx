@@ -28,6 +28,7 @@ const ENTITY_ID = '00000000-0000-7000-8000-000000000011';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   effective: null as BooksEffective | null,
+  taxProfileSince: null as string | null,
   effectiveCalls: 0,
   configureCalls: [] as Array<Record<string, unknown>>,
   configureError: null as unknown,
@@ -55,6 +56,12 @@ vi.mock('../src/lib/api.ts', async () => {
                   testState.effectiveCalls += 1;
                   if (!testState.effective) throw new Error('effective state not configured');
                   return { ...testState.effective };
+                }
+                if (route === 'org.taxProfile') {
+                  return {
+                    fiscalYearEndMonth: testState.effective?.fiscalYearEndMonth ?? 12,
+                    since: testState.taxProfileSince,
+                  };
                 }
                 return {};
               },
@@ -336,6 +343,7 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     testState.queryClient.clear();
     testState.effective = makeEffective();
+    testState.taxProfileSince = null;
     testState.effectiveCalls = 0;
     testState.configureCalls = [];
     testState.configureError = null;
@@ -440,13 +448,14 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     await view.unmount();
   });
 
-  it('preserves explicit non-December org FY end for a second entity and December for a household entity', async () => {
-    // Second entity in GB org where org tax_profile already set June (6): must keep 6, not overwrite with March (3).
+  it('preserves explicitly saved org December FY end for a second GB entity and December for a household entity', async () => {
+    // Second entity in GB org where org tax_profile already explicitly saved December (since !== null): must keep 12, not overwrite with March (3).
+    testState.taxProfileSince = '2026-01-01';
     testState.effective = makeEffective({
       legalEntityId: '00000000-0000-7000-8000-000000000022',
       regime: 'tt133',
       isInternational: false,
-      fiscalYearEndMonth: 6,
+      fiscalYearEndMonth: 12,
       countryPreset: getCountryFinancePreset('GB'),
     });
     const view = mount(
@@ -467,10 +476,11 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
       submitForm(view.container.querySelector('[data-testid="global-finance-setup-form"]') as FakeDomNode);
     });
     await waitUntil(() => testState.configureCalls.length === 1, 'second entity submitted');
-    expect(testState.configureCalls[0]).toMatchObject({ regime: 'uk_gaap', fiscalYearEndMonth: 6 });
+    expect(testState.configureCalls[0]).toMatchObject({ regime: 'uk_gaap', fiscalYearEndMonth: 12 });
     await view.unmount();
 
-    // Household entity in GB org: must keep December (12), not March (3).
+    // Household entity in GB org (even with no saved tax profile): must keep December (12), not March (3).
+    testState.taxProfileSince = null;
     testState.configureCalls = [];
     testState.queryClient.clear();
     testState.effective = makeEffective({
