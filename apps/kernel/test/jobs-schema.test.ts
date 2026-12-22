@@ -32,7 +32,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
       Object.fromEntries(
         Object.values(QUEUES).map((name) => [
           name,
-          name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signCaReconcile || name === QUEUES.signBulkDispatch
+          name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signPdfSealCsc || name === QUEUES.signCaReconcile || name === QUEUES.signBulkDispatch
             ? 'exclusive'
             : name === QUEUES.agentWake ||
                 name === QUEUES.adsSync ||
@@ -65,6 +65,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
     expect(queueOptions(QUEUES.adsAutoboost)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfInspect)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfSeal)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
+    expect(queueOptions(QUEUES.signPdfSealCsc)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signCaReconcile)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signBulkDispatch)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.crmDyBundleGenerate)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');

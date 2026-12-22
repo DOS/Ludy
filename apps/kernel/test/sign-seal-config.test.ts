@@ -172,10 +172,12 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
       'https://10.0.0.5/csc',
       'https://192.168.1.10/csc',
       'https://user:pass@cs-try.ssl.com',
+      'https://cs-try.ssl.com:8443/csc',
     ]) {
       expect(() => assertSafeCscBaseUrl(bad)).toThrow();
     }
     expect(assertSafeCscBaseUrl('https://cs-try.ssl.com/')).toBe('https://cs-try.ssl.com');
+    expect(assertSafeCscBaseUrl('https://cs-try.ssl.com:443/')).toBe('https://cs-try.ssl.com');
 
     const { certPem, privateKeyPem } = generateSelfSignedCertPair(180);
     const certMeta = parseAndValidateSealCertPem(certPem);
@@ -256,6 +258,49 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
         },
       }),
     ).rejects.toBeInstanceOf(EgressError);
+
+    // Missing certPem fails before making any HTTP call; CMS envelopes and transient 503 are classified accurately.
+    let calledOnMissingCert = false;
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem: '',
+        fetchImpl: async () => {
+          calledOnMissingCert = true;
+          return new Response('{}', { status: 200 });
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_CERT_REQUIRED', status: 422 });
+    expect(calledOnMissingCert).toBe(false);
+
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ signatures: [Buffer.from(result.cmsDer).toString('base64')] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_SIGNATURE_MISMATCH', status: 422 });
+
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => new Response('upstream unavailable', { status: 503 }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_FAILED', status: 503 });
   });
 
   it('classifies expiry <= 30 days as expiring_soon and provides 100% deterministic Vietnamese explainer', () => {
