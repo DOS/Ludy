@@ -18,6 +18,8 @@ ALTER TABLE ludy_crm.quote
   ADD COLUMN IF NOT EXISTS payment_proposed_source text,
   ADD COLUMN IF NOT EXISTS payment_proposed_ref_id uuid,
   ADD COLUMN IF NOT EXISTS payment_proposed_amount numeric(20,4),
+  ADD COLUMN IF NOT EXISTS payment_dismissed_source text,
+  ADD COLUMN IF NOT EXISTS payment_dismissed_ref_id uuid,
   ADD COLUMN IF NOT EXISTS payment_paid_at timestamptz,
   ADD COLUMN IF NOT EXISTS payment_paid_by uuid REFERENCES ludy_kernel.user_account(id),
   ADD COLUMN IF NOT EXISTS payment_paid_source text,
@@ -44,6 +46,11 @@ ALTER TABLE ludy_crm.quote
   ADD CONSTRAINT quote_payment_proposed_amount_check
   CHECK (payment_proposed_amount IS NULL OR payment_proposed_amount > 0);
 
+ALTER TABLE ludy_crm.quote DROP CONSTRAINT IF EXISTS quote_payment_dismissed_source_check;
+ALTER TABLE ludy_crm.quote
+  ADD CONSTRAINT quote_payment_dismissed_source_check
+  CHECK (payment_dismissed_source IS NULL OR payment_dismissed_source IN ('bank_feed', 'payment_collection'));
+
 ALTER TABLE ludy_crm.quote DROP CONSTRAINT IF EXISTS quote_payment_paid_source_check;
 ALTER TABLE ludy_crm.quote
   ADD CONSTRAINT quote_payment_paid_source_check
@@ -69,6 +76,8 @@ GRANT UPDATE (
   payment_proposed_source,
   payment_proposed_ref_id,
   payment_proposed_amount,
+  payment_dismissed_source,
+  payment_dismissed_ref_id,
   payment_paid_at,
   payment_paid_by,
   payment_paid_source,
@@ -88,7 +97,7 @@ DECLARE
   v_new jsonb;
   -- The columns an edit, a send and a revision's own save are allowed to change as bookkeeping.
   v_keep text[] := ARRAY['version', 'updated_by', 'updated_at'];
-  v_pay_propose_cols text[] := ARRAY['payment_status', 'payment_proposed_at', 'payment_proposed_source', 'payment_proposed_ref_id', 'payment_proposed_amount'];
+  v_pay_propose_cols text[] := ARRAY['payment_status', 'payment_proposed_at', 'payment_proposed_source', 'payment_proposed_ref_id', 'payment_proposed_amount', 'payment_dismissed_source', 'payment_dismissed_ref_id'];
   v_pay_paid_cols text[] := ARRAY['payment_status', 'payment_paid_at', 'payment_paid_by', 'payment_paid_source', 'payment_paid_ref_id', 'payment_paid_amount'];
 BEGIN
   -- Hard database-level invariant (#6822): NO actor (not even system, agent, or MCP) can mark a quote
@@ -139,6 +148,7 @@ BEGIN
        OR NEW.seller_logo_file_id IS NOT NULL OR NEW.seller_logo_frozen
        OR NEW.payment_code IS NOT NULL OR NEW.payment_status <> 'unpaid'
        OR NEW.payment_proposed_at IS NOT NULL OR NEW.payment_proposed_source IS NOT NULL OR NEW.payment_proposed_ref_id IS NOT NULL OR NEW.payment_proposed_amount IS NOT NULL
+       OR NEW.payment_dismissed_source IS NOT NULL OR NEW.payment_dismissed_ref_id IS NOT NULL
        OR NEW.payment_paid_at IS NOT NULL OR NEW.payment_paid_by IS NOT NULL OR NEW.payment_paid_source IS NOT NULL OR NEW.payment_paid_ref_id IS NOT NULL OR NEW.payment_paid_amount IS NOT NULL THEN
       RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a quote is created as a fresh draft';
     END IF;
@@ -171,13 +181,13 @@ BEGIN
           NEW.accepted_by_name, NEW.accepted_note, NEW.accepted_at, NEW.accepted_line_nos, NEW.accepted_idempotency_key, NEW.sent_pdf_sha256, NEW.sent_localization_pack,
           NEW.issuer_entity_id, NEW.buyer_name, NEW.buyer_tax_code, NEW.buyer_address, NEW.buyer_email,
           NEW.seller_name, NEW.seller_tax_code, NEW.seller_address, NEW.seller_phone, NEW.seller_email, NEW.seller_bank_note, NEW.seller_logo_file_id, NEW.seller_logo_frozen,
-          NEW.payment_code, NEW.payment_status, NEW.payment_proposed_at, NEW.payment_proposed_source, NEW.payment_proposed_ref_id, NEW.payment_proposed_amount,
+          NEW.payment_code, NEW.payment_status, NEW.payment_proposed_at, NEW.payment_proposed_source, NEW.payment_proposed_ref_id, NEW.payment_proposed_amount, NEW.payment_dismissed_source, NEW.payment_dismissed_ref_id,
           NEW.payment_paid_at, NEW.payment_paid_by, NEW.payment_paid_source, NEW.payment_paid_ref_id, NEW.payment_paid_amount)
          IS DISTINCT FROM (OLD.number, OLD.sent_at, OLD.sent_via, OLD.first_viewed_at, OLD.decided_at, OLD.decline_reason, OLD.accepted_envelope_id,
           OLD.accepted_by_name, OLD.accepted_note, OLD.accepted_at, OLD.accepted_line_nos, OLD.accepted_idempotency_key, OLD.sent_pdf_sha256, OLD.sent_localization_pack,
           OLD.issuer_entity_id, OLD.buyer_name, OLD.buyer_tax_code, OLD.buyer_address, OLD.buyer_email,
           OLD.seller_name, OLD.seller_tax_code, OLD.seller_address, OLD.seller_phone, OLD.seller_email, OLD.seller_bank_note, OLD.seller_logo_file_id, OLD.seller_logo_frozen,
-          OLD.payment_code, OLD.payment_status, OLD.payment_proposed_at, OLD.payment_proposed_source, OLD.payment_proposed_ref_id, OLD.payment_proposed_amount,
+          OLD.payment_code, OLD.payment_status, OLD.payment_proposed_at, OLD.payment_proposed_source, OLD.payment_proposed_ref_id, OLD.payment_proposed_amount, OLD.payment_dismissed_source, OLD.payment_dismissed_ref_id,
           OLD.payment_paid_at, OLD.payment_paid_by, OLD.payment_paid_source, OLD.payment_paid_ref_id, OLD.payment_paid_amount) THEN
         RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a draft is sent by the send command, not edited into a sent one';
       END IF;
@@ -196,6 +206,7 @@ BEGIN
          OR (NEW.payment_code IS NOT NULL AND (NEW.currency <> 'VND' OR NEW.payment_code !~ '^LDYQ[A-Z0-9]{8}$'))
          OR NEW.payment_status <> 'unpaid'
          OR NEW.payment_proposed_at IS NOT NULL OR NEW.payment_proposed_source IS NOT NULL OR NEW.payment_proposed_ref_id IS NOT NULL OR NEW.payment_proposed_amount IS NOT NULL
+         OR NEW.payment_dismissed_source IS NOT NULL OR NEW.payment_dismissed_ref_id IS NOT NULL
          OR NEW.payment_paid_at IS NOT NULL OR NEW.payment_paid_by IS NOT NULL OR NEW.payment_paid_source IS NOT NULL OR NEW.payment_paid_ref_id IS NOT NULL OR NEW.payment_paid_amount IS NOT NULL THEN
         RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a sent quote has its number, time, way, issuing entity, seller, buyer and sent pdf digest, and none of the decision or paid facts';
       END IF;
@@ -268,8 +279,10 @@ BEGIN
     ELSIF OLD.payment_status = 'proposed' AND NEW.payment_status = 'unpaid' THEN
       IF (v_new - v_pay_propose_cols) IS DISTINCT FROM (v_old - v_pay_propose_cols)
          OR NEW.payment_proposed_at IS NOT NULL OR NEW.payment_proposed_source IS NOT NULL
-         OR NEW.payment_proposed_ref_id IS NOT NULL OR NEW.payment_proposed_amount IS NOT NULL THEN
-        RAISE EXCEPTION 'QUOTE_PAYMENT_INVALID' USING ERRCODE = '42501', DETAIL = 'dismissing a payment proposal clears only the proposal fields';
+         OR NEW.payment_proposed_ref_id IS NOT NULL OR NEW.payment_proposed_amount IS NOT NULL
+         OR NEW.payment_dismissed_source IS DISTINCT FROM OLD.payment_proposed_source
+         OR NEW.payment_dismissed_ref_id IS DISTINCT FROM OLD.payment_proposed_ref_id THEN
+        RAISE EXCEPTION 'QUOTE_PAYMENT_INVALID' USING ERRCODE = '42501', DETAIL = 'dismissing a payment proposal clears the proposal fields and records the dismissed reference';
       END IF;
     ELSIF OLD.payment_status IN ('unpaid', 'proposed') AND NEW.payment_status = 'paid' THEN
       IF (v_new - v_pay_paid_cols) IS DISTINCT FROM (v_old - v_pay_paid_cols) THEN
@@ -379,6 +392,7 @@ BEGIN
         i.status = 'paid'
         OR (
           i.status = 'pending'
+          AND v_quote.payment_status = 'unpaid'
           AND NOT v_order_cancelled
           AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
           AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())

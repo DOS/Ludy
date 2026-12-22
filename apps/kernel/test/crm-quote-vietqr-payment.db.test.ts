@@ -271,9 +271,18 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     expect(proposedQuote.paymentProposedSource).toBe('bank_feed');
     expect(proposedQuote.paymentProposedAmount).toBe('3300000');
     expect(proposedQuote.paymentPaidAt).toBeNull();
-    // While an exact payment match is pending human confirmation (`proposed`), public page hides live QR so customer is not asked to pay twice.
+    // While an exact payment match is pending human confirmation (`proposed`), public page hides both live VietQR and pending paymentCollection so customer is not asked to pay twice.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+          (org_id, legal_entity_id, provider, reference_kind, reference_id, amount, currency, status, description, virtual_account_number, bank_code, qr_data)
+         VALUES ($1, $2, 'sandbox', 'quote', $3, 3300000, 'VND', 'pending', 'Thu tien bao gia', '8888111222', 'MB', 'SANDBOX-QR-6822')`,
+        [o.orgId, o.legalEntityId, quote.id],
+      ),
+    );
     const proposedDoc = (await quoteView(rt, { token: link.token })) as QuoteDocument;
     expect(proposedDoc.vietQr).toBeUndefined();
+    expect(proposedDoc.paymentCollection).toBeUndefined();
 
     // 4. Non-human actors (system, MCP grant) CANNOT confirm paid at command level OR SQL trigger level.
     await expect(
@@ -307,13 +316,18 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
       sysClient.release();
     }
 
-    // 5. Human dismisses proposal -> returns cleanly to unpaid; re-sync proposes again; human confirms paid.
+    // 5. Human dismisses proposal -> returns cleanly to unpaid; automatic system sync respects dismissal and skips the rejected credit, while an explicit human sync can still re-propose it.
     const dismissed = await o.exec<Quote>(o.member, 'crm.quote.dismiss_payment_proposal', {
       quoteId: quote.id,
       version: proposedQuote.version,
     });
     expect(dismissed.paymentStatus).toBe('unpaid');
     expect(dismissed.paymentProposedSource).toBeNull();
+
+    const sysAfterDismiss = await worker.execute<QuoteSyncPaymentMatchesResult>('crm.quote.sync_payment_matches', {}, { actor: SYSTEM, orgId: o.orgId });
+    expect(sysAfterDismiss.proposed).toBe(0);
+    const stillUnpaid = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: quote.id });
+    expect(stillUnpaid.paymentStatus).toBe('unpaid');
 
     const reSynced = await o.exec<QuoteSyncPaymentMatchesResult>(o.member, 'crm.quote.sync_payment_matches', { quoteId: quote.id });
     expect(reSynced.proposed).toBe(1);

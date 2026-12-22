@@ -1676,6 +1676,8 @@ export interface CrmQuoteTable {
   payment_proposed_source: string | null;
   payment_proposed_ref_id: string | null;
   payment_proposed_amount: string | null;
+  payment_dismissed_source: string | null;
+  payment_dismissed_ref_id: string | null;
   payment_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   payment_paid_by: string | null;
   payment_paid_source: string | null;

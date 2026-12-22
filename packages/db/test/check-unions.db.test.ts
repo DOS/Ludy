@@ -971,6 +971,7 @@ const UNIONS = unions({
   'ludy_crm.quote.status': QUOTE_STATUSES,
   'ludy_crm.quote.payment_status': QUOTE_PAYMENT_STATUSES,
   'ludy_crm.quote.payment_proposed_source': QUOTE_PAYMENT_PROPOSED_SOURCES,
+  'ludy_crm.quote.payment_dismissed_source': QUOTE_PAYMENT_PROPOSED_SOURCES,
   'ludy_crm.quote.payment_paid_source': QUOTE_PAYMENT_PAID_SOURCES,
   'ludy_crm.quote_line.kind': QUOTE_LINE_KINDS,
   'ludy_crm.sales_order.accepted_via': QUOTE_ACCEPTED_VIA,

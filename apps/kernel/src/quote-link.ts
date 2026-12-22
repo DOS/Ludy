@@ -129,7 +129,9 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
     if (!financeEntitled) return rest;
     const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
     const paymentCollection =
-      rest.paymentStatus === 'paid' && rawSanitizedPc?.status === 'pending' ? null : rawSanitizedPc;
+      rest.paymentStatus !== undefined && rest.paymentStatus !== 'unpaid' && rawSanitizedPc?.status === 'pending'
+        ? null
+        : rawSanitizedPc;
     const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
       currency: rest.currency,
       total: rest.total,

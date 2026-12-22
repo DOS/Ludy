@@ -143,7 +143,20 @@ export const quoteSyncPaymentMatches = defineCommand({
         for (const match of lookup.value.matches) {
           const locked = await ctx.trx
             .selectFrom('ludy_crm.quote')
-            .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'payment_status', 'total', 'version', 'updated_by'])
+            .select([
+              'id',
+              'deal_id',
+              'party_id',
+              'status',
+              'currency',
+              'payment_code',
+              'payment_status',
+              'payment_dismissed_source',
+              'payment_dismissed_ref_id',
+              'total',
+              'version',
+              'updated_by',
+            ])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', match.quoteId)
             .forUpdate()
@@ -152,6 +165,15 @@ export const quoteSyncPaymentMatches = defineCommand({
           if ((locked.status !== 'sent' && locked.status !== 'accepted') || locked.payment_status !== 'unpaid') continue;
           if (locked.currency !== 'VND' || locked.payment_code === null) continue;
           if (!money(match.amount).equals(money(locked.total))) continue;
+          // Automatic system syncs respect a person's dismissal of this exact credit reference;
+          // an explicit human "Kiểm tra khớp sao kê" click can still re-propose it.
+          if (
+            ctx.actor.type === 'system' &&
+            locked.payment_dismissed_source === match.source &&
+            locked.payment_dismissed_ref_id === match.refId
+          ) {
+            continue;
+          }
 
           // Ensure no other quote in the org already proposed or confirmed the exact same credit reference.
           const claimedByOther = await ctx.trx
@@ -177,6 +199,8 @@ export const quoteSyncPaymentMatches = defineCommand({
               payment_proposed_source: match.source,
               payment_proposed_ref_id: match.refId,
               payment_proposed_amount: money(match.amount).toFixed(),
+              payment_dismissed_source: null,
+              payment_dismissed_ref_id: null,
               version: locked.version + 1,
               updated_by: ctx.actor.type === 'user' ? ctx.actor.userId : locked.updated_by,
               updated_at: ctx.now,
@@ -308,7 +332,7 @@ export const quoteDismissPaymentProposal = defineCommand({
     const userId = assertDirectHuman(ctx.actor);
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'payment_status', 'payment_proposed_ref_id'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'payment_status', 'payment_proposed_source', 'payment_proposed_ref_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .forUpdate()
@@ -332,6 +356,8 @@ export const quoteDismissPaymentProposal = defineCommand({
         payment_proposed_source: null,
         payment_proposed_ref_id: null,
         payment_proposed_amount: null,
+        payment_dismissed_source: quote.payment_proposed_source,
+        payment_dismissed_ref_id: quote.payment_proposed_ref_id,
         version: quote.version + 1,
         updated_by: userId,
         updated_at: ctx.now,

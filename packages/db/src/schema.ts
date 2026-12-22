@@ -1661,6 +1661,7 @@ export type CrmQuoteTable = Refine<
     actor_origin: Generated<ActorOrigin>;
     payment_status: Generated<(typeof QUOTE_PAYMENT_STATUSES)[number]>;
     payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
     payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
   }
 >;
