@@ -36,17 +36,146 @@ const KNOWN_CLIENTS: ReadonlySet<MeetingClientKind> = new Set(['zoom', 'teams', 
 const IGNORED_TITLES = new Set(['msctfime ui', 'default ime', 'program manager']);
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
 const DISALLOWED_INVISIBLE_OR_CONTROL_RE =
-  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/u;
 const TITLE_FORBIDDEN_RE =
-  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
+  /(?:(?!\u200D)(?:[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]))+/gu;
+const NON_EMOJI_ZWJ_RE =
+  /(?<![\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}])\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
+const FALLBACK_CLUSTER_EXTEND_RE = /\p{M}|\u200D|[\u{1F3FB}-\u{1F3FF}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/u;
+const REGIONAL_INDICATOR_RE = /[\u{1F1E6}-\u{1F1FF}]/u;
 const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 const WIN32_UNC_RE = /^(?:\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)(?:[\\/]|$)/;
 const MAX_WINDOW_TITLE_CODE_POINTS = 120;
+export const MAX_RAW_WINDOW_TITLE_SCAN_CHARS = 4096;
 const MAX_HWND_LENGTH = 64;
 const MAX_WIN32_PID = 0xffffffff;
 const MAX_JOIN_URL_LENGTH = 500;
+export const MAX_EXEC_ARGS = 64;
 export const MAX_RAW_WINDOWS = 1024;
 export const MAX_OFFERED_WINDOWS = 64;
+
+type OwnPropertyRead =
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: false; readonly present: false; readonly value: undefined };
+
+function isRecordObject(value: unknown): value is object {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readOwnProperty(obj: object, key: string): OwnPropertyRead {
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: (obj as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false, present: false, value: undefined };
+  }
+}
+
+function sliceUtf16Prefix(raw: string, maxUnits: number): string {
+  if (raw.length <= maxUnits) return raw;
+  let end = maxUnits;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    const nextCode = raw.charCodeAt(end);
+    if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return raw.slice(0, end);
+}
+
+let cachedSegmenterCtor: unknown;
+let cachedSegmenter: Intl.Segmenter | null = null;
+
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  const ctor: unknown = typeof Intl !== 'undefined' ? (Intl as { Segmenter?: unknown }).Segmenter : undefined;
+  if (typeof ctor !== 'function') return null;
+  if (cachedSegmenter !== null && cachedSegmenterCtor === ctor) return cachedSegmenter;
+  try {
+    const SegmenterCtor = ctor as typeof Intl.Segmenter;
+    cachedSegmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+    cachedSegmenterCtor = ctor;
+    return cachedSegmenter;
+  } catch {
+    return null;
+  }
+}
+
+function countCodePoints(segment: string): number {
+  let count = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < segment.length) {
+      const next = segment.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function truncateGraphemeSafe(text: string, maxCodePoints: number): string {
+  if (text.length <= maxCodePoints) return text;
+  const segmenter = getGraphemeSegmenter();
+  if (segmenter) {
+    try {
+      let out = '';
+      let usedCodePoints = 0;
+      for (const { segment } of segmenter.segment(text)) {
+        const segCodePoints = countCodePoints(segment);
+        if (usedCodePoints + segCodePoints > maxCodePoints) break;
+        out += segment;
+        usedCodePoints += segCodePoints;
+      }
+      if (out.length > 0) return out.trim();
+      return Array.from(text).slice(0, maxCodePoints).join('').trim();
+    } catch {
+      // Fall through to combining-mark/cluster fallback if segment() throws.
+    }
+  }
+  const codePoints = Array.from(text);
+  let out = '';
+  let usedCodePoints = 0;
+  let i = 0;
+  while (i < codePoints.length) {
+    const first = codePoints[i];
+    if (first === undefined) break;
+    let end = i + 1;
+    if (REGIONAL_INDICATOR_RE.test(first)) {
+      const next = codePoints[end];
+      if (next !== undefined && REGIONAL_INDICATOR_RE.test(next)) {
+        end += 1;
+      }
+    }
+    while (end < codePoints.length) {
+      const next = codePoints[end];
+      if (next === undefined || !FALLBACK_CLUSTER_EXTEND_RE.test(next)) break;
+      end += 1;
+      if (next === '\u200D' && end < codePoints.length) {
+        end += 1;
+      }
+    }
+    const clusterLen = end - i;
+    if (usedCodePoints + clusterLen > maxCodePoints) break;
+    for (let j = i; j < end; j += 1) {
+      out += codePoints[j] ?? '';
+    }
+    usedCodePoints += clusterLen;
+    i = end;
+  }
+  if (out.length > 0) return out.trim();
+  return codePoints.slice(0, maxCodePoints).join('').trim();
+}
 
 function isValidPid(pid: unknown): pid is number {
   return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && pid <= MAX_WIN32_PID;
@@ -56,7 +185,7 @@ function sanitizeHwnd(rawHwnd: unknown): string | null {
   if (typeof rawHwnd !== 'string') return null;
   if (!rawHwnd.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(rawHwnd)) return null;
   const trimmed = rawHwnd.trim();
-  if (!trimmed || trimmed.length > MAX_HWND_LENGTH) return null;
+  if (!trimmed || trimmed.length > MAX_HWND_LENGTH || /\s/.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -91,31 +220,31 @@ function safeExists(checkExists: (path: string) => boolean, candidatePath: strin
 }
 
 function sanitizeWindowTitle(rawTitle: string): string {
-  const collapsed = rawTitle
+  const bounded = sliceUtf16Prefix(rawTitle, MAX_RAW_WINDOW_TITLE_SCAN_CHARS);
+  const collapsed = bounded
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(TITLE_FORBIDDEN_RE, '')
+    .replace(NON_EMOJI_ZWJ_RE, '')
     .toWellFormed()
     .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
   if (!collapsed) return '';
-  return Array.from(collapsed).slice(0, MAX_WINDOW_TITLE_CODE_POINTS).join('').trim();
+  return truncateGraphemeSafe(collapsed, MAX_WINDOW_TITLE_CODE_POINTS);
 }
 
 export function classifyMeetingWindow(win: NativeWindowInfo): OfferedWindow | null {
-  if (!win || typeof win !== 'object' || Array.isArray(win)) return null;
-  let rawExe: unknown;
-  let rawTitle: unknown;
-  let rawPid: unknown;
-  let rawHwnd: unknown;
-  try {
-    rawExe = win.exe;
-    rawTitle = win.title;
-    rawPid = win.pid;
-    rawHwnd = win.hwnd;
-  } catch {
-    return null;
-  }
+  if (!isRecordObject(win)) return null;
+  const exeRead = readOwnProperty(win, 'exe');
+  const titleRead = readOwnProperty(win, 'title');
+  const pidRead = readOwnProperty(win, 'pid');
+  const hwndRead = readOwnProperty(win, 'hwnd');
+  if (!exeRead.ok || !titleRead.ok || !pidRead.ok || !hwndRead.ok) return null;
+  if (!exeRead.present || !titleRead.present || !pidRead.present || !hwndRead.present) return null;
+  const rawExe = exeRead.value;
+  const rawTitle = titleRead.value;
+  const rawPid = pidRead.value;
+  const rawHwnd = hwndRead.value;
   if (typeof rawExe !== 'string' || typeof rawTitle !== 'string') return null;
   const exeKey = rawExe.trim().toLowerCase();
   const match = KNOWN_EXECUTABLES.get(exeKey);
@@ -134,14 +263,20 @@ export function classifyMeetingWindow(win: NativeWindowInfo): OfferedWindow | nu
 }
 
 export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): OfferedWindow[] {
-  if (!Array.isArray(windows)) return [];
+  let rawLimit: number;
+  try {
+    if (!Array.isArray(windows)) return [];
+    rawLimit = Math.min(windows.length, MAX_RAW_WINDOWS);
+  } catch {
+    return [];
+  }
   const seenPids = new Set<number>();
   const out: OfferedWindow[] = [];
-  const rawLimit = Math.min(windows.length, MAX_RAW_WINDOWS);
   for (let i = 0; i < rawLimit; i += 1) {
     if (out.length >= MAX_OFFERED_WINDOWS) break;
     let rawWin: NativeWindowInfo;
     try {
+      if (!Object.hasOwn(windows, i)) continue;
       rawWin = windows[i]!;
     } catch {
       continue;
@@ -155,22 +290,21 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
 }
 
 function sanitizeOfferedWindow(raw: unknown): OfferedWindow | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  let rawClient: unknown;
-  let rawPid: unknown;
-  let rawAppName: unknown;
-  let rawTitle: unknown;
-  let rawHwnd: unknown;
-  try {
-    rawClient = rec.client;
-    rawPid = rec.pid;
-    rawAppName = rec.appName;
-    rawTitle = rec.title;
-    rawHwnd = rec.hwnd;
-  } catch {
+  if (!isRecordObject(raw)) return null;
+  const clientRead = readOwnProperty(raw, 'client');
+  const pidRead = readOwnProperty(raw, 'pid');
+  const appNameRead = readOwnProperty(raw, 'appName');
+  const titleRead = readOwnProperty(raw, 'title');
+  const hwndRead = readOwnProperty(raw, 'hwnd');
+  if (!clientRead.ok || !pidRead.ok || !appNameRead.ok || !titleRead.ok || !hwndRead.ok) return null;
+  if (!clientRead.present || !pidRead.present || !appNameRead.present || !titleRead.present || !hwndRead.present) {
     return null;
   }
+  const rawClient = clientRead.value;
+  const rawPid = pidRead.value;
+  const rawAppName = appNameRead.value;
+  const rawTitle = titleRead.value;
+  const rawHwnd = hwndRead.value;
   if (
     typeof rawClient !== 'string' ||
     !KNOWN_CLIENTS.has(rawClient as MeetingClientKind) ||
@@ -228,19 +362,36 @@ export function resolveHelperExePath(
     exists?: (path: string) => boolean;
   } = {},
 ): string | null {
-  if (!options || typeof options !== 'object') return null;
-  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  if (!isRecordObject(options)) return null;
+  const platformRead = readOwnProperty(options, 'platform');
+  const existsRead = readOwnProperty(options, 'exists');
+  const isPackagedRead = readOwnProperty(options, 'isPackaged');
+  const resourcesPathRead = readOwnProperty(options, 'resourcesPath');
+  if (!platformRead.ok || !existsRead.ok || !isPackagedRead.ok || !resourcesPathRead.ok) {
+    return null;
+  }
+  if (platformRead.present && platformRead.value !== undefined && typeof platformRead.value !== 'string') {
+    return null;
+  }
+  const platform =
+    platformRead.present && typeof platformRead.value === 'string'
+      ? (platformRead.value as NodeJS.Platform)
+      : process.platform;
   if (platform !== 'win32') return null;
-  if (options.exists !== undefined && typeof options.exists !== 'function') return null;
-  const exists = options.exists ?? existsSync;
-  if (options.isPackaged === true) {
-    if (!isValidHelperPath(options.resourcesPath, 'win32')) return null;
-    const unpacked = join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
-    try {
-      return exists(unpacked) ? unpacked : null;
-    } catch {
-      return null;
-    }
+  if (existsRead.present && existsRead.value !== undefined && typeof existsRead.value !== 'function') {
+    return null;
+  }
+  const exists =
+    existsRead.present && typeof existsRead.value === 'function'
+      ? (existsRead.value as (path: string) => boolean)
+      : existsSync;
+  if (isPackagedRead.present && isPackagedRead.value !== undefined && typeof isPackagedRead.value !== 'boolean') {
+    return null;
+  }
+  if (isPackagedRead.present && isPackagedRead.value === true) {
+    if (!resourcesPathRead.present || !isValidHelperPath(resourcesPathRead.value, 'win32')) return null;
+    const unpacked = join(resourcesPathRead.value, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
+    return safeExists(exists, unpacked) ? unpacked : null;
   }
   const candidates = [
     fileURLToPath(new URL('../../bin/ludy-wasapi-loopback.exe', import.meta.url)),
@@ -287,23 +438,26 @@ function isValidExecExePath(value: unknown): value is string {
 }
 
 function sanitizeExecArgs(args: unknown): string[] | null {
-  if (!Array.isArray(args)) return null;
-  const safeArgs: string[] = [];
   try {
-    for (let i = 0; i < args.length; i += 1) {
+    if (!Array.isArray(args)) return null;
+    const len = args.length;
+    if (!Number.isInteger(len) || len < 0 || len > MAX_EXEC_ARGS) return null;
+    const safeArgs: string[] = [];
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.hasOwn(args, i)) return null;
       const arg: unknown = args[i];
       if (typeof arg !== 'string' || !arg.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(arg)) {
         return null;
       }
       safeArgs.push(arg);
     }
+    return safeArgs;
   } catch {
     return null;
   }
-  return safeArgs;
 }
 
-function normalizePositiveBound(value: number | undefined, fallback: number, max?: number): number {
+function normalizePositiveBound(value: unknown, fallback: number, max?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallback;
   const floored = Math.floor(value);
   if (floored <= 0) return fallback;
@@ -318,28 +472,50 @@ export function createExecHelper(
     maxStderrBytes?: number;
   } = {},
 ): ExecHelper {
-  const opts = options !== null && typeof options === 'object' ? options : {};
-  const invalidSpawnImpl = opts.spawnImpl !== undefined && typeof opts.spawnImpl !== 'function';
-  const spawnImpl = typeof opts.spawnImpl === 'function' ? opts.spawnImpl : spawn;
-  const timeoutMs = normalizePositiveBound(
-    opts.timeoutMs,
-    DEFAULT_EXEC_HELPER_TIMEOUT_MS,
-    MAX_EXEC_HELPER_TIMEOUT_MS,
-  );
-  const maxStdoutBytes = normalizePositiveBound(
-    opts.maxStdoutBytes,
-    DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES,
-    MAX_EXEC_HELPER_STDOUT_BYTES,
-  );
-  const maxStderrBytes = normalizePositiveBound(
-    opts.maxStderrBytes,
-    DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES,
-    MAX_EXEC_HELPER_STDERR_BYTES,
-  );
+  let invalidOptions = !isRecordObject(options);
+  let spawnImpl: typeof spawn = spawn;
+  let timeoutMs = DEFAULT_EXEC_HELPER_TIMEOUT_MS;
+  let maxStdoutBytes = DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES;
+  let maxStderrBytes = DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES;
+
+  if (!invalidOptions) {
+    const spawnImplRead = readOwnProperty(options, 'spawnImpl');
+    const timeoutRead = readOwnProperty(options, 'timeoutMs');
+    const maxStdoutRead = readOwnProperty(options, 'maxStdoutBytes');
+    const maxStderrRead = readOwnProperty(options, 'maxStderrBytes');
+    if (!spawnImplRead.ok || !timeoutRead.ok || !maxStdoutRead.ok || !maxStderrRead.ok) {
+      invalidOptions = true;
+    } else if (
+      spawnImplRead.present &&
+      spawnImplRead.value !== undefined &&
+      typeof spawnImplRead.value !== 'function'
+    ) {
+      invalidOptions = true;
+    } else {
+      if (spawnImplRead.present && typeof spawnImplRead.value === 'function') {
+        spawnImpl = spawnImplRead.value as typeof spawn;
+      }
+      timeoutMs = normalizePositiveBound(
+        timeoutRead.value,
+        DEFAULT_EXEC_HELPER_TIMEOUT_MS,
+        MAX_EXEC_HELPER_TIMEOUT_MS,
+      );
+      maxStdoutBytes = normalizePositiveBound(
+        maxStdoutRead.value,
+        DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES,
+        MAX_EXEC_HELPER_STDOUT_BYTES,
+      );
+      maxStderrBytes = normalizePositiveBound(
+        maxStderrRead.value,
+        DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES,
+        MAX_EXEC_HELPER_STDERR_BYTES,
+      );
+    }
+  }
 
   return (exePath, args) =>
     new Promise((resolve) => {
-      if (invalidSpawnImpl || !isValidExecExePath(exePath)) {
+      if (invalidOptions || !isValidExecExePath(exePath)) {
         resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
         return;
       }
@@ -552,12 +728,35 @@ export async function listMeetingWindows(
     listMacApps?: () => Promise<OfferedWindow[]>;
   } = {},
 ): Promise<OfferedWindow[]> {
-  if (!options || typeof options !== 'object') return [];
-  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  if (!isRecordObject(options)) return [];
+  const platformRead = readOwnProperty(options, 'platform');
+  const listMacAppsRead = readOwnProperty(options, 'listMacApps');
+  const execRead = readOwnProperty(options, 'exec');
+  const exePathRead = readOwnProperty(options, 'exePath');
+  if (!platformRead.ok || !listMacAppsRead.ok || !execRead.ok || !exePathRead.ok) {
+    return [];
+  }
+  if (platformRead.present && platformRead.value !== undefined && typeof platformRead.value !== 'string') {
+    return [];
+  }
+  const platform =
+    platformRead.present && typeof platformRead.value === 'string'
+      ? (platformRead.value as NodeJS.Platform)
+      : process.platform;
   if (platform === 'darwin') {
-    if (options.listMacApps !== undefined && typeof options.listMacApps !== 'function') return [];
+    if (
+      listMacAppsRead.present &&
+      listMacAppsRead.value !== undefined &&
+      typeof listMacAppsRead.value !== 'function'
+    ) {
+      return [];
+    }
+    const macRunner =
+      listMacAppsRead.present && typeof listMacAppsRead.value === 'function'
+        ? (listMacAppsRead.value as () => Promise<OfferedWindow[]>)
+        : listMacMeetingApps;
     try {
-      const apps = await (options.listMacApps ?? listMacMeetingApps)();
+      const apps = await macRunner();
       if (!Array.isArray(apps)) return [];
       const seenPids = new Set<number>();
       const out: OfferedWindow[] = [];
@@ -566,6 +765,7 @@ export async function listMeetingWindows(
         if (out.length >= MAX_OFFERED_WINDOWS) break;
         let rawApp: unknown;
         try {
+          if (!Object.hasOwn(apps, i)) continue;
           rawApp = apps[i];
         } catch {
           continue;
@@ -580,29 +780,61 @@ export async function listMeetingWindows(
       return [];
     }
   }
-  if (options.exec !== undefined && typeof options.exec !== 'function') return [];
+  if (execRead.present && execRead.value !== undefined && typeof execRead.value !== 'function') {
+    return [];
+  }
+  const execRunner =
+    execRead.present && typeof execRead.value === 'function'
+      ? (execRead.value as ExecHelper)
+      : defaultExecHelper;
   const exePath =
-    options.exePath === undefined
-      ? resolveHelperExePath(options.platform !== undefined ? { platform: options.platform } : undefined)
-      : options.exePath;
+    !exePathRead.present || exePathRead.value === undefined
+      ? resolveHelperExePath(
+          platformRead.present && typeof platformRead.value === 'string'
+            ? { platform: platformRead.value as NodeJS.Platform }
+            : undefined,
+        )
+      : exePathRead.value;
   if (!isValidHelperPath(exePath, platform)) return [];
-  let res: Awaited<ReturnType<ExecHelper>>;
+  let res: unknown;
   try {
-    res = await (options.exec ?? defaultExecHelper)(exePath, ['--list-windows']);
+    res = await execRunner(exePath, ['--list-windows']);
   } catch {
     return [];
   }
-  if (!res || res.code !== 0 || typeof res.stdout !== 'string' || !res.stdout.trim()) return [];
+  if (!isRecordObject(res)) return [];
+  const codeRead = readOwnProperty(res, 'code');
+  const stdoutRead = readOwnProperty(res, 'stdout');
+  if (
+    !codeRead.ok ||
+    !codeRead.present ||
+    codeRead.value !== 0 ||
+    !stdoutRead.ok ||
+    !stdoutRead.present ||
+    typeof stdoutRead.value !== 'string' ||
+    !stdoutRead.value.trim()
+  ) {
+    return [];
+  }
   try {
-    const parsed = JSON.parse(res.stdout) as unknown;
+    const parsed = JSON.parse(stdoutRead.value) as unknown;
     if (!Array.isArray(parsed)) return [];
     const normalized: NativeWindowInfo[] = [];
     const rawLimit = Math.min(parsed.length, MAX_RAW_WINDOWS);
     for (let i = 0; i < rawLimit; i += 1) {
       const item = parsed[i];
-      if (item && typeof item === 'object' && !Array.isArray(item)) {
+      if (isRecordObject(item)) {
         const rec = item as Record<string, unknown>;
-        if (typeof rec.hwnd === 'string' && typeof rec.pid === 'number' && typeof rec.exe === 'string' && typeof rec.title === 'string') {
+        if (
+          Object.hasOwn(rec, 'hwnd') &&
+          Object.hasOwn(rec, 'pid') &&
+          Object.hasOwn(rec, 'exe') &&
+          Object.hasOwn(rec, 'title') &&
+          typeof rec.hwnd === 'string' &&
+          typeof rec.pid === 'number' &&
+          typeof rec.exe === 'string' &&
+          typeof rec.title === 'string'
+        ) {
           normalized.push({ hwnd: rec.hwnd, pid: rec.pid, exe: rec.exe, title: rec.title });
         }
       }
