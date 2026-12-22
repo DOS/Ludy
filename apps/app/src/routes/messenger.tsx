@@ -26,6 +26,7 @@ import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
+import { MessengerWebhooksPanel } from '../components/messenger/messenger-webhooks-panel.tsx';
 import { MessengerVyThreadPackagerDialog } from '../components/messenger/messenger-vy-thread-packager-dialog.tsx';
 import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thread-note-dialog.tsx';
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
@@ -128,6 +129,8 @@ export function MessengerPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
+  const [webhooksOpen, setWebhooksOpen] = useState(false);
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; seq: number } | null>(null);
   const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
@@ -614,6 +617,20 @@ export function MessengerPage() {
                       <span className="hidden sm:inline">{t('vyPackager.trigger')}</span>
                     </Button>
                   ) : null}
+                  {(role === 'owner' || role === 'admin') && activeChannel.kind !== 'dm' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setWebhooksOpen(true)}
+                      aria-label={t('channel.webhooks')}
+                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
+                      data-testid="messenger-channel-webhooks-trigger"
+                    >
+                      <span className="hidden sm:inline">{t('channel.webhooks')}</span>
+                      <span className="sm:hidden">Apps</span>
+                    </Button>
+                  ) : null}
                   {canSaveNote ? (
                     <Button
                       type="button"
@@ -734,6 +751,11 @@ export function MessengerPage() {
                                   : t('live.approvalRejected', { title }),
                               )
                             }
+                            onAppCardReplyPrompt={(promptText) => {
+                              if (!activeChannel || !canSend) return;
+                              // Prefill composer so the member explicitly reviews and sends untrusted card prompt text.
+                              setComposerPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }));
+                            }}
                           />
                         ))}
                       </div>
@@ -751,6 +773,7 @@ export function MessengerPage() {
                 aiStatus={aiAvailability.status}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
+                prefillDraft={composerPrefill}
                 onSend={(body) =>
                   sendMessage.mutateAsync({
                     channelId: activeChannel.id,
@@ -863,6 +886,14 @@ export function MessengerPage() {
         currentUserId={currentUserId}
         onOpened={(channel) => handleSelectChannel(channel.id)}
       />
+
+      {activeChannel && (role === 'owner' || role === 'admin') && activeChannel.kind !== 'dm' ? (
+        <MessengerWebhooksPanel
+          open={webhooksOpen}
+          onOpenChange={setWebhooksOpen}
+          channel={activeChannel}
+        />
+      ) : null}
 
       {activeChannel && projectsEnabled ? (
         <TaskFromMessengerMessageDialog

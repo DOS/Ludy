@@ -514,10 +514,15 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     );
     expect(openedVnRow.rows[0]).toEqual({ currency: 'VND', localization_pack: 'vn' });
 
-    // Real command check: Global org is cleanly refused on hr.payroll.run.open and hr.contractor.payout.create until S40-2.
-    await expect(
-      globalOrg.exec(globalOrg.owner, 'hr.payroll.run.open', { month: '2026-08' }),
-    ).rejects.toMatchObject({ code: 'HR_GLOBAL_PAYROLL_NOT_ENABLED', status: 422 });
+    // Real command check (enabled in S40-2 #11626): Global org opens a payroll run and creates a contractor payout cleanly, stamping USD/global.
+    const openedGlobal = await globalOrg.exec<{ runId: string }>(globalOrg.owner, 'hr.payroll.run.open', {
+      month: '2026-08',
+    });
+    const openedGlobalRow = await adminPool.query<{ currency: string; localization_pack: string }>(
+      `SELECT currency, localization_pack FROM ludy_hr.payroll_run WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, openedGlobal.runId],
+    );
+    expect(openedGlobalRow.rows[0]).toEqual({ currency: 'USD', localization_pack: 'global' });
 
     const globalContractorId = randomUUID();
     await adminPool.query(
@@ -525,16 +530,25 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
        VALUES ($1, $2, $3, 'Global Freelancer', 'resident', 'active')`,
       [globalOrg.orgId, globalContractorId, globalOrg.legalEntityId],
     );
-    await expect(
-      globalOrg.exec(globalOrg.owner, 'hr.contractor.payout.create', {
+    const createdGlobalPayout = await globalOrg.exec<{ payoutId: string; currency?: string; localizationPack?: string }>(
+      globalOrg.owner,
+      'hr.contractor.payout.create',
+      {
         contractorId: globalContractorId,
         payoutDate: '2026-09-15',
         description: 'Global design sprint',
         costFunction: 'admin',
-        grossAmount: '1500',
+        grossAmount: '1500.50',
         paymentMethod: 'bank',
-      }),
-    ).rejects.toMatchObject({ code: 'HR_GLOBAL_PAYROLL_NOT_ENABLED', status: 422 });
+      },
+    );
+    expect(createdGlobalPayout.currency).toBe('USD');
+    expect(createdGlobalPayout.localizationPack).toBe('global');
+    const globalPayoutRow = await adminPool.query<{ currency: string; localization_pack: string }>(
+      `SELECT currency, localization_pack FROM ludy_hr.contractor_payout WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, createdGlobalPayout.payoutId],
+    );
+    expect(globalPayoutRow.rows[0]).toEqual({ currency: 'USD', localization_pack: 'global' });
 
     // Seed a VN run (draft -> insert line -> approve) with net >= 5,000,000 VND (cashLarge = 1)
     // and verify scale-2 formatting ('10000000.00') is preserved.

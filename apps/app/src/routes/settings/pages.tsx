@@ -367,7 +367,18 @@ export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
-    <SettingsFrame>
+    <SettingsFrame
+      actions={({ org }) => (
+        <Link
+          to="/$slug/settings/integrations"
+          params={{ slug: org.slug }}
+          className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          data-testid="settings-integrations-hub-link"
+        >
+          {root('integrationsHub.openHub')}
+        </Link>
+      )}
+    >
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}

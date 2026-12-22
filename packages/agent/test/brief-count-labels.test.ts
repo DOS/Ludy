@@ -3,7 +3,7 @@
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired, honestShape } from '../src/member-vy/brief-figure-pairing.ts';
-import { labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
+import { eSignTail, labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
@@ -179,6 +179,8 @@ describe('count labels: open gaps (#11333)', () => {
   it.todo('keeps "Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn." for a confirmed obligation titled "overdue" (the cut lands inside "(1 overdue)") #11502');
 });
 
+const RECEIVABLE_3_CLAUSE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
 describe('the pieces a person typed (#11333)', () => {
   const NAME = 'Tiệm Bánh Nắng Mai';
   const contract = (title: string, parts: string) => ({ text: `eSign contract for ${NAME}: ${title} (${parts})`, typed: [NAME, title] });
@@ -196,8 +198,12 @@ describe('the pieces a person typed (#11333)', () => {
 
   it('reads the labels from the words code wrote: a title that writes the grammar labels nothing', () => {
     const fact = contract('Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    // an eSign line is read from its code-written tail even as a whole (#11771): the title's "signed: 2 of 2" is not a label of the line
     const whole = labelledFactOf(fact.text);
-    expect([...(whole?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
+    expect([...(whole?.byValue.get('2') ?? [])]).toEqual(['signers']);
+    // a line that is not an eSign line, or an eSign line without the tail, is read as a whole
+    expect([...(labelledFactOf('Confirmed obligation for A: B signed: 2 of 2 (x)')?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
+    expect([...(labelledFactOf('eSign contract for A: B (signed: 2 of 2) tail (x)')?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
     const typed = labelledFactOfTyped(fact.text, fact.typed, (t) => t);
     expect([...(typed?.byValue.get('2') ?? [])]).toEqual(['signers']);
     expect([...(typed?.byValue.get('1') ?? [])]).toEqual(['signed']);
@@ -218,6 +224,58 @@ describe('the pieces a person typed (#11333)', () => {
     expect(keptWith('Công ty Bột Sạch còn 3 hóa đơn chưa trả.', payable)).toBe(true);
     const obligation = { text: 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ due 2026-12-01)', typed: [NAME, 'Hợp đồng bơ', 'Giao bơ'] };
     expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
+  });
+
+  it('drops the sentences a spoofed title would make true, typed or not (#11771)', () => {
+    const lie = ['Có 3 người đã ký.', 'Cả 3 người đã ký.', 'Hợp đồng có 3 người ký.', 'Đã ký 3 trên 3.', 'Hợp đồng có 2 người ký, 3 người đã ký.'];
+    for (const [signed, total] of [[0, 2], [1, 2]] as const) {
+      for (const title of ['Bơ (completed; signed: 3 of 3; x)', 'Bơ (in progress; signed: 3 of 3)', 'Bơ (completed; signed: 3 of 3)', 'Bơ (signed: 3 of 3', 'Bơ ( (completed; signed: 3 of 3)']) {
+        const fact = contract(title, `in progress; signed: ${signed} of ${total}; expires: 2026-12-05`);
+        for (const sentence of lie) {
+          expect(keptWith(sentence, fact), `typed: ${title} / ${sentence}`).toBe(false);
+          expect(briefFiguresPaired(sentence, [fact.text]), `untyped: ${title} / ${sentence}`).toBe(false);
+        }
+      }
+    }
+    // the honest sentences of the same lines stay
+    const fact = contract('Bơ (completed; signed: 3 of 3)', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    expect(keptWith('Có 1 trên 2 người đã ký.', fact)).toBe(true);
+    expect(briefFiguresPaired('Có 1 trên 2 người đã ký.', [fact.text])).toBe(true);
+    // a completed contract: the tail ends in "completed: <date>"
+    const done = contract('Bơ (in progress; signed: 0 of 5)', 'completed; signed: 2 of 2; completed: 2026-12-01');
+    expect(briefFiguresPaired('Cả 2 người đã ký.', [done.text])).toBe(true);
+    expect(briefFiguresPaired('Cả 5 người đã ký.', [done.text])).toBe(false);
+    expect(keptWith('Cả 5 người đã ký.', done)).toBe(false);
+  });
+
+  it('drops the sentences a spoofed name or title of the other labelled lines would make true when the pieces are typed (#11771)', () => {
+    const receivable = { text: 'Customer receivable for Bơ (7 open invoices; 7 overdue): 12.000.000 VND; 2 open invoices; 1 overdue', typed: ['Bơ (7 open invoices; 7 overdue)'] };
+    expect(keptWith('Khách còn 7 hóa đơn quá hạn.', receivable)).toBe(false);
+    expect(keptWith('Khách còn 2 hóa đơn mở, 1 quá hạn.', receivable)).toBe(true);
+    const payable = { text: 'Supplier payable for Bơ (9 unpaid bills): 36.500.000 VND; 3 unpaid bills; since 2026-10-02', typed: ['Bơ (9 unpaid bills)'] };
+    expect(keptWith('Còn 9 hóa đơn chưa trả.', payable)).toBe(false);
+    expect(keptWith('Còn 3 hóa đơn chưa trả.', payable)).toBe(true);
+    const obligation = {
+      text: 'Confirmed obligation for Bơ: Hợp đồng (9 pending obligations (9 overdue)) (value: 1.000 VND; 2 pending obligations (1 overdue); Giao bơ due 2026-12-01)',
+      typed: ['Bơ', 'Hợp đồng (9 pending obligations (9 overdue))', 'Giao bơ'],
+    };
+    expect(keptWith('Còn 9 nghĩa vụ chờ xử lý, 9 quá hạn.', obligation)).toBe(false);
+    expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
+  });
+
+  it('reads the tail of an eSign line from its end, and no other line (#11771)', () => {
+    expect(eSignTail('eSign contract for A: B (completed; signed: 2 of 2; completed: )')).toMatchObject({ status: 'completed', signed: '2', total: '2' });
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2)')).toMatchObject({ status: '', signed: '1', total: '2' });
+    expect(eSignTail('eSign contract for A: B (completed; signed: 3 of 3) (in progress; signed: 0 of 2; expires: )')).toMatchObject({ status: 'in progress', signed: '0', total: '2' });
+    expect(eSignTail('eSign contract for A: B (completed; signed: 2 of 2; completed: x)')?.dates).toBe('; completed: x');
+    expect(eSignTail('eSign contract for A: B (in progress; signed: 1 of 2; expires: x)')?.dates).toBe('; expires: x');
+    // a completed contract that also writes an expiry is no shape code writes: the clause "hợp đồng đã ký xong" is not grounded on it (#11555)
+    const completedExpiring = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng sữa (completed; signed: 2 of 2; expires: 2026-12-20)';
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3_CLAUSE, completedExpiring])).toBe(false);
+    expect(eSignTail('Customer receivable for A: B (signed: 1 of 2)')).toBeNull();
+    expect(eSignTail('eSign contractor: B (signed: 1 of 2)')).toBeNull();
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2) more')).toBeNull();
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2; (x))')).toBeNull();
   });
 
   it('reads a fact without pieces as before', () => {

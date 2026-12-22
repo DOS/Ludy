@@ -278,6 +278,17 @@ import {
   isValidListeningHookKey,
   verifyListeningWebhookHeaders,
 } from './social-listening-webhook.ts';
+import {
+  MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_MAX_BYTES,
+  MESSENGER_INCOMING_WEBHOOK_PATH,
+  MESSENGER_WEBHOOK_TOKEN_HEADER,
+  extractMessengerWebhookToken,
+  handleMessengerIncomingWebhook,
+  isValidMessengerHookKey,
+  sha256HexUtf8,
+} from './messenger-incoming-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -659,9 +670,19 @@ import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import {
+  createExternalAgentConnectorsHttpClient,
+  createExternalAgentHttpClient,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
+  withAiScope,
+  type AiMeter,
+  type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
+} from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
@@ -1129,6 +1150,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
@@ -1917,6 +1940,8 @@ export function createHttpApp(deps: HttpDeps) {
       aiEnabled: deps.aiEnabled,
       // The MCP endpoint and its authorization server are on (OAUTH_SERVER=on, #2975): Settings then lists the connected AI apps.
       mcpEnabled: deps.oauth !== undefined,
+      // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
+      externalAgentEnabled: Boolean(config.externalAgentGateway),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -2739,6 +2764,77 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Messenger Pillar 2 channel-scoped Incoming Webhook ingress (#11757):
+  // Enforces pre-body hookKey & token format check, per-IP and per-hookKey-hash rate limits, 32 KB body cap,
+  // constant-time SHA-256 token verification (with 24h rotation grace), and Zod App Card validation.
+  if (runtime.installed('messenger')) {
+    const messengerWebhookIpLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE });
+    const messengerWebhookHookLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE });
+    const messengerBilling = deps.billing ?? { entitlements: async () => ['full'] };
+
+    app.post(
+      MESSENGER_INCOMING_WEBHOOK_PATH,
+      async (c, next) => {
+        const hookKey = c.req.param('hookKey') ?? '';
+        const token = extractMessengerWebhookToken({
+          authorization: c.req.header('authorization'),
+          webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+        });
+        if (!isValidMessengerHookKey(hookKey) || !token) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHORIZED' }, 401);
+        }
+        const ipDecision = messengerWebhookIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(ipDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+        }
+        const hookDecision = messengerWebhookHookLimit.take(sha256HexUtf8(hookKey));
+        if (!hookDecision.allowed) {
+          c.header('retry-after', String(hookDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: hookDecision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MESSENGER_INCOMING_WEBHOOK_MAX_BYTES }),
+      async (c) => {
+        try {
+          const hookKey = c.req.param('hookKey') ?? '';
+          const token = extractMessengerWebhookToken({
+            authorization: c.req.header('authorization'),
+            webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+          });
+          if (!token) {
+            return c.json({ code: 'UNAUTHORIZED' }, 401);
+          }
+          const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+          let rawBody: string;
+          try {
+            rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+          } catch {
+            return c.json({ code: 'INVALID_PAYLOAD' }, 400);
+          }
+          const outcome = await handleMessengerIncomingWebhook(
+            { runtime, billing: messengerBilling },
+            {
+              hookKey,
+              token,
+              rawBody,
+              idempotencyKeyHeader: c.req.header('idempotency-key'),
+            },
+          );
+          c.header('cache-control', 'no-store');
+          return c.json(outcome.body, outcome.status);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).
@@ -8159,6 +8255,17 @@ export function createHttpApp(deps: HttpDeps) {
     externalAgentChat,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    problem,
+  });
+  const externalAgentConnectors =
+    deps.externalAgentConnectors ??
+    (config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT);
+  mountExternalConnectorRoutes(app, {
+    config,
+    runtime,
+    externalAgentConnectors,
     problem,
   });
   mountAdsManagedSpendRoutes(app, { runtime, problem });

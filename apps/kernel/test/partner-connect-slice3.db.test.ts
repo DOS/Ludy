@@ -66,6 +66,9 @@ suite('Accounting Partner Connect Slice 3 directory derivation and oRPC wiring (
   let base = '';
   let partnerResource = '';
   let sharedRuntime: Runtime;
+  let sharedConfig: ReturnType<typeof loadConfig>;
+  let sharedOauth: Awaited<ReturnType<typeof createOauthServer>>;
+  let sharedDb: ReturnType<typeof createDb>;
   let prevDirEnv: string | undefined;
   let matchedClientId = '';
   const accounts = new Map<string, { subject: string; email: string; session: string }>();
@@ -190,7 +193,10 @@ suite('Accounting Partner Connect Slice 3 directory derivation and oRPC wiring (
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     sharedRuntime = runtime;
+    sharedConfig = config;
+    sharedDb = db;
     const oauth = await createOauthServer(config, (fn) => runtime.orgless(fn));
+    sharedOauth = oauth;
     const app = createHttpApp({
       config,
       oauth,
@@ -333,5 +339,118 @@ suite('Accounting Partner Connect Slice 3 directory derivation and oRPC wiring (
     const revokeRes = await rpc('financePartnerConnect/partnerGrantRevoke', await asBrowser('ownerA'), { grantId });
     expect(revokeRes.status).toBe(200);
     expect(revokeRes.body).toEqual({ grantId, revoked: true });
+  });
+
+  it('keeps partnerGrantList and partnerGrantRevoke working when Finance is disabled (org-level and deployment-level) and fails closed on new consent (#11800)', async () => {
+    // Helper to start a partner OAuth authorization interaction.
+    const startPartnerInteraction = async (targetBase: string, targetResource: string, state: string) => {
+      const verifier = randomBytes(32).toString('base64url');
+      const url = new URL(`${targetBase}/oauth/authorize`);
+      url.search = new URLSearchParams({
+        client_id: matchedClientId,
+        response_type: 'code',
+        redirect_uri: 'http://127.0.0.1:39997/callback',
+        scope: 'finance:partner:read',
+        resource: targetResource,
+        code_challenge: challengeOf(verifier),
+        code_challenge_method: 'S256',
+        state,
+      }).toString();
+      const started = await fetch(url, { redirect: 'manual' });
+      expect(started.status).toBe(303);
+      const uid = new URL(started.headers.get('location') ?? '', targetBase).pathname.split('/').pop() as string;
+      const headers = { ...(await asBrowser('ownerA', null)), cookie: cookiesOf(started) };
+      return { uid, headers };
+    };
+
+    // 1. Approve a partner grant while Finance is enabled for orgA.
+    const first = await startPartnerInteraction(base, partnerResource, 'st-11800-1');
+    const approveRes = await fetch(`${base}/oauth/interaction/${first.uid}/consent`, {
+      method: 'POST',
+      headers: first.headers,
+      body: JSON.stringify({
+        decision: 'approve',
+        orgId: orgA.orgId,
+        partnerScopes: ['finance:partner:read'],
+        duration: '30d',
+      }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    const beforeDisableList = await rpc('financePartnerConnect/partnerGrantList', await asBrowser('ownerA'), {});
+    expect(beforeDisableList.status).toBe(200);
+    const activeGrant = (beforeDisableList.body as Array<{ id: string; revokedAt: string | null }>).find((g) => g.revokedAt === null);
+    expect(activeGrant?.id).toBeTruthy();
+    const activeGrantId = activeGrant!.id;
+
+    // 2. Disable Finance app for orgA at the org level.
+    const disableRes = await rpc('org/setApp', await asBrowser('ownerA'), { module: 'finance', enabled: false });
+    expect(disableRes.status).toBe(200);
+
+    // 3. New partner consent must fail closed when Finance is disabled for orgA (and /details omits orgA).
+    const second = await startPartnerInteraction(base, partnerResource, 'st-11800-2');
+    const detailsWhenOff = await fetch(`${base}/oauth/interaction/${second.uid}/details`, { headers: second.headers });
+    expect(detailsWhenOff.status).toBe(200);
+    const detailsBody = (await detailsWhenOff.json()) as { orgs: Array<{ orgId: string }> };
+    expect(detailsBody.orgs.some((o) => o.orgId === orgA.orgId)).toBe(false);
+
+    const blockedConsent = await fetch(`${base}/oauth/interaction/${second.uid}/consent`, {
+      method: 'POST',
+      headers: second.headers,
+      body: JSON.stringify({
+        decision: 'approve',
+        orgId: orgA.orgId,
+        partnerScopes: ['finance:partner:read'],
+        duration: '30d',
+      }),
+    });
+    expect(blockedConsent.status).toBe(403);
+
+    // 4. Org admin can still list and revoke existing partner grants even when Finance is disabled at deployment level (!runtime.installed('finance')).
+    const noFinanceRuntime = new Runtime(sharedDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    expect(noFinanceRuntime.installed('finance')).toBe(false);
+    const noFinanceApp = createHttpApp({
+      config: sharedConfig,
+      oauth: sharedOauth,
+      runtime: noFinanceRuntime,
+      store: new MemoryStore(),
+      authenticate: createAuthenticator(sharedConfig, sharedDb),
+      pool,
+      aiEnabled: false,
+    });
+
+    const listWhenOffRes = await noFinanceApp.fetch(
+      new Request(`${base}/api/rpc/financePartnerConnect/partnerGrantList`, {
+        method: 'POST',
+        headers: await asBrowser('ownerA'),
+        body: JSON.stringify({ json: {} }),
+      }),
+    );
+    expect(listWhenOffRes.status).toBe(200);
+    const listWhenOffBody = (await listWhenOffRes.json()) as { json?: Array<{ id: string; revokedAt: string | null }> };
+    const grantsWhenOff = listWhenOffBody.json ?? [];
+    expect(grantsWhenOff.some((g) => g.id === activeGrantId && g.revokedAt === null)).toBe(true);
+
+    const revokeWhenOffRes = await noFinanceApp.fetch(
+      new Request(`${base}/api/rpc/financePartnerConnect/partnerGrantRevoke`, {
+        method: 'POST',
+        headers: await asBrowser('ownerA'),
+        body: JSON.stringify({ json: { grantId: activeGrantId } }),
+      }),
+    );
+    expect(revokeWhenOffRes.status).toBe(200);
+    const revokeWhenOffBody = (await revokeWhenOffRes.json()) as { json?: { grantId: string; revoked: boolean } };
+    expect(revokeWhenOffBody.json).toEqual({ grantId: activeGrantId, revoked: true });
+
+    // 5. Re-enable Finance for orgA so suite state stays clean.
+    const reenableRes = await rpc('org/setApp', await asBrowser('ownerA'), { module: 'finance', enabled: true });
+    expect(reenableRes.status).toBe(200);
   });
 });
