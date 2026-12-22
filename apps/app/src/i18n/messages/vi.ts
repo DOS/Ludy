@@ -5194,7 +5194,7 @@ export const vi = {
       togglePlannedHeadcount: 'Gồm kế hoạch định biên',
       exportDone: 'Đã tải xuống tệp {filename} (3 trang tính: {sheets}).',
       seedDone: 'Đã khởi tạo hạn mức quỹ lương {cap}/tháng từ nguồn {source}.',
-      seedKeptExisting: 'Giữ nguyên hạn mức quỹ lương hiện có ({cap}/tháng); không có dòng nào bị ghi đè.',
+      seedKeptExisting: 'Giữ nguyên hạn mức quỹ lương hiện có ({keptCap}/tháng); mức đề xuất từ kỳ lương gần nhất là {proposedCap}/tháng.',
       invalidMonth: 'Vui lòng chọn tháng bắt đầu hợp lệ theo định dạng YYYY-MM.',
       revenueSources: {
         finance_ledger: 'Số liệu Kế toán',

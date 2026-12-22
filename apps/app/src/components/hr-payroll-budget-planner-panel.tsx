@@ -119,8 +119,10 @@ export function revenueSourceBadgeVariant(
  * Builds an annual org-level `hr.budget.plan.upsert` payload (`periodMonth: null`) from monthly user inputs.
  * The server divides annual rows (`period_month IS NULL`) by 12 (`resolveScopePlanForMonth`), so both monthly cap
  * and monthly target revenue are multiplied by 12 via `decimal.js` before saving.
- * When editing an existing plan's cap only, untouched saved targets are preserved rather than wiped to NULL.
- * On a first-time manual-cap-only save with no existing plan, target revenue and % are omitted completely.
+ * - Tracks which fields were edited: if the user edits target revenue or % without editing the prefilled cap,
+ *   the new cap is derived from `targetRevenue * targetPct / 100`.
+ * - Explicitly clearing a previously saved target sends `null` instead of silently restoring the old value.
+ * - Preserves untouched saved targets, `employerBurdenIncluded`, and `note` from `existingPlan`.
  */
 export function buildAnnualOrgBudgetUpsertInput(params: {
   legalEntityId?: string | undefined;
@@ -128,7 +130,16 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   manualMonthlyCapVnd?: string | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
-  existingPlan?: Pick<HrBudgetPlanView, 'targetRevenueVnd' | 'targetPayrollPctOfRevenue'> | null | undefined;
+  manualCapEdited?: boolean | undefined;
+  targetRevEdited?: boolean | undefined;
+  targetPctEdited?: boolean | undefined;
+  existingPlan?:
+    | Pick<
+        HrBudgetPlanView,
+        'targetRevenueVnd' | 'targetPayrollPctOfRevenue' | 'employerBurdenIncluded' | 'note'
+      >
+    | null
+    | undefined;
 }): {
   payload: HrBudgetPlanUpsert;
   monthlyCapVnd: string;
@@ -138,20 +149,53 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   const targetRev = params.targetMonthlyRevenueVnd?.trim() || '';
   const targetPct = params.targetPayrollPctOfRevenue?.trim() || '';
   const existing = params.existingPlan ?? null;
+  const manualCapEdited = params.manualCapEdited ?? Boolean(manualCap);
+  const targetRevEdited = params.targetRevEdited ?? Boolean(targetRev);
+  const targetPctEdited = params.targetPctEdited ?? Boolean(targetPct);
 
-  const sourceKind: 'manual_cap' | 'target_revenue_pct' = manualCap
-    ? 'manual_cap'
-    : 'target_revenue_pct';
+  const existingMonthlyRev = existing?.targetRevenueVnd
+    ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+    : '';
+  const effectiveMonthlyRev = targetRevEdited ? targetRev : targetRev || existingMonthlyRev;
+  const effectiveTargetPct = targetPctEdited
+    ? targetPct
+    : targetPct || existing?.targetPayrollPctOfRevenue || '';
 
-  const monthlyCapDecimal = manualCap
-    ? money(manualCap).toDecimalPlaces(0)
-    : money(targetRev).times(money(targetPct)).div(100).toDecimalPlaces(0);
+  const deriveFromRatio =
+    (targetRevEdited || targetPctEdited) &&
+    !manualCapEdited &&
+    effectiveMonthlyRev !== '' &&
+    effectiveTargetPct !== '';
+
+  const sourceKind: 'manual_cap' | 'target_revenue_pct' =
+    deriveFromRatio || !manualCap ? 'target_revenue_pct' : 'manual_cap';
+
+  const monthlyCapDecimal =
+    sourceKind === 'manual_cap'
+      ? money(manualCap).toDecimalPlaces(0)
+      : money(effectiveMonthlyRev).times(money(effectiveTargetPct)).div(100).toDecimalPlaces(0);
 
   const annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
-  const annualTargetRevVnd = targetRev
-    ? money(targetRev).toDecimalPlaces(0).times(12).toFixed(0)
-    : existing?.targetRevenueVnd ?? undefined;
-  const resolvedTargetPct = targetPct || existing?.targetPayrollPctOfRevenue || undefined;
+
+  let resolvedTargetRev: string | null | undefined;
+  if (targetRevEdited) {
+    resolvedTargetRev = targetRev ? money(targetRev).toDecimalPlaces(0).times(12).toFixed(0) : null;
+  } else if (existing?.targetRevenueVnd !== undefined && existing.targetRevenueVnd !== null) {
+    resolvedTargetRev = existing.targetRevenueVnd;
+  }
+
+  let resolvedTargetPct: string | null | undefined;
+  if (targetPctEdited) {
+    resolvedTargetPct = targetPct || null;
+  } else if (
+    existing?.targetPayrollPctOfRevenue !== undefined &&
+    existing.targetPayrollPctOfRevenue !== null
+  ) {
+    resolvedTargetPct = existing.targetPayrollPctOfRevenue;
+  }
+
+  const employerBurdenIncluded = existing?.employerBurdenIncluded ?? true;
+  const note = existing?.note ?? undefined;
 
   return {
     payload: {
@@ -160,9 +204,10 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
       periodMonth: null,
       scopeType: 'org',
       payrollCapVnd: annualCapVnd,
-      ...(annualTargetRevVnd !== undefined ? { targetRevenueVnd: annualTargetRevVnd } : {}),
+      ...(resolvedTargetRev !== undefined ? { targetRevenueVnd: resolvedTargetRev } : {}),
       ...(resolvedTargetPct !== undefined ? { targetPayrollPctOfRevenue: resolvedTargetPct } : {}),
-      employerBurdenIncluded: true,
+      employerBurdenIncluded,
+      ...(note !== undefined ? { note } : {}),
     },
     monthlyCapVnd: monthlyCapDecimal.toFixed(0),
     sourceKind,
@@ -170,17 +215,39 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
 }
 
 /**
+ * Extracts the kept monthly cap from a skipped `seedBaseline` result (`plans[0]`).
+ * When `seedBaseline` skips an existing annual plan, `baselineMonthlyCapVnd` carries the newly computed
+ * proposed baseline while `plans[0].payrollCapVnd` holds the kept annual (or monthly) cap.
+ */
+export function keptMonthlyCapFromSeedResult(
+  res: Pick<HrBudgetPlanSeedBaselineResult, 'plans' | 'baselineMonthlyCapVnd'>,
+): string {
+  const existing = res.plans[0];
+  if (!existing) return res.baselineMonthlyCapVnd;
+  if (existing.periodMonth === null) {
+    return money(existing.payrollCapVnd).div(12).toDecimalPlaces(0).toFixed(0);
+  }
+  return money(existing.payrollCapVnd).toDecimalPlaces(0).toFixed(0);
+}
+
+/**
  * Builds the `hr.budget.plan.seedBaseline` payload.
  * Defaults to `overwriteExisting: false` so an accidental click never wipes an existing plan;
- * on explicit overwrite confirmation, forwards existing revenue targets (converted to monthly) so
- * the server does not replace saved `target_revenue_vnd` or `target_payroll_pct_of_revenue` with NULL.
+ * on explicit overwrite confirmation, forwards existing revenue targets (converted to monthly),
+ * `employerBurdenIncluded`, and `note` so saved plan metadata is never wiped to NULL.
  */
 export function buildSeedBaselineInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
   overwriteExisting?: boolean | undefined;
   fallbackMonthlyCapVnd?: string | undefined;
-  existingPlan?: Pick<HrBudgetPlanView, 'targetRevenueVnd' | 'targetPayrollPctOfRevenue'> | null | undefined;
+  existingPlan?:
+    | Pick<
+        HrBudgetPlanView,
+        'targetRevenueVnd' | 'targetPayrollPctOfRevenue' | 'employerBurdenIncluded' | 'note'
+      >
+    | null
+    | undefined;
 }): HrBudgetPlanSeedBaseline {
   const existing = params.existingPlan ?? null;
   const existingMonthlyRev = existing?.targetRevenueVnd
@@ -188,6 +255,8 @@ export function buildSeedBaselineInput(params: {
     : undefined;
   const existingTargetPct = existing?.targetPayrollPctOfRevenue ?? undefined;
   const fallbackCap = params.fallbackMonthlyCapVnd?.trim() || undefined;
+  const employerBurdenIncluded = existing?.employerBurdenIncluded ?? true;
+  const note = existing?.note ?? undefined;
 
   return {
     ...(params.legalEntityId ? { legalEntityId: params.legalEntityId } : {}),
@@ -196,7 +265,8 @@ export function buildSeedBaselineInput(params: {
     ...(existingMonthlyRev !== undefined ? { targetRevenueVnd: existingMonthlyRev } : {}),
     ...(existingTargetPct !== undefined ? { targetPayrollPctOfRevenue: existingTargetPct } : {}),
     ...(fallbackCap !== undefined ? { fallbackMonthlyCapVnd: fallbackCap } : {}),
-    employerBurdenIncluded: true,
+    employerBurdenIncluded,
+    ...(note !== undefined ? { note } : {}),
     overwriteExisting: params.overwriteExisting ?? false,
   };
 }
@@ -380,7 +450,9 @@ export function HrPayrollBudgetPlannerPanel({
   const [targetRevenueInput, setTargetRevenueInput] = useState('');
   const [targetPctInput, setTargetPctInput] = useState('');
   const [manualCapInput, setManualCapInput] = useState('');
-  const [capFormDirty, setCapFormDirty] = useState(false);
+  const [manualCapEdited, setManualCapEdited] = useState(false);
+  const [targetRevEdited, setTargetRevEdited] = useState(false);
+  const [targetPctEdited, setTargetPctEdited] = useState(false);
   const [seedNotice, setSeedNotice] = useState<HrBudgetPlanSeedBaselineResult | null>(null);
   const [exportNotice, setExportNotice] = useState<{ filename: string; sheets: readonly string[] } | null>(null);
   const [briefResult, setBriefResult] = useState<HrBudgetBriefResult | null>(briefOverride ?? null);
@@ -398,6 +470,15 @@ export function HrPayrollBudgetPlannerPanel({
   const activeLegalEntityId = legalEntityIdProp ?? selectedEntityId;
   const monthValid = MONTH_RE.test(startMonth);
   const fiscalYear = monthValid ? Number.parseInt(startMonth.slice(0, 4), 10) : Number.parseInt(vietnamToday().slice(0, 4), 10);
+  const activeScopeRef = useRef({ entityId: activeLegalEntityId, fiscalYear });
+  activeScopeRef.current = { entityId: activeLegalEntityId, fiscalYear };
+  const capFormDirty = manualCapEdited || targetRevEdited || targetPctEdited;
+
+  const resetCapEditedFlags = () => {
+    setManualCapEdited(false);
+    setTargetRevEdited(false);
+    setTargetPctEdited(false);
+  };
 
   // Keep entity-scoped selectors, notices, and cap form clean when legal entity or fiscal year changes.
   useEffect(() => {
@@ -405,7 +486,7 @@ export function HrPayrollBudgetPlannerPanel({
     setHcBranchId('');
     setSeedNotice(null);
     setExportNotice(null);
-    setCapFormDirty(false);
+    resetCapEditedFlags();
   }, [activeLegalEntityId, fiscalYear]);
 
   // Invalidate any displayed or in-flight Ly brief whenever forecast inputs change.
@@ -493,6 +574,10 @@ export function HrPayrollBudgetPlannerPanel({
 
   const data = forecastOverride ?? forecastQ.data;
   const plansData = plansOverride ?? plansQ.data;
+  const plansReady =
+    plansOverride !== undefined ||
+    forecastOverride !== undefined ||
+    (plansQ.isSuccess && !plansQ.isFetching);
   const existingAnnualOrgPlan =
     (plansData?.plans ?? []).find(
       (p) => p.scopeType === 'org' && p.periodMonth === null && p.status === 'active',
@@ -533,7 +618,11 @@ export function HrPayrollBudgetPlannerPanel({
   const seedFromPayrollMut = useMutation({
     onMutate: () => {
       setSeedNotice(null);
-      return { startedOrg: getCurrentOrg() };
+      return {
+        startedOrg: getCurrentOrg(),
+        startedEntityId: activeLegalEntityId,
+        startedYear: fiscalYear,
+      };
     },
     mutationFn: (opts?: { overwriteExisting?: boolean }) => {
       const normalizedManualCap = manualCapInput.trim()
@@ -550,11 +639,18 @@ export function HrPayrollBudgetPlannerPanel({
       );
     },
     onSuccess: async (res, _vars, ctx) => {
-      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (
+        ctx &&
+        (ctx.startedOrg !== getCurrentOrg() ||
+          ctx.startedEntityId !== activeScopeRef.current.entityId ||
+          ctx.startedYear !== activeScopeRef.current.fiscalYear)
+      ) {
+        return;
+      }
       setSeedNotice(res);
       if (res.createdCount + res.updatedCount > 0) {
         setShowCapForm(false);
-        setCapFormDirty(false);
+        resetCapEditedFlags();
       }
       await refreshBudgetQueries();
     },
@@ -563,7 +659,11 @@ export function HrPayrollBudgetPlannerPanel({
   const saveCapMut = useMutation({
     onMutate: () => {
       setSeedNotice(null);
-      return { startedOrg: getCurrentOrg() };
+      return {
+        startedOrg: getCurrentOrg(),
+        startedEntityId: activeLegalEntityId,
+        startedYear: fiscalYear,
+      };
     },
     mutationFn: async () => {
       const cleanRevenue = targetRevenueInput.trim()
@@ -580,6 +680,9 @@ export function HrPayrollBudgetPlannerPanel({
         manualMonthlyCapVnd: cleanManualCap || undefined,
         targetMonthlyRevenueVnd: cleanRevenue || undefined,
         targetPayrollPctOfRevenue: cleanPct || undefined,
+        manualCapEdited,
+        targetRevEdited,
+        targetPctEdited,
         existingPlan: existingAnnualOrgPlan,
       });
 
@@ -597,10 +700,17 @@ export function HrPayrollBudgetPlannerPanel({
       };
     },
     onSuccess: async (res, _vars, ctx) => {
-      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (
+        ctx &&
+        (ctx.startedOrg !== getCurrentOrg() ||
+          ctx.startedEntityId !== activeScopeRef.current.entityId ||
+          ctx.startedYear !== activeScopeRef.current.fiscalYear)
+      ) {
+        return;
+      }
       setSeedNotice(res);
       setShowCapForm(false);
-      setCapFormDirty(false);
+      resetCapEditedFlags();
       await refreshBudgetQueries();
     },
   });
@@ -736,6 +846,7 @@ export function HrPayrollBudgetPlannerPanel({
   const pctInputValid = !hasPctInput || cleanPct !== '';
   const manualCapInputValid = !hasManualCapInput || (cleanManualCap !== '' && NON_NEGATIVE_MONEY_RE.test(cleanManualCap));
   const canSaveCap =
+    plansReady &&
     revenueInputValid &&
     pctInputValid &&
     manualCapInputValid &&
@@ -943,7 +1054,8 @@ export function HrPayrollBudgetPlannerPanel({
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })
                   : t('seedKeptExisting', {
-                      cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      keptCap: f.money(keptMonthlyCapFromSeedResult(seedNotice), 'VND'),
+                      proposedCap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
                     })}
               </span>
               {seedNotice.createdCount + seedNotice.updatedCount === 0 && (
@@ -952,8 +1064,12 @@ export function HrPayrollBudgetPlannerPanel({
                   size="sm"
                   variant="outline"
                   className={PHONE_TARGET}
+                  disabled={!plansReady}
                   loading={seedFromPayrollMut.isPending}
-                  onClick={() => seedFromPayrollMut.mutate({ overwriteExisting: true })}
+                  onClick={() => {
+                    if (!plansReady) return;
+                    seedFromPayrollMut.mutate({ overwriteExisting: true });
+                  }}
                   data-testid="hr-budget-seed-confirm-overwrite"
                 >
                   {t('onboarding.confirmOverwriteBtn')}
@@ -986,6 +1102,10 @@ export function HrPayrollBudgetPlannerPanel({
               </Button>
             </div>
 
+            {plansQ.error && !isForbiddenQueryError(plansQ.error) && (
+              <LoadError error={plansQ.error} refetch={plansQ.refetch} isFetching={plansQ.isFetching} />
+            )}
+
             {seedFromPayrollMut.error && <ErrorText>{errorMessage(seedFromPayrollMut.error)}</ErrorText>}
 
             <form onSubmit={handleSaveCapSubmit} className="grid gap-3 border-t border-border pt-3 sm:grid-cols-3">
@@ -999,7 +1119,7 @@ export function HrPayrollBudgetPlannerPanel({
                   inputMode="decimal"
                   value={targetRevenueInput}
                   onChange={(e) => {
-                    setCapFormDirty(true);
+                    setTargetRevEdited(true);
                     setTargetRevenueInput(e.target.value);
                   }}
                   placeholder={t('onboarding.targetRevenuePlaceholder')}
@@ -1017,7 +1137,7 @@ export function HrPayrollBudgetPlannerPanel({
                   inputMode="decimal"
                   value={targetPctInput}
                   onChange={(e) => {
-                    setCapFormDirty(true);
+                    setTargetPctEdited(true);
                     setTargetPctInput(e.target.value);
                   }}
                   placeholder="25"
@@ -1035,7 +1155,7 @@ export function HrPayrollBudgetPlannerPanel({
                   inputMode="decimal"
                   value={manualCapInput}
                   onChange={(e) => {
-                    setCapFormDirty(true);
+                    setManualCapEdited(true);
                     setManualCapInput(e.target.value);
                   }}
                   placeholder={t('onboarding.manualCapPlaceholder')}

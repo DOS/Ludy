@@ -120,6 +120,7 @@ const {
   HrPayrollRunBudgetAdvisoryBanner,
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
+  keptMonthlyCapFromSeedResult,
   normalizeBudgetPctInput,
   visibleBudgetSplitViews,
 } = await import('../src/components/hr-payroll-budget-planner-panel.tsx');
@@ -791,6 +792,20 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(multiRoleHtml).toContain('Approved 3');
     expect(multiRoleHtml).not.toMatch(/VND|₫|gross|salary|payrollCap/i);
 
+    // Multi-entity strip keeps entity selector mounted even if the selected entity's query fails.
+    const multiEntityErrorHtml = renderWithLocale(
+      <HrHeadcountQuotaStrip
+        enabled={true}
+        errorOverride={new Error('network error')}
+        entitiesOverride={[
+          { id: LE_ID, name: 'Ludy VN' },
+          { id: '00000000-0000-7000-8000-000000009002', name: 'Ludy Studio' },
+        ]}
+      />,
+      'en',
+    );
+    expect(multiEntityErrorHtml).toContain('data-testid="hr-headcount-quota-entity-select"');
+
     // Overlapping org + department scopes must not double-count org active on top of department active.
     const overlappingOrgAndDept = summarizeHeadcountSlots([
       {
@@ -1041,14 +1056,19 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       sourceKind: 'target_revenue_pct',
     });
 
-    // Cap-only edit on an existing plan preserves saved annual targetRevenueVnd and targetPayrollPctOfRevenue
+    // Cap-only edit on an existing plan preserves saved targets, employerBurdenIncluded, and note
     const capOnlyEdit = buildAnnualOrgBudgetUpsertInput({
       legalEntityId: LE_ID,
       fiscalYear: 2026,
       manualMonthlyCapVnd: '80000000',
+      manualCapEdited: true,
+      targetRevEdited: false,
+      targetPctEdited: false,
       existingPlan: {
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '40',
+        employerBurdenIncluded: false,
+        note: 'Gross-only cap',
       },
     });
     expect(capOnlyEdit).toEqual({
@@ -1060,13 +1080,66 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
         payrollCapVnd: '960000000',
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '40',
-        employerBurdenIncluded: true,
+        employerBurdenIncluded: false,
+        note: 'Gross-only cap',
       },
       monthlyCapVnd: '80000000',
       sourceKind: 'manual_cap',
     });
 
-    // Seed baseline defaults to overwriteExisting: false and preserves existing targets on overwrite
+    // Target-only edit on an existing plan (changing 25% -> 20% while prefilled cap was 75M) derives new 60M cap
+    const targetOnlyEdit = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      manualMonthlyCapVnd: '75000000',
+      targetMonthlyRevenueVnd: '300000000',
+      targetPayrollPctOfRevenue: '20',
+      manualCapEdited: false,
+      targetRevEdited: false,
+      targetPctEdited: true,
+      existingPlan: {
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+        note: null,
+      },
+    });
+    expect(targetOnlyEdit).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '720000000',
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '20',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '60000000',
+      sourceKind: 'target_revenue_pct',
+    });
+
+    // Explicitly clearing a saved target sends null instead of restoring the old value
+    const clearTargetEdit = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      manualMonthlyCapVnd: '80000000',
+      targetMonthlyRevenueVnd: '',
+      targetPayrollPctOfRevenue: '',
+      manualCapEdited: true,
+      targetRevEdited: true,
+      targetPctEdited: true,
+      existingPlan: {
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+        note: null,
+      },
+    });
+    expect(clearTargetEdit.payload.targetRevenueVnd).toBeNull();
+    expect(clearTargetEdit.payload.targetPayrollPctOfRevenue).toBeNull();
+
+    // Seed baseline defaults to overwriteExisting: false and preserves existing targets, burden flag, and note on overwrite
     const defaultSeed = buildSeedBaselineInput({
       legalEntityId: LE_ID,
       fiscalYear: 2026,
@@ -1086,6 +1159,8 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       existingPlan: {
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '30',
+        employerBurdenIncluded: false,
+        note: 'Board cap',
       },
     });
     expect(overwriteSeed).toEqual({
@@ -1094,9 +1169,40 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       mode: 'annual_org',
       targetRevenueVnd: '300000000',
       targetPayrollPctOfRevenue: '30',
-      employerBurdenIncluded: true,
+      employerBurdenIncluded: false,
+      note: 'Board cap',
       overwriteExisting: true,
     });
+
+    // When skipped seed returns existing annual 1.2B plan (100M/mo) alongside 75M/mo proposed baseline,
+    // keptMonthlyCapFromSeedResult extracts 100M/mo (not the 75M proposed replacement).
+    expect(
+      keptMonthlyCapFromSeedResult({
+        baselineMonthlyCapVnd: '75000000',
+        plans: [
+          {
+            id: SLOT_1,
+            legalEntityId: LE_ID,
+            fiscalYear: 2026,
+            periodMonth: null,
+            scopeType: 'org',
+            departmentId: null,
+            departmentName: null,
+            workLocationId: null,
+            workLocationName: null,
+            payrollCapVnd: '1200000000',
+            targetRevenueVnd: null,
+            targetPayrollPctOfRevenue: null,
+            employerBurdenIncluded: true,
+            status: 'active',
+            note: null,
+            createdBy: null,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    ).toBe('100000000');
   });
 
   it('enforces exact VI/EN key & placeholder parity, zero em/en dashes, and #1210 Vy-only compliance', () => {

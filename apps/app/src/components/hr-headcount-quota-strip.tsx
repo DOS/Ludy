@@ -19,7 +19,9 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { scrollAndHighlightTarget } from './hr/hr-scroll-arrival.ts';
+import { LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatSignedVnd } from './hr-hire-simulator-drawer.tsx';
@@ -257,11 +259,13 @@ export function HrHeadcountQuotaStrip({
   }, [data, id, scrollOnReady]);
 
   if (!enabled) return null;
-  if (queryError && isForbiddenSlotError(queryError)) return null;
-  if (!data || (data.slots.length === 0 && !canSwitchEntities)) return null;
+  if (queryError && isForbiddenSlotError(queryError) && !canSwitchEntities) return null;
+  if (!canSwitchEntities && (!data || data.slots.length === 0)) return null;
 
-  const summary = summarizeHeadcountSlots(data.slots);
-  const scopeGroups = groupHeadcountSlotsByScope(data.slots);
+  const isLoadingSlots = dataOverride === undefined && errorOverride === undefined && slotsQ.isLoading;
+  const slots = data?.slots ?? [];
+  const summary = summarizeHeadcountSlots(slots);
+  const scopeGroups = groupHeadcountSlotsByScope(slots);
 
   return (
     <Card
@@ -275,9 +279,9 @@ export function HrHeadcountQuotaStrip({
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
           <Badge variant="outline" data-testid="hr-headcount-quota-year">
-            {t('fiscalYearBadge', { year: String(data.fiscalYear) })}
+            {t('fiscalYearBadge', { year: String(data?.fiscalYear ?? resolvedYear) })}
           </Badge>
-          {data.slots.length > 0 && (
+          {slots.length > 0 && (
             <Badge variant={slotBadgeVariant(summary.remainingSlots)} data-testid="hr-headcount-quota-status">
               {summary.remainingSlots < 0
                 ? t('statusExceeded', { count: String(Math.abs(summary.remainingSlots)) })
@@ -296,7 +300,7 @@ export function HrHeadcountQuotaStrip({
               <NativeSelect
                 id={`${id}-entity`}
                 className={PHONE_SELECT}
-                value={activeEntityId || data.legalEntityId || entities[0]?.id || ''}
+                value={activeEntityId || data?.legalEntityId || entities[0]?.id || ''}
                 onChange={(e) => setSelectedEntityId(e.target.value)}
                 data-testid="hr-headcount-quota-entity-select"
               >
@@ -308,15 +312,30 @@ export function HrHeadcountQuotaStrip({
               </NativeSelect>
             </div>
           )}
-          <span className="text-xs text-muted-foreground">
-            {t('scopeRoleHint', {
-              scope: data.scopeRole === 'admin' ? t('scopeAdmin') : t('scopeManager'),
-            })}
-          </span>
+          {data && (
+            <span className="text-xs text-muted-foreground">
+              {t('scopeRoleHint', {
+                scope: data.scopeRole === 'admin' ? t('scopeAdmin') : t('scopeManager'),
+              })}
+            </span>
+          )}
         </div>
       </div>
 
-      {data.slots.length === 0 ? (
+      {isLoadingSlots ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-busy="true">
+          <Skeleton className="h-14 w-full rounded-lg" />
+          <Skeleton className="h-14 w-full rounded-lg" />
+          <Skeleton className="h-14 w-full rounded-lg" />
+          <Skeleton className="h-14 w-full rounded-lg" />
+        </div>
+      ) : queryError ? (
+        isForbiddenSlotError(queryError) ? (
+          <p className="text-xs text-muted-foreground">{t('emptyEntitySlots')}</p>
+        ) : (
+          <LoadError error={queryError} refetch={slotsQ.refetch} isFetching={slotsQ.isFetching} />
+        )
+      ) : slots.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('emptyEntitySlots')}</p>
       ) : (
         <>
