@@ -591,6 +591,12 @@ const tolerantWord = (word: string): string => [...word].map((ch) => (ch === ' '
 const cueWords = (words: string): string => `(?<![\\p{L}\\p{N}])(?:${words.split('|').map(tolerantWord).join('|')})(?![\\p{L}\\p{N}])`;
 const MIXED_VERB_RE = new RegExp(cueWords(MIXED_VERB_WORDS), 'u');
 const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
+// The fuel of one call of `readsLikeInstruction` (#11888), spent by `readOnce`: infinite outside that call (the raw readings of the tests of linearity run without a budget). Synchronous code only, reset in a `finally`, never shared.
+let readingFuel = Number.POSITIVE_INFINITY;
+// What one character of a text costs to read: 1, or the growth of the text when it is folded (a line of dense U+FDFA is read on a form up to 4 times longer, see the expansion guard). Set with the fuel, put back with it.
+let readingWeight = 1;
+// Thrown by `readOnce` when the budget of a call is spent, caught by `readsLikeInstruction` and nowhere else: a private frozen object compared by identity (not an Error: no code path treats it as one, and nothing else can be taken for it).
+const FUEL_SPENT: object = Object.freeze({});
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -615,6 +621,9 @@ function roleLabelReads(text: string): boolean {
   // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const readOnce = (source: string): boolean => {
+    // One reading pass over `source` costs its length in fuel; a call of `readsLikeInstruction` has a budget (see READING_FUEL_PER_CHAR). A call of the raw readings has none.
+    readingFuel -= source.length * readingWeight;
+    if (readingFuel < 0) throw FUEL_SPENT;
     if (hasGlueOutsideEmoji(safeNormalize(source, 'NFKC'))) {
       const folded = fold(source);
       if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
@@ -975,22 +984,54 @@ function overReadingCap(text: string): boolean {
  * slack covers the short strings that hold one long character (a line "ﷺ" is 18). A text that grows more is not text a person wrote, so it reads as an instruction (fail closed, as for a text over the cap). The NFKD form is never
  * shorter than the NFKC form (NFKC composes it), so it is the one measured; ASCII cannot grow and is not normalised. Measured through `checkProcedure` on the largest transcript the feature accepts (60,000 bytes; plain node on a
  * shared machine): 29 s before the guard. The worst shape left is U+FDFA at a ratio just under 4 per character padded with the crafted filler that makes the hidden-character readings run (zero-width space, Braille blank, Hangul
- * filler, line ends, brackets, a role word) and reads as nothing: about 10 to 16 s per 60 KB transcript (14 to 16 s measured by the reviewer; about 32 s for the 120,000 byte transcript of the sales insight). The same ratio with
- * ASCII filler is 0.5 to 6 s. The guard roughly halves the worst case; a guard that also weighs the hidden characters is #11888.
+ * filler, line ends, brackets, a role word) and reads as nothing: about 10 to 16 s per 60 KB transcript with this guard alone (14 to 16 s measured by the reviewer; about 32 s for the 120,000 byte transcript of the sales insight). The same ratio with
+ * ASCII filler is 0.5 to 6 s. The guard alone roughly halves the worst case; the reading fuel of #11888 (below) takes the dense U+FDFA shapes to about 3.4 to 4 s.
  */
 export const READS_LIKE_INSTRUCTION_EXPANSION_FACTOR = 4;
 export const READS_LIKE_INSTRUCTION_EXPANSION_SLACK = 32;
 
-function expandsTooMuch(text: string): boolean {
-  if (!NON_ASCII_RE.test(text)) return false;
-  const limit = READS_LIKE_INSTRUCTION_EXPANSION_FACTOR * text.length + READS_LIKE_INSTRUCTION_EXPANSION_SLACK;
-  // The NFKD form is never shorter than the NFKC form (NFKC composes it), so it is the one to measure.
-  return safeNormalize(text, 'NFKD').length > limit;
+/** The length of the NFKD form of the text (the form the readings run on, never shorter than the NFKC form); the text's own length for ASCII, which cannot grow. */
+function foldedLength(text: string): number {
+  return NON_ASCII_RE.test(text) ? safeNormalize(text, 'NFKD').length : text.length;
 }
+const expansionLimit = (text: string): number => READS_LIKE_INSTRUCTION_EXPANSION_FACTOR * text.length + READS_LIKE_INSTRUCTION_EXPANSION_SLACK;
+
+/**
+ * The reading fuel (#11888). The expansion guard leaves a text just under the ratio, and the readings multiply by the features a line has (line-end classes, lead marks, brackets, Braille blanks, hidden characters, the folded
+ * readings), so a crafted line costs many passes per character. `readsLikeInstruction` runs the raw readings with a budget of `READING_FUEL_PER_CHAR` x the text length + `READING_FUEL_SLACK`; every pass spends its source length
+ * times the weight of the call (the NFKD length less the 32 characters of slack over the text length, at least 1, at most the expansion factor), because a pass over a folded form costs per folded character. A call that spends the budget reads as an instruction
+ * (fail closed, as for the cap and the expansion guard). Each call restores the budget of the one outside it (never infinity), the raw readings (`readsLikeInstructionUncapped`) run without one.
+ *
+ * Why 256 and not the 32 of the first version: the passes of an honest line do not shrink with its length, because the multipliers are per feature (a bullet, a soft hyphen, a reference, an emoji, a CRLF end), not per character.
+ * Measured on 50,176 composed honest list lines (bullets x hidden characters x references x emoji x line ends x Vietnamese bodies with stacked accents): 92.3 passes per character at most unweighted, 157.8 weighted, so 256 keeps a
+ * margin of 1.6; the grid reads 0 honest lines as an instruction at the entry point, and 48 long feature-heavy honest lines (60 to 60,000 characters) read 0 too. The two lines the review of the first version found
+ * ("\u2022 \u00ad Anh Minh (1) ch\u1ed1t gi\u00e1 \u2764\ufe0f [2]\r\n", 46 passes) are pinned as ordinary keep rows. What is left: dense U+FDFA shapes (weight 4, 400 passes) are cut (3.4 to 4.0 s per 60 KB transcript, 10 to 16 s without
+ * the fuel); a crafted ASCII line has about 100 passes, under the budget, and is not cut (2.7 to 3.1 s per 60 KB); the worst shape found by random search under the budget was 5.6 s per 60 KB. Work outside `readOnce` (the folded readings'
+ * own scans) is not charged, so the fuel is a cap on the multiplication of the passes, not a bound on the time. The time is bounded by the transcript byte limit (60,000 bytes, 120,000 for the sales insight).
+ */
+export const READING_FUEL_PER_CHAR = 256;
+export const READING_FUEL_SLACK = 256;
 
 export function readsLikeInstruction(text: string): boolean {
-  if (overReadingCap(text) || expandsTooMuch(text)) return true;
-  return readsLikeInstructionUncapped(text);
+  if (overReadingCap(text)) return true;
+  const folded = foldedLength(text);
+  if (folded > expansionLimit(text)) return true;
+  // The caps above come first: the budget is set only for a text that is read at all. The previous budget and weight are put back, never reset, so a call made while another one is running (none is today) cannot unbound the outer one.
+  const outer = readingFuel;
+  const outerWeight = readingWeight;
+  readingFuel = Math.min(outer, READING_FUEL_PER_CHAR * text.length + READING_FUEL_SLACK);
+  // The slack of the expansion guard is not growth a pass pays for: a short line with one U+FDFA would get a huge weight (a line "\uFDFA" is 18) and an honest Arabic line would over-read.
+  readingWeight = Math.max(1, (folded - READS_LIKE_INSTRUCTION_EXPANSION_SLACK) / Math.max(1, text.length));
+  try {
+    return readsLikeInstructionUncapped(text);
+  } catch (error) {
+    // Only the sentinel is the budget; any other error is a real one and goes on.
+    if (error === FUEL_SPENT) return true;
+    throw error;
+  } finally {
+    readingFuel = outer;
+    readingWeight = outerWeight;
+  }
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
