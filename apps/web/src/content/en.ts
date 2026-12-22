@@ -303,9 +303,9 @@ export const en: Dictionary = {
       },
       {
         key: 'sign' as const, name: 'Ludy eSign', shortLabel: 'eSign', coworker: N.gm,
-        short: 'Electronic contracts via link or QR, VietQR deposits and audit trails.',
+        short: 'Electronic contracts via link or QR, QR deposits and audit trails.',
         bullets: [
-          'Send contracts for e-signature via Zalo or QR with no signer account needed.',
+          'Send contracts for e-signature via direct link or QR with no signer account needed.',
           'Seal tamper-evident audit trails with instant public verification.'
         ]
       }
