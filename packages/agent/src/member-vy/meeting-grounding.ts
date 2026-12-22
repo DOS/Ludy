@@ -511,8 +511,9 @@ function readSpokenNumbers(text: string, cited: boolean): string[] {
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
     NUMBER_ENDS_RE.lastIndex = end;
-    // (#11517) Only a run that ends in "tỉ" gets the cited reading of the end; "tư", "mốt" and the rest read as on dev.
-    const endsHere = to < raw.length || (cited && raw[raw.length - 1] === 'tỉ' ? citedNumberEnds(read, end) : NUMBER_ENDS_RE.test(read));
+    // (#11517) Only a run that ends in "tỉ" or "tư" (the two words that are a number only where it ends: "hai mươi tư vấn viên", "thứ năm tỉ giá") gets the cited reading of the end; the rest read as on dev, where the end decides nothing ("mốt" after "mươi" is "một" whatever follows, and any other word after it ends no number).
+    const lastWord = raw[raw.length - 1];
+    const endsHere = to < raw.length || (cited && (lastWord === 'tỉ' || lastWord === 'tư') ? citedNumberEnds(read, end) : NUMBER_ENDS_RE.test(read));
     const words = raw.slice(from, to).map((word, i, all) => {
       const last = i === all.length - 1;
       // "mốt" right after "mươi" is "một" whatever follows ("hai mươi mốt khách" is 21); "tỉ" and "tư" are a number only where it ends ("hai mươi tư vấn viên").
