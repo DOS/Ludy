@@ -36910,7 +36910,7 @@ export const en = {
         selectedCount: 'Selected {count}/{max}',
         submittingBtn: 'Assigning...',
         confirmBtn: 'Assign {count} item(s)',
-        cappedNotice: 'Showing untagged items from the newest {max} records per cost type. Older records beyond this window can be tagged directly in their respective section.',
+        cappedNotice: 'Showing untagged items from the newest {max} records per cost type. Tag older records directly in each section.',
       },
     },
     workOrders: {

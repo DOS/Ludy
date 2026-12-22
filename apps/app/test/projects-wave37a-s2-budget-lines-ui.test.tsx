@@ -103,6 +103,22 @@ vi.mock('@ludy/ui/components/dialog', () => ({
   DialogFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
     <div {...rest}>{children}</div>
   ),
+  DialogClose: ({
+    children,
+    render,
+    ...rest
+  }: {
+    children?: ReactNode;
+    render?: ReactNode;
+    [key: string]: unknown;
+  }) =>
+    render ? (
+      <div {...rest}>{children}</div>
+    ) : (
+      <button type="button" {...rest}>
+        {children}
+      </button>
+    ),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -536,7 +552,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await domHarness.cleanup();
+  await domHarness.teardownScopedDom();
 });
 
 describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11827)', () => {

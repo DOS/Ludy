@@ -386,8 +386,12 @@ function validateLineDraft(
   } else if (qty === '' || rate === '') {
     return 'amountRequiredError';
   }
-  if (isEditing && revised !== '') {
-    if (!NON_NEGATIVE_MONEY_4_RE.test(revised) || money(revised).greaterThan(AMOUNT_MAX_DEC)) {
+  if (isEditing) {
+    if (
+      revised === '' ||
+      !NON_NEGATIVE_MONEY_4_RE.test(revised) ||
+      money(revised).greaterThan(AMOUNT_MAX_DEC)
+    ) {
       return 'revisedAmountInvalidError';
     }
   }
@@ -426,6 +430,7 @@ function ProjectBudgetLineFormDialog({
   const idempotencyRef = useRef(createTimeEntryIdempotencyTracker());
 
   const [draft, setDraft] = useState<BudgetLineFormDraft>(() => initialLineDraft(editingLine));
+  const [revisedTouched, setRevisedTouched] = useState(false);
   const [validationError, setValidationError] = useState<{
     key: BudgetLineFormValidationKey;
     seq: number;
@@ -448,6 +453,7 @@ function ProjectBudgetLineFormDialog({
     if (!open) return;
     idempotencyRef.current.rotate();
     setDraft(initialLineDraft(editingLine));
+    setRevisedTouched(false);
     setValidationError(null);
     resetCreate();
     resetUpdate();
@@ -463,9 +469,9 @@ function ProjectBudgetLineFormDialog({
   const submitting = createMutation.isPending || updateMutation.isPending;
   const mutationError = createMutation.error ?? updateMutation.error;
 
-  const computedPreview = useMemo(() => {
-    const qty = draft.plannedQuantity.trim();
-    const rate = draft.plannedUnitRate.trim();
+  const computeProduct = (rawQty: string, rawRate: string): string | null => {
+    const qty = rawQty.trim();
+    const rate = rawRate.trim();
     if (!POSITIVE_QTY_6_RE.test(qty) || !NON_NEGATIVE_MONEY_4_RE.test(rate)) return null;
     try {
       const product = money(qty).mul(money(rate)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
@@ -476,7 +482,17 @@ function ProjectBudgetLineFormDialog({
     } catch {
       return null;
     }
-  }, [draft.plannedQuantity, draft.plannedUnitRate]);
+  };
+
+  const computedPreview = useMemo(
+    () => computeProduct(draft.plannedQuantity, draft.plannedUnitRate),
+    [draft.plannedQuantity, draft.plannedUnitRate],
+  );
+
+  const shouldMirrorRevisedFromPlanned =
+    editingLine !== null &&
+    !revisedTouched &&
+    editingLine.revisedAmount === editingLine.plannedAmount;
 
   const willRecomputeFromQtyRate = useMemo(() => {
     if (computedPreview === null) return false;
@@ -569,7 +585,7 @@ function ProjectBudgetLineFormDialog({
           patch.plannedAmount = planned;
         }
       }
-      if (revisedChanged && revised !== '') {
+      if (revisedTouched || (revisedChanged && !shouldMirrorRevisedFromPlanned)) {
         patch.revisedAmount = revised;
       }
       if (alertThresholdPct !== editingLine.alertThresholdPct) {
@@ -739,9 +755,21 @@ function ProjectBudgetLineFormDialog({
                   placeholder={t('form.quantityPlaceholder')}
                   aria-invalid={errKey === 'quantityInvalidError' || undefined}
                   aria-describedby={errKey === 'quantityInvalidError' ? errId : undefined}
-                  onChange={(e) =>
-                    updateDraft((prev) => ({ ...prev, plannedQuantity: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextQty = e.target.value;
+                    updateDraft((prev) => {
+                      const next: BudgetLineFormDraft = { ...prev, plannedQuantity: nextQty };
+                      if (
+                        shouldMirrorRevisedFromPlanned &&
+                        (prev.plannedAmount.trim() === '' ||
+                          prev.plannedAmount.trim() === editingLine.plannedAmount.trim())
+                      ) {
+                        const prod = computeProduct(nextQty, prev.plannedUnitRate);
+                        if (prod !== null) next.revisedAmount = prod;
+                      }
+                      return next;
+                    });
+                  }}
                   className="min-h-11 text-xs tabular-nums"
                 />
               </div>
@@ -758,9 +786,21 @@ function ProjectBudgetLineFormDialog({
                   placeholder={t('form.unitRatePlaceholder')}
                   aria-invalid={errKey === 'unitRateInvalidError' || undefined}
                   aria-describedby={errKey === 'unitRateInvalidError' ? errId : undefined}
-                  onChange={(e) =>
-                    updateDraft((prev) => ({ ...prev, plannedUnitRate: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextRate = e.target.value;
+                    updateDraft((prev) => {
+                      const next: BudgetLineFormDraft = { ...prev, plannedUnitRate: nextRate };
+                      if (
+                        shouldMirrorRevisedFromPlanned &&
+                        (prev.plannedAmount.trim() === '' ||
+                          prev.plannedAmount.trim() === editingLine.plannedAmount.trim())
+                      ) {
+                        const prod = computeProduct(prev.plannedQuantity, nextRate);
+                        if (prod !== null) next.revisedAmount = prod;
+                      }
+                      return next;
+                    });
+                  }}
                   className="min-h-11 text-xs tabular-nums"
                 />
               </div>
@@ -789,9 +829,21 @@ function ProjectBudgetLineFormDialog({
                       ? errId
                       : undefined
                   }
-                  onChange={(e) =>
-                    updateDraft((prev) => ({ ...prev, plannedAmount: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextPlanned = e.target.value;
+                    updateDraft((prev) => {
+                      const next: BudgetLineFormDraft = { ...prev, plannedAmount: nextPlanned };
+                      if (shouldMirrorRevisedFromPlanned) {
+                        if (nextPlanned.trim() !== '') {
+                          next.revisedAmount = nextPlanned;
+                        } else {
+                          const prod = computeProduct(prev.plannedQuantity, prev.plannedUnitRate);
+                          if (prod !== null) next.revisedAmount = prod;
+                        }
+                      }
+                      return next;
+                    });
+                  }}
                   className="min-h-11 text-xs tabular-nums"
                   data-testid="budget-line-planned-amount-input"
                 />
@@ -816,9 +868,10 @@ function ProjectBudgetLineFormDialog({
                     value={draft.revisedAmount}
                     aria-invalid={errKey === 'revisedAmountInvalidError' || undefined}
                     aria-describedby={errKey === 'revisedAmountInvalidError' ? errId : undefined}
-                    onChange={(e) =>
-                      updateDraft((prev) => ({ ...prev, revisedAmount: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setRevisedTouched(true);
+                      updateDraft((prev) => ({ ...prev, revisedAmount: e.target.value }));
+                    }}
                     className="min-h-11 text-xs tabular-nums"
                     data-testid="budget-line-revised-amount-input"
                   />
@@ -1221,6 +1274,7 @@ export function ProjectBudgetLinesCard({
                 variant="outline"
                 size="sm"
                 className="min-h-11 text-xs md:min-h-8"
+                disabled={!summary}
                 onClick={() => {
                   setImportSeedRows(null);
                   setImportOpen(true);
@@ -1353,41 +1407,49 @@ export function ProjectBudgetLinesCard({
         </dl>
       )}
 
-      {(allLines.length > 0 || categoryFilter !== '' || statusFilter !== '' || includeArchived) && (
+      {(allLines.length > 0 ||
+        categoryFilter !== '' ||
+        statusFilter !== '' ||
+        includeArchived ||
+        summary !== undefined) && (
         <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect
-            aria-label={t('filterCategoryLabel')}
-            value={categoryFilter}
-            onChange={(e) =>
-              setCategoryFilter(e.target.value as '' | ProjectBudgetLineCategoryContract)
-            }
-            className="w-44 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            data-testid="budget-lines-category-filter"
-          >
-            <NativeSelectOption value="">{t('filterAllCategories')}</NativeSelectOption>
-            {PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT.map((cat) => (
-              <NativeSelectOption key={cat} value={cat}>
-                {t(`categories.${cat}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          {(allLines.length > 0 || categoryFilter !== '' || statusFilter !== '' || includeArchived) && (
+            <>
+              <NativeSelect
+                aria-label={t('filterCategoryLabel')}
+                value={categoryFilter}
+                onChange={(e) =>
+                  setCategoryFilter(e.target.value as '' | ProjectBudgetLineCategoryContract)
+                }
+                className="w-44 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                data-testid="budget-lines-category-filter"
+              >
+                <NativeSelectOption value="">{t('filterAllCategories')}</NativeSelectOption>
+                {PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT.map((cat) => (
+                  <NativeSelectOption key={cat} value={cat}>
+                    {t(`categories.${cat}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
 
-          <NativeSelect
-            aria-label={t('filterStatusLabel')}
-            value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as '' | ProjectBudgetLineDisplayStatus)
-            }
-            className="w-44 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            data-testid="budget-lines-status-filter"
-          >
-            <NativeSelectOption value="">{t('filterAllStatuses')}</NativeSelectOption>
-            {PROJECT_BUDGET_LINE_DISPLAY_STATUSES.map((st) => (
-              <NativeSelectOption key={st} value={st}>
-                {t(`statuses.${st}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+              <NativeSelect
+                aria-label={t('filterStatusLabel')}
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as '' | ProjectBudgetLineDisplayStatus)
+                }
+                className="w-44 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                data-testid="budget-lines-status-filter"
+              >
+                <NativeSelectOption value="">{t('filterAllStatuses')}</NativeSelectOption>
+                {PROJECT_BUDGET_LINE_DISPLAY_STATUSES.map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {t(`statuses.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </>
+          )}
 
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground md:min-h-8">
             <Checkbox

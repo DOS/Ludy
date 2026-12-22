@@ -497,7 +497,7 @@ export function ProjectWorkOrdersCard({
                       <Badge
                         variant="secondary"
                         className="font-mono"
-                        title={
+                        aria-label={
                           budgetLineById.has(order.budgetLineId)
                             ? `${budgetLineById.get(order.budgetLineId)!.code} - ${budgetLineById.get(order.budgetLineId)!.name}`
                             : undefined

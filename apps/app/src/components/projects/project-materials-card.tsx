@@ -2056,7 +2056,7 @@ export function ProjectMaterialsCard({
                         <Badge
                           variant="secondary"
                           className="h-5 px-1.5 font-mono text-xs"
-                          title={
+                          aria-label={
                             budgetLineById.has(item.budgetLineId)
                               ? `${budgetLineById.get(item.budgetLineId)!.code} - ${budgetLineById.get(item.budgetLineId)!.name}`
                               : undefined

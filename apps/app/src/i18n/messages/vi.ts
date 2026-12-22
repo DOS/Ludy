@@ -36885,7 +36885,7 @@ export const vi = {
         clearFileBtn: 'Xóa tệp',
         pasteLabel: 'Hoặc dán dữ liệu TSV / CSV',
         pastePlaceholder: 'BOQ-01\tDây điện thi công\tmaterials\tcuộn\t10\t500000\t5000000\t80\tĐợt 1',
-        columnsFormatHint: 'Thứ tự cột: Mã, Tên hạng mục, Nhóm chi phí, ĐVT, Khối lượng, Đơn giá, Dự toán gốc, Cảnh báo %, Ghi chú (có thể có hoặc không có dòng tiêu đề).',
+        columnsFormatHint: 'Thứ tự cột: Mã, Tên, Nhóm, ĐVT, Khối lượng, Đơn giá, Dự toán gốc, Cảnh báo %, Ghi chú (không bắt buộc dòng tiêu đề).',
         summaryTotal: '{count} dòng',
         summaryValid: '{count} hợp lệ',
         summaryInvalid: '{count} lỗi',
@@ -36934,7 +36934,7 @@ export const vi = {
         selectedCount: 'Đã chọn {count}/{max}',
         submittingBtn: 'Đang gán...',
         confirmBtn: 'Gán {count} mục',
-        cappedNotice: 'Đang hiển thị các mục chưa phân loại trong {max} bản ghi mới nhất của mỗi loại chi phí. Các bản ghi cũ hơn có thể được gắn trực tiếp tại từng mục tương ứng.',
+        cappedNotice: 'Đang hiển thị các mục chưa phân loại trong {max} bản ghi mới nhất mỗi loại. Bản ghi cũ hơn gắn trực tiếp ở từng mục.',
       },
     },
     workOrders: {
