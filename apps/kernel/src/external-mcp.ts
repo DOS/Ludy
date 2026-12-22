@@ -55,10 +55,10 @@ function defaultTransport(): ExternalMcpHttpTransport {
         overLimit: options.onTooLarge ?? 'fail',
       },
     );
-    const headers: Record<string, string | string[] | undefined> = {
-      ...(res.headers ?? {}),
-      ...(res.contentType ? { 'content-type': res.contentType } : {}),
-    };
+    const headers: Record<string, string | string[] | undefined> = res.headers ? { ...res.headers } : {};
+    if (res.contentType) {
+      headers['content-type'] = res.contentType;
+    }
     return {
       status: res.status,
       headers,
@@ -91,12 +91,12 @@ function mapExternalMcpError(error: unknown): never {
   }
   if (error instanceof EgressError) {
     if (error.code === 'timeout') {
-      throw new DomainError('EXTERNAL_MCP_TIMEOUT', 504, 'Máy chủ MCP ngoài phản hồi quá thời gian cho phép');
+      throw new DomainError('EXTERNAL_MCP_TIMEOUT', 503, 'Máy chủ MCP ngoài phản hồi quá thời gian cho phép');
     }
     if (error.code === 'blocked' || error.code === 'invalid_url') {
       throw new DomainError('EXTERNAL_MCP_EGRESS_BLOCKED', 422, 'Địa chỉ máy chủ MCP ngoài bị chặn bởi chính sách bảo vệ SSRF');
     }
-    throw new DomainError('EXTERNAL_MCP_EGRESS_ERROR', 502, 'Không thể kết nối tới máy chủ MCP ngoài');
+    throw new DomainError('EXTERNAL_MCP_EGRESS_ERROR', 503, 'Không thể kết nối tới máy chủ MCP ngoài');
   }
   if (error instanceof ExternalMcpClientError) {
     if (error.code === 'BLOCKED_HOST' || error.code === 'INVALID_URL' || error.code === 'INVALID_HEADER') {
@@ -108,9 +108,9 @@ function mapExternalMcpError(error: unknown): never {
     if (error.code === 'APPROVAL_REQUIRED') {
       throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, error.message);
     }
-    throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 502, error.message);
+    throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 503, error.message);
   }
-  throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 502, 'Lỗi khi gọi máy chủ MCP ngoài');
+  throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 503, 'Lỗi khi gọi máy chủ MCP ngoài');
 }
 
 function openServerToken(

@@ -99,7 +99,9 @@ export class ExternalMcpClientError extends Error {
 }
 
 const HEADER_NAME_RE = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
-const HEADER_VALUE_UNSAFE_RE = /[\r\n\u0000]/;
+function hasUnsafeHeaderChar(value: string): boolean {
+  return value.includes('\r') || value.includes('\n') || value.includes('\0');
+}
 
 function isPrivateLiteralHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -164,7 +166,7 @@ export function buildExternalMcpAuthHeaders(
     throw new ExternalMcpClientError('INVALID_HEADER', 'Invalid authentication header name');
   }
   const cleanToken = token.trim();
-  if (!cleanToken || HEADER_VALUE_UNSAFE_RE.test(cleanToken)) {
+  if (!cleanToken || hasUnsafeHeaderChar(cleanToken)) {
     throw new ExternalMcpClientError('INVALID_HEADER', 'Authentication token contains unsafe characters');
   }
   const value = headerName.toLowerCase() === 'authorization' ? `Bearer ${cleanToken}` : cleanToken;

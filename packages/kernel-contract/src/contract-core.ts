@@ -500,5 +500,13 @@ export const coreContractParts = {
       .input(z.object({ proposalId: zId, note: z.string().trim().max(500).optional() }))
       .output(zExternalMcpProposalView),
     invokeReadTool: oc.input(zExternalMcpReadInvokeInput).output(zExternalMcpTaintedToolResult),
+    dispatchForVy: oc
+      .input(zExternalMcpActionProposeInput)
+      .output(
+        z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('executed'), result: zExternalMcpTaintedToolResult }),
+          z.object({ kind: z.literal('approval_required'), proposal: zExternalMcpProposalView }),
+        ]),
+      ),
   },
 };

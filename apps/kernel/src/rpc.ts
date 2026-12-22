@@ -32,6 +32,7 @@ import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill }
 import { RateLimiter } from './rate-limit.ts';
 import {
   decideAndExecuteExternalMcpProposal,
+  dispatchExternalMcpToolForVy,
   invokeExternalMcpReadTool,
   testAndDiscoverExternalMcp,
   upsertExternalMcpServer,
@@ -8122,6 +8123,16 @@ export function createRpcHandler(
       invokeReadTool: os.externalMcp.invokeReadTool.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) =>
           invokeExternalMcpReadTool(
+            { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+      dispatchForVy: os.externalMcp.dispatchForVy.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          dispatchExternalMcpToolForVy(
             { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
             orgId,
             actor,
