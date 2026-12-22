@@ -49,12 +49,13 @@ import {
   formatBudgetDecimal,
   formatBudgetVnd,
   formatSignedBudgetDecimal,
-  formatSignedBudgetVnd,
+  formatUnsignedBudgetVnd,
   getVisibleBranchSplits,
   getVisibleDepartmentSplits,
   HR_BUDGET_DEFAULT_HORIZON,
   HR_BUDGET_HORIZON_OPTIONS,
   hrBudgetForecastQueryKey,
+  isNegativeDecimal,
   isNonZeroDecimal,
   purgeBudgetForecastQueries,
   resolveDeterministicBudgetChecks,
@@ -714,7 +715,9 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                       styles.meta,
                       {
                         color:
-                          forecastData.currentMonthVariance.status === 'over_budget'
+                          isNegativeDecimal(
+                            forecastData.currentMonthVariance.varianceVsCommittedVnd,
+                          ) || forecastData.currentMonthVariance.status === 'over_budget'
                             ? palette.danger
                             : forecastData.currentMonthVariance.status === 'near_cap'
                               ? palette.warning
@@ -723,12 +726,19 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                       },
                     ]}
                   >
-                    {t('hr.ops.budget.variance.deltaLabel', {
-                      amount: formatSignedBudgetVnd(
-                        forecastData.currentMonthVariance.varianceVsCommittedVnd,
-                        locale,
-                      ),
-                    })}
+                    {isNegativeDecimal(forecastData.currentMonthVariance.varianceVsCommittedVnd)
+                      ? t('hr.ops.budget.variance.deltaOver', {
+                          amount: formatUnsignedBudgetVnd(
+                            forecastData.currentMonthVariance.varianceVsCommittedVnd,
+                            locale,
+                          ),
+                        })
+                      : t('hr.ops.budget.variance.deltaRemaining', {
+                          amount: formatUnsignedBudgetVnd(
+                            forecastData.currentMonthVariance.varianceVsCommittedVnd,
+                            locale,
+                          ),
+                        })}
                   </Text>
                 ) : null}
 
@@ -783,7 +793,10 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                   <Badge
                     tone={budgetRevenueSourceTone(forecastData.revenueBridge.revenueSource)}
                     label={t(
-                      budgetRevenueSourceMessageKey(forecastData.revenueBridge.revenueSource),
+                      budgetRevenueSourceMessageKey(
+                        forecastData.revenueBridge.revenueSource,
+                        forecastData.revenueBridge.financeAppEnabled,
+                      ),
                     )}
                   />
                 </View>
@@ -863,7 +876,11 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
 
                 {forecastData.revenueBridge.revenueSource === 'manual_target' ? (
                   <Banner tone="warn">
-                    <Body tone="warning">{t('hr.ops.budget.revenue.manualFallbackHint')}</Body>
+                    <Body tone="warning">
+                      {forecastData.revenueBridge.financeAppEnabled
+                        ? t('hr.ops.budget.revenue.manualNoRevenueHint')
+                        : t('hr.ops.budget.revenue.manualFallbackHint')}
+                    </Body>
                   </Banner>
                 ) : null}
               </View>

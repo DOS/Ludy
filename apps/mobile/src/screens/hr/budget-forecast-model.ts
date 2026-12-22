@@ -391,6 +391,16 @@ export function formatBudgetVnd(
   return formatted || formatMoney('0', code, locale);
 }
 
+export function formatUnsignedBudgetVnd(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+  currency = 'VND',
+): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  const unsigned = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed;
+  return formatBudgetVnd(unsigned, locale, currency);
+}
+
 export function formatSignedBudgetVnd(
   raw: string | null | undefined,
   locale: Locale = 'vi',
@@ -421,7 +431,6 @@ export function formatSignedBudgetDecimal(
 
 function isConfiguredScopeVarianceRow(row: HrBudgetScopeVariance): boolean {
   return (
-    row.scopeId !== null ||
     row.budgetCapVnd !== null ||
     row.activeHeadcount > 0 ||
     row.committedOfferHeadcount > 0 ||
@@ -503,12 +512,17 @@ export function budgetRevenueSourceTone(
   }
 }
 
-export function budgetRevenueSourceMessageKey(source: HrBudgetRevenueSource): MessageKey {
+export function budgetRevenueSourceMessageKey(
+  source: HrBudgetRevenueSource,
+  financeAppEnabled = false,
+): MessageKey {
   switch (source) {
     case 'finance_ledger':
       return 'hr.ops.budget.revenue.source.finance_ledger';
     case 'manual_target':
-      return 'hr.ops.budget.revenue.source.manual_target';
+      return financeAppEnabled
+        ? 'hr.ops.budget.revenue.source.manual_target'
+        : 'hr.ops.budget.revenue.source.manual_target_finance_off';
     case 'unavailable':
       return 'hr.ops.budget.revenue.source.unavailable';
   }

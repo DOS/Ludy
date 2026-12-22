@@ -44,6 +44,7 @@ import {
   formatBudgetVnd,
   formatSignedBudgetDecimal,
   formatSignedBudgetVnd,
+  formatUnsignedBudgetVnd,
   getVisibleBranchSplits,
   getVisibleDepartmentSplits,
   headcountScopeTypeMessageKey,
@@ -712,6 +713,8 @@ describe('Decimal-string formatting, auto-hidden empty splits, Finance-off fallb
     expect(formatSignedBudgetVnd('15000000', 'vi')).toBe('+15.000.000 ₫');
     expect(formatSignedBudgetVnd('-3000000', 'vi')).toBe('-3.000.000 ₫');
     expect(formatSignedBudgetVnd('0', 'vi')).toBe('0 ₫');
+    expect(formatUnsignedBudgetVnd('-3000000', 'vi')).toBe('3.000.000 ₫');
+    expect(formatUnsignedBudgetVnd('15000000', 'en')).toBe('15,000,000 ₫');
 
     expect(formatBudgetDecimal('33.57', 'vi')).toBe('33,57');
     expect(formatSignedBudgetDecimal('3.57', 'en')).toBe('+3.57');
@@ -748,6 +751,21 @@ describe('Decimal-string formatting, auto-hidden empty splits, Finance-off fallb
           scopeId: DEPT_SALES_ID,
           scopeName: 'Kinh doanh',
         }),
+        makeScopeVariance({
+          scopeType: 'department',
+          scopeId: DEPT_ENG_ID,
+          scopeName: 'Phòng trống',
+          budgetCapVnd: null,
+          actualPayrollVnd: '0',
+          committedOffersVnd: '0',
+          plannedHiresVnd: '0',
+          actualPlusCommittedVnd: '0',
+          totalForecastVnd: '0',
+          activeHeadcount: 0,
+          committedOfferHeadcount: 0,
+          approvedHeadcount: 0,
+          status: 'no_budget',
+        }),
       ],
       branchSplits: [
         makeScopeVariance({
@@ -758,6 +776,7 @@ describe('Decimal-string formatting, auto-hidden empty splits, Finance-off fallb
       ],
     });
     expect(getVisibleDepartmentSplits(configuredForecast)).toHaveLength(1);
+    expect(getVisibleDepartmentSplits(configuredForecast)[0]?.scopeId).toBe(DEPT_SALES_ID);
     expect(getVisibleBranchSplits(configuredForecast)).toHaveLength(1);
   });
 
@@ -961,9 +980,16 @@ describe('Ops-pulse watch mapping, minHeight: 48 touch targets, i18n parity, hyg
       expect(tVi(budgetActualSourceMessageKey(src)).length).toBeGreaterThan(0);
     }
     for (const rev of ['finance_ledger', 'manual_target', 'unavailable'] as const) {
-      expect(tVi(budgetRevenueSourceMessageKey(rev)).length).toBeGreaterThan(0);
+      expect(tVi(budgetRevenueSourceMessageKey(rev, false)).length).toBeGreaterThan(0);
+      expect(tVi(budgetRevenueSourceMessageKey(rev, true)).length).toBeGreaterThan(0);
       expect(budgetRevenueSourceTone(rev)).toBeTruthy();
     }
+    expect(budgetRevenueSourceMessageKey('manual_target', false)).toBe(
+      'hr.ops.budget.revenue.source.manual_target_finance_off',
+    );
+    expect(budgetRevenueSourceMessageKey('manual_target', true)).toBe(
+      'hr.ops.budget.revenue.source.manual_target',
+    );
     for (const cliff of ['tet_payout', 'committed_offers', 'scheduled_raises', 'planned_hires'] as const) {
       expect(tVi(budgetCliffReasonMessageKey(cliff)).length).toBeGreaterThan(0);
     }
