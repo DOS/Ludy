@@ -11,6 +11,7 @@ import type {
   ProjectImportResult,
   ProjectImportSeatOption,
 } from '@ludy/kernel-contract';
+import type { ProjectImportStep2AssistSlotArgs } from '../src/components/projects/project-import-dialog.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -136,7 +137,12 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { ProjectImportDialog } = await import('../src/components/projects/project-import-dialog.tsx');
-import type { ProjectImportStep2AssistSlotArgs } from '../src/components/projects/project-import-dialog.tsx';
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
 
 async function flush(ticks = 6) {
   await act(async () => {
@@ -170,7 +176,7 @@ function collectStrings(obj: Record<string, unknown>): string[] {
 }
 
 function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  if (root.attributes['data-testid'] === testId) return root;
+  if (root.getAttribute('data-testid') === testId) return root;
   for (const child of root.childNodes) {
     const hit = findByTestId(child, testId);
     if (hit) return hit;
@@ -345,15 +351,14 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     ].join('\n');
 
     await act(async () => {
-      pasteArea!.value = tsv;
-      pasteArea!.dispatchEvent({ type: 'input', target: pasteArea, currentTarget: pasteArea });
+      setFakeInputValue(pasteArea!, tsv);
     });
     await flush();
 
     const parseBtn = findByTestId(host, 'project-import-parse-paste');
     expect(parseBtn).not.toBeNull();
     await act(async () => {
-      parseBtn!.dispatchEvent({ type: 'click', target: parseBtn, currentTarget: parseBtn });
+      parseBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     await flush();
 
@@ -367,7 +372,7 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     const applyAssistBtn = findByTestId(host, 'mock-vy-assist-apply');
     expect(applyAssistBtn).not.toBeNull();
     await act(async () => {
-      applyAssistBtn!.dispatchEvent({ type: 'click', target: applyAssistBtn, currentTarget: applyAssistBtn });
+      applyAssistBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     await flush();
     expect(capturedSlotArgs!.columnMapping['Custom Col']).toBe('priority');
@@ -377,15 +382,14 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     const nameInput = findByTestId(host, 'project-import-name-input');
     expect(nameInput).not.toBeNull();
     await act(async () => {
-      nameInput!.value = 'Imported Q3 Board';
-      nameInput!.dispatchEvent({ type: 'input', target: nameInput, currentTarget: nameInput });
+      setFakeInputValue(nameInput!, 'Imported Q3 Board');
     });
     await flush();
 
     const submitBtn = findByTestId(host, 'project-import-submit-btn');
     expect(submitBtn).not.toBeNull();
     await act(async () => {
-      submitBtn!.dispatchEvent({ type: 'click', target: submitBtn, currentTarget: submitBtn });
+      submitBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     await flush(10);
 
@@ -404,7 +408,7 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     const doneBtn = findByTestId(host, 'project-import-done-btn');
     expect(doneBtn).not.toBeNull();
     await act(async () => {
-      doneBtn!.dispatchEvent({ type: 'click', target: doneBtn, currentTarget: doneBtn });
+      doneBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     expect(onImported).toHaveBeenCalledTimes(1);
   });

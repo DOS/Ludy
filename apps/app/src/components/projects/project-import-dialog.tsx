@@ -8,6 +8,7 @@ import {
   PROJECT_IMPORT_MAX_TASKS,
   PROJECT_IMPORT_STATUSES,
   PROJECT_IMPORT_TABULAR_FIELDS,
+  inferImportTaskStatus,
   type ProjectImportRejectReason,
   type ProjectImportResult,
   type ProjectImportStatus,
@@ -291,7 +292,10 @@ function ProjectImportDialogBody({
             dueOn: task.dueOn,
             priority: task.priority,
             labels: task.labels,
-            assigneeHint: task.assigneeHint,
+            assigneeHint:
+              task.assigneeHint && memberMapping[task.assigneeHint] === ''
+                ? null
+                : task.assigneeHint,
             assigneePositionId: task.resolvedPositionId,
             checklist: task.checklist,
           })),
@@ -681,7 +685,7 @@ function ProjectImportDialogBody({
                 </p>
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                   {preview.distinctStatuses.map((rawStatus, idx) => {
-                    const value = statusMapping[rawStatus] ?? 'todo';
+                    const value = statusMapping[rawStatus] ?? inferImportTaskStatus(rawStatus);
                     return (
                       <div key={rawStatus} className="rounded-lg border border-border/70 bg-card p-2.5">
                         <label className="block space-y-1">

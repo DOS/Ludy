@@ -193,28 +193,49 @@ function normalizeColumnSpecsForNewBoard(
   if (deduped.length === 0) return [];
 
   // Preserve Ludy's custom board column invariant (at least one 'todo' and one 'done' column).
+  const uniqueFallbackName = (base: string): string => {
+    if (!seenNames.has(base.toLowerCase())) return base;
+    for (let n = 2; n <= 20; n += 1) {
+      const candidate = `${base} ${n}`;
+      if (!seenNames.has(candidate.toLowerCase())) return candidate;
+    }
+    return `${base} ${deduped.length + 1}`;
+  };
+
   if (!deduped.some((c) => c.taskStatus === 'todo')) {
-    const fallbackName = language === 'en' ? 'To do' : 'Cần làm';
-    if (deduped.length < PROJECT_COLUMNS_MAX && !seenNames.has(fallbackName.toLowerCase())) {
-      deduped.unshift({ name: fallbackName, taskStatus: 'todo', color: 'neutral' });
-      seenNames.add(fallbackName.toLowerCase());
+    const baseName = language === 'en' ? 'To do' : 'Cần làm';
+    if (deduped.length < PROJECT_COLUMNS_MAX) {
+      const name = uniqueFallbackName(baseName);
+      deduped.unshift({ name, taskStatus: 'todo', color: 'neutral' });
+      seenNames.add(name.toLowerCase());
     } else {
       const idx = deduped.findIndex((c) => c.taskStatus !== 'done');
-      if (idx >= 0) deduped[idx]!.taskStatus = 'todo';
-      else if (deduped.length > 0) deduped[0]!.taskStatus = 'todo';
+      const target = idx >= 0 ? deduped[idx]! : deduped[0]!;
+      target.taskStatus = 'todo';
+      target.color = 'neutral';
     }
   }
   if (!deduped.some((c) => c.taskStatus === 'done')) {
-    const fallbackName = language === 'en' ? 'Done' : 'Xong';
-    if (deduped.length < PROJECT_COLUMNS_MAX && !seenNames.has(fallbackName.toLowerCase())) {
-      deduped.push({ name: fallbackName, taskStatus: 'done', color: 'success' });
-      seenNames.add(fallbackName.toLowerCase());
+    const baseName = language === 'en' ? 'Done' : 'Xong';
+    if (deduped.length < PROJECT_COLUMNS_MAX) {
+      const name = uniqueFallbackName(baseName);
+      deduped.push({ name, taskStatus: 'done', color: 'success' });
+      seenNames.add(name.toLowerCase());
     } else {
+      let targetIdx = -1;
       for (let i = deduped.length - 1; i >= 0; i -= 1) {
         if (deduped[i]!.taskStatus !== 'todo') {
-          deduped[i]!.taskStatus = 'done';
+          targetIdx = i;
           break;
         }
+      }
+      if (targetIdx < 0) {
+        // All 12 columns are currently 'todo'; convert the last column to 'done' while keeping the first 11 as 'todo'.
+        targetIdx = deduped.length - 1;
+      }
+      if (targetIdx >= 0) {
+        deduped[targetIdx]!.taskStatus = 'done';
+        deduped[targetIdx]!.color = 'success';
       }
     }
   }
@@ -386,7 +407,15 @@ export const projectImport = defineCommand({
            FOR UPDATE`.execute(ctx.trx);
       const validLockedSet = new Set(
         lockedPositions
-          .filter((p) => p.status === 'active' && p.holder_agent_id === null && p.holder_user_id !== null)
+          .filter((p) => {
+            const expected = seatLookup.positionById.get(p.id);
+            return (
+              expected !== undefined &&
+              p.status === 'active' &&
+              p.holder_agent_id === null &&
+              p.holder_user_id === expected.userId
+            );
+          })
           .map((p) => p.id),
       );
       for (const task of plannedTasks) {
@@ -506,6 +535,47 @@ export const projectImport = defineCommand({
       const project = await loadProject(ctx.trx, ctx.orgId, input.targetProjectId!, true);
       assertNotArchived(project);
       projectId = project.id;
+
+      // Re-verify assignee visibility under the locked project row so concurrent org -> private transitions
+      // or projects.member.remove calls cannot leave a newly attached task assigned to a non-member.
+      if (project.visibility === 'private') {
+        const assignedUserIds = [
+          ...new Set(
+            plannedTasks
+              .map((t) => t.assigneeUserId)
+              .filter((uid): uid is string => uid !== null),
+          ),
+        ];
+        if (assignedUserIds.length > 0) {
+          const [projectMembers, orgManagers] = await Promise.all([
+            ctx.trx
+              .selectFrom('ludy_projects.project_member')
+              .select('user_id')
+              .where('org_id', '=', ctx.orgId)
+              .where('project_id', '=', projectId)
+              .where('user_id', 'in', assignedUserIds)
+              .execute(),
+            ctx.trx
+              .selectFrom('ludy_kernel.tenant_member')
+              .select('user_id')
+              .where('org_id', '=', ctx.orgId)
+              .where('role', 'in', ['owner', 'admin'])
+              .where('user_id', 'in', assignedUserIds)
+              .execute(),
+          ]);
+          const allowedUsers = new Set([
+            ...projectMembers.map((pm) => pm.user_id),
+            ...orgManagers.map((m) => m.user_id),
+          ]);
+          if (assignedUserIds.some((uid) => !allowedUsers.has(uid))) {
+            throw new DomainError(
+              'CONFLICT',
+              409,
+              'Quyền truy cập dự án riêng tư vừa thay đổi; vui lòng tải lại và thử nhập lại',
+            );
+          }
+        }
+      }
 
       const existingCols = await loadProjectColumns(ctx.trx, ctx.orgId, projectId, true);
       projectColumns = existingCols;
@@ -727,14 +797,37 @@ export const projectImport = defineCommand({
           sortKeys = spreadKeys(createdTaskIds.length);
         } else {
           sortKeys = [];
+          let needsRebalance = false;
           for (let i = 0; i < createdTaskIds.length; i += 1) {
             const nextKey = keyBetween(prevKey, null);
             if (nextKey.length > REBALANCE_AT) {
-              sortKeys = spreadKeys(createdTaskIds.length);
+              needsRebalance = true;
               break;
             }
             sortKeys.push(nextKey);
             prevKey = nextKey;
+          }
+          if (needsRebalance) {
+            const { rows: existingOrderRows } = await sql<{ task_id: string }>`
+              SELECT pt.task_id
+                FROM ludy_projects.project_task pt
+                LEFT JOIN ludy_kernel.task t
+                  ON t.org_id = pt.org_id AND t.id = pt.task_id
+               WHERE pt.org_id = ${ctx.orgId}::uuid
+                 AND pt.project_id = ${projectId}::uuid
+               ORDER BY pt.sort_key ASC NULLS LAST, t.due ASC NULLS LAST, t.created_at ASC, pt.task_id ASC, pt.created_at ASC`.execute(ctx.trx);
+            const fresh = spreadKeys(existingOrderRows.length + createdTaskIds.length);
+            if (existingOrderRows.length > 0) {
+              const existingIds = existingOrderRows.map((r) => r.task_id);
+              const existingKeys = fresh.slice(0, existingOrderRows.length);
+              await sql`UPDATE ludy_projects.project_task AS pt
+                SET sort_key = v.key
+                FROM unnest(${existingIds}::uuid[], ${existingKeys}::text[]) AS v(task_id, key)
+                WHERE pt.org_id = ${ctx.orgId}::uuid
+                  AND pt.project_id = ${projectId}::uuid
+                  AND pt.task_id = v.task_id`.execute(ctx.trx);
+            }
+            sortKeys = fresh.slice(existingOrderRows.length);
           }
         }
       }

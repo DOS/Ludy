@@ -596,7 +596,6 @@ const TABULAR_FIELD_ALIASES: Record<ProjectImportTabularField, readonly string[]
     'status',
     'state',
     'completed',
-    'completed at',
   ],
   column: [
     'section column',
@@ -1465,7 +1464,6 @@ export const zProjectImportLabelInput = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_IMPORT_LABEL_NAME_MAX),
   colorToken: zProjectLabelColorToken.optional(),
 });
-export type ProjectImportLabelInput = z.infer<typeof zProjectImportLabelInput>;
 
 export const zProjectImportTaskInput = z.strictObject({
   rowNo: z.number().int().min(1).max(100_000),
@@ -1480,7 +1478,6 @@ export const zProjectImportTaskInput = z.strictObject({
   assigneePositionId: zId.nullable().optional(),
   checklist: zTaskChecklist.default([]),
 });
-export type ProjectImportTaskInput = z.input<typeof zProjectImportTaskInput>;
 
 export const zProjectImportFields = z.strictObject({
   sourceFormat: zProjectImportFormat,
@@ -1536,7 +1533,6 @@ export type ProjectImportResult = z.infer<typeof zProjectImportResult>;
 export const zProjectImportSeatsInput = z.strictObject({
   projectId: zId.optional(),
 });
-export type ProjectImportSeatsInput = z.input<typeof zProjectImportSeatsInput>;
 
 export const zProjectImportSeatOption = z.object({
   positionId: zId,

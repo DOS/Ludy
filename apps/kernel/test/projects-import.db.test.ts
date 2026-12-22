@@ -7,7 +7,7 @@
 // 3) Every imported task has tainted = true via internal-only kernel.task.create_from_import.
 // 4) Zero-PII audit rows (no task titles, descriptions, emails, or names in ludy_kernel.audit_event.detail).
 // 5) Cross-org RLS isolation + viewer/MCP/extension/bot/agent/memberVy actor rejection.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -34,8 +34,11 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
   let adminUrl = '';
   let adminPool: pg.Pool | undefined;
   let pool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string): UserActor => ({
     type: 'user',
@@ -96,12 +99,18 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+
     adminPool = new pg.Pool({ connectionString: adminUrl, max: 2 });
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
+    workerDb = createDb(workerPool);
 
     const shipped = ['kernel', 'projects'] as const;
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+    const reg = {
       commands: [...buildKernelCommands({ shippedModules: shipped }), ...projectsCommands],
       queries: [
         ...kernelQueries({
@@ -110,11 +119,14 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
         }),
         ...projectsQueries,
       ],
-    });
+    };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register(reg);
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register(reg);
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
+    await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -347,75 +359,97 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
       ),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
 
-    // 6. Actor guards: viewer, MCP, extension, bot, agent, and memberVy are all refused.
+    // 6. Actor guards: viewer, MCP, extension, bot, system, agent, and memberVy are all refused with 403.
     const samplePayload = {
       sourceFormat: 'csv',
       projectName: 'Should Fail',
       tasks: [{ rowNo: 1, title: 'Blocked task' }],
     };
 
-    // Viewer
+    // Viewer refused on both import command and seats preview query
     await expect(
       rt.execute('projects.project.import', samplePayload, {
         actor: asUser(viewerA.userId),
         orgId: orgA.orgId,
         idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      rt.query('projects.import.seats', {}, { actor: asUser(viewerA.userId), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
 
-    // MCP actor
+    // MCP user actor with live agent_grant refused with 403 (passes checkSession, blocked by actor guard)
+    const grantId = randomUUID();
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test MCP', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgA.orgId, grantId, ownerA.userId, `client-${grantId}`, `oauth-${grantId}`],
+    );
+    const mcpActor: UserActor = {
+      ...asUser(ownerA.userId),
+      mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Test MCP', scopes: ['ludy.read'], kind: 'company' },
+    };
     await expect(
       rt.execute('projects.project.import', samplePayload, {
-        actor: {
-          type: 'user',
-          userId: ownerA.userId,
-          aal: 'aal1',
-          mcp: { grantId: randomUUID(), clientId: 'mcp-client', clientName: 'Test MCP', scopes: ['ludy.read'] },
-        },
+        actor: mcpActor,
         orgId: orgA.orgId,
         idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      rt.query('projects.import.seats', {}, { actor: mcpActor, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
 
-    // Extension actor
+    // Extension user actor with live extension_token refused with 403
+    const tokenId = randomUUID();
+    const tokenHash = createHash('sha256').update(`crx_${randomUUID()}`).digest();
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Clipper', ARRAY['notes'], now(), now() + interval '7 days', $3)`,
+      [orgA.orgId, tokenId, ownerA.userId, tokenHash],
+    );
+    const extActor: UserActor = {
+      ...asUser(ownerA.userId),
+      extension: { tokenId, scopes: ['notes'] },
+    };
     await expect(
       rt.execute('projects.project.import', samplePayload, {
-        actor: {
-          type: 'user',
-          userId: ownerA.userId,
-          aal: 'aal1',
-          extension: { tokenId: randomUUID(), scopes: ['notes'] },
-        },
+        actor: extActor,
         orgId: orgA.orgId,
         idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
 
-    // Bot actor
+    // Bot actor refused with 403
     await expect(
       rt.execute('projects.project.import', samplePayload, {
         actor: {
-          type: 'user',
-          userId: ownerA.userId,
-          aal: 'aal1',
+          ...asUser(ownerA.userId),
           bot: { sessionId: randomUUID(), meetingId: randomUUID() },
         },
         orgId: orgA.orgId,
         idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
 
-    // Org-chart agent actor
+    // System actor refused with 403
+    await expect(
+      workerRt.execute('projects.project.import', samplePayload, {
+        actor: { type: 'system', component: 'test.system' },
+        orgId: orgA.orgId,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Org-chart agent actor refused with 403 on worker runtime
     const agentActor: AgentActor = { type: 'agent', agentId: randomUUID(), runId: randomUUID() };
     await expect(
-      rt.execute('projects.project.import', samplePayload, {
+      workerRt.execute('projects.project.import', samplePayload, {
         actor: agentActor,
         orgId: orgA.orgId,
-        idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
 
-    // Member Vy actor
+    // Member Vy actor refused with 403 on worker runtime
     const memberVyActor: AgentActor = {
       type: 'agent',
       agentId: randomUUID(),
@@ -423,11 +457,10 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
       memberVy: true,
     };
     await expect(
-      rt.execute('projects.project.import', samplePayload, {
+      workerRt.execute('projects.project.import', samplePayload, {
         actor: memberVyActor,
         orgId: orgA.orgId,
-        idempotencyKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ status: 403 });
   });
 });
