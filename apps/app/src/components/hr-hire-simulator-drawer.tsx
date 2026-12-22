@@ -4,7 +4,7 @@
 // Computes VN 23.5% capped employer statutory burden, 13th-month Tet accrual, monthly budget impact,
 // and runway delta via `hr.budget.simulateHire`. Strictly non-blocking and read-only.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_REGIONS,
@@ -137,6 +137,7 @@ export function HrHireSimulatorDrawer({
   const [otherBurnInput, setOtherBurnInput] = useState('');
   const [manualCashInput, setManualCashInput] = useState('');
   const [result, setResult] = useState<HrBudgetSimulateHireResult | null>(resultOverride ?? null);
+  const simSeqRef = useRef(0);
 
   useEffect(() => {
     setIncludeUnionFee(defaultIncludeUnionFee);
@@ -151,6 +152,37 @@ export function HrHireSimulatorDrawer({
       setResult(resultOverride);
     }
   }, [resultOverride]);
+
+  // Reset entity/month-scoped selectors and stale simulation when scope changes.
+  useEffect(() => {
+    simSeqRef.current += 1;
+    setDepartmentId('');
+    setWorkLocationId('');
+    if (resultOverride === undefined) {
+      setResult(null);
+    }
+  }, [legalEntityId, month, resultOverride]);
+
+  // Clear previous simulation output whenever any input changes so stale figures never sit under edited inputs.
+  useEffect(() => {
+    if (resultOverride === undefined) {
+      simSeqRef.current += 1;
+      setResult(null);
+    }
+  }, [
+    grossInput,
+    countInput,
+    region,
+    insured,
+    isForeign,
+    includeUnionFee,
+    includeTetAccrual,
+    departmentId,
+    workLocationId,
+    otherBurnInput,
+    manualCashInput,
+    resultOverride,
+  ]);
 
   const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
@@ -170,7 +202,10 @@ export function HrHireSimulatorDrawer({
   const canSimulate = grossValid && countValid && otherBurnValid && manualCashValid;
 
   const simulateMut = useMutation({
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onMutate: () => {
+      const reqId = (simSeqRef.current += 1);
+      return { startedOrg: getCurrentOrg(), reqId };
+    },
     mutationFn: () =>
       client.hr.budget.simulateHire({
         ...(legalEntityId ? { legalEntityId } : {}),
@@ -188,7 +223,7 @@ export function HrHireSimulatorDrawer({
         ...(normalizedManualCash ? { manualCashReserveVnd: normalizedManualCash } : {}),
       }),
     onSuccess: (res, _vars, ctx) => {
-      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (ctx && (ctx.startedOrg !== getCurrentOrg() || ctx.reqId !== simSeqRef.current)) return;
       setResult(res);
     },
   });
@@ -291,7 +326,11 @@ export function HrHireSimulatorDrawer({
                       id={`${uid}-dept`}
                       className={PHONE_SELECT}
                       value={departmentId}
-                      onChange={(e) => setDepartmentId(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setDepartmentId(next);
+                        if (next) setWorkLocationId('');
+                      }}
                       data-testid="hr-hire-sim-dept"
                     >
                       <NativeSelectOption value="">{t('orgScopeOption')}</NativeSelectOption>
@@ -310,7 +349,11 @@ export function HrHireSimulatorDrawer({
                       id={`${uid}-branch`}
                       className={PHONE_SELECT}
                       value={workLocationId}
-                      onChange={(e) => setWorkLocationId(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setWorkLocationId(next);
+                        if (next) setDepartmentId('');
+                      }}
                       data-testid="hr-hire-sim-branch"
                     >
                       <NativeSelectOption value="">{t('orgScopeOption')}</NativeSelectOption>

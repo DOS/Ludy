@@ -5173,6 +5173,8 @@ export const en = {
       togglePlannedHeadcount: 'Include planned headcount',
       exportDone: 'Downloaded {filename} (3 sheets: {sheets}).',
       seedDone: 'Seeded monthly payroll cap of {cap} from {source}.',
+      seedKeptExisting: 'Kept existing monthly payroll cap ({cap}); no budget rows were overwritten.',
+      invalidMonth: 'Select a valid start month in YYYY-MM format.',
       revenueSources: {
         finance_ledger: 'Finance ledger',
         manual_target: 'Manual revenue target',

@@ -118,6 +118,7 @@ const {
 const {
   HrPayrollBudgetPlannerPanel,
   HrPayrollRunBudgetAdvisoryBanner,
+  buildAnnualOrgBudgetUpsertInput,
   normalizeBudgetPctInput,
   visibleBudgetSplitViews,
 } = await import('../src/components/hr-payroll-budget-planner-panel.tsx');
@@ -133,9 +134,11 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const LE_ID = '00000000-0000-7000-8000-000000009001';
 const DEPT_SALES = '00000000-0000-7000-8000-000000009011';
+const DEPT_OPS = '00000000-0000-7000-8000-000000009012';
 const BRANCH_HCM = '00000000-0000-7000-8000-000000009021';
 const SLOT_1 = '00000000-0000-7000-8000-000000009031';
 const SLOT_2 = '00000000-0000-7000-8000-000000009032';
+const SLOT_3 = '00000000-0000-7000-8000-000000009033';
 const PIPE_1 = '00000000-0000-7000-8000-000000009041';
 const RUN_1 = '00000000-0000-7000-8000-000000009051';
 
@@ -558,6 +561,12 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(viHtml).toContain('data-testid="hr-budget-cliff-60d-2027-01"');
     expect(viHtml).toContain('data-testid="hr-budget-export-xlsx"');
 
+    // Timeline footer reconciles Active Gross (80M + 100M = 180M) and Offers & Planned Gross (20M + 15M = 35M)
+    expect(viHtml).toContain('data-testid="hr-budget-timeline-total-active-gross"');
+    expect(viHtml).toContain('180.000.000');
+    expect(viHtml).toContain('data-testid="hr-budget-timeline-total-offers-planned"');
+    expect(viHtml).toContain('35.000.000');
+
     // Ly 3 deterministic llmCost:0 badges + task-framed brief + tainted badge + AI-off fallback
     expect(viHtml).toContain('data-testid="hr-budget-check-budget_overrun"');
     expect(viHtml).toContain('data-testid="hr-budget-check-payroll_revenue_ratio_spike"');
@@ -680,13 +689,92 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(shownVi).toContain('Chỉ tham khảo - không chặn duyệt');
   });
 
-  it('renders strictly headcount-only quota strip & manager opening advisory with ZERO VND or salary fields', () => {
-    const slots = makeHeadcountSlots();
-    expect(summarizeHeadcountSlots(slots.slots)).toEqual({
-      approvedHeadcount: 5,
-      activeHeadcount: 3,
+  it('renders strictly headcount-only quota strip & manager opening advisory with ZERO VND or salary fields and deduplicates multi-role scopes', () => {
+    // Two roles in the same department repeat scope-level activeHeadcount=4, openJobOpeningCount=0:
+    // approved sums across roles (3+3=6), while active/open are counted ONCE per scope -> remaining=2.
+    const multiRoleDeptSlots = makeHeadcountSlots({
+      totalApprovedHeadcount: 6,
+      slots: [
+        {
+          id: SLOT_1,
+          legalEntityId: LE_ID,
+          fiscalYear: 2026,
+          scopeType: 'department',
+          departmentId: DEPT_SALES,
+          departmentName: 'Kinh doanh',
+          workLocationId: null,
+          workLocationName: null,
+          roleTitle: 'Chuyên viên kinh doanh',
+          approvedHeadcount: 3,
+          activeHeadcount: 4,
+          openJobOpeningCount: 0,
+          remainingSlots: 2,
+          plannedStartMonth: '2027-01',
+          status: 'active',
+        },
+        {
+          id: SLOT_2,
+          legalEntityId: LE_ID,
+          fiscalYear: 2026,
+          scopeType: 'department',
+          departmentId: DEPT_SALES,
+          departmentName: 'Kinh doanh',
+          workLocationId: null,
+          workLocationName: null,
+          roleTitle: 'Trưởng nhóm kinh doanh',
+          approvedHeadcount: 3,
+          activeHeadcount: 4,
+          openJobOpeningCount: 0,
+          remainingSlots: 2,
+          plannedStartMonth: null,
+          status: 'active',
+        },
+      ],
+    });
+    expect(summarizeHeadcountSlots(multiRoleDeptSlots.slots)).toEqual({
+      approvedHeadcount: 6,
+      activeHeadcount: 4,
+      openJobOpeningCount: 0,
+      remainingSlots: 2,
+      hasFullOrExceeded: false,
+    });
+
+    // Overlapping org + department scopes must not double-count org active on top of department active.
+    const overlappingOrgAndDept = summarizeHeadcountSlots([
+      {
+        id: SLOT_3,
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        scopeType: 'org',
+        departmentId: null,
+        departmentName: null,
+        workLocationId: null,
+        workLocationName: null,
+        roleTitle: 'Toàn công ty',
+        approvedHeadcount: 10,
+        activeHeadcount: 7,
+        openJobOpeningCount: 1,
+        remainingSlots: 2,
+        plannedStartMonth: null,
+        status: 'active',
+      },
+      ...multiRoleDeptSlots.slots,
+    ]);
+    expect(overlappingOrgAndDept).toEqual({
+      approvedHeadcount: 10,
+      activeHeadcount: 7,
       openJobOpeningCount: 1,
-      remainingSlots: 1,
+      remainingSlots: 2,
+      hasFullOrExceeded: false,
+    });
+
+    const slots = makeHeadcountSlots();
+    // Mixed department + work_location uses non-overlapping primary scope family (department).
+    expect(summarizeHeadcountSlots(slots.slots)).toEqual({
+      approvedHeadcount: 3,
+      activeHeadcount: 2,
+      openJobOpeningCount: 1,
+      remainingSlots: 0,
       hasFullOrExceeded: true,
     });
 
@@ -713,6 +801,19 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       expect(managerAdvisoryHtml).not.toContain('data-testid="hr-opening-budget-advisory-admin"');
       expect(managerAdvisoryHtml).not.toMatch(/VND|₫|gross|salary|payrollCap|lương/i);
     }
+
+    // Manager opening advisory for a department with no configured headcount slot (and no org slot) hides cleanly
+    // instead of misattributing another department's quota.
+    expect(
+      renderWithLocale(
+        <HrOpeningBudgetAdvisoryBanner
+          isOwnerOrAdmin={false}
+          departmentId={DEPT_OPS}
+          slotsOverride={slots}
+        />,
+        'vi',
+      ),
+    ).toBe('');
 
     // Owner/admin opening advisory includes payroll cap context and remains non-blocking
     const adminAdvisoryHtml = renderWithLocale(
@@ -835,7 +936,7 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(resolveHrMyTabParam('?tab=headcount_slots')).toBe('overview');
   });
 
-  it('normalizes money and percentage inputs safely', () => {
+  it('normalizes money and percentage inputs and annualizes monthly caps by 12x for annual org upsert', () => {
     expect(normalizeBudgetMoneyInput('15.000.000', 'vi')).toBe('15000000');
     expect(normalizeBudgetMoneyInput('15,000,000.50', 'en')).toBe('15000000.50');
     expect(normalizeBudgetMoneyInput('-500', 'vi')).toBe('');
@@ -846,6 +947,47 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(formatSignedVnd((v) => `${v} VND`, '-5000000')).toBe('-5000000 VND');
     expect(formatSignedMonths('-1.22')).toBe('-1.22');
     expect(formatSignedMonths('0.50')).toBe('+0.50');
+
+    // Manual monthly cap 75M VND/month -> annual payrollCapVnd = 900M VND for periodMonth: null
+    const manualUpsert = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      manualMonthlyCapVnd: '75000000',
+    });
+    expect(manualUpsert).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '900000000',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '75000000',
+      sourceKind: 'manual_cap',
+    });
+
+    // Target monthly revenue 300M VND x 25% -> monthly cap 75M VND, annual cap 900M VND, annual revenue 3.6B VND
+    const ratioUpsert = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      targetMonthlyRevenueVnd: '300000000',
+      targetPayrollPctOfRevenue: '25',
+    });
+    expect(ratioUpsert).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '900000000',
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '75000000',
+      sourceKind: 'target_revenue_pct',
+    });
   });
 
   it('enforces exact VI/EN key & placeholder parity, zero em/en dashes, and #1210 Vy-only compliance', () => {
@@ -879,7 +1021,7 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       enMessages.hrPayroll.tabs.budget,
     ];
     for (const text of allNewStrings) {
-      expect(text, `no em/en dash in: ${text}`).not.toMatch(/[—–]/);
+      expect(text, `no em/en dash in: ${text}`).not.toMatch(/[\u2014\u2013]/);
       expect(text, `no #1210 violation in: ${text}`).not.toMatch(/Hỏi Ly|Ask Ly|trợ lý|assistant|chatbot/i);
     }
   });

@@ -205,7 +205,7 @@ export function OpeningForm({
   departments,
   entities,
   orgSlug,
-  isOwnerOrAdmin = true,
+  isOwnerOrAdmin = false,
   onClose,
 }: {
   opening?: HrOpeningView;

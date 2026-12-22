@@ -4,8 +4,8 @@
 // and /hr/my L1 Manager Console, backed exclusively by `hr.budget.headcount.slots`.
 // Also provides a non-blocking advisory banner for creating a new job_opening on /hr/recruiting
 // (with payroll cap context strictly for owner/admin, and headcount-slot-only for non-admin managers).
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -49,22 +49,69 @@ export interface HeadcountQuotaSummary {
   hasFullOrExceeded: boolean;
 }
 
-/** Pure headcount-only aggregator (strictly integer counts, zero monetary fields). */
+/**
+ * Pure headcount-only aggregator (strictly integer counts, zero monetary fields).
+ * `hr.budget.headcount.slots` repeats scope-level `activeHeadcount` and `openJobOpeningCount` on every
+ * role line sharing the same `(scopeType, departmentId, workLocationId)`. We therefore sum
+ * `approvedHeadcount` across lines in each scope, count `activeHeadcount` and `openJobOpeningCount`
+ * once per scope, and avoid summing overlapping scope hierarchies (`org` supersedes `department`/`work_location`,
+ * and `department` is not summed on top of `work_location`).
+ */
 export function summarizeHeadcountSlots(
   slots: readonly HrHeadcountSlotView[],
 ): HeadcountQuotaSummary {
+  type ScopeBucket = {
+    scopeType: HrHeadcountSlotView['scopeType'];
+    approvedHeadcount: number;
+    activeHeadcount: number;
+    openJobOpeningCount: number;
+    remainingSlots: number;
+  };
+
+  const byScope = new Map<string, ScopeBucket>();
+  for (const slot of slots) {
+    const scopeKey = `${slot.scopeType}:${slot.departmentId ?? ''}:${slot.workLocationId ?? ''}`;
+    const existing = byScope.get(scopeKey);
+    if (existing) {
+      existing.approvedHeadcount += slot.approvedHeadcount;
+      existing.remainingSlots =
+        existing.approvedHeadcount - existing.activeHeadcount - existing.openJobOpeningCount;
+    } else {
+      const approved = slot.approvedHeadcount;
+      byScope.set(scopeKey, {
+        scopeType: slot.scopeType,
+        approvedHeadcount: approved,
+        activeHeadcount: slot.activeHeadcount,
+        openJobOpeningCount: slot.openJobOpeningCount,
+        remainingSlots: approved - slot.activeHeadcount - slot.openJobOpeningCount,
+      });
+    }
+  }
+
+  const allBuckets = [...byScope.values()];
+  const orgBuckets = allBuckets.filter((b) => b.scopeType === 'org');
+  const deptBuckets = allBuckets.filter((b) => b.scopeType === 'department');
+  const branchBuckets = allBuckets.filter((b) => b.scopeType === 'work_location');
+
+  const primaryBuckets =
+    orgBuckets.length > 0
+      ? orgBuckets
+      : deptBuckets.length > 0
+        ? deptBuckets
+        : branchBuckets;
+
   let approvedHeadcount = 0;
   let activeHeadcount = 0;
   let openJobOpeningCount = 0;
   let remainingSlots = 0;
   let hasFullOrExceeded = false;
 
-  for (const slot of slots) {
-    approvedHeadcount += slot.approvedHeadcount;
-    activeHeadcount += slot.activeHeadcount;
-    openJobOpeningCount += slot.openJobOpeningCount;
-    remainingSlots += slot.remainingSlots;
-    if (slot.remainingSlots <= 0) {
+  for (const bucket of primaryBuckets) {
+    approvedHeadcount += bucket.approvedHeadcount;
+    activeHeadcount += bucket.activeHeadcount;
+    openJobOpeningCount += bucket.openJobOpeningCount;
+    remainingSlots += bucket.remainingSlots;
+    if (bucket.remainingSlots <= 0) {
       hasFullOrExceeded = true;
     }
   }
@@ -280,18 +327,32 @@ export function HrOpeningBudgetAdvisoryBanner({
       ? proposedMonthlyGrossVnd.trim()
       : null;
 
+  const [debouncedGross, setDebouncedGross] = useState<string | null>(cleanGross);
+
+  useEffect(() => {
+    if (advisoryOverride !== undefined) {
+      setDebouncedGross(cleanGross);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedGross(cleanGross);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [cleanGross, advisoryOverride]);
+
   const adminAdvisoryQ = useQuery({
     ...orpc.hr.budget.advisoryCheck.queryOptions({
       input: {
         targetKind: 'job_opening',
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(departmentId ? { departmentId } : {}),
-        ...(cleanGross ? { proposedMonthlyGrossVnd: cleanGross } : {}),
+        ...(debouncedGross ? { proposedMonthlyGrossVnd: debouncedGross } : {}),
         proposedHeadcount: 1,
         region,
       },
     }),
     enabled: isOwnerOrAdmin && advisoryOverride === undefined,
+    placeholderData: keepPreviousData,
     retry: false,
     ...REFRESH_ON_MOUNT,
   });
@@ -381,8 +442,15 @@ export function HrOpeningBudgetAdvisoryBanner({
 
   const matchingSlots = departmentId
     ? slotsData.slots.filter((s) => s.departmentId === departmentId)
-    : slotsData.slots;
-  const effectiveSlots = matchingSlots.length > 0 ? matchingSlots : slotsData.slots;
+    : slotsData.slots.filter((s) => s.scopeType === 'org');
+  const fallbackOrgSlots = departmentId ? slotsData.slots.filter((s) => s.scopeType === 'org') : [];
+  const effectiveSlots =
+    matchingSlots.length > 0
+      ? matchingSlots
+      : departmentId
+        ? fallbackOrgSlots
+        : slotsData.slots;
+  if (effectiveSlots.length === 0) return null;
   const summary = summarizeHeadcountSlots(effectiveSlots);
   const remainingAfter = summary.remainingSlots - 1;
   const isExceeded = remainingAfter < 0;
