@@ -4317,13 +4317,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.accountMismatch') });
           } else if (outcome.reason === 'server-mfa-failed') {
             setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.mfaFailed') });
-          } else if (outcome.kind === 'conflict') {
+          } else if (outcome.reason === 'error' && outcome.kind === 'conflict') {
             setManagerApprovalsFeedback({
               tone: 'warn',
               text: t('teamwork.managerApprovals.changeOrder.conflictFeedback'),
             });
             void managerApprovalsQuery.refetch();
-          } else {
+          } else if (outcome.reason === 'error') {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
               text:

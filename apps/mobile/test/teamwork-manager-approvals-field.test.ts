@@ -1575,7 +1575,7 @@ describe('StepUpGate + MFA recovery, idempotency, validation, and offline write 
     const authenticate = vi.fn(async () => true);
     let clock = 10_000;
     const stepUp = createStepUpGate({
-      localAuth: { authenticate },
+      localAuth: { level: async () => 'biometric', authenticate },
       now: () => clock,
       serverStepUp,
     });
