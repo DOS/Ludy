@@ -304,6 +304,8 @@ export const AI_FEATURES = {
   'projects.work_order_audit': 'projects',
   // Vy's on-demand Project Cost-Control Auditor (#11387, Wave 36C Slice 3): read-only, manager-gated, <<< >>> fenced advance purposes / material item names / expense titles, deterministic decimal.js flags (TK 141 advances, exposure erosion, provisional/overrun materials, material-vs-expense duplicates), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.cost_control_audit': 'projects',
+  // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.import_assist': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
   // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

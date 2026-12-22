@@ -130,6 +130,7 @@ export * from './projects-work-orders.ts';
 export * from './projects-cash-advances.ts';
 export * from './projects-materials.ts';
 export * from './projects-cost-control.ts';
+export * from './projects-import-assist.ts';
 export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';

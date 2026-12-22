@@ -274,6 +274,16 @@ export {
   type ProjectCostControlAuditSource,
 };
 import {
+  projectImportAssistQueries,
+  projectImportAssistSource,
+  type ProjectImportAssistSource,
+} from './import-assist.ts';
+export {
+  projectImportAssistQueries,
+  projectImportAssistSource,
+  type ProjectImportAssistSource,
+};
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -1389,4 +1399,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCashAdvanceQueries,
   ...projectMaterialQueries,
   ...projectCostControlAuditQueries,
+  ...projectImportAssistQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

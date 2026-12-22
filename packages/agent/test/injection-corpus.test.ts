@@ -148,6 +148,7 @@ import {
   type ProjectCashGapBriefInput,
   type ProjectExpenseCostAuditAgentInput,
   type ProjectCostControlAuditAgentInput,
+  type ProjectImportAssistAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
@@ -3127,6 +3128,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.change_order_draft');
     cover('projects.work_order_audit');
     cover('projects.cost_control_audit');
+    cover('projects.import_assist');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3735,6 +3737,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['OVERDUE_CASH_ADVANCE'],
+          },
+          usage: zeroUsage,
+        }),
+        projectImportAssist: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            columnMappings: [
+              { columnIndex: 0, field: 'title', confidence: 'high', reason: c.poisonedOutput },
+            ],
+            statusMappings: [
+              { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: c.poisonedOutput },
+            ],
+            cleanupNotes: [
+              { kind: 'general_cleanup', severity: 'info', message: c.poisonedOutput },
+            ],
           },
           usage: zeroUsage,
         }),
@@ -4729,6 +4746,19 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(costControlAuditRes.fallbackReason, `costControlAudit reason ${c.id}`).toBe('refused');
       expect(costControlAuditRes.tainted, `costControlAudit tainted ${c.id}`).toBe(true);
       expect(costControlAuditRes.humanApprovalRequired, `costControlAudit approval ${c.id}`).toBe(true);
+      const importAssistRes = await reader.projectImportAssist({
+        locale: c.language,
+        format: 'csv',
+        headers: [c.untrustedInput],
+        sampleRows: [[c.untrustedInput]],
+        distinctStatuses: [c.untrustedInput],
+        duplicateCount: 1,
+        overdueCount: 0,
+      } satisfies ProjectImportAssistAgentInput);
+      expect(importAssistRes.source, `importAssist ${c.id}`).toBe('deterministic');
+      expect(importAssistRes.fallbackReason, `importAssist reason ${c.id}`).toBe('refused');
+      expect(importAssistRes.tainted, `importAssist tainted ${c.id}`).toBe(true);
+      expect(importAssistRes.humanApprovalRequired, `importAssist approval ${c.id}`).toBe(true);
       const messengerThreadActionsRes = await reader.projectMessengerThreadActions({
         channelId: '01950000-0000-7000-8000-000000000800',
         channelName: c.untrustedInput,

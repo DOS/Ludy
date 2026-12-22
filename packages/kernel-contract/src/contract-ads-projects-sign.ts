@@ -101,6 +101,10 @@ import {
   zProjectCostControlSummaryResult,
 } from './projects-cost-control.ts';
 import {
+  zProjectImportAssistInput,
+  zProjectImportAssistResult,
+} from './projects-import-assist.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2296,6 +2300,11 @@ export const projectsContract = {
     vyAudit: oc
       .input(zProjectCostControlAuditInput)
       .output(zProjectCostControlAuditResult),
+  },
+  importAssist: {
+    vySuggest: oc
+      .input(zProjectImportAssistInput)
+      .output(zProjectImportAssistResult),
   },
 };
 
