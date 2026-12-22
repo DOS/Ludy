@@ -133,7 +133,7 @@ const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
 const IN_STOCK_CLAIM_RE =
   /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*hàng|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
-  /(?<![\p{L}\p{N}_])(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?(?=\s*(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|\s*(?:[,;.\n!?]|$))/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
 
 // Spelled-out Vietnamese or English number words ("giá hai mươi nghìn", "hai trăm nghìn", "còn hai mươi túi",
 // "còn vài trăm cái", "còn hai mươi ạ", "price two hundred") that must fail closed rather than silently passing.
@@ -266,6 +266,8 @@ const DISCOUNT_CUE_BEFORE_RE =
   /(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết\s+khấu|chiet\s+khau|sale|off|discount|ưu\s+đãi|uu\s+dai|khuyến\s+mãi|khuyen\s+mai)\s*(?:tới|toi|đến|den|lên\s+đến|len\s+den|thêm|them|ngay|còn|con|up\s+to)?\s*$/iu;
 
 const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
+const UNIT_PRICE_CUE_BEFORE_RE =
+  /(?<![\p{L}\p{N}_])(?:đơn\s+giá|don\s+gia|giá\s+bán|gia\s+ban|giá\s+lẻ|gia\s+le|giá\s+mỗi|gia\s+moi|mỗi|moi|unit\s+price|selling\s+price|each)(?:\s+[\p{L}]+)?(?:\s+(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|:))?\s*$/iu;
 const STOCK_CONTEXT_BEFORE_RE = /(?:hiện\s+còn|hien\s+con|đang\s+còn|dang\s+con|còn\s+lại|con\s+lai|còn|con|tồn\s+kho|ton\s+kho|tồn|ton|sẵn|san|in\s+stock|on\s+hand|kho\s+còn|kho\s+con)\s*(?:khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
 // Explicit customer order/purchase/confirmation cues ("Anh đặt 2 túi...", "Anh mua 2 túi...", "Shop đã nhận đơn 2 hộp...")
 // ONLY: seller fulfillment verbs (`giao`, `ship`, `gửi`) are excluded so seller supply claims ("bên em giao 500 cái")
@@ -304,6 +306,14 @@ const TRAILING_CURRENCY_RE = /^\s*(vnđ|vnd|usd|eur|đồng|dong|\$|₫|đ)(?![\
 const PER_UNIT_SLASH_EXTRACT_RE = /^\s*\/\s*(?:1\s+)?([\p{L}]+)(?![\p{L}\p{N}_])/iu;
 const PER_UNIT_WORD_EXTRACT_RE = /^\s*(?:một|mot|per)\s+([\p{L}]+)(?![\p{L}\p{N}_])/iu;
 const PER_UNIT_ONE_EXTRACT_RE = /^\s*1\s+([\p{L}]+)(?![\p{L}\p{N}_])/iu;
+const PER_UNIT_BEFORE_EXTRACT_RE =
+  /(?<![\p{L}\p{N}_])(?:mỗi|moi|một|mot|1|per|theo|tính\s+theo|tinh\s+theo)\s+([\p{L}]+)(?:\s+(?:giá|gia|đơn\s+giá|don\s+gia|là|la|chỉ|chi|khoảng|khoang|tầm|tam|còn|con|:)){0,2}\s*$/iu;
+const PRICE_UNIT_BEFORE_EXTRACT_RE =
+  /(?<![\p{L}\p{N}_])(?:giá|gia|đơn\s+giá|don\s+gia)\s+([\p{L}]+)(?:\s+(?:là|la|chỉ|chi|:))?\s*$/iu;
+const PRICE_QUALIFIER_WORDS = new Set([
+  'ban', 'gan', 'nhat', 'hien', 'tai', 'niem', 'yet', 'goc', 'moi', 'cu', 'uu', 'dai', 'le', 'si', 'buon',
+  'tham', 'khao', 'zalo', 'da', 'la', 'chi', 'khoang', 'tam', 'tu', 'ban', 'sale', 'tot', 're', 'cao', 'thap',
+]);
 const PRICE_BEFORE_PER_UNIT_ONE_RE = /(?:đ|₫|vnđ|vnd|đồng|dong|usd|eur|\$|(?:\d(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan)))\s*$/iu;
 const NUMERIC_SKU_RE = /^\d{3,40}$/;
 const NUMERIC_SKU_CUE_BEFORE_RE = /(?:^|[\s,;.(])(?:mã|ma|sku)(?:\s+(?:sp|sản\s+phẩm|san\s+pham|hàng|hang))?\s*[:#-]?\s*$/iu;
@@ -443,10 +453,12 @@ export function detectStockAvailabilityPromise(body: string): string | null {
   }
 
   // Clause-level bidirectional check: promise verb + stock availability phrase in either order within one clause
-  // (never splitting inside decimal numbers like `12.5`).
-  for (const clause of folded.split(/(?:[,;\n!?]+|(?<!\d)\.(?!\d))+/)) {
-    const trimmed = clause.trim();
-    if (trimmed === '') continue;
+  // (never splitting inside decimal numbers like `12.5`), including diacritic-strict bare `còn` ("đảm bảo bên em vẫn còn ạ").
+  const rawClauses = normalized.split(/(?:[,;\n!?]+|(?<!\d)\.(?!\d))+/);
+  for (const rawClause of rawClauses) {
+    const trimmedRaw = rawClause.trim();
+    if (trimmedRaw === '') continue;
+    const trimmed = foldDiacritics(trimmedRaw);
     const verbs: Array<{ text: string; start: number; end: number }> = [];
     for (const vm of trimmed.matchAll(PROMISE_VERB_IN_CLAUSE_RE)) {
       const start = vm.index ?? 0;
@@ -469,6 +481,23 @@ export function detectStockAvailabilityPromise(body: string): string | null {
         const spanEnd = Math.max(v.end, end);
         if (spanEnd - spanStart <= 96) {
           return trimmed.slice(spanStart, spanEnd).trim().slice(0, 100);
+        }
+      }
+    }
+
+    if (hasDiacritics) {
+      for (const bmClause of trimmedRaw.matchAll(BARE_IN_STOCK_DIACRITIC_RE)) {
+        const bStart = bmClause.index ?? 0;
+        const bEnd = bStart + bmClause[0].length;
+        const beforeBare = foldDiacritics(trimmedRaw.slice(Math.max(0, bStart - 32), bStart));
+        if (NEGATION_BEFORE_PROMISE_RE.test(beforeBare)) continue;
+        if (CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE.test(beforeBare)) continue;
+        for (const v of verbs) {
+          const spanStart = Math.min(v.start, bStart);
+          const spanEnd = Math.max(v.end, bEnd);
+          if (spanEnd - spanStart <= 96) {
+            return trimmedRaw.slice(spanStart, spanEnd).trim().slice(0, 100);
+          }
         }
       }
     }
@@ -753,11 +782,47 @@ interface ExtractedFigure {
   candidates: string[];
   explicitCurrency: 'VND' | 'USD' | 'EUR' | null;
   explicitUnit: string | null;
+  /** True when explicitly worded as a per-unit price (`đơn giá`, `giá bán`, `mỗi <unit>`, `/túi`) so an earlier order qty never multiplies it. */
+  isUnitPriceCue: boolean;
   nonItemMoneyKind: NonItemMoneyKind;
   thousandsGrouped: boolean;
   largeBareNumber: boolean;
   /** True when the figure/token was triggered by an explicit price/stock cue (used to avoid false-blocking ordinary uncited replies like "cách 5km"). */
   cueDriven: boolean;
+}
+
+function extractPerUnitBefore(
+  before: string,
+  itemUnits: ReadonlySet<string>,
+  itemUnitsFolded: ReadonlySet<string>,
+): string | null {
+  const seg = before.split(/[,;.\n!?\uE000]/).at(-1) ?? '';
+  if (seg.trim() === '') return null;
+  const m = PER_UNIT_BEFORE_EXTRACT_RE.exec(seg);
+  if (m?.[1]) {
+    const raw = m[1].trim();
+    const lower = raw.toLowerCase();
+    const folded = foldDiacritics(raw).toLowerCase();
+    if (itemUnits.has(lower) || itemUnitsFolded.has(folded) || QUANTITY_UNITS.has(lower) || QUANTITY_UNITS.has(folded)) {
+      return raw;
+    }
+    if (!isNonUnitFollowWord(raw) && !DURATION_UNITS.has(lower) && !DURATION_UNITS.has(folded)) {
+      return raw;
+    }
+  }
+  const pm = PRICE_UNIT_BEFORE_EXTRACT_RE.exec(seg);
+  if (pm?.[1]) {
+    const raw = pm[1].trim();
+    const lower = raw.toLowerCase();
+    const folded = foldDiacritics(raw).toLowerCase();
+    if (itemUnits.has(lower) || itemUnitsFolded.has(folded) || QUANTITY_UNITS.has(lower) || QUANTITY_UNITS.has(folded)) {
+      return raw;
+    }
+    if (!isNonUnitFollowWord(raw) && !PRICE_QUALIFIER_WORDS.has(folded) && !DURATION_UNITS.has(lower) && !DURATION_UNITS.has(folded)) {
+      return raw;
+    }
+  }
+  return null;
 }
 
 function isNonUnitFollowWord(word: string): boolean {
@@ -834,8 +899,11 @@ function extractFiguresFromClause(
     const trailingCurrency = trailingCurrencyMatch ? currencyOfTag(trailingCurrencyMatch[1]) : null;
     const afterWithoutTrailingCur = trailingCurrencyMatch ? after.slice(trailingCurrencyMatch[0].length) : after;
     const perUnitAfter = extractPerUnitAfter(afterWithoutTrailingCur, itemUnits, itemUnitsFolded);
-    // Any explicit per-unit form (`/túi`, `/1 túi`, `một túi`, `đ/túi`) immediately disqualifies non-item fee/total exemption.
-    const nonItemMoneyKind: NonItemMoneyKind = perUnitAfter === null ? classifyNonItemMoneyContext(before, afterWithoutTrailingCur) : 'none';
+    const perUnitBefore = extractPerUnitBefore(before, itemUnits, itemUnitsFolded);
+    const priceExplicitUnit = perUnitAfter ?? perUnitBefore;
+    const isUnitPriceCue = priceExplicitUnit !== null || UNIT_PRICE_CUE_BEFORE_RE.test(before);
+    // Any explicit per-unit form (`/túi`, `/1 túi`, `một túi`, `mỗi thùng`, `đ/túi`) immediately disqualifies non-item fee/total exemption.
+    const nonItemMoneyKind: NonItemMoneyKind = priceExplicitUnit === null ? classifyNonItemMoneyContext(before, afterWithoutTrailingCur) : 'none';
 
     // Compound Vietnamese shorthand (e.g. `1tr5` = 1,500,000, `2k5` = 2,500).
     if (match.groups?.compLead && match.groups?.compMul && match.groups?.compFrac) {
@@ -851,7 +919,8 @@ function extractFiguresFromClause(
           kind: 'price',
           candidates: [val],
           explicitCurrency: currencyOfTag(match.groups.compCur) ?? trailingCurrency ?? currencyOfTag(mulLower),
-          explicitUnit: perUnitAfter,
+          explicitUnit: priceExplicitUnit,
+          isUnitPriceCue,
           nonItemMoneyKind,
           thousandsGrouped: false,
           largeBareNumber: false,
@@ -879,6 +948,7 @@ function extractFiguresFromClause(
         candidates: [],
         explicitCurrency: null,
         explicitUnit: null,
+        isUnitPriceCue: false,
         nonItemMoneyKind: 'none',
         thousandsGrouped: false,
         largeBareNumber: false,
@@ -921,6 +991,7 @@ function extractFiguresFromClause(
           candidates: [],
           explicitCurrency: null,
           explicitUnit: null,
+          isUnitPriceCue: false,
           nonItemMoneyKind: 'none',
           thousandsGrouped,
           largeBareNumber: false,
@@ -944,7 +1015,8 @@ function extractFiguresFromClause(
           kind: 'price',
           candidates,
           explicitCurrency,
-          explicitUnit: perUnitAfter,
+          explicitUnit: priceExplicitUnit,
+          isUnitPriceCue,
           nonItemMoneyKind,
           thousandsGrouped,
           largeBareNumber: false,
@@ -984,6 +1056,7 @@ function extractFiguresFromClause(
             candidates,
             explicitCurrency: null,
             explicitUnit: attached.trim(),
+            isUnitPriceCue: false,
             nonItemMoneyKind: 'none',
             thousandsGrouped,
             largeBareNumber: false,
@@ -999,6 +1072,7 @@ function extractFiguresFromClause(
           candidates,
           explicitCurrency: null,
           explicitUnit: attached.trim(),
+          isUnitPriceCue: false,
           nonItemMoneyKind: 'none',
           thousandsGrouped,
           largeBareNumber: false,
@@ -1016,6 +1090,7 @@ function extractFiguresFromClause(
           candidates,
           explicitCurrency: null,
           explicitUnit: null,
+          isUnitPriceCue: false,
           nonItemMoneyKind: 'none',
           thousandsGrouped,
           largeBareNumber: false,
@@ -1070,6 +1145,7 @@ function extractFiguresFromClause(
         candidates: [],
         explicitCurrency: null,
         explicitUnit: null,
+        isUnitPriceCue: false,
         nonItemMoneyKind: 'none',
         thousandsGrouped,
         largeBareNumber: false,
@@ -1078,7 +1154,7 @@ function extractFiguresFromClause(
       continue;
     }
 
-    const isPrice = (isPriceBefore && !isUnitAfter) || trailingCurrency !== null;
+    const isPrice = (isPriceBefore && !isUnitAfter) || trailingCurrency !== null || perUnitBefore !== null;
     const candidates = tokenCandidates(numPart);
     if (candidates.length === 0) continue;
 
@@ -1090,7 +1166,8 @@ function extractFiguresFromClause(
         kind: 'price',
         candidates,
         explicitCurrency: trailingCurrency,
-        explicitUnit: perUnitAfter,
+        explicitUnit: priceExplicitUnit,
+        isUnitPriceCue,
         nonItemMoneyKind,
         thousandsGrouped,
         largeBareNumber: false,
@@ -1109,6 +1186,7 @@ function extractFiguresFromClause(
           candidates,
           explicitCurrency: null,
           explicitUnit: nextWord ?? null,
+          isUnitPriceCue: false,
           nonItemMoneyKind: 'none',
           thousandsGrouped,
           largeBareNumber: false,
@@ -1132,6 +1210,7 @@ function extractFiguresFromClause(
         candidates,
         explicitCurrency: null,
         explicitUnit: stockExplicitUnit,
+        isUnitPriceCue: false,
         nonItemMoneyKind: 'none',
         thousandsGrouped,
         largeBareNumber: false,
@@ -1152,11 +1231,12 @@ function extractFiguresFromClause(
         kind: 'bare',
         candidates,
         explicitCurrency: trailingCurrency,
-        explicitUnit: perUnitAfter,
+        explicitUnit: priceExplicitUnit,
+        isUnitPriceCue,
         nonItemMoneyKind,
         thousandsGrouped,
         largeBareNumber,
-        cueDriven: perUnitAfter !== null || trailingCurrency !== null,
+        cueDriven: priceExplicitUnit !== null || trailingCurrency !== null,
       });
     }
   }
@@ -1174,6 +1254,7 @@ function extractFiguresFromClause(
       candidates: [],
       explicitCurrency: null,
       explicitUnit: null,
+      isUnitPriceCue: false,
       nonItemMoneyKind: 'none',
       thousandsGrouped: false,
       largeBareNumber: false,
@@ -1196,6 +1277,7 @@ function extractFiguresFromClause(
         candidates: [],
         explicitCurrency: null,
         explicitUnit: null,
+        isUnitPriceCue: false,
         nonItemMoneyKind: 'none',
         thousandsGrouped: false,
         largeBareNumber: false,
@@ -1242,6 +1324,7 @@ function extractFiguresFromClause(
       candidates: [],
       explicitCurrency: null,
       explicitUnit: null,
+      isUnitPriceCue: false,
       nonItemMoneyKind: 'none',
       thousandsGrouped: false,
       largeBareNumber: false,
@@ -1267,6 +1350,7 @@ function extractFiguresFromClause(
         candidates: [],
         explicitCurrency: null,
         explicitUnit: null,
+        isUnitPriceCue: false,
         nonItemMoneyKind: 'none',
         thousandsGrouped: false,
         largeBareNumber: false,
@@ -1567,7 +1651,9 @@ export function checkReplyItemFigures(
 
       checkedCount += 1;
       sawFigureSinceLastMention = true;
-      if (figureMatchesTargets(fig, figTargets, orderQtyAppliesTo(clauseOrderQty, figTargets))) {
+      // Never multiply an explicit unit-price figure (`đơn giá`, `giá bán`, `giá mỗi <unit>`, `/túi`) by an earlier order qty.
+      const effectiveOrderQty = fig.isUnitPriceCue ? null : orderQtyAppliesTo(clauseOrderQty, figTargets);
+      if (figureMatchesTargets(fig, figTargets, effectiveOrderQty)) {
         matched.push(fig.raw);
       } else if (!seenUnmatched.has(fig.raw)) {
         seenUnmatched.add(fig.raw);

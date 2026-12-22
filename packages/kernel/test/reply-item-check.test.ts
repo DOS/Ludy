@@ -55,6 +55,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo có đủ hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo với anh là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo bên em còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo bên em vẫn còn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Đảm bảo bên em có hàng cho anh ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn Cà phê Arabica 500g còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Còn hàng chắc chắn ạ')).not.toBeNull();
@@ -881,5 +882,25 @@ describe('reply-item-check (#6821)', () => {
     expect(checkReplyItemFigures('Cà phê Arabica 500g chỉ 199.000ạ.', [COFFEE]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Cà phê Arabica 500g chỉ 199.000vn.', [COFFEE]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.0000đ ạ.', [COFFEE]).status).toBe('mismatch');
+
+    // 26. Leading units before price (`giá mỗi thùng 250.000đ`, `một thùng giá 250.000đ`) fail closed on mismatch;
+    // explicit unit-price cues (`giá mỗi túi`, `đơn giá`) NEVER multiply by an earlier order quantity;
+    // bare in-stock with pronoun ("Cốc vẫn còn anh nhé") fails closed at zero stock.
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá mỗi thùng 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g một thùng giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Giá mỗi túi 500.000đ ạ.', [COFFEE]).status,
+    ).toBe('mismatch');
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Đơn giá 500.000đ ạ.', [COFFEE]).status,
+    ).toBe('mismatch');
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Giá mỗi túi 250.000đ ạ.', [COFFEE]).status,
+    ).toBe('verified');
+
+    const barePronounZero = await evaluateReplyItemGrounding('Cốc vẫn còn anh nhé.', [CUP_ID], fullCatalogQuery);
+    expect(barePronounZero.checkStatus).toBe('mismatch');
+    expect(barePronounZero.blocked).toBe(true);
   });
 });
