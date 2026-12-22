@@ -17,7 +17,7 @@ import {
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import type { ChartAccount } from './accounts.ts';
 import { isZeroAmount, toUnits } from './decimal.ts';
@@ -39,7 +39,7 @@ export function minorUnitsOf(currency = 'VND'): number {
   return CURRENCY_MINOR_UNITS[code] ?? 0;
 }
 
-function canonicalDecimal(value: Decimal): string {
+function canonicalDecimal(value: DecimalValue): string {
   const fixed = value.toFixed();
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
@@ -281,7 +281,7 @@ export function computeFxSettlementPreview(params: {
   if (paidVnd.gt(MAX_BOOK_AMOUNT)) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
 
   const bookRate = new Decimal(params.invoice.bookRate);
-  let bookVnd: Decimal;
+  let bookVnd: DecimalValue;
   if (paidForeign.equals(remainingForeign)) {
     bookVnd = remainingBookVnd;
   } else {
