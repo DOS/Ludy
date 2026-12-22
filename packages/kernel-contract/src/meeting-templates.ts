@@ -66,20 +66,178 @@ export const zSectionEntry = z.strictObject({
 });
 export type SectionEntry = z.infer<typeof zSectionEntry>;
 
+const LINE_BREAK_RE = /\r\n?|\u2028|\u2029/g;
+const HAS_LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
+
+function normalizeLineBreaks(text: string): string {
+  return text.replace(LINE_BREAK_RE, '\n');
+}
+
+function safeOwnProp(obj: object, prop: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.hasOwn(obj, prop)) return { ok: true, value: undefined };
+    return { ok: true, value: (obj as Record<string, unknown>)[prop] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// Hermes-safe invisible, BiDi, control, and variation-selector classifier (no Unicode property escapes or lookbehinds).
+function isStrippedHeadingCode(cp: number): boolean {
+  return (
+    cp <= 0x0008 ||
+    cp === 0x000b ||
+    cp === 0x000c ||
+    (cp >= 0x000e && cp <= 0x001f) ||
+    (cp >= 0x007f && cp <= 0x009f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180e) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+function stripHeadingInvisibles(text: string): string {
+  let out = '';
+  let chunkStart = 0;
+  let dirty = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        if (isStrippedHeadingCode(cp)) {
+          dirty = true;
+          out += text.slice(chunkStart, i);
+          chunkStart = i + 2;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (isStrippedHeadingCode(unit)) {
+      dirty = true;
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  return dirty ? out + text.slice(chunkStart) : text;
+}
+
+function normalizeHeading(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '') return '';
+  return stripHeadingInvisibles(trimmed).trim().normalize('NFC');
+}
+
+function snapshotCustomSections(copy: readonly TemplateSection[] | null): readonly TemplateSection[] {
+  if (!Array.isArray(copy)) return [];
+  const out: TemplateSection[] = [];
+  for (let i = 0; i < copy.length; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(copy, i)) continue;
+      entry = copy[i];
+    } catch {
+      continue;
+    }
+    if (entry === null || typeof entry !== 'object') continue;
+    const keyRes = safeOwnProp(entry, 'key');
+    if (!keyRes.ok || typeof keyRes.value !== 'string') continue;
+    const key = keyRes.value.trim();
+    if (key === '') continue;
+    const titleRes = safeOwnProp(entry, 'title');
+    if (!titleRes.ok || typeof titleRes.value !== 'string') continue;
+    if (HAS_LINE_BREAK_RE.test(titleRes.value)) continue;
+    const title = titleRes.value.trim();
+    if (normalizeHeading(title) === '') continue;
+    const hintRes = safeOwnProp(entry, 'hint');
+    if (!hintRes.ok) continue;
+    if (hintRes.value !== undefined && typeof hintRes.value !== 'string') continue;
+    out.push({ key, title, hint: hintRes.value ?? '' });
+  }
+  return out;
+}
+
 // The sections a meeting is read against: a built-in template's are code's; a custom meeting's are its own copy (#3578), never the org's live template. A custom meeting handed no copy reads
 // as the general summary (no sections), so a helper never fails on one.
 export function templateSections(template: MeetingSummaryTemplate, copy: readonly TemplateSection[] | null = null): readonly TemplateSection[] {
-  return template === CUSTOM_SUMMARY_TEMPLATE ? (copy ?? []) : SUMMARY_TEMPLATE_SECTIONS[template];
+  if (typeof template !== 'string') return [];
+  if (template === CUSTOM_SUMMARY_TEMPLATE) return snapshotCustomSections(copy);
+  return Object.hasOwn(SUMMARY_TEMPLATE_SECTIONS, template) ? SUMMARY_TEMPLATE_SECTIONS[template as BuiltInSummaryTemplate] : [];
 }
 
-// A line of a section's text that equals a heading of the template would read back as a new section: it is marked so it stays text.
+// A line of a section's text that equals a heading of the template (or starts with one or more ESCAPE prefixes before a heading) would collide on read-back: prepend one ESCAPE on encode and peel one on decode.
 const ESCAPE = '· ';
-function escapeLines(text: string, titles: ReadonlySet<string>): string {
-  return text
+
+interface HeadingIndex {
+  normalizedTitles: ReadonlySet<string>;
+  titleEscapeCounts: readonly number[];
+}
+
+function countLeadingEscapes(line: string): number {
+  let count = 0;
+  let offset = 0;
+  while (line.startsWith(ESCAPE, offset)) {
+    count += 1;
+    offset += ESCAPE.length;
+  }
+  return count;
+}
+
+function buildHeadingIndex(defs: readonly TemplateSection[]): { index: HeadingIndex; defNorms: readonly string[] } {
+  const normalizedTitles = new Set<string>();
+  const escapeCounts = new Set<number>();
+  const defNorms: string[] = [];
+  for (const def of defs) {
+    const norm = normalizeHeading(def.title);
+    defNorms.push(norm);
+    if (norm !== '') {
+      normalizedTitles.add(norm);
+      escapeCounts.add(countLeadingEscapes(norm));
+    }
+  }
+  return { index: { normalizedTitles, titleEscapeCounts: Array.from(escapeCounts) }, defNorms };
+}
+
+function matchesEscapedHeading(line: string, index: HeadingIndex, requireAtLeastOneEscape: boolean): boolean {
+  const totalEscapes = countLeadingEscapes(line);
+  if (requireAtLeastOneEscape && totalEscapes === 0) return false;
+  const minPeels = requireAtLeastOneEscape ? 1 : 0;
+  for (const keep of index.titleEscapeCounts) {
+    const peels = totalEscapes - keep;
+    if (peels < minPeels) continue;
+    const candidate = peels === 0 ? line : line.slice(peels * ESCAPE.length);
+    if (index.normalizedTitles.has(normalizeHeading(candidate))) return true;
+  }
+  return false;
+}
+
+function escapeLines(text: string, index: HeadingIndex): string {
+  const trimmed = normalizeLineBreaks(text).trim();
+  if (trimmed === '') return '';
+  return trimmed
     .split('\n')
-    .map((line) => (titles.has(line.trim()) ? `${ESCAPE}${line.trim()}` : line.trimEnd()))
-    .join('\n')
-    .trim();
+    .map((line) => {
+      const trimmedEnd = line.trimEnd();
+      return matchesEscapedHeading(trimmedEnd, index, false) ? `${ESCAPE}${trimmedEnd}` : trimmedEnd;
+    })
+    .join('\n');
 }
 
 /**
@@ -88,12 +246,27 @@ function escapeLines(text: string, titles: ReadonlySet<string>): string {
  */
 export function sectionsToText(template: MeetingSummaryTemplate, entries: readonly SectionEntry[], copy: readonly TemplateSection[] | null = null): string {
   const defs = templateSections(template, copy);
-  const titles = new Set(defs.map((d) => d.title));
+  if (defs.length === 0 || !Array.isArray(entries)) return '';
+  const { index } = buildHeadingIndex(defs);
   const byKey = new Map<string, string>();
-  for (const e of entries) if (!byKey.has(e.key)) byKey.set(e.key, e.text);
+  for (let i = 0; i < entries.length; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(entries, i)) continue;
+      entry = entries[i];
+    } catch {
+      continue;
+    }
+    if (entry === null || typeof entry !== 'object') continue;
+    const keyRes = safeOwnProp(entry, 'key');
+    if (!keyRes.ok || typeof keyRes.value !== 'string') continue;
+    const textRes = safeOwnProp(entry, 'text');
+    if (!textRes.ok || typeof textRes.value !== 'string') continue;
+    if (!byKey.has(keyRes.value)) byKey.set(keyRes.value, textRes.value);
+  }
   const blocks: string[] = [];
   for (const def of defs) {
-    const text = escapeLines(byKey.get(def.key) ?? '', titles);
+    const text = escapeLines(byKey.get(def.key) ?? '', index);
     if (text !== '') blocks.push(`${def.title}\n${text}`);
   }
   return blocks.join('\n\n');
@@ -105,17 +278,39 @@ export function sectionsToText(template: MeetingSummaryTemplate, entries: readon
  * the whole text as it is.
  */
 export function textToSections(template: MeetingSummaryTemplate, text: string, copy: readonly TemplateSection[] | null = null): SectionEntry[] | null {
+  if (typeof text !== 'string') return null;
   const defs = templateSections(template, copy);
   if (defs.length === 0) return null;
-  const lines = text.split('\n');
+  const { index, defNorms } = buildHeadingIndex(defs);
+  const lines = normalizeLineBreaks(text).split('\n');
   const found = new Map<string, string[]>();
   let current: string[] | null = null;
   let next = 0;
   for (const line of lines) {
-    // A heading is the exact title line of a section that comes after the one before it, at the start or after a blank line.
-    const at = defs.findIndex((d, i) => i >= next && d.title === line.trim());
+    // A heading is the exact normalized title line of a section that comes after the one before it, at the start or after a blank line.
     const after = current === null || current.length === 0 || current[current.length - 1] === '';
-    if (at >= 0 && after) {
+    let at = -1;
+    if (after) {
+      const norm = normalizeHeading(line);
+      if (index.normalizedTitles.has(norm)) {
+        const trimmedLine = line.trim();
+        for (let i = next; i < defs.length; i += 1) {
+          if ((defs[i] as TemplateSection).title === trimmedLine) {
+            at = i;
+            break;
+          }
+        }
+        if (at < 0) {
+          for (let i = next; i < defNorms.length; i += 1) {
+            if (defNorms[i] === norm) {
+              at = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (at >= 0) {
       current = [];
       found.set((defs[at] as TemplateSection).key, current);
       next = at + 1;
@@ -125,7 +320,7 @@ export function textToSections(template: MeetingSummaryTemplate, text: string, c
       if (line.trim() !== '') return null;
       continue;
     }
-    current.push(line.startsWith(ESCAPE) && defs.some((d) => d.title === line.slice(ESCAPE.length).trim()) ? line.slice(ESCAPE.length) : line);
+    current.push(matchesEscapedHeading(line, index, true) ? line.slice(ESCAPE.length) : line);
   }
   if (found.size === 0) return null;
   return defs.map((d) => ({ key: d.key, text: (found.get(d.key) ?? []).join('\n').trim() }));
