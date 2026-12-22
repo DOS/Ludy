@@ -43,6 +43,10 @@ describe('reply-item-check (#6821)', () => {
   it('detects affirmative Vietnamese and English stock-availability promises while allowing negated disclaimers', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm\u200B bảo còn hàng cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ vâng ạ\nĐảm bảo còn hàng nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo\ncòn hàng cho anh')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Em không giữ được giá cũ.\nĐảm bảo còn hàng cho anh!')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Anh không cần lo đảm bảo còn hàng nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dam bao con hang luon a')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Bên em chắc chắn còn 12 túi ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
@@ -63,11 +67,11 @@ describe('reply-item-check (#6821)', () => {
   it('verifies grounded prices, compound shorthands, and decimal stock while allowing delivery durations, dates, times, phones, and ref codes', () => {
     const body =
       'Chào anh, Cà phê Arabica 500g (mã CF-500) hiện còn 12,5 túi tại thời điểm kiểm tra lúc 14:30 ngày 22/12/2026. ' +
-      'Giá bán gần nhất là 250.000đ (250k), giao trong 2 ngày. Đơn mẫu #1234, hotline 0901234567.';
+      'Giá bán gần nhất là 250.000đ (250k), giao trong 2-3 ngày. Đơn mẫu #1234, hotline 0901234567.';
     const res = checkReplyItemFigures(body, [COFFEE]);
     expect(res.status).toBe('verified');
     expect(res.unmatched).toEqual([]);
-    expect(res.checkedCount).toBe(3); // 12,5 + 250.000đ + 250k (2 ngày is a delivery duration)
+    expect(res.checkedCount).toBe(3); // 12,5 + 250.000đ + 250k (2-3 ngày is a delivery duration range)
     expect(res.stockPromise).toBeNull();
   });
 
@@ -99,6 +103,11 @@ describe('reply-item-check (#6821)', () => {
     const swappedType = checkReplyItemFigures('Cà phê Arabica 500g hiện còn 250000 túi, giá 12.5đ ạ.', [COFFEE]);
     expect(swappedType.status).toBe('mismatch');
     expect(swappedType.unmatched).toEqual(['250000', '12.5đ']);
+
+    // `12.500` in Vietnamese means 12,500 and must NEVER match `onHand: '12.5'` (1000x overstatement).
+    const thousandStock = checkReplyItemFigures('Hiện còn 12.500 túi ạ.', [COFFEE]);
+    expect(thousandStock.status).toBe('mismatch');
+    expect(thousandStock.unmatched).toEqual(['12.500']);
 
     // `250.000đ` must NOT match `onHand: '250'` as a decimal 250.
     const highStockItem: VerifiedReplyItemSource = { ...COFFEE, onHand: '250', lastSoldPrice: '100000' };
@@ -185,5 +194,27 @@ describe('reply-item-check (#6821)', () => {
     const ordinary = await evaluateReplyItemGrounding('Hẹn gặp anh lúc 14:30 ngày 25/12/2026, hotline 0901234567 ạ.', undefined, mockQuery);
     expect(ordinary.checkStatus).toBe('not_applicable');
     expect(ordinary.blocked).toBe(false);
+
+    // Shipping fee, quote total, and saved reply answers are NOT falsely blocked in orgs with active stock items.
+    const shipping = await evaluateReplyItemGrounding('Phí ship nội thành 30k ạ.', undefined, mockQuery);
+    expect(shipping.checkStatus).toBe('not_applicable');
+    expect(shipping.blocked).toBe(false);
+
+    const quoteTotal = await evaluateReplyItemGrounding('Em gửi báo giá tổng cộng 1.500.000đ ạ.', undefined, mockQuery);
+    expect(quoteTotal.checkStatus).toBe('not_applicable');
+    expect(quoteTotal.blocked).toBe(false);
+
+    const savedReply = await evaluateReplyItemGrounding('Dạ giá combo đặc biệt là 199k ạ.', undefined, mockQuery, {
+      savedReplyBody: 'Giá combo đặc biệt bên em là 199.000đ ạ.',
+    });
+    expect(savedReply.checkStatus).toBe('not_applicable');
+    expect(savedReply.blocked).toBe(false);
+
+    // Smuggling a fabricated price via an unrelated saved reply MUST still fail closed!
+    const smuggledSavedReply = await evaluateReplyItemGrounding('Dạ giá bán là 999k ạ.', undefined, mockQuery, {
+      savedReplyBody: 'Chào anh, shop cảm ơn anh đã nhắn tin ạ.',
+    });
+    expect(smuggledSavedReply.checkStatus).toBe('missing_source');
+    expect(smuggledSavedReply.blocked).toBe(true);
   });
 });

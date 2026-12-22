@@ -29,7 +29,12 @@ export const conversationReplyApproved = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
-    const grounding = await evaluateReplyItemGrounding(input.payload.body, input.payload.citedItemIds, ctx.query);
+    const savedReplyBody = input.payload.savedReplyId
+      ? (await ctx.trx.selectFrom('ludy_kernel.saved_reply').select('body').where('org_id', '=', ctx.orgId).where('id', '=', input.payload.savedReplyId).executeTakeFirst())?.body ?? null
+      : null;
+    const grounding = await evaluateReplyItemGrounding(input.payload.body, input.payload.citedItemIds, ctx.query, {
+      savedReplyBody,
+    });
     if (grounding.blocked) {
       throw new DomainError(
         'REPLY_ITEM_CHECK_FAILED',

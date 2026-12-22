@@ -164,7 +164,11 @@ async function conversationAbout(
     typeof p.body === 'string'
   ) {
     const citedItemIds = Array.isArray(p.citedItemIds) ? p.citedItemIds.filter((v): v is string => isId(v)) : undefined;
-    const grounding = await evaluateReplyItemGrounding(p.body, citedItemIds, query);
+    const savedReplyId = idOf(p.savedReplyId);
+    const savedReplyBody = savedReplyId
+      ? (await trx.selectFrom('ludy_kernel.saved_reply').select('body').where('org_id', '=', orgId).where('id', '=', savedReplyId).executeTakeFirst())?.body ?? null
+      : null;
+    const grounding = await evaluateReplyItemGrounding(p.body, citedItemIds, query, { savedReplyBody });
     if (grounding.checkStatus === 'verified') {
       push(out, 'itemFiguresCheck', `verified:${grounding.matchedCount}`);
     } else if (grounding.checkStatus === 'mismatch') {
