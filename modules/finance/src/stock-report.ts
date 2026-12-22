@@ -733,19 +733,33 @@ async function resolvePriorMoveContextInternal(
         const priorMoves: Array<{ moveId: string; quantity: string; value: string }> = [];
         if (sameMonthMwaRows.length > 0 && origMeta) {
           const origQty = money(origMeta.quantity).negated();
-          const k = sameMonthMwaRows.reduce((sum, row) => sum.plus(money(row.quantity)), money(0));
-          const impliedTotal = Decimal.max(
-            money(0),
-            origQty.times(unitCost).toDecimalPlaces(closeScale).minus(origQty.minus(k).times(unitCost).toDecimalPlaces(closeScale)),
+          const laterVoidedSameMonth = allHistory.filter(
+            (h) =>
+              h.reversedBeforeCutoff &&
+              h.moveDate.slice(0, 7) === origMeta.month &&
+              h.reversedDate !== null &&
+              h.reversedDate.slice(0, 7) > origMeta.month,
           );
+          const kSurviving = sameMonthMwaRows.reduce((sum, row) => sum.plus(money(row.quantity)), money(0));
+          const kLaterVoided = laterVoidedSameMonth.reduce((sum, h) => sum.plus(money(h.quantity)), money(0));
+          const kMonth = kSurviving.plus(kLaterVoided);
+          const impliedMonthTotal = Decimal.max(
+            money(0),
+            origQty.times(unitCost).toDecimalPlaces(closeScale).minus(origQty.minus(kMonth).times(unitCost).toDecimalPlaces(closeScale)),
+          );
+          const laterVoidedVal = laterVoidedSameMonth.reduce(
+            (sum, h) => sum.plus(money(h.quantity).times(unitCost).toDecimalPlaces(closeScale)),
+            money(0),
+          );
+          const impliedTotal = Decimal.max(money(0), impliedMonthTotal.minus(laterVoidedVal));
           let runQty = money(0);
           let runVal = money(0);
           for (const row of sameMonthMwaRows) {
             const q = money(row.quantity);
             runQty = runQty.plus(q);
-            const target = runQty.equals(k)
+            const target = runQty.equals(kSurviving)
               ? impliedTotal
-              : runQty.times(impliedTotal).dividedBy(k).toDecimalPlaces(closeScale);
+              : runQty.times(impliedTotal).dividedBy(kSurviving).toDecimalPlaces(closeScale);
             const val = Decimal.max(money(0), target.minus(runVal));
             runVal = runVal.plus(val);
             cumQty = cumQty.plus(q);
@@ -800,18 +814,6 @@ export async function resolvePriorMoveContext(
   bookCurrency?: string | undefined,
 ): Promise<PriorMoveContext> {
   return resolvePriorMoveContextInternal(ctx, moves, createPriorCostMemo(bookCurrency));
-}
-
-// Resolves closed-period unit costs for prior-period moves referenced by `return_of_move_id` or `reverses_move_id`
-// on unvalued moves in `moves` that are not themselves present in `moves` (#11700).
-// Returns a map keyed by `item_id` -> (`move_id` -> full-precision decimal unit cost string). Zero DB queries when no such reference exists.
-export async function resolvePriorMoveUnitCosts(
-  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  moves: readonly StockCostMoveRow[],
-  bookCurrency?: string | undefined,
-): Promise<Map<string, Map<string, string>>> {
-  const { unitCostsByItem } = await resolvePriorMoveContextInternal(ctx, moves, createPriorCostMemo(bookCurrency));
-  return unitCostsByItem;
 }
 
 // An item's figures and per-move unit costs for `month`: what the close stored when its entity closed that month, else the months folded from the balance
