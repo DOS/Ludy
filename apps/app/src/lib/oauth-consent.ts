@@ -99,7 +99,6 @@ export function isPartnerConsentDetails(details: ConsentDetails | undefined | nu
 }
 
 export const PARTNER_CONSENT_STEPS = ['org', 'scopes', 'duration', 'review'] as const;
-export type PartnerConsentStep = (typeof PARTNER_CONSENT_STEPS)[number];
 
 export const PARTNER_OPTIONAL_SCOPE_IDS = [
   'finance:partner:dossier',

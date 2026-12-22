@@ -293,6 +293,7 @@ function GlobalBooksSettingsSlot({
 
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
+  const tPartner = useTranslations('accountingPartnerSettings');
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -343,10 +344,17 @@ export function SettingsAccountingPage() {
             </Card>
             {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
             {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
-            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): OAuth 2.1 partner grants, 1-click revoke, audit log, and optional configured directory. */}
-            <Anchor id={SETTINGS_CARD.accountingPartner}>
-              <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
-            </Anchor>
+            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): collapsed by default so SettingsAccountingPage stays under 1200 px; opens automatically when linked via #accounting-partner. */}
+            <SettingsSection
+              id="accounting-partner"
+              title={tPartner('title')}
+              cards={[SETTINGS_CARD.accountingPartner]}
+              defaultOpen={false}
+            >
+              <Anchor id={SETTINGS_CARD.accountingPartner}>
+                <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
+              </Anchor>
+            </SettingsSection>
           </>
         );
       }}
