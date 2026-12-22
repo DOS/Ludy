@@ -76,39 +76,39 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         <p className="text-sm text-muted-foreground">{t('empty')}</p>
       ) : (
         <dl data-testid="cit-figures">
-          <Figure label={t('rows.profitYtd')} value={f.money(data.profitYtd)} />
-          <Figure label={t('rows.profitQuarter')} value={f.money(data.profitQuarter)} />
-          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(rate.revenueSource === 'expected' && rate.basis !== 'standard_unknown_revenue' && rate.basis !== 'standard_related_company' ? `basisFirst.${rate.basis}` : `basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
-          <Figure label={t('rows.estimateYtd')} value={f.money(data.estimateYtd)} hint={t('rows.estimateYtdHint')} />
-          <Figure label={t('rows.estimateQuarter')} value={f.money(data.estimateQuarter)} hint={t('rows.estimateQuarterHint')} />
-          <Figure label={t('rows.booked')} value={f.money(data.booked.balance)} hint={t('rows.bookedHint', { debit: f.money(data.booked.debit), credit: f.money(data.booked.credit) })} />
+          <Figure label={t('rows.profitYtd')} value={f.money(data.profitYtd, 'VND')} />
+          <Figure label={t('rows.profitQuarter')} value={f.money(data.profitQuarter, 'VND')} />
+          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(rate.revenueSource === 'expected' && rate.basis !== 'standard_unknown_revenue' && rate.basis !== 'standard_related_company' ? `basisFirst.${rate.basis}` : `basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue, 'VND') })} />
+          <Figure label={t('rows.estimateYtd')} value={f.money(data.estimateYtd, 'VND')} hint={t('rows.estimateYtdHint')} />
+          <Figure label={t('rows.estimateQuarter')} value={f.money(data.estimateQuarter, 'VND')} hint={t('rows.estimateQuarterHint')} />
+          <Figure label={t('rows.booked')} value={f.money(data.booked.balance, 'VND')} hint={t('rows.bookedHint', { debit: f.money(data.booked.debit, 'VND'), credit: f.money(data.booked.credit, 'VND') })} />
         </dl>
       )}
       {rate.revenueSource === 'filed_return' && rate.unscaledRevenue === null && rate.priorYearRevenue !== null && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-filed">
-          {t('rows.revenueFiled', { revenue: f.money(rate.priorYearRevenue) })}
+          {t('rows.revenueFiled', { revenue: f.money(rate.priorYearRevenue, 'VND') })}
         </p>
       )}
       {rate.scaledMonths !== null && rate.unscaledRevenue !== null && rate.priorYearRevenue !== null && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-scaled">
-          {t('rows.revenueScaled', { months: String(rate.scaledMonths), revenue: f.money(rate.unscaledRevenue), scaled: f.money(rate.priorYearRevenue) })}
+          {t('rows.revenueScaled', { months: String(rate.scaledMonths), revenue: f.money(rate.unscaledRevenue, 'VND'), scaled: f.money(rate.priorYearRevenue, 'VND') })}
         </p>
       )}
       {rate.priorYearParts !== null && rate.priorYearRevenue !== null && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-base">
           {t('rows.revenueBase', {
-            sold: f.money(rate.priorYearParts.sales),
-            deductions: f.money(rate.priorYearParts.deductions),
-            financial: f.money(rate.priorYearParts.financial),
-            other: f.money(rate.priorYearParts.other),
+            sold: f.money(rate.priorYearParts.sales, 'VND'),
+            deductions: f.money(rate.priorYearParts.deductions, 'VND'),
+            financial: f.money(rate.priorYearParts.financial, 'VND'),
+            other: f.money(rate.priorYearParts.other, 'VND'),
             // The parts are the books' own figures: they add up to the revenue before any scaling.
-            total: f.money(rate.unscaledRevenue ?? rate.priorYearRevenue),
+            total: f.money(rate.unscaledRevenue ?? rate.priorYearRevenue, 'VND'),
           })}
         </p>
       )}
       {!data.empty && !/^0+(\.0+)?$/.test(data.booked.priorYearTrueUps) && (
         <p className="mt-2 text-xs text-subtle-foreground" data-testid="cit-true-ups">
-          {t('rows.trueUps', { amount: f.money(data.booked.priorYearTrueUps) })}
+          {t('rows.trueUps', { amount: f.money(data.booked.priorYearTrueUps, 'VND') })}
         </p>
       )}
       <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-source">
@@ -148,10 +148,10 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
       <div className="flex items-center gap-1.5">
         <h3 className="text-sm font-semibold">{t('title', { year })}</h3>
         <InfoPopover label={t('title', { year })} side="top" align="start">
-          {t('introInfo', { year, amount: f.money(amount) })}
+          {t('introInfo', { year, amount: f.money(amount, 'VND') })}
         </InfoPopover>
       </div>
-      <p className="text-xs text-subtle-foreground">{t('intro', { year, amount: f.money(amount) })}</p>
+      <p className="text-xs text-subtle-foreground">{t('intro', { year, amount: f.money(amount, 'VND') })}</p>
       {error !== null && <ErrorText>{error}</ErrorText>}
       <Button loading={pending} type="submit" disabled={pending}>
         {t('submit')}
