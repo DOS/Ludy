@@ -25,6 +25,7 @@ import {
   zSalesOrderListQuery,
   zSalesOrderRef,
   zSalesOrderUndeliver,
+  type OrderLineInvoiceStates,
   type QuoteAcceptedVia,
   type QuoteDecided,
   type SalesOrder,
@@ -916,10 +917,47 @@ export const salesOrderHandoff = defineQuery({
 // Cancel
 // ---------------------------------------------------------------------------------------------------------------
 
-// A confirmed order is cancelled with a reason, once. What Kế toán has made from it (a draft) is read from Kế toán and cannot be checked here (no module reads the other's
-// tables, ADR-0050 "Consequences"): the Orders screen disables the action while Kế toán says a line of the order is on a draft or issued (`einvoice.drafts.orderLines`, #3477), and a
-// draft is only a draft until finance issues it. That is a hint on the screen, not a rule: this command still cancels such an order (open point A7 of ADR-0050 stays open). An order
-// with a delivery that was not taken back is refused here (and by the database guard).
+// Serialize crm.sales_order.cancel and finance.einvoice.draft_from_order on the same (orgId, orderId) so a
+// concurrent cancel and fresh e-invoice draft cannot both succeed (#8198, ADR-0050 open point A7).
+function orderEinvoiceLockKey(orgId: string, orderId: string): string {
+  return `crm.sales_order.einvoice:${orgId.toLowerCase()}:${orderId.toLowerCase()}`;
+}
+
+// Refuse cancellation when Kế toán holds a drafted or issued e-invoice line for this order (#8198, ADR-0050 A7).
+// Reads Finance strictly through ctx.query('finance.einvoice_draft.order_lines') (zero cross-module table reads).
+// When Finance is not installed or disabled for the org, skips the check and lets cancellation proceed as today.
+async function assertOrderNotInvoiced(ctx: CommandContext, orderId: string, issuerEntityId: string): Promise<void> {
+  if (!ctx.installed('finance')) return;
+  if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return;
+  // Fail closed when the caller's legal-entity scope excludes the order's issuing entity so Finance RLS cannot
+  // hide an existing draft or issued e-invoice of that entity and allow an unauthorized cancel bypass.
+  const { rows: scopeRows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
+  const scope = (scopeRows[0]?.scope ?? []).map((entry) => entry.toLowerCase());
+  if (!scope.includes('*') && !scope.includes(issuerEntityId.toLowerCase())) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân phát hành đơn hàng này để kiểm tra hóa đơn trước khi hủy');
+  }
+  const lookup = await ctx.query<OrderLineInvoiceStates>('finance.einvoice_draft.order_lines', { orderIds: [orderId] });
+  if (lookup.status !== 'ok') return;
+  const orderEntry = lookup.value.orders.find((entry) => entry.orderId === orderId);
+  if (!orderEntry || orderEntry.lines.length === 0) return;
+  if (orderEntry.lines.some((line) => line.state === 'issued')) {
+    throw new DomainError(
+      'ORDER_INVOICED',
+      409,
+      'Đơn hàng đã có hóa đơn điện tử phát hành, cần lập hóa đơn điều chỉnh hoặc thay thế bên Kế toán trước khi hủy',
+    );
+  }
+  throw new DomainError(
+    'ORDER_HAS_INVOICE_DRAFT',
+    409,
+    'Đơn hàng đang có nháp hóa đơn bên Kế toán, cần xóa hoặc xử lý nháp hóa đơn trước khi hủy',
+  );
+}
+
+// A confirmed order is cancelled with a reason, once. An order with a delivery that was not taken back is refused here
+// (and by the database guard). When Kế toán is installed and enabled, an order with an issued or drafted e-invoice line
+// is also refused here via Finance's read-only query `finance.einvoice_draft.order_lines` under a shared per-order
+// advisory lock with `finance.einvoice.draft_from_order` (#8198, closing ADR-0050 open point A7).
 export const salesOrderCancel = defineCommand({
   name: 'crm.sales_order.cancel',
   input: zSalesOrderCancel,
@@ -929,9 +967,10 @@ export const salesOrderCancel = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrderSummary> => {
     const userId = userOf(ctx.actor);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version'])
+      .select(['id', 'deal_id', 'party_id', 'issuer_entity_id', 'status', 'version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -941,6 +980,7 @@ export const salesOrderCancel = defineCommand({
     if (order.version !== input.version) throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
+    await assertOrderNotInvoiced(ctx, order.id, order.issuer_entity_id);
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
       .set({ status: 'cancelled', cancelled_at: ctx.now, cancel_reason: input.reason, version: order.version + 1, updated_by: userId, updated_at: ctx.now })
