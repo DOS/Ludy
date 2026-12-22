@@ -323,12 +323,13 @@ describe('MeetingFollowupReplies hardening (#11720)', () => {
     expect(container.textContent).toContain('Second try');
   });
 
-  it('asks the status again after a terminal refusal or a failed run, and not after a passing fault', async () => {
+  it('asks the status again after a terminal refusal, and not after a passing fault', async () => {
     const cases: Array<{ result: QueueItem; calls: number }> = [
       { result: { error: Object.assign(new Error('spent'), { data: { code: 'AI_BUDGET_EXHAUSTED' } }) }, calls: 2 },
       { result: { error: Object.assign(new Error('no right'), { status: 403 }) }, calls: 2 },
       { result: { value: { state: 'failed', errorCode: 'AI_STOPPED', items: [], dropped: 0 } }, calls: 2 },
       { result: { error: Object.assign(new Error('down'), { status: 503 }) }, calls: 1 },
+      { result: { value: { state: 'failed', errorCode: 'FOLLOWUP_REPLY_TIMEOUT', items: [], dropped: 0 } }, calls: 1 },
     ];
     for (const { result, calls } of cases) {
       client.current.clear();
@@ -340,6 +341,8 @@ describe('MeetingFollowupReplies hardening (#11720)', () => {
       await act(flush);
       expect(harness.statusCalls).toHaveLength(calls);
       expect(find('followup-replies-vy-button') === null).toBe(calls === 2);
+      // The reason stays on screen also when the button is gone.
+      expect(find('followup-replies-vy-error')?.getAttribute('role')).toBe('alert');
       await domHarness.teardownScopedDom();
     }
   });

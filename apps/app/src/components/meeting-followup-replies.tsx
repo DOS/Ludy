@@ -369,7 +369,7 @@ function FollowupRepliesList({
       setLatestVyAnswer(data);
       setVyFilter('all');
       resetVyCopy();
-      if (data.state === 'failed') refreshStatus(vars.meetingId);
+      if (data.state === 'failed' && isTerminalFollowupError({ code: data.errorCode })) refreshStatus(vars.meetingId);
     },
     onError: (err, vars) => {
       if (!isCurrentVy(vars)) return;
@@ -567,16 +567,6 @@ function FollowupRepliesList({
               </>
             )}
           </div>
-          {vyError !== null && !vyPending && (
-            <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="followup-replies-vy-error">
-              {errorMessage(vyError)}
-            </Alert>
-          )}
-          {vyAnswer?.state === 'failed' && !vyPending && (
-            <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="followup-replies-vy-error">
-              {`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}
-            </Alert>
-          )}
           {vyAnswer?.state === 'checked' && !vyPending && (() => {
             const vyCounts = countFollowupVyItems(vyAnswer.items);
             const dropped = followupCount(vyAnswer.dropped);
@@ -699,6 +689,18 @@ function FollowupRepliesList({
             );
           })()}
         </div>
+      )}
+
+      {/* Outside the block above: when the refusal also takes the button away, the reason stays on screen. */}
+      {replied > 0 && vyError !== null && !vyPending && (
+        <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="followup-replies-vy-error">
+          {errorMessage(vyError)}
+        </Alert>
+      )}
+      {replied > 0 && vyAnswer?.state === 'failed' && !vyPending && (
+        <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="followup-replies-vy-error">
+          {`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}
+        </Alert>
       )}
     </>
   );
