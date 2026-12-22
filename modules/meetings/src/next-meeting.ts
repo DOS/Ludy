@@ -32,7 +32,7 @@ import { busyOf, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { dayText, vnDay, vnDayStart } from './retention.ts';
 import { openItemsOf } from './series.ts';
-import { ROLES, lockMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, lockMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -40,9 +40,37 @@ const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const DAY_MS = 86_400_000;
 // A meeting holds at most this many published items to read; the minutes of a real meeting hold a few dozen.
 const ITEMS_READ_MAX = 300;
+/** The most calendar blocks of one meeting and member a range read returns, earliest first. */
+export const NEXT_MEETING_BLOCKS_READ_MAX = 200;
 
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 const forbiddenRecorder = () => new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới thêm được cuộc họp tiếp theo vào lịch');
+const badDate = (message: string) => new DomainError('NEXT_MEETING_DATE_INVALID', 422, message);
+
+const sameId = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+const isRealDay = (day: string): boolean => {
+  if (!DAY.test(day)) return false;
+  const at = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day;
+};
+
+// An instant that can be compared and written; an unreadable one is refused, because NaN passes every "is it past" check.
+function finiteDate(raw: Date | string | number): Date {
+  const at = new Date(raw);
+  if (!Number.isFinite(at.getTime())) throw badDate('Thời gian của cuộc họp không hợp lệ');
+  return at;
+}
+
+// Whether the meeting's text period has ended on the Vietnam day `today`; a stored day that is not a calendar day counts as ended.
+function textEnded(textDay: string | null, today: string): boolean {
+  if (textDay === null) return false;
+  try {
+    return dayText(textDay) <= today;
+  } catch {
+    return true;
+  }
+}
 
 // The non-dismissed published action items of a meeting, whatever the state of their tasks: a meeting that was agreed is agreed even when an accepted item's task is done, while dismissed items are excluded.
 async function publishedItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<NextMeetingItem[]> {
@@ -58,7 +86,7 @@ async function publishedItemsOf(trx: Trx, orgId: string, meetingId: string): Pro
     .orderBy('id')
     .limit(ITEMS_READ_MAX)
     .execute();
-  return rows.map((r) => ({ title: r.title, when: r.when_drafted ?? '', whenDate: r.when_parsed !== null && DAY.test(r.when_parsed) ? r.when_parsed : null }));
+  return rows.map((r) => ({ title: r.title, when: r.when_drafted ?? '', whenDate: r.when_parsed !== null && isRealDay(r.when_parsed) ? r.when_parsed : null }));
 }
 
 async function meetingFacts(trx: Trx, orgId: string, meetingId: string) {
@@ -103,13 +131,16 @@ async function blocksInRange(
     .where('e.status', '=', 'active')
     .where('e.starts_at', '>=', from)
     .where('e.starts_at', '<', to)
+    .orderBy('e.starts_at')
+    .orderBy('e.id')
+    .limit(NEXT_MEETING_BLOCKS_READ_MAX)
     .execute();
 }
 
-// The active `manual` blocks linked to this meeting and member that start on a Vietnam day: confirm does not add a second block of the same time range.
-async function blocksOn(trx: Trx, orgId: string, meetingId: string, userId: string, day: string): Promise<Array<{ id: string; starts_at: Date | string; ends_at: Date | string }>> {
-  const from = new Date(vnDayStart(day));
-  return blocksInRange(trx, orgId, meetingId, userId, from, new Date(from.getTime() + DAY_MS));
+// The active `manual` blocks linked to this meeting and member that start at one instant: confirm does not add a second block of the same time range. Only the lengths can differ there (at most 48, in steps of
+// five minutes), so the read bound never hides the block a repeat click looks for, as it could over a whole day.
+async function blocksAt(trx: Trx, orgId: string, meetingId: string, userId: string, startsAt: Date): Promise<Array<{ id: string; starts_at: Date | string; ends_at: Date | string }>> {
+  return blocksInRange(trx, orgId, meetingId, userId, startsAt, new Date(startsAt.getTime() + 1));
 }
 
 // The Vietnam days within `days` that already have an active `manual` block linked to this meeting and member, read in one range query over the min-to-max day span.
@@ -124,7 +155,7 @@ async function blocksOnDays(trx: Trx, orgId: string, meetingId: string, userId: 
   const wanted = new Set(uniqueDays);
   const added = new Set<string>();
   for (const row of rows) {
-    const day = vnDay(new Date(row.starts_at));
+    const day = vnDay(finiteDate(row.starts_at));
     if (wanted.has(day)) added.add(day);
   }
   return added;
@@ -151,10 +182,19 @@ async function freeDaysOf(trx: Trx, orgId: string, userId: string, now: Date, le
   return nextMeetingFreeDays({ hours, busy, now: now.getTime(), lengthMinutes, preferredStartMinute }, max);
 }
 
-const isRealDay = (day: string): boolean => {
-  const at = Date.parse(`${day}T00:00:00Z`);
-  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day;
-};
+// Holds the meeting for the recorder. The UPDATE policy admits the recorder only, so the lock also finds no row when the recorder changed while this waited: a meeting the caller still reads is then a 403,
+// a deleted or expired one stays a 404.
+async function holdAsRecorder(trx: Trx, orgId: string, meetingId: string, userId: string, today: string): Promise<void> {
+  try {
+    await lockMeeting(trx, orgId, meetingId);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+      const readable = await meetingFacts(trx, orgId, meetingId);
+      if (readable && !textEnded(readable.text_day, today) && !sameId(readable.recorder_user_id, userId)) throw forbiddenRecorder();
+    }
+    throw error;
+  }
+}
 
 export const nextMeetingStatus = defineQuery({
   name: 'meetings.next.status',
@@ -165,16 +205,17 @@ export const nextMeetingStatus = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NextMeetingStatus> => {
     const userId = userOf(ctx.actor);
-    const now = new Date();
+    const now = clockNow(ctx);
+    const meetingId = input.meetingId.toLowerCase();
     const today = vnDay(now);
-    const meeting = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
-    if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= today)) throw notFound();
+    const meeting = await meetingFacts(ctx.trx, ctx.orgId, meetingId);
+    if (!meeting || textEnded(meeting.text_day, today)) throw notFound();
     const title = nextMeetingTitle({ visibility: meeting.visibility, language: meeting.language, title: meeting.title });
-    const defaults = nextMeetingDefaults(meeting.started_at === null ? null : new Date(meeting.started_at), meeting.length_seconds);
-    const empty = zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: [], suggestions: [], ...defaults, title, agenda: [] });
+    const defaults = nextMeetingDefaults(meeting.started_at === null ? null : finiteDate(meeting.started_at), meeting.length_seconds);
+    const empty = zNextMeetingStatus.parse({ meetingId, candidates: [], suggestions: [], ...defaults, title, agenda: [] });
     // Only the recorder is offered it (slice 1): a reader of the meeting reads the minutes but does not plan the recorder's calendar.
-    if (meeting.recorder_user_id !== userId) return empty;
-    const items = await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId);
+    if (!sameId(meeting.recorder_user_id, userId)) return empty;
+    const items = await publishedItemsOf(ctx.trx, ctx.orgId, meetingId);
     const candidates = nextMeetingCandidates(items, today);
     // No item gave a day: the recorder's own free days, offered only once the minutes are published (the confirm refuses a meeting with none).
     const freeDays =
@@ -185,15 +226,18 @@ export const nextMeetingStatus = defineQuery({
     const addedDays = await blocksOnDays(
       ctx.trx,
       ctx.orgId,
-      input.meetingId,
+      meetingId,
       userId,
       candidates.length > 0 ? candidates.map((c) => c.day) : freeDays.map((f) => f.day),
     );
-    const withFlags = candidates.map((c) => ({ ...c, added: addedDays.has(c.day) }));
+    const withFlags = candidates.map((c) => ({ day: c.day, itemTitle: stripUnsafeUnicode(c.itemTitle), added: addedDays.has(c.day) }));
     const suggestions = freeDays.map((f) => ({ ...f, added: addedDays.has(f.day) }));
     // The agenda: the published items still open, as the previous meeting of a series is read for the next one (a done or cancelled task is not listed).
-    const agenda = (await openItemsOf(ctx.trx, ctx.orgId, input.meetingId)).slice(0, NEXT_MEETING_AGENDA_MAX).map((i) => i.title);
-    return zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: withFlags, suggestions, ...defaults, title, agenda });
+    const agenda = (await openItemsOf(ctx.trx, ctx.orgId, meetingId))
+      .map((i) => stripUnsafeUnicode(i.title))
+      .filter((line) => line !== '')
+      .slice(0, NEXT_MEETING_AGENDA_MAX);
+    return zNextMeetingStatus.parse({ meetingId, candidates: withFlags, suggestions, ...defaults, title, agenda });
   },
 });
 
@@ -206,49 +250,51 @@ export const nextMeetingConfirm = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const today = vnDay(ctx.now);
-    const pre = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
-    if (!pre || (pre.text_day !== null && dayText(pre.text_day) <= today)) throw notFound();
-    if (pre.recorder_user_id !== userId) throw forbiddenRecorder();
+    const now = clockNow(ctx);
+    const today = vnDay(now);
+    const meetingId = input.meetingId.toLowerCase();
+    const pre = await meetingFacts(ctx.trx, ctx.orgId, meetingId);
+    if (!pre || textEnded(pre.text_day, today)) throw notFound();
+    if (!sameId(pre.recorder_user_id, userId)) throw forbiddenRecorder();
     // The meeting is held while its items are read, so a redaction, deletion, retention expiry or unpublish cannot land between the check and the block.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const meeting = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
-    if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= today)) throw notFound();
-    if (meeting.recorder_user_id !== userId) throw forbiddenRecorder();
+    await holdAsRecorder(ctx.trx, ctx.orgId, meetingId, userId, today);
+    const meeting = await meetingFacts(ctx.trx, ctx.orgId, meetingId);
+    if (!meeting || textEnded(meeting.text_day, today)) throw notFound();
+    if (!sameId(meeting.recorder_user_id, userId)) throw forbiddenRecorder();
     await lockNextMeetingConfirm(ctx.trx, ctx.orgId, userId);
-    const items = await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId);
+    const items = await publishedItemsOf(ctx.trx, ctx.orgId, meetingId);
     if (items.length === 0) throw new DomainError('NEXT_MEETING_NO_MINUTES', 409, 'Chia sẻ biên bản của cuộc họp trước khi thêm cuộc họp tiếp theo vào lịch');
     // The day is one a published item of the meeting gives for a meeting, never one typed or made up: the minutes are the only source of a date.
     // Only when no item gives one (the card then offered the recorder's own free days) may the day be one of those instead (#7679).
     const candidates = nextMeetingCandidates(items, today);
     const fromMinutes = candidates.some((c) => c.day === input.day);
-    const range = nextMeetingFreeRange(ctx.now.getTime());
-    if (!fromMinutes && (candidates.length > 0 || !isRealDay(input.day) || input.day <= today || input.day >= vnDay(new Date(range.to)))) {
-      throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Ngày này không có trong biên bản của cuộc họp');
+    const range = nextMeetingFreeRange(now.getTime());
+    if (!isRealDay(input.day) || (!fromMinutes && (candidates.length > 0 || input.day <= today || input.day >= vnDay(new Date(range.to))))) {
+      throw badDate('Ngày này không có trong biên bản của cuộc họp');
     }
     const title = nextMeetingTitle({ visibility: meeting.visibility, language: meeting.language, title: meeting.title });
-    const startsAt = new Date(zonedInstant(NEXT_MEETING_TIME_ZONE, input.day, input.startMinute));
-    const endsAt = new Date(startsAt.getTime() + input.lengthMinutes * 60_000);
-    if (startsAt.getTime() <= ctx.now.getTime()) throw new DomainError('NEXT_MEETING_PAST', 422, 'Giờ này đã qua, hãy chọn giờ khác');
-    const existing = (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, input.day)).find(
-      (b) => new Date(b.starts_at).getTime() === startsAt.getTime() && new Date(b.ends_at).getTime() === endsAt.getTime(),
+    const startsAt = finiteDate(zonedInstant(NEXT_MEETING_TIME_ZONE, input.day, input.startMinute));
+    const endsAt = finiteDate(startsAt.getTime() + input.lengthMinutes * 60_000);
+    if (startsAt.getTime() <= now.getTime()) throw new DomainError('NEXT_MEETING_PAST', 422, 'Giờ này đã qua, hãy chọn giờ khác');
+    const existing = (await blocksAt(ctx.trx, ctx.orgId, meetingId, userId, startsAt)).find(
+      (b) => finiteDate(b.starts_at).getTime() === startsAt.getTime() && finiteDate(b.ends_at).getTime() === endsAt.getTime(),
     );
     if (!existing && !fromMinutes) {
       // A free day of the recorder's own calendar: it has a free slot of this length, the chosen time is clear of busy time, and it falls within saved working hours (a repeat click finds its own block above and is not checked again).
-      const free = await freeDaysOf(ctx.trx, ctx.orgId, userId, ctx.now, input.lengthMinutes, input.startMinute, NEXT_MEETING_FREE_DAYS_AHEAD);
+      const free = await freeDaysOf(ctx.trx, ctx.orgId, userId, now, input.lengthMinutes, input.startMinute, NEXT_MEETING_FREE_DAYS_AHEAD);
       const slot = free.find((f) => f.day === input.day);
-      if (!slot) throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Ngày này không còn trống trong lịch của bạn');
+      if (!slot) throw badDate('Ngày này không còn trống trong lịch của bạn');
       if ((await busyOf({ trx: ctx.trx, orgId: ctx.orgId }, userId, startsAt, endsAt)).length > 0) {
         throw new DomainError('NEXT_MEETING_SLOT_BUSY', 409, 'Giờ này đã có việc trong lịch của bạn, hãy chọn giờ khác');
       }
       if (slot.startMinute !== input.startMinute) {
-        throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Giờ này nằm ngoài giờ làm việc đã lưu của bạn');
+        throw badDate('Giờ này nằm ngoài giờ làm việc đã lưu của bạn');
       }
     }
     const source = fromMinutes ? {} : { daySource: 'calendar' };
     if (existing) {
-      ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true, ...source });
-      return zNextMeetingConfirmed.parse({ eventId: existing.id, day: input.day, startsAt: startsAt.toISOString(), endsAt: new Date(existing.ends_at).toISOString(), alreadyAdded: true });
+      ctx.audit({ meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true, ...source });
+      return zNextMeetingConfirmed.parse({ eventId: existing.id, day: input.day, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), alreadyAdded: true });
     }
     const added = await ctx.run<{ id: string; startsAt: string; endsAt: string }>('kernel.calendar.event.add', {
       startsAt: startsAt.toISOString(),
@@ -260,9 +306,9 @@ export const nextMeetingConfirm = defineCommand({
     const language = meeting.language === 'en' ? 'en' : 'vi';
     await ctx.trx
       .insertInto('ludy_meetings.next_meeting_block')
-      .values({ org_id: ctx.orgId, meeting_id: input.meetingId, calendar_event_id: added.id, user_id: userId, language })
+      .values({ org_id: ctx.orgId, meeting_id: meetingId, calendar_event_id: added.id, user_id: userId, language })
       .execute();
-    ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: added.id, alreadyAdded: false, ...source });
+    ctx.audit({ meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: added.id, alreadyAdded: false, ...source });
     return zNextMeetingConfirmed.parse({ eventId: added.id, day: input.day, startsAt: added.startsAt, endsAt: added.endsAt, alreadyAdded: false });
   },
 });
