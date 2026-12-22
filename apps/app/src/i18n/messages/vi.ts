@@ -48040,6 +48040,47 @@ export const vi = {
         audit: {
           list: 'Xem nhật ký truy cập của đối tác kế toán',
         },
+        org: {
+          get: 'Đọc hồ sơ doanh nghiệp qua API đối tác kế toán',
+        },
+        trial_balance: {
+          get: 'Đọc bảng cân đối số phát sinh qua API đối tác kế toán',
+        },
+        vouchers: {
+          list: 'Đọc danh sách chứng từ qua API đối tác kế toán',
+        },
+        bank_lines: {
+          list: 'Đọc sao kê ngân hàng qua API đối tác kế toán',
+        },
+        tax_snapshots: {
+          list: 'Đọc ảnh chụp nghĩa vụ thuế qua API đối tác kế toán',
+        },
+        sync_delta: {
+          list: 'Đọc thay đổi đồng bộ gia tăng qua API đối tác kế toán',
+        },
+        dossiers: {
+          list: 'Đọc hồ sơ chứng từ qua API đối tác kế toán',
+        },
+        document_requests: {
+          list: 'Xem yêu cầu bổ sung chứng từ qua API đối tác kế toán',
+        },
+        document_request: {
+          create: 'Tạo yêu cầu bổ sung chứng từ qua API đối tác kế toán',
+        },
+        proposal: {
+          journal: {
+            create: 'Gửi đề xuất bút toán từ đối tác kế toán',
+          },
+          reconciliation: {
+            create: 'Gửi đề xuất đối chiếu ngân hàng từ đối tác kế toán',
+          },
+        },
+        proposals: {
+          list: 'Xem danh sách đề xuất của đối tác kế toán',
+        },
+      },
+      partner_reconciliation: {
+        apply: 'Áp dụng đối chiếu ngân hàng do đối tác kế toán đề xuất',
       },
       document_request: {
         create: 'Tạo yêu cầu chứng từ',
