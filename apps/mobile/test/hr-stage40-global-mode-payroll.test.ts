@@ -77,6 +77,7 @@ import {
   resolveGlobalPayrollCheckDisplayItems,
   resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
+  selectServerGlobalPayrollBrief,
   shouldShowVietQrSection,
   type HrAttendancePayPreviewResult,
   type HrPayrollCloseStep,
@@ -593,6 +594,50 @@ describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod 
     expect(partialFallback.highlights.join(' ')).not.toContain('All 3 deterministic checks are clear');
     expect(partialFallback.highlights.join(' ')).toContain('unavailable');
 
+    // Feeding a local fallback brief back through selectServerGlobalPayrollBrief MUST keep
+    // checks unavailable while queries are pending, and MUST let late-arriving counts win
+    const localBriefState = { source: 'local' as const, data: partialFallback };
+    const afterLocalFallbackWhilePending = resolveGlobalPayrollCheckDisplayItems({
+      brief: selectServerGlobalPayrollBrief(localBriefState),
+      run: makeGlobalRun(),
+      missingPayoutCount: null,
+      varianceAnomalyCount: null,
+    });
+    expect(afterLocalFallbackWhilePending[0]?.unavailable).toBe(true);
+    expect(afterLocalFallbackWhilePending[1]?.unavailable).toBe(true);
+
+    const afterQueriesResolve = resolveGlobalPayrollCheckDisplayItems({
+      brief: selectServerGlobalPayrollBrief(localBriefState),
+      run: makeGlobalRun(),
+      missingPayoutCount: 3,
+      varianceAnomalyCount: 0,
+    });
+    expect(afterQueriesResolve[0]?.unavailable).toBe(false);
+    expect(afterQueriesResolve[0]?.check.count).toBe(3);
+    expect(afterQueriesResolve[0]?.check.severity).toBe('warn');
+
+    // Server brief overrides live counts with authoritative server checks
+    const serverBriefState = {
+      source: 'server' as const,
+      data: buildDeterministicGlobalPayrollBrief({
+        run: makeGlobalRun(),
+        locale: 'en',
+        orgBaseCurrency: 'USD',
+        missingPayoutCount: 1,
+        varianceAnomalyCount: 2,
+      }),
+    };
+    const fromServerBrief = resolveGlobalPayrollCheckDisplayItems({
+      brief: selectServerGlobalPayrollBrief(serverBriefState),
+      run: makeGlobalRun(),
+      missingPayoutCount: null,
+      varianceAnomalyCount: null,
+    });
+    expect(fromServerBrief[0]?.unavailable).toBe(false);
+    expect(fromServerBrief[0]?.check.count).toBe(1);
+    expect(fromServerBrief[1]?.unavailable).toBe(false);
+    expect(fromServerBrief[1]?.check.count).toBe(2);
+
     // Close-hub fallback wording matches the hub's >20% / refused-lines threshold (never falsely claims +/-25%)
     const hubVarianceItem = resolveGlobalPayrollCheckDisplayItems({
       run: makeGlobalRun(),
@@ -1106,6 +1151,7 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
     expect(payrollCloseSrc).toContain('globalPayrollCheckCodeMessageKey');
     expect(payrollCloseSrc).toContain('globalPayrollCheckUnavailableMessageKey');
     expect(payrollCloseSrc).toContain('resolveGlobalPayrollCheckDisplayItems');
+    expect(payrollCloseSrc).toContain('selectServerGlobalPayrollBrief');
     expect(payrollCloseSrc).toContain('resolveVisibleCloseHubOverallStatus');
     expect(payrollCloseSrc).toContain('runHrGlobalPayrollBrief');
     expect(payrollCloseSrc).toContain('loadHrGlobalPayrollAiStatus');

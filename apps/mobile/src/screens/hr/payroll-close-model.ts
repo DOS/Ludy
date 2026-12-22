@@ -611,6 +611,23 @@ export interface GlobalPayrollCheckDisplayItem {
   unavailable: boolean;
 }
 
+export interface GlobalPayrollBriefState {
+  source: 'server' | 'local';
+  data: HrGlobalPayrollBriefResult;
+}
+
+/**
+ * Only server-computed Global Payroll briefs may override live check badges. Local fallback
+ * briefs preserve unavailable/pending states so a failed brief never masks live or late-arriving
+ * missing-payout / variance warnings.
+ */
+export function selectServerGlobalPayrollBrief(
+  state: GlobalPayrollBriefState | null | undefined,
+): HrGlobalPayrollBriefResult | null {
+  if (!state || state.source !== 'server') return null;
+  return state.data;
+}
+
 export function globalPayrollCheckTone(
   check: Pick<HrGlobalPayrollDeterministicCheck, 'severity' | 'count'>,
 ): 'warn' | 'info' {

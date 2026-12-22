@@ -104,14 +104,15 @@ import {
   resolveSelectedPayrollRun,
   resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
+  selectServerGlobalPayrollBrief,
   shouldShowVietQrSection,
   stepStatusBadgeTone,
   vietqrStatusBadgeTone,
+  type GlobalPayrollBriefState,
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
   type HrGlobalPayrollAiStatusResult,
-  type HrGlobalPayrollBriefResult,
   type HrPayrollCloseAiMode,
   type HrPayrollCloseBhxhStatus,
   type HrPayrollCloseGlStatus,
@@ -410,9 +411,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const [auditResult, setAuditResult] = useState<HrPayrollCloseHubAuditResult | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [globalBriefBusy, setGlobalBriefBusy] = useState(false);
-  const [globalBriefResult, setGlobalBriefResult] = useState<HrGlobalPayrollBriefResult | null>(
-    null,
-  );
+  const [globalBriefState, setGlobalBriefState] = useState<GlobalPayrollBriefState | null>(null);
   const [globalBriefError, setGlobalBriefError] = useState<string | null>(null);
   const [vietqrRequested, setVietqrRequested] = useState(false);
   const [vietqrFilter, setVietqrFilter] = useState<VietQrFilter>('all');
@@ -483,7 +482,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setAuditResult(null);
     setAuditError(null);
     setGlobalBriefBusy(false);
-    setGlobalBriefResult(null);
+    setGlobalBriefState(null);
     setGlobalBriefError(null);
     clearVietQrUiState();
   }, [clearVietQrUiState]);
@@ -943,7 +942,12 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
 
   function handleRefresh() {
     if (!gateUnlocked || isReadOnly) return;
+    requestEpochRef.current += 1;
+    setAuditBusy(false);
+    setAuditResult(null);
     setAuditError(null);
+    setGlobalBriefBusy(false);
+    setGlobalBriefState(null);
     setGlobalBriefError(null);
     setMfaFeedback(null);
     void runsQuery.refetch();
@@ -973,7 +977,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setAuditResult(null);
     setAuditError(null);
     setGlobalBriefBusy(false);
-    setGlobalBriefResult(null);
+    setGlobalBriefState(null);
     setGlobalBriefError(null);
     clearVietQrUiState();
     void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
@@ -1012,8 +1016,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         }
         const fallbackReason = outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
         setGlobalBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
-        setGlobalBriefResult(
-          buildDeterministicGlobalPayrollBrief({
+        setGlobalBriefState({
+          source: 'local',
+          data: buildDeterministicGlobalPayrollBrief({
             run: selectedRun,
             locale,
             orgBaseCurrency: baseCurrency,
@@ -1025,10 +1030,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               closeHubQuery.data?.gates.runApproval.varianceAnomalyCount ?? null,
             reason: fallbackReason,
           }),
-        );
+        });
         return;
       }
-      setGlobalBriefResult(outcome.value);
+      setGlobalBriefState({ source: 'server', data: outcome.value });
     } finally {
       if (mountedRef.current && requestEpochRef.current === callEpoch) {
         setGlobalBriefBusy(false);
@@ -1290,9 +1295,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const visibleWarningCount = isGlobalMode
     ? visibleCloseSteps.reduce((sum, step) => sum + step.warningCount, 0)
     : (closeHub?.warningCount ?? 0);
+  const globalBriefResult = globalBriefState?.data ?? null;
   const globalCheckItems = isGlobalMode
     ? resolveGlobalPayrollCheckDisplayItems({
-        brief: globalBriefResult,
+        brief: selectServerGlobalPayrollBrief(globalBriefState),
         missingPayoutCount:
           bankSummaryQuery.data?.missingAccountCount ??
           closeHub?.gates.disbursementBank.missingBankCount ??
