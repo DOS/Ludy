@@ -306,6 +306,20 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Sau khi hợp đồng đã hoàn tất thì giao hàng.'], [contract('Bơ', NOBODY)], true);
   });
 
+  it('keeps a list across a comma before "và" and an aside', () => {
+    const lists = ['Hợp đồng bơ, và hợp đồng sữa đã hoàn tất.', `Hợp đồng bơ (${PARTY}) và hợp đồng sữa đã hoàn tất.`];
+    all(lists, [contract('Hợp đồng bơ', NOBODY), contract('Hợp đồng sữa', DONE)], false);
+    all(lists, [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', DONE)], true);
+  });
+
+  it('reads who has not signed against the count', () => {
+    all(['Hợp đồng chưa có ai ký.'], [contract('Bơ', NOBODY)], true);
+    all(['Hợp đồng chưa có ai ký.'], [contract('Bơ', ONE)], false);
+    all(['Hợp đồng bơ khách đã ký, chờ bên mình ký.'], [contract('Bơ', ONE)], true);
+    all(['Khi đó hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
+    expect(contractStatusHolds('Hợp đồng đã được 0 trên 2 người ký.', [contract('Bơ', NOBODY)])).toBe(true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
