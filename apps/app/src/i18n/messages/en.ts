@@ -30943,6 +30943,7 @@ export const en = {
     auditLoadMore: 'Load more entries',
     auditColumns: {
       time: 'Time',
+      partner: 'Partner',
       endpoint: 'Endpoint',
       scope: 'Scope',
       status: 'Status',
@@ -30956,6 +30957,8 @@ export const en = {
     supportLink: 'Support ({name})',
     neutralEmptyTitle: 'Connect any OAuth 2.1 accounting partner',
     neutralEmptyHint: 'No partner directory is configured on this deployment. Any compatible accounting software can connect using the protected resource discovery URL below.',
+    oauthDisabledTitle: 'OAuth 2.1 partner connect is not enabled',
+    oauthDisabledHint: 'Enable OAUTH_SERVER=on on this deployment to authorize external accounting partners.',
     copyDiscoveryUrl: 'Copy discovery URL',
     copied: 'Copied',
   },

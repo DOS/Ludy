@@ -51,6 +51,13 @@ const PARTNER_SCOPE_KEY: Record<PartnerScope, 'read' | 'dossier' | 'docRequest' 
   'finance:partner:propose': 'propose',
 };
 
+function partnerInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'AP';
+  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
+  return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
+}
+
 // 4-step OAuth 2.1 consent flow for Accounting Partner Connect (ADR-0070 Section 4, #11761):
 // Step 1: Select legal entity (owner/admin only) -> Step 2: Granular scopes -> Step 3: Duration -> Step 4: Review & Confirm (with MFA step-up).
 function PartnerOauthConsentFlow({ uid, data }: { uid: string; data: PartnerConsentDetails }) {
@@ -116,14 +123,33 @@ function PartnerOauthConsentFlow({ uid, data }: { uid: string; data: PartnerCons
       testId="partner-oauth-consent"
     >
       {data.orgs.length === 0 ? (
-        <ErrorText>{t('noOrg')}</ErrorText>
+        <div className="space-y-3">
+          <ErrorText>{t('noOrg')}</ErrorText>
+          {answer.error && !needsStepUp && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={answer.isPending}
+              data-testid="partner-oauth-empty-deny"
+              onClick={() => answer.mutate('deny')}
+            >
+              {t('deny')}
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="space-y-4">
           <div className="space-y-1.5 rounded-lg border bg-muted/20 p-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              {data.client.logoUri && (
-                <img src={data.client.logoUri} alt="" aria-hidden="true" className="size-7 rounded border bg-background object-contain p-0.5" />
-              )}
+              <span
+                aria-hidden="true"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded border bg-background text-xs font-semibold text-foreground"
+              >
+                {partnerInitials(data.client.name)}
+              </span>
               <span className="text-sm font-medium text-foreground">{data.client.name}</span>
               <Badge variant={data.directoryPartner ? 'secondary' : 'outline'}>
                 {data.directoryPartner ? t('verifiedBadge') : data.client.redirectHost}
@@ -295,9 +321,10 @@ function PartnerOauthConsentFlow({ uid, data }: { uid: string; data: PartnerCons
                   onCancel={() => answer.reset()}
                 />
               )}
-              {answer.error && !needsStepUp && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
             </div>
           )}
+
+          {answer.error && !needsStepUp && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap gap-2">

@@ -236,6 +236,8 @@ services:
       OAUTH_COOKIE_KEYS: ${OAUTH_COOKIE_KEYS:-}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       OPENAI_APPS_CHALLENGE_TOKEN: ${OPENAI_APPS_CHALLENGE_TOKEN:-}
+      # Optional Accounting Partner Connect directory JSON (ADR-0070, #11761): unset/empty hides directory cards while keeping vendor-neutral OAuth 2.1 connect active.
+      ACCOUNTING_PARTNER_DIRECTORY_JSON: ${ACCOUNTING_PARTNER_DIRECTORY_JSON:-}
 
       TERMS_URL: ${TERMS_URL:-}
       PRIVACY_URL: ${PRIVACY_URL:-}

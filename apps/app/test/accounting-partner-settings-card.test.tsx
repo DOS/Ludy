@@ -10,6 +10,11 @@ import type { AccountingPartnerDirectory, PartnerGrantListItem } from '@ludy/ker
 import { catalog } from '../src/i18n/runtime.ts';
 
 const qcHolder = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+const configHolder = vi.hoisted(() => ({ mcpEnabled: true }));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ mcpEnabled: configHolder.mcpEnabled }),
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -68,6 +73,7 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
   });
 
   it('renders a vendor-neutral empty state when ACCOUNTING_PARTNER_DIRECTORY_JSON is unset', () => {
+    configHolder.mcpEnabled = true;
     const html = renderCard({
       canManage: true,
       directory: { version: 1, partners: [] },
@@ -80,6 +86,20 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     expect(html.toLowerCase()).not.toContain('an nhan');
     expect(html).not.toContain('Hỏi Ly');
     expect(html).not.toContain('lg:grid-cols-2');
+
+    configHolder.mcpEnabled = false;
+    try {
+      const disabledHtml = renderCard({
+        canManage: true,
+        directory: { version: 1, partners: [] },
+        grants: [],
+        locale: 'en',
+      });
+      expect(disabledHtml).toContain('OAuth 2.1 partner connect is not enabled');
+      expect(disabledHtml).not.toContain('/.well-known/oauth-protected-resource/partner');
+    } finally {
+      configHolder.mcpEnabled = true;
+    }
   });
 
   it('renders configured directory cards and active/ended grants with accessible revoke buttons', () => {
@@ -116,7 +136,7 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
           directoryPartnerId: 'example-cpa',
           scopes: ['finance:partner:read', 'finance:partner:dossier'],
           createdAt: '2026-12-20T00:00:00Z',
-          expiresAt: '2027-01-20T00:00:00Z',
+          expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
           lastUsedAt: null,
           revokedAt: null,
           revokedBy: null,

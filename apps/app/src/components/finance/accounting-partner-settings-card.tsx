@@ -32,6 +32,8 @@ import {
 } from '@ludy/ui/components/table';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { serverOrigin } from '../../lib/api-base.ts';
+import { getConfig } from '../../lib/auth.ts';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 
 export interface PartnerSettingsMember {
@@ -51,6 +53,13 @@ export function isPartnerGrantActive(grant: Pick<PartnerGrantListItem, 'revokedA
   if (grant.revokedAt !== null) return false;
   if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= nowMs) return false;
   return true;
+}
+
+function partnerInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'AP';
+  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
+  return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
 }
 
 export function AccountingPartnerSettingsCard({
@@ -104,10 +113,18 @@ export function AccountingPartnerSettingsCard({
   }, [members]);
 
   const grantList = grants.data ?? [];
+  const grantNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const grant of grantList) {
+      map.set(grant.id, grant.clientName);
+    }
+    return map;
+  }, [grantList]);
   const activeGrants = grantList.filter((grant) => isPartnerGrantActive(grant));
   const endedGrants = grantList.filter((grant) => !isPartnerGrantActive(grant));
   const directoryPartners = directory.data?.partners ?? [];
-  const discoveryOrigin = typeof window === 'undefined' ? '' : window.location.origin;
+  const oauthEnabled = getConfig().mcpEnabled === true;
+  const discoveryOrigin = typeof window === 'undefined' ? '' : serverOrigin();
   const discoveryUrl = discoveryOrigin ? `${discoveryOrigin}/.well-known/oauth-protected-resource/partner` : '/.well-known/oauth-protected-resource/partner';
 
   return (
@@ -239,7 +256,7 @@ export function AccountingPartnerSettingsCard({
                   <NativeSelectOption value="">{t('auditFilterAll')}</NativeSelectOption>
                   {grantList.map((grant) => (
                     <NativeSelectOption key={grant.id} value={grant.id}>
-                      {grant.clientName}
+                      {`${grant.clientName} (${f.date(grant.createdAt)})`}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -269,6 +286,7 @@ export function AccountingPartnerSettingsCard({
                   <TableHeader>
                     <TableRow className="bg-muted/40">
                       <TableHead scope="col">{t('auditColumns.time')}</TableHead>
+                      <TableHead scope="col">{t('auditColumns.partner')}</TableHead>
                       <TableHead scope="col">{t('auditColumns.endpoint')}</TableHead>
                       <TableHead scope="col">{t('auditColumns.scope')}</TableHead>
                       <TableHead scope="col">{t('auditColumns.status')}</TableHead>
@@ -278,6 +296,9 @@ export function AccountingPartnerSettingsCard({
                     {audit.data.map((row) => (
                       <TableRow key={row.id} data-testid="accounting-partner-audit-row">
                         <TableCell className="text-xs text-subtle-foreground">{f.dateTime(row.createdAt)}</TableCell>
+                        <TableCell className="text-xs font-medium text-foreground">
+                          {grantNameById.get(row.grantId) ?? row.clientId}
+                        </TableCell>
                         <TableCell className="font-mono text-xs text-foreground">
                           {row.httpMethod} {row.endpoint}
                         </TableCell>
@@ -324,12 +345,12 @@ export function AccountingPartnerSettingsCard({
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex min-w-0 items-start gap-3">
-                    <img
-                      src={partner.logoUrl}
-                      alt=""
+                    <span
                       aria-hidden="true"
-                      className="size-10 shrink-0 rounded-lg border bg-background object-contain p-1"
-                    />
+                      className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-xs font-semibold text-foreground"
+                    >
+                      {partnerInitials(partner.name)}
+                    </span>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium text-foreground">{partner.name}</span>
@@ -382,9 +403,18 @@ export function AccountingPartnerSettingsCard({
         )}
         {directory.data && directoryPartners.length === 0 && (
           <div className="space-y-2 rounded-lg border border-dashed p-3.5 text-sm" data-testid="accounting-partner-directory-empty">
-            <p className="font-medium text-foreground">{t('neutralEmptyTitle')}</p>
-            <p className="text-xs text-subtle-foreground">{t('neutralEmptyHint')}</p>
-            <CopyField value={discoveryUrl} copyLabel={t('copyDiscoveryUrl')} copiedLabel={t('copied')} />
+            {oauthEnabled ? (
+              <>
+                <p className="font-medium text-foreground">{t('neutralEmptyTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('neutralEmptyHint')}</p>
+                <CopyField value={discoveryUrl} copyLabel={t('copyDiscoveryUrl')} copiedLabel={t('copied')} />
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-foreground">{t('oauthDisabledTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('oauthDisabledHint')}</p>
+              </>
+            )}
           </div>
         )}
       </section>

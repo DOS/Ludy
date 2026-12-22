@@ -30964,6 +30964,7 @@ export const vi = {
     auditLoadMore: 'Tải thêm bản ghi',
     auditColumns: {
       time: 'Thời gian',
+      partner: 'Đối tác',
       endpoint: 'Đường dẫn API',
       scope: 'Phạm vi',
       status: 'Mã trạng thái',
@@ -30977,6 +30978,8 @@ export const vi = {
     supportLink: 'Hỗ trợ ({name})',
     neutralEmptyTitle: 'Kết nối bất kỳ phần mềm kế toán chuẩn OAuth 2.1 nào',
     neutralEmptyHint: 'Hệ thống này chưa cấu hình danh bạ đối tác riêng. Mọi phần mềm kế toán tương thích đều có thể kết nối bằng địa chỉ khám phá OAuth bên dưới.',
+    oauthDisabledTitle: 'Chưa bật máy chủ OAuth 2.1 cho đối tác kế toán',
+    oauthDisabledHint: 'Bật OAUTH_SERVER=on trên hệ thống này để kết nối với phần mềm kế toán bên ngoài.',
     copyDiscoveryUrl: 'Sao chép địa chỉ kết nối',
     copied: 'Đã sao chép',
   },
