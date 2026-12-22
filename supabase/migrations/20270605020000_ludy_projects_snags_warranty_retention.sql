@@ -875,6 +875,7 @@ BEGIN
     WHERE pw.org_id = v_link.org_id
       AND pw.project_id = v_link.project_id
       AND pw.status = 'active'
+      AND pw.warranty_start_on <= (v_now AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
       AND pw.warranty_end_on >= (v_now AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
     ORDER BY pw.warranty_end_on DESC, pw.seq_no DESC, pw.id DESC
     LIMIT 1

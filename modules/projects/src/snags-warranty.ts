@@ -1028,15 +1028,14 @@ export const projectSnagUpdate = defineCommand({
     if (!existing) throw snagNotFound();
 
     if (
-      existing.severity === 'critical' &&
-      input.severity !== undefined &&
-      input.severity !== 'critical' &&
+      (existing.severity === 'critical' || input.severity === 'critical') &&
+      input.severity !== existing.severity &&
       !canManageProject(ctx.role, userId, project.owner_user_id)
     ) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới hạ mức độ của mục lỗi nghiêm trọng',
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được thay đổi mức độ liên quan đến lỗi nghiêm trọng',
       );
     }
 
