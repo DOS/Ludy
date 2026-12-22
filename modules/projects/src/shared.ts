@@ -553,6 +553,12 @@ interface RawMarginExpenseAggRow {
   earliest_trailing_ts: Date | string | null;
 }
 
+interface RawMarginAdvanceAggRow {
+  project_id: string;
+  open_advance_count: number;
+  open_advance_amount: string;
+}
+
 function computeActiveWeeksFromEarliest(nowDate: Date, a: Date | string | null | undefined, b: Date | string | null | undefined): number {
   let minMs: number | null = null;
   for (const val of [a, b]) {
@@ -577,7 +583,7 @@ export async function loadProjectMarginSummariesBatch(
   if (projects.length === 0) return result;
 
   const projectIds = projects.map((p) => p.id);
-  const [{ rows: clockRows }, { rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+  const [{ rows: clockRows }, { rows: timeRows }, { rows: expenseRows }, { rows: advanceRows }] = await Promise.all([
     sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(trx),
     sql<RawMarginTimeAggRow>`
       SELECT
@@ -669,15 +675,39 @@ export async function loadProjectMarginSummariesBatch(
       WHERE pe.org_id = ${orgId}::uuid
         AND pe.project_id = ANY(${projectIds}::uuid[])
       GROUP BY pe.project_id`.execute(trx),
+    sql<RawMarginAdvanceAggRow>`
+      SELECT
+        pca.project_id,
+        pg_catalog.count(*)::int AS open_advance_count,
+        COALESCE(
+          pg_catalog.sum(
+            GREATEST(
+              0::numeric,
+              pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
+            )
+          ),
+          0
+        )::text AS open_advance_amount
+      FROM ludy_projects.project_cash_advance pca
+      JOIN ludy_projects.project p
+        ON p.org_id = pca.org_id
+       AND p.id = pca.project_id
+       AND pca.currency = p.budget_currency
+      WHERE pca.org_id = ${orgId}::uuid
+        AND pca.project_id = ANY(${projectIds}::uuid[])
+        AND pca.status IN ('open', 'partially_settled')
+      GROUP BY pca.project_id`.execute(trx),
   ]);
 
   const nowDate = clockRows[0]?.now_ts ? new Date(clockRows[0].now_ts) : new Date();
   const timeByProject = new Map(timeRows.map((r) => [r.project_id, r]));
   const expenseByProject = new Map(expenseRows.map((r) => [r.project_id, r]));
+  const advanceByProject = new Map(advanceRows.map((r) => [r.project_id, r]));
 
   for (const project of projects) {
     const tAgg = timeByProject.get(project.id);
     const eAgg = expenseByProject.get(project.id);
+    const aAgg = advanceByProject.get(project.id);
     const trailingCost = money(tAgg?.trailing_labor_cost_amount ?? '0')
       .plus(money(eAgg?.trailing_expense_amount ?? '0'))
       .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
@@ -706,6 +736,11 @@ export async function loadProjectMarginSummariesBatch(
           hasExplicitCostRate: Boolean(tAgg?.has_explicit_cost_rate),
           trailing28dCostAmount: trailingCost,
           activeWeeksInTrailingWindow: activeWeeks,
+          openAdvanceAmount: aAgg?.open_advance_amount ?? '0',
+          openAdvanceCount: Number(aAgg?.open_advance_count ?? 0),
+          materialCostAmount: '0',
+          materialIssueCount: 0,
+          hasProvisionalMaterialCost: false,
         },
       ),
     );

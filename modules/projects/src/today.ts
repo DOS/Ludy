@@ -169,6 +169,7 @@ export interface ProjectTodayExpenseRow {
   voucherHandoffStatus: ProjectExpenseVoucherHandoffStatus;
   financeVoucherProposalId: string | null;
   financeInvoiceDraftId: string | null;
+  isAdvanceLinked?: boolean | undefined;
 }
 
 export interface ProjectTodayMilestoneBillingRow {
@@ -757,6 +758,7 @@ export function projectsTodayItemsOf(
 
       if (
         financeActive &&
+        !expRow.isAdvanceLinked &&
         expRow.voucherHandoffStatus === 'none' &&
         expRow.financeVoucherProposalId === null
       ) {
@@ -1391,7 +1393,16 @@ export const projectsToday = defineQuery({
     );
     const expenseConditionExpr = financeActive
       ? sql<boolean>`(
-          (pe.voucher_handoff_status = 'none' AND pe.finance_voucher_proposal_id IS NULL)
+          (
+            pe.voucher_handoff_status = 'none'
+            AND pe.finance_voucher_proposal_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_projects.project_cash_advance_settlement pcas
+              WHERE pcas.org_id = pe.org_id
+                AND pcas.expense_id = pe.id
+            )
+          )
           OR (pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)
         )`
       : sql<boolean>`(pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)`;
@@ -1776,6 +1787,7 @@ export const projectsToday = defineQuery({
         voucher_handoff_status: string;
         finance_voucher_proposal_id: string | null;
         finance_invoice_draft_id: string | null;
+        is_advance_linked: boolean;
       }>`
         SELECT
           pe.id AS expense_id,
@@ -1788,7 +1800,13 @@ export const projectsToday = defineQuery({
           pe.incurred_on::text AS incurred_on,
           pe.voucher_handoff_status,
           pe.finance_voucher_proposal_id,
-          pe.finance_invoice_draft_id
+          pe.finance_invoice_draft_id,
+          EXISTS (
+            SELECT 1
+            FROM ludy_projects.project_cash_advance_settlement pcas
+            WHERE pcas.org_id = pe.org_id
+              AND pcas.expense_id = pe.id
+          ) AS is_advance_linked
         FROM ludy_projects.project_expense pe
         JOIN ludy_projects.project p
           ON p.org_id = pe.org_id
@@ -2148,6 +2166,7 @@ export const projectsToday = defineQuery({
       voucherHandoffStatus: r.voucher_handoff_status as ProjectExpenseVoucherHandoffStatus,
       financeVoucherProposalId: r.finance_voucher_proposal_id,
       financeInvoiceDraftId: r.finance_invoice_draft_id,
+      isAdvanceLinked: Boolean(r.is_advance_linked),
     }));
 
     const portalDocRequestRows: ProjectTodayPortalDocRequestRow[] = portalDocRequestRes.rows

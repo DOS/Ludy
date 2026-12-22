@@ -60,6 +60,13 @@ import {
   PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX,
   PROJECT_WORK_ORDER_VENDOR_NAME_MAX,
   PROJECT_WORK_ORDER_VENDOR_TAX_CODE_MAX,
+  PROJECT_CASH_ADVANCE_NOTE_MAX,
+  PROJECT_CASH_ADVANCE_PURPOSE_MAX,
+  PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX,
+  PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX,
+  PROJECT_MATERIAL_ITEM_NAME_MAX,
+  PROJECT_MATERIAL_NOTE_MAX,
+  PROJECT_MATERIAL_RETURN_NOTE_MAX,
   PROJECT_COLUMN_NAME_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
@@ -1797,6 +1804,51 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'SHA-256 hash of external uploader IP address preserved for upload integrity without storing raw IP',
+  },
+  'ludy_projects.project_cash_advance.recipient_user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal UUID reference to tenant_member on a project cash advance (#11385); cleared via ON DELETE SET NULL and holds no personal text directly',
+  },
+  'ludy_projects.project_cash_advance.recipient_party_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal UUID reference to ludy_kernel.party on a project cash advance (#11385); cleared via ON DELETE SET NULL and holds no personal text directly',
+  },
+  'ludy_projects.project_cash_advance.recipient_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Recipient display name on a project cash advance (#11385); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance.purpose': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered purpose on a project cash advance (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project cash advance (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance_settlement.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project cash advance settlement (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_issue.item_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered material item name on a project material issue (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_issue.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project material issue (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_return.return_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project material return (#11385) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5234,6 +5286,13 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_work_order_submission.submitter_name',
   'ludy_projects.project_work_order_submission.decision_note',
   'ludy_projects.project_work_order_attachment.filename',
+  'ludy_projects.project_cash_advance.recipient_name',
+  'ludy_projects.project_cash_advance.purpose',
+  'ludy_projects.project_cash_advance.note',
+  'ludy_projects.project_cash_advance_settlement.note',
+  'ludy_projects.project_material_issue.item_name',
+  'ludy_projects.project_material_issue.note',
+  'ludy_projects.project_material_return.return_note',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -7949,6 +8008,111 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_work_order.vendor_tax_code', woRows.filter((r) => r.vendor_tax_code).length);
       add('ludy_projects.project_work_order.title', woRows.filter((r) => r.title).length);
       add('ludy_projects.project_work_order.scope_md', woRows.filter((r) => r.scope_md).length);
+
+      // Project Cash Advances & Material Consumption (#11385, Wave 36C Slice 1): redact free-text columns across all 4 tables.
+      const cashAdvSettlementNoteMatch = freeTextMatch(probe, sql.ref('pcas.note'));
+      const { rows: cashAdvSettlementRows } = await sql<{ note: boolean }>`
+        UPDATE ludy_projects.project_cash_advance_settlement pcas
+           SET note = CASE
+                        WHEN pcas.note IS NOT NULL AND ${cashAdvSettlementNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pcas.note'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX}::int)
+                        ELSE pcas.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_cash_advance_settlement o
+         WHERE o.org_id = pcas.org_id AND o.id = pcas.id AND pcas.org_id = ${ctx.orgId}::uuid
+           AND pcas.note IS NOT NULL AND coalesce(${cashAdvSettlementNoteMatch}, false)
+         RETURNING (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_cash_advance_settlement.note', cashAdvSettlementRows.filter((r) => r.note).length);
+
+      const cashAdvRecipientNameMatch = freeTextMatch(probe, sql.ref('pca.recipient_name'));
+      const cashAdvPurposeMatch = freeTextMatch(probe, sql.ref('pca.purpose'));
+      const cashAdvNoteMatch = freeTextMatch(probe, sql.ref('pca.note'));
+      const { rows: cashAdvRows } = await sql<{
+        recipient_name: boolean;
+        purpose: boolean;
+        note: boolean;
+      }>`
+        UPDATE ludy_projects.project_cash_advance pca
+           SET recipient_name = CASE
+                                  WHEN ${cashAdvRecipientNameMatch}
+                                    THEN COALESCE(
+                                      NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.recipient_name'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX}::int)), ''),
+                                      ${REDACTED_MARK}
+                                    )
+                                  ELSE pca.recipient_name
+                                END,
+               purpose = CASE
+                           WHEN ${cashAdvPurposeMatch}
+                             THEN COALESCE(
+                               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.purpose'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_PURPOSE_MAX}::int)), ''),
+                               ${REDACTED_MARK}
+                             )
+                           ELSE pca.purpose
+                         END,
+               note = CASE
+                        WHEN pca.note IS NOT NULL AND ${cashAdvNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.note'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_NOTE_MAX}::int)
+                        ELSE pca.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_cash_advance o
+         WHERE o.org_id = pca.org_id AND o.id = pca.id AND pca.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${cashAdvRecipientNameMatch}
+             OR ${cashAdvPurposeMatch}
+             OR (pca.note IS NOT NULL AND coalesce(${cashAdvNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.recipient_name'))} AS recipient_name,
+                   ${freeTextMatch(probe, sql.ref('o.purpose'))} AS purpose,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_cash_advance.recipient_name', cashAdvRows.filter((r) => r.recipient_name).length);
+      add('ludy_projects.project_cash_advance.purpose', cashAdvRows.filter((r) => r.purpose).length);
+      add('ludy_projects.project_cash_advance.note', cashAdvRows.filter((r) => r.note).length);
+
+      const matReturnNoteMatch = freeTextMatch(probe, sql.ref('pmr.return_note'));
+      const { rows: matReturnRows } = await sql<{ return_note: boolean }>`
+        UPDATE ludy_projects.project_material_return pmr
+           SET return_note = CASE
+                               WHEN pmr.return_note IS NOT NULL AND ${matReturnNoteMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.return_note'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RETURN_NOTE_MAX}::int)
+                               ELSE pmr.return_note
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_material_return o
+         WHERE o.org_id = pmr.org_id AND o.id = pmr.id AND pmr.org_id = ${ctx.orgId}::uuid
+           AND pmr.return_note IS NOT NULL AND coalesce(${matReturnNoteMatch}, false)
+         RETURNING (o.return_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.return_note'))}, false)) AS return_note`.execute(ctx.trx);
+      add('ludy_projects.project_material_return.return_note', matReturnRows.filter((r) => r.return_note).length);
+
+      const matIssueItemNameMatch = freeTextMatch(probe, sql.ref('pmi.item_name'));
+      const matIssueNoteMatch = freeTextMatch(probe, sql.ref('pmi.note'));
+      const { rows: matIssueRows } = await sql<{ item_name: boolean; note: boolean }>`
+        UPDATE ludy_projects.project_material_issue pmi
+           SET item_name = CASE
+                             WHEN ${matIssueItemNameMatch}
+                               THEN COALESCE(
+                                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmi.item_name'), REDACTED_MARK)}, ${PROJECT_MATERIAL_ITEM_NAME_MAX}::int)), ''),
+                                 ${REDACTED_MARK}
+                               )
+                             ELSE pmi.item_name
+                           END,
+               note = CASE
+                        WHEN pmi.note IS NOT NULL AND ${matIssueNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmi.note'), REDACTED_MARK)}, ${PROJECT_MATERIAL_NOTE_MAX}::int)
+                        ELSE pmi.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_material_issue o
+         WHERE o.org_id = pmi.org_id AND o.id = pmi.id AND pmi.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${matIssueItemNameMatch}
+             OR (pmi.note IS NOT NULL AND coalesce(${matIssueNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.item_name'))} AS item_name,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_material_issue.item_name', matIssueRows.filter((r) => r.item_name).length);
+      add('ludy_projects.project_material_issue.note', matIssueRows.filter((r) => r.note).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
