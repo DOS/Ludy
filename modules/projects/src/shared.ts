@@ -559,9 +559,21 @@ interface RawMarginAdvanceAggRow {
   open_advance_amount: string;
 }
 
-function computeActiveWeeksFromEarliest(nowDate: Date, a: Date | string | null | undefined, b: Date | string | null | undefined): number {
+interface RawMarginMaterialAggRow {
+  project_id: string;
+  material_issue_count: number;
+  material_cost_amount: string;
+  has_provisional_material_cost: boolean;
+  trailing_material_cost_amount: string;
+  earliest_trailing_ts: Date | string | null;
+}
+
+function computeActiveWeeksFromEarliest(
+  nowDate: Date,
+  ...dates: Array<Date | string | null | undefined>
+): number {
   let minMs: number | null = null;
-  for (const val of [a, b]) {
+  for (const val of dates) {
     if (!val) continue;
     const ms = val instanceof Date ? val.getTime() : Date.parse(val);
     if (Number.isFinite(ms) && (minMs === null || ms < minMs)) minMs = ms;
@@ -583,7 +595,7 @@ export async function loadProjectMarginSummariesBatch(
   if (projects.length === 0) return result;
 
   const projectIds = projects.map((p) => p.id);
-  const [{ rows: clockRows }, { rows: timeRows }, { rows: expenseRows }, { rows: advanceRows }] = await Promise.all([
+  const [{ rows: clockRows }, { rows: timeRows }, { rows: expenseRows }, { rows: advanceRows }, { rows: materialRows }] = await Promise.all([
     sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(trx),
     sql<RawMarginTimeAggRow>`
       SELECT
@@ -697,25 +709,73 @@ export async function loadProjectMarginSummariesBatch(
         AND pca.project_id = ANY(${projectIds}::uuid[])
         AND pca.status IN ('open', 'partially_settled')
       GROUP BY pca.project_id`.execute(trx),
+    sql<RawMarginMaterialAggRow>`
+      SELECT
+        pmi.project_id,
+        pg_catalog.count(*)::int AS material_issue_count,
+        COALESCE(
+          pg_catalog.sum(
+            pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+          ),
+          0
+        )::text AS material_cost_amount,
+        COALESCE(
+          pg_catalog.bool_or(pmi.unit_cost_provisional AND (pmi.quantity - pmi.returned_quantity) > 0),
+          false
+        ) AS has_provisional_material_cost,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN pmi.issued_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+               AND pmi.issued_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              THEN pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_material_cost_amount,
+        pg_catalog.min(
+          CASE
+            WHEN pmi.issued_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+             AND pmi.issued_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+             AND (pmi.quantity - pmi.returned_quantity) > 0
+             AND pmi.unit_cost > 0
+            THEN pmi.issued_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts
+      FROM ludy_projects.project_material_issue pmi
+      JOIN ludy_projects.project p
+        ON p.org_id = pmi.org_id
+       AND p.id = pmi.project_id
+       AND pmi.currency = p.budget_currency
+      WHERE pmi.org_id = ${orgId}::uuid
+        AND pmi.project_id = ANY(${projectIds}::uuid[])
+        AND pmi.status <> 'voided'
+      GROUP BY pmi.project_id`.execute(trx),
   ]);
 
   const nowDate = clockRows[0]?.now_ts ? new Date(clockRows[0].now_ts) : new Date();
   const timeByProject = new Map(timeRows.map((r) => [r.project_id, r]));
   const expenseByProject = new Map(expenseRows.map((r) => [r.project_id, r]));
   const advanceByProject = new Map(advanceRows.map((r) => [r.project_id, r]));
+  const materialByProject = new Map(materialRows.map((r) => [r.project_id, r]));
 
   for (const project of projects) {
     const tAgg = timeByProject.get(project.id);
     const eAgg = expenseByProject.get(project.id);
     const aAgg = advanceByProject.get(project.id);
+    const mAgg = materialByProject.get(project.id);
     const trailingCost = money(tAgg?.trailing_labor_cost_amount ?? '0')
       .plus(money(eAgg?.trailing_expense_amount ?? '0'))
+      .plus(money(mAgg?.trailing_material_cost_amount ?? '0'))
       .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
       .toFixed(4);
     const activeWeeks = computeActiveWeeksFromEarliest(
       nowDate,
       tAgg?.earliest_trailing_ts,
       eAgg?.earliest_trailing_ts,
+      mAgg?.earliest_trailing_ts,
     );
 
     result.set(
@@ -738,9 +798,9 @@ export async function loadProjectMarginSummariesBatch(
           activeWeeksInTrailingWindow: activeWeeks,
           openAdvanceAmount: aAgg?.open_advance_amount ?? '0',
           openAdvanceCount: Number(aAgg?.open_advance_count ?? 0),
-          materialCostAmount: '0',
-          materialIssueCount: 0,
-          hasProvisionalMaterialCost: false,
+          materialCostAmount: mAgg?.material_cost_amount ?? '0',
+          materialIssueCount: Number(mAgg?.material_issue_count ?? 0),
+          hasProvisionalMaterialCost: Boolean(mAgg?.has_provisional_material_cost),
         },
       ),
     );
@@ -785,10 +845,10 @@ async function persistProjectCostAlertTransition(
   let nextTier: ProjectCostAlertTier = 'none';
   let nextNegative = false;
   if (hasPositiveBudget && budgetDec !== null) {
-    // Aggregates directly on time_entry and project_expense (both tenant + project_visibility RLS, without
-    // joining LE-filtered kernel.task) so project-wide cost alert state stays accurate across all legal entities
-    // while never returning hidden amounts or rows to the caller.
-    const [{ rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+    // Aggregates directly on time_entry, project_expense, and project_material_issue (all tenant +
+    // project_visibility RLS, without joining LE-filtered kernel.task) so project-wide cost alert state stays
+    // accurate across all legal entities while never returning hidden amounts or rows to the caller.
+    const [{ rows: timeRows }, { rows: expenseRows }, { rows: materialRows }] = await Promise.all([
       sql<{ labor_cost_amount: string; has_explicit_cost_rate: boolean }>`
         SELECT
           COALESCE(
@@ -818,17 +878,34 @@ async function persistProjectCostAlertTransition(
         WHERE pe.org_id = ${ctx.orgId}::uuid
           AND pe.project_id = ${project.id}::uuid
           AND pe.currency = ${project.budget_currency}`.execute(ctx.trx),
+      sql<{ material_cost_amount: string; material_issue_count: number }>`
+        SELECT
+          COALESCE(
+            pg_catalog.sum(
+              pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+            ),
+            0
+          )::text AS material_cost_amount,
+          pg_catalog.count(*)::int AS material_issue_count
+        FROM ludy_projects.project_material_issue pmi
+        WHERE pmi.org_id = ${ctx.orgId}::uuid
+          AND pmi.project_id = ${project.id}::uuid
+          AND pmi.currency = ${project.budget_currency}
+          AND pmi.status <> 'voided'`.execute(ctx.trx),
     ]);
 
     const tAgg = timeRows[0];
     const eAgg = expenseRows[0];
+    const mAgg = materialRows[0];
     const totalCostDec = money(tAgg?.labor_cost_amount ?? '0')
       .plus(money(eAgg?.expense_total_amount ?? '0'))
+      .plus(money(mAgg?.material_cost_amount ?? '0'))
       .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const hasCostData =
       project.default_hourly_cost_rate !== null ||
       Boolean(tAgg?.has_explicit_cost_rate) ||
       Number(eAgg?.expense_count ?? 0) > 0 ||
+      Number(mAgg?.material_issue_count ?? 0) > 0 ||
       totalCostDec.greaterThan(0);
 
     if (totalCostDec.greaterThanOrEqualTo(budgetDec)) {

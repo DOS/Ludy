@@ -35,6 +35,7 @@ import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-audit
 import { ProjectTimeVyAuditorCard } from './projects/project-time-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectCashAdvancesCard } from './projects/project-cash-advances-card.tsx';
+import { ProjectMaterialsCard } from './projects/project-materials-card.tsx';
 import { ProjectWorkOrdersCard } from './projects/project-work-orders-card.tsx';
 import { ProjectTimeFinanceInvoiceDialog } from './projects/project-time-finance-invoice-dialog.tsx';
 import { ProjectTimeHrPayoutDialog } from './projects/project-time-hr-payout-dialog.tsx';
@@ -1860,6 +1861,15 @@ export function ProjectTimeTab({
             canView={summary.canManageProject}
             projectCurrency={summary.projectCurrency}
             members={members}
+          />
+
+          <ProjectMaterialsCard
+            slug={slug}
+            projectId={projectId}
+            project={project}
+            canManage={effectiveCanWrite && summary.canManageProject}
+            canView={summary.canManageProject}
+            projectCurrency={summary.projectCurrency}
           />
 
           <ProjectExpensesCard

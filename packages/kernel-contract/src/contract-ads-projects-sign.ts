@@ -80,6 +80,22 @@ import {
   zProjectCashAdvanceUpdateInput,
 } from './projects-cash-advances.ts';
 import {
+  zProjectMaterialFinanceCatalogInput,
+  zProjectMaterialFinanceCatalogResult,
+  zProjectMaterialGetInput,
+  zProjectMaterialGetResult,
+  zProjectMaterialIssueInput,
+  zProjectMaterialIssueMutateResult,
+  zProjectMaterialLinkFinanceMoveInput,
+  zProjectMaterialListInput,
+  zProjectMaterialListResult,
+  zProjectMaterialReturnInput,
+  zProjectMaterialReturnResult,
+  zProjectMaterialSyncFinanceCostsInput,
+  zProjectMaterialSyncFinanceCostsResult,
+  zProjectMaterialUpdateManualInput,
+} from './projects-materials.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2229,6 +2245,28 @@ export const projectsContract = {
     resetFinanceLink: oc
       .input(zProjectCashAdvanceResetFinanceLinkInput.extend({ idempotencyKey: zId }))
       .output(zProjectCashAdvanceResetFinanceLinkResult),
+  },
+  materials: {
+    list: oc.input(zProjectMaterialListInput).output(zProjectMaterialListResult),
+    get: oc.input(zProjectMaterialGetInput).output(zProjectMaterialGetResult),
+    financeCatalog: oc
+      .input(zProjectMaterialFinanceCatalogInput)
+      .output(zProjectMaterialFinanceCatalogResult),
+    issue: oc
+      .input(zProjectMaterialIssueInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    linkFinanceMove: oc
+      .input(zProjectMaterialLinkFinanceMoveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    updateManual: oc
+      .input(zProjectMaterialUpdateManualInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    returnMaterial: oc
+      .input(zProjectMaterialReturnInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReturnResult),
+    syncFinanceCosts: oc
+      .input(zProjectMaterialSyncFinanceCostsInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialSyncFinanceCostsResult),
   },
 };
 

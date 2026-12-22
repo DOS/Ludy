@@ -15672,6 +15672,26 @@ export function createRpcHandler(
           projectsCommand('projects.cash_advance.reset_finance_link'),
         ),
       },
+      materials: {
+        list: os.projects.materials.list.handler(projectsQuery('projects.material.list')),
+        get: os.projects.materials.get.handler(projectsQuery('projects.material.get')),
+        financeCatalog: os.projects.materials.financeCatalog.handler(
+          projectsQuery('projects.material.finance_catalog'),
+        ),
+        issue: os.projects.materials.issue.handler(projectsCommand('projects.material.issue')),
+        linkFinanceMove: os.projects.materials.linkFinanceMove.handler(
+          projectsCommand('projects.material.link_finance_move'),
+        ),
+        updateManual: os.projects.materials.updateManual.handler(
+          projectsCommand('projects.material.update_manual'),
+        ),
+        returnMaterial: os.projects.materials.returnMaterial.handler(
+          projectsCommand('projects.material.return'),
+        ),
+        syncFinanceCosts: os.projects.materials.syncFinanceCosts.handler(
+          projectsCommand('projects.material.sync_finance_costs'),
+        ),
+      },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

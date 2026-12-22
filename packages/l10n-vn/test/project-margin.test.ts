@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for exact decimal.js labor cost, non-labor expenses, gross margin, weekly burn rate, and runway helpers (#9539, Refs #9538).
 import { describe, expect, it } from 'vitest';
-import { computeProjectMarginSummary, computeProjectMarginSummaryFromTotals } from '../src/index.ts';
+import {
+  computePortfolioProfitability,
+  computeProjectMarginSummary,
+  computeProjectMarginSummaryFromTotals,
+  computeProjectProfitabilityRow,
+} from '../src/index.ts';
 
 describe('computeProjectMarginSummary (decimal.js exact math)', () => {
   it('resolves cleanly to zero-setup defaults when no cost rate, entries, or expenses exist', () => {
@@ -205,5 +210,114 @@ describe('computeProjectMarginSummary (decimal.js exact math)', () => {
     );
     expect(parity.weeklyBurnRateAmount).toBe('400.0000');
     expect(parity.hasCostData).toBe(true);
+  });
+
+  it('rolls 3-pillar costs (labor + net materials + expenses) into margin summary and portfolio profitability via decimal.js', () => {
+    const summary = computeProjectMarginSummary(
+      { budgetAmount: '10000000', budgetCurrency: 'VND', defaultHourlyCostRate: '200000' },
+      [{ durationMinutes: 300, costRate: null, startedAt: '2026-11-10T02:00:00.000Z' }], // 5h -> 1,000,000
+      [{ amount: '1500000', billable: false, billedAt: null, incurredOn: '2026-11-11' }],
+      {
+        nowIso: '2026-11-15T10:00:00.000Z',
+        materials: [
+          // Issued 10, returned 2.5 -> net 7.5 * 400,000 = 3,000,000 (provisional)
+          {
+            quantity: '10',
+            returnedQuantity: '2.5',
+            unitCost: '400000',
+            issuedOn: '2026-11-12',
+            provisional: true,
+            status: 'partially_returned',
+          },
+          // Voided issue must be excluded
+          {
+            quantity: '50',
+            returnedQuantity: '50',
+            unitCost: '999999',
+            issuedOn: '2026-11-12',
+            provisional: true,
+            status: 'voided',
+          },
+          // Fully returned issue -> net 0, does not trigger provisional flag
+          {
+            quantity: '4',
+            returnedQuantity: '4',
+            unitCost: '500000',
+            issuedOn: '2026-11-13',
+            provisional: true,
+            status: 'fully_returned',
+          },
+        ],
+      },
+    );
+
+    expect(summary.laborCostAmount).toBe('1000000.0000');
+    expect(summary.expenseTotalAmount).toBe('1500000.0000');
+    expect(summary.materialCostAmount).toBe('3000000.0000');
+    expect(summary.materialIssueCount).toBe(2);
+    expect(summary.hasProvisionalMaterialCost).toBe(true);
+    expect(summary.totalActualCostAmount).toBe('5500000.0000');
+    expect(summary.grossMarginAmount).toBe('4500000.0000');
+    expect(summary.grossMarginPct).toBe('45.0');
+    expect(summary.costBurnPct).toBe('55.0');
+    expect(summary.marginStatus).toBe('healthy');
+    expect(summary.hasCostData).toBe(true);
+
+    const row = computeProjectProfitabilityRow({
+      projectId: '00000000-0000-4000-8000-00000000036c',
+      projectName: 'Site Construction A',
+      status: 'active',
+      visibility: 'org',
+      billingMode: 'fixed_fee',
+      currency: 'VND',
+      contractBudgetAmount: '10000000',
+      retainerHoursCap: null,
+      clientPartyId: '00000000-0000-4000-8000-000000000101',
+      clientPartyName: 'Acme Corp',
+      ownerUserId: null,
+      ownerName: null,
+      hasBillableMilestones: true,
+      billedMilestonesAmount: '10000000',
+      unbilledMilestonesAmount: '0',
+      laborCostAmount: '1000000',
+      directExpenseAmount: '1500000',
+      materialCostAmount: '3000000',
+      totalLoggedMinutes: 300,
+      billableLoggedMinutes: 300,
+      nonBillableLoggedMinutes: 0,
+    });
+    expect(row.materialCostAmount).toBe('3000000.0000');
+    expect(row.totalCostAmount).toBe('5500000.0000');
+    expect(row.netProfitAmount).toBe('4500000.0000');
+    expect(row.netMarginPct).toBe('45.0');
+
+    const portfolio = computePortfolioProfitability([
+      {
+        projectId: '00000000-0000-4000-8000-00000000036c',
+        projectName: 'Site Construction A',
+        status: 'active',
+        visibility: 'org',
+        billingMode: 'fixed_fee',
+        currency: 'VND',
+        contractBudgetAmount: '10000000',
+        retainerHoursCap: null,
+        clientPartyId: '00000000-0000-4000-8000-000000000101',
+        clientPartyName: 'Acme Corp',
+        ownerUserId: null,
+        ownerName: null,
+        hasBillableMilestones: true,
+        billedMilestonesAmount: '10000000',
+        laborCostAmount: '1000000',
+        directExpenseAmount: '1500000',
+        materialCostAmount: '3000000',
+        totalLoggedMinutes: 300,
+        billableLoggedMinutes: 300,
+        nonBillableLoggedMinutes: 0,
+      },
+    ]);
+    expect(portfolio.totalsByCurrency[0]?.materialCostAmount).toBe('3000000.0000');
+    expect(portfolio.totalsByCurrency[0]?.totalCostAmount).toBe('5500000.0000');
+    expect(portfolio.clients[0]?.materialCostAmount).toBe('3000000.0000');
+    expect(portfolio.clients[0]?.totalCostAmount).toBe('5500000.0000');
   });
 });

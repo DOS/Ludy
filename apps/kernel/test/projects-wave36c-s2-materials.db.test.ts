@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 36C Slice 2 (#11386): PG17 DB integration tests for Project Materials & Warehouse Stock
+// Consumption Bridge into Live Margin & Portfolio Profitability:
+//   - Standalone Finance-OFF lifecycle: manual issue, update_manual, partial_return, full_return, void,
+//     live 3-pillar margin rollup (labor + material + expense), zero project_expense rows created,
+//     budget threshold alerts (80% / 100% / margin_negative), projects.today alert, portfolio profitability rollup,
+//     and project budgetCurrency lock while non-voided materials exist.
+//   - Finance-ON bridge: finance_catalog (items, warehouses, onHand, unitCost, provisional, outboundMoves),
+//     direct warehouse issue by owner/admin (reduces stock onHand, snapshots provisional unitCost, zero project_expense),
+//     member project-owner RBAC 403 on direct stock write + link_finance_move success,
+//     org-wide unique finance_stock_move_id enforcement (409), reversed/inbound move rejections,
+//     partial return (+qty Finance inbound) & void reversal (finance.stock_move.reverse),
+//     month-end Finance stock close + sync_finance_costs finalizing provisional -> final unit costs,
+//     non-VND FX exchangeRate enforcement & conversion, and cross-org / private-project RLS isolation.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  zProjectMaterialFinanceCatalogResult,
+  zProjectMaterialGetResult,
+  zProjectMaterialIssueMutateResult,
+  zProjectMaterialListResult,
+  zProjectMaterialReturnResult,
+  zProjectMaterialSyncFinanceCostsResult,
+  type ProjectExpenseListResult,
+  type ProjectMaterialFinanceCatalogResult,
+  type ProjectMaterialGetResult,
+  type ProjectMaterialIssueMutateResult,
+  type ProjectMaterialListResult,
+  type ProjectMaterialReturnResult,
+  type ProjectMaterialSyncFinanceCostsResult,
+  type ProjectPortfolioProfitabilityResult,
+  type StockItem,
+  type TodayItem,
+} from '@ludy/kernel-contract';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands, financeManifest, financeQueries } from '@ludy/mod-finance';
+import {
+  computeMaterialNetAmount,
+  convertBookUnitCostToProjectCurrency,
+  projectsCommands,
+  projectsQueries,
+} from '@ludy/mod-projects';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+function vnToday(): string {
+  const vnMs = Date.now() + 7 * 60 * 60 * 1000;
+  const d = new Date(vnMs);
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+async function expectErrorCode(promise: Promise<unknown>, code: string): Promise<void> {
+  try {
+    await promise;
+    expect.fail(`expected rejection with code ${code}`);
+  } catch (err) {
+    expect(err).toBeInstanceOf(DomainError);
+    expect((err as DomainError).code).toBe(code);
+  }
+}
+
+describe('Wave 36C Slice 2: pure material math & FX helpers', () => {
+  it('computes net quantity and 4-decimal net cost accurately across active, partial, full, and voided states', () => {
+    expect(
+      computeMaterialNetAmount({
+        quantity: '10.500000',
+        returned_quantity: '2.250000',
+        unit_cost: '120000.0000',
+        status: 'partially_returned',
+      }),
+    ).toEqual({
+      netQuantity: '8.25',
+      netCostAmount: '990000.0000',
+    });
+
+    expect(
+      computeMaterialNetAmount({
+        quantity: '5.000000',
+        returned_quantity: '5.000000',
+        unit_cost: '500000.0000',
+        status: 'fully_returned',
+      }),
+    ).toEqual({
+      netQuantity: '0',
+      netCostAmount: '0.0000',
+    });
+
+    expect(
+      computeMaterialNetAmount({
+        quantity: '5.000000',
+        returned_quantity: '0.000000',
+        unit_cost: '500000.0000',
+        status: 'voided',
+      }),
+    ).toEqual({
+      netQuantity: '0',
+      netCostAmount: '0.0000',
+    });
+  });
+
+  it('converts book-currency stock unit cost into project currency and enforces FX rate presence/absence', () => {
+    expect(convertBookUnitCostToProjectCurrency('250000', 'VND', 'VND', undefined)).toEqual({
+      unitCost: '250000.0000',
+      appliedRate: null,
+    });
+    expect(convertBookUnitCostToProjectCurrency(null, 'VND', 'VND', undefined)).toEqual({
+      unitCost: '0.0000',
+      appliedRate: null,
+    });
+    expect(() => convertBookUnitCostToProjectCurrency('250000', 'VND', 'VND', '25000')).toThrow(DomainError);
+
+    expect(convertBookUnitCostToProjectCurrency('254500', 'USD', 'VND', '25450')).toEqual({
+      unitCost: '10.0000',
+      appliedRate: '25450',
+    });
+    expect(() => convertBookUnitCostToProjectCurrency('254500', 'USD', 'VND', undefined)).toThrow(DomainError);
+  });
+});
+
+suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge (#11386)', () => {
+  const dbName = `ludy_test_w36c_s2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rtFull: Runtime;
+  let rtNoFinance: Runtime;
+
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    sessionId: randomUUID(),
+  });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function adminQuery<T extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    values: unknown[] = [],
+  ): Promise<T[]> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      const res = await client.query<T>(text, values);
+      return res.rows;
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function person(tag: string) {
+    const email = `${tag}-${randomUUID().slice(0, 8)}@w36c-s2.test`;
+    const userId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email,
+      name: `Person ${tag}`,
+    });
+    return { userId, email };
+  }
+
+  async function inviteAndJoin(
+    orgId: string,
+    ownerId: string,
+    user: { email: string; userId: string },
+    role: 'admin' | 'member' | 'viewer',
+  ) {
+    const inv = await rtFull.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: user.email, role },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rtFull.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: inv.acceptPath.split('#')[1] },
+      { actor: asUser(user.userId) },
+    );
+  }
+
+  const execFull = <T>(orgId: string, userId: string, command: string, input: unknown) =>
+    rtFull.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+
+  const execMfa = <T>(orgId: string, userId: string, command: string, input: unknown) =>
+    rtFull.execute<T>(command, input, { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() });
+
+  const queryFull = <T>(orgId: string, userId: string, name: string, input: unknown) =>
+    rtFull.query<T>(name, input, { actor: asUser(userId), orgId });
+
+  const execNoFinance = <T>(orgId: string, userId: string, command: string, input: unknown) =>
+    rtNoFinance.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+
+  const queryNoFinance = <T>(orgId: string, userId: string, name: string, input: unknown) =>
+    rtNoFinance.query<T>(name, input, { actor: asUser(userId), orgId });
+
+  async function seedClosedStockPeriod(
+    orgId: string,
+    itemId: string,
+    month: string,
+    closingQty: string,
+    closingValue: string,
+    unitCost: string,
+  ): Promise<void> {
+    const entityRows = await adminQuery<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+      [orgId],
+    );
+    const entityId = entityRows[0]!.id;
+    const periodRows = await adminQuery<{ id: string }>(
+      'INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month, total_cost) VALUES ($1, $2, $3, 0) RETURNING id',
+      [orgId, entityId, `${month}-01`],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.stock_period_item
+        (org_id, period_id, item_id, opening_quantity, opening_value, in_quantity, in_value, out_quantity, out_value, closing_quantity, closing_value, unit_cost)
+       VALUES ($1, $2, $3, 0, 0, $4, $5, 0, 0, $4, $5, $6)`,
+      [orgId, periodRows[0]!.id, itemId, closingQty, closingValue, unitCost],
+    );
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    db = createDb(pool);
+
+    const shippedFull = ['kernel', 'projects', 'finance'] as const;
+    rtFull = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+      commands: [
+        ...buildKernelCommands({ shippedModules: shippedFull }),
+        ...projectsCommands,
+        ...financeCommands,
+      ],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
+        }),
+        ...projectsQueries,
+        ...financeQueries,
+      ],
+    });
+
+    const shippedNoFinance = ['kernel', 'projects'] as const;
+    rtNoFinance = new Runtime(db, {
+      manifests: TEST_MANIFESTS.filter((m) => m !== financeManifest.tables),
+      stepUp: 'required',
+    }).register({
+      commands: [
+        ...buildKernelCommands({ shippedModules: shippedNoFinance }),
+        ...projectsCommands,
+      ],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: {
+            shipped: shippedNoFinance,
+            deployment: shippedNoFinance,
+            entitlements: async () => ['full'],
+          },
+        }),
+        ...projectsQueries,
+      ],
+    });
+  }, 180_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('runs standalone Finance-OFF lifecycle, rolls 3-pillar margin + alerts + profitability, creates zero expenses, and locks budgetCurrency', async () => {
+    const owner = await person('owner-off');
+    const org = await createOrg(db, {
+      name: 'Materials Off Org',
+      slug: `mat-off-${randomUUID().slice(0, 6)}`,
+      ownerUserId: owner.userId,
+    });
+    const today = vnToday();
+
+    const proj = await execNoFinance<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Interior Fitout A',
+      billingMode: 'fixed_fee',
+      budgetAmount: '10000000',
+      budgetCurrency: 'VND',
+    });
+
+    // Finance catalog reports financeEnabled=false cleanly when Finance is OFF.
+    const catalogOff = await queryNoFinance<ProjectMaterialFinanceCatalogResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.finance_catalog',
+      { projectId: proj.id },
+    );
+    expect(zProjectMaterialFinanceCatalogResult.safeParse(catalogOff).success).toBe(true);
+    expect(catalogOff.financeEnabled).toBe(false);
+    expect(catalogOff.items).toEqual([]);
+    expect(catalogOff.warehouses).toEqual([]);
+
+    // Finance-only actions fail with 404 MODULE_OFF.
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.material.issue', {
+        projectId: proj.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: randomUUID(),
+        issuedOn: today,
+        quantity: '2',
+      }),
+      'MODULE_OFF',
+    );
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.material.sync_finance_costs', {
+        projectId: proj.id,
+      }),
+      'MODULE_OFF',
+    );
+
+    // Issue manual materials: 10 rolls * 850,000 = 8,500,000 VND (85% of 10M budget -> warning_80).
+    const issued = await execNoFinance<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: proj.id,
+        sourceKind: 'manual',
+        itemCode: 'VT-CAP25',
+        itemName: 'Dây cáp điện 2x2.5mm',
+        unit: 'cuộn',
+        issuedOn: today,
+        quantity: '10',
+        unitCost: '850000',
+        note: 'Xuất thi công đợt 1',
+      },
+    );
+    expect(zProjectMaterialIssueMutateResult.safeParse(issued).success).toBe(true);
+    expect(issued.issue.netQuantity).toBe('10');
+    expect(issued.issue.netCostAmount).toBe('8500000.0000');
+    expect(issued.marginSummary.materialCostAmount).toBe('8500000.0000');
+    expect(issued.marginSummary.materialIssueCount).toBe(1);
+    expect(issued.marginSummary.totalActualCostAmount).toBe('8500000.0000');
+    expect(issued.marginSummary.costAlertTier).toBe('warning_80');
+    expect(issued.marginSummary.marginStatus).toBe('thin');
+
+    // Zero project_expense rows created for materials.
+    const expensesAfterIssue = await queryNoFinance<ProjectExpenseListResult>(
+      org.orgId,
+      owner.userId,
+      'projects.expense.list',
+      { projectId: proj.id },
+    );
+    expect(expensesAfterIssue.expenses).toHaveLength(0);
+
+    // Today alerts surface costBudgetWarning from material cost!
+    const todayItems = await queryNoFinance<TodayItem[]>(org.orgId, owner.userId, 'projects.today', {});
+    expect(todayItems.some((item) => item.title.key === 'projects.costBudgetWarning')).toBe(true);
+
+    // budgetCurrency lock prevents switching VND -> USD while active material issue exists.
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.project.update', {
+        projectId: proj.id,
+        budgetCurrency: 'USD',
+      }),
+      'PROJECT_EXPENSE_CURRENCY_MISMATCH',
+    );
+
+    // Partial return: return 4 rolls -> net 6 rolls * 850,000 = 5,100,000 (51%, alert tier drops to none).
+    const partRet = await execNoFinance<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: proj.id,
+        issueId: issued.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: today,
+        quantity: '4',
+        returnNote: 'Dư sau khi kéo dây tầng 1',
+      },
+    );
+    expect(zProjectMaterialReturnResult.safeParse(partRet).success).toBe(true);
+    expect(partRet.financeSynced).toBe(false);
+    expect(partRet.issue.status).toBe('partially_returned');
+    expect(partRet.issue.returnedQuantity).toBe('4');
+    expect(partRet.issue.netQuantity).toBe('6');
+    expect(partRet.issue.netCostAmount).toBe('5100000.0000');
+    expect(partRet.marginSummary.materialCostAmount).toBe('5100000.0000');
+    expect(partRet.marginSummary.costAlertTier).toBe('none');
+
+    // Return exceeding remaining (6) rejected with 422.
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.material.return', {
+        projectId: proj.id,
+        issueId: issued.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: today,
+        quantity: '7',
+      }),
+      'PROJECT_MATERIAL_RETURN_EXCEEDS_ISSUED',
+    );
+
+    // Void after partial return rejected with 409.
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.material.return', {
+        projectId: proj.id,
+        issueId: issued.issue.id,
+        returnKind: 'void',
+        returnedOn: today,
+      }),
+      'PROJECT_MATERIAL_CANNOT_VOID_AFTER_PARTIAL_RETURN',
+    );
+
+    // update_manual rejects quantity below returned (4), accepts updating unitCost -> 2,000,000 (net 6 * 2M = 12M -> over_100 + negative!).
+    await expectErrorCode(
+      execNoFinance(org.orgId, owner.userId, 'projects.material.update_manual', {
+        projectId: proj.id,
+        issueId: issued.issue.id,
+        quantity: '3',
+      }),
+      'PROJECT_MATERIAL_QUANTITY_BELOW_RETURNED',
+    );
+    const updated = await execNoFinance<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.update_manual',
+      {
+        projectId: proj.id,
+        issueId: issued.issue.id,
+        unitCost: '2000000',
+      },
+    );
+    expect(updated.issue.netCostAmount).toBe('12000000.0000');
+    expect(updated.marginSummary.costAlertTier).toBe('over_100');
+    expect(updated.marginSummary.marginStatus).toBe('negative');
+
+    // Portfolio profitability rolls net materialCostAmount into totalCostAmount and totalsByCurrency!
+    const prof = await queryNoFinance<ProjectPortfolioProfitabilityResult>(
+      org.orgId,
+      owner.userId,
+      'projects.portfolio.profitability',
+      {},
+    );
+    const profRow = prof.projects.find((p) => p.projectId === proj.id);
+    expect(profRow?.materialCostAmount).toBe('12000000.0000');
+    expect(profRow?.totalCostAmount).toBe('12000000.0000');
+    expect(prof.totalsByCurrency[0]?.materialCostAmount).toBe('12000000.0000');
+
+    // Detail get returns return history cleanly.
+    const detail = await queryNoFinance<ProjectMaterialGetResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.get',
+      { projectId: proj.id, issueId: issued.issue.id },
+    );
+    expect(zProjectMaterialGetResult.safeParse(detail).success).toBe(true);
+    expect(detail.returns).toHaveLength(1);
+
+    // List returns summary cleanly.
+    const listed = await queryNoFinance<ProjectMaterialListResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.list',
+      { projectId: proj.id },
+    );
+    expect(zProjectMaterialListResult.safeParse(listed).success).toBe(true);
+    expect(listed.summary.totalNetCostAmount).toBe('12000000.0000');
+    expect(listed.summary.manualCount).toBe(1);
+    expect(listed.summary.financeStockCount).toBe(0);
+  });
+
+  it('bridges Finance warehouse stock moves, enforces RBAC & uniqueness, syncs returns/reversals, finalizes closed-period costs, and enforces FX + RLS', async () => {
+    const owner = await person('owner-fin');
+    const adminUser = await person('admin-fin');
+    const pmMember = await person('pm-member');
+    const plainMember = await person('plain-member');
+    const viewer = await person('viewer-fin');
+    const outsider = await person('outsider-fin');
+
+    const org = await createOrg(db, {
+      name: 'Materials Finance Org',
+      slug: `mat-fin-${randomUUID().slice(0, 6)}`,
+      ownerUserId: owner.userId,
+    });
+    const otherOrg = await createOrg(db, {
+      name: 'Other Org',
+      slug: `mat-other-${randomUUID().slice(0, 6)}`,
+      ownerUserId: outsider.userId,
+    });
+
+    await inviteAndJoin(org.orgId, owner.userId, adminUser, 'admin');
+    await inviteAndJoin(org.orgId, owner.userId, pmMember, 'member');
+    await inviteAndJoin(org.orgId, owner.userId, plainMember, 'member');
+    await inviteAndJoin(org.orgId, owner.userId, viewer, 'viewer');
+
+    // Create Finance stock item and seed closed August 2026 period: 20 units @ 250,000 VND (5,000,000 total).
+    const stockItem = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: null,
+      code: 'THEP-10',
+      name: 'Thép phi 10',
+      unit: 'cây',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+    await adminQuery(
+      `INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type)
+       VALUES ($1, $2, '2026-08-10', '20', 'manual')`,
+      [org.orgId, stockItem.id],
+    );
+    await seedClosedStockPeriod(org.orgId, stockItem.id, '2026-08', '20', '5000000', '250000');
+
+    // Create two projects: projA owned by pmMember (VND), projB owned by owner (private, VND), projUsd (USD).
+    const projA = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Công trình A',
+      ownerUserId: pmMember.userId,
+      budgetAmount: '10000000',
+      budgetCurrency: 'VND',
+    });
+    const projB = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Dự án riêng tư B',
+      visibility: 'private',
+      budgetAmount: '10000000',
+      budgetCurrency: 'VND',
+    });
+    const projUsd = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Export Site USD',
+      budgetAmount: '1000',
+      budgetCurrency: 'USD',
+    });
+
+    // 1. finance_catalog reads live items, warehouses, onHand=20, unitCost=250000, provisional=true for 2026-09.
+    const catalog = await queryFull<ProjectMaterialFinanceCatalogResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.finance_catalog',
+      { projectId: projA.id, month: '2026-09' },
+    );
+    expect(catalog.financeEnabled).toBe(true);
+    expect(catalog.canDirectStockWrite).toBe(true);
+    const catItem = catalog.items.find((i) => i.id === stockItem.id);
+    expect(catItem).toBeDefined();
+    expect(catItem?.onHand).toBe('20');
+    expect(catItem?.unitCost).toBe('250000');
+    expect(catItem?.provisional).toBe(true);
+
+    // 2. Non-admin project owner (pmMember) gets 403 on direct finance_stock issue.
+    await expectErrorCode(
+      execFull(org.orgId, pmMember.userId, 'projects.material.issue', {
+        projectId: projA.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-09-05',
+        quantity: '4',
+      }),
+      'PROJECT_MATERIAL_FINANCE_STOCK_FORBIDDEN',
+    );
+
+    // 3. Owner issues 4 units directly from Finance warehouse -> stock onHand drops 20 -> 16, cost = 1,000,000 (provisional).
+    const directIssue = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projA.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-09-05',
+        quantity: '4',
+        note: 'Xuất trực tiếp kho chính',
+      },
+    );
+    expect(directIssue.issue.sourceKind).toBe('finance_stock');
+    expect(directIssue.issue.financeStockMoveId).toBeTruthy();
+    expect(directIssue.issue.unitCost).toBe('250000.0000');
+    expect(directIssue.issue.unitCostProvisional).toBe(true);
+    expect(directIssue.issue.netCostAmount).toBe('1000000.0000');
+    expect(directIssue.marginSummary.materialCostAmount).toBe('1000000.0000');
+    expect(directIssue.marginSummary.hasProvisionalMaterialCost).toBe(true);
+
+    // Zero project_expense rows created.
+    const expCheck = await queryFull<ProjectExpenseListResult>(org.orgId, owner.userId, 'projects.expense.list', {
+      projectId: projA.id,
+    });
+    expect(expCheck.expenses).toHaveLength(0);
+
+    // Finance stock onHand is now 16.
+    const stockItemsAfterDirect = await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {});
+    expect(stockItemsAfterDirect.find((i) => i.id === stockItem.id)?.onHand).toBe('16');
+
+    // update_manual on Finance-linked row is rejected with 409.
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.update_manual', {
+        projectId: projA.id,
+        issueId: directIssue.issue.id,
+        unitCost: '100000',
+      }),
+      'PROJECT_MATERIAL_FINANCE_LINKED_IMMUTABLE',
+    );
+
+    // 4. Admin records a separate Finance outbound stock move (-3), then pmMember links it via link_finance_move!
+    const preRecordedOut = await execFull<{ id: string }>(org.orgId, adminUser.userId, 'finance.stock_move.record', {
+      itemId: stockItem.id,
+      date: '2026-09-06',
+      quantity: '-3',
+    });
+    const pmCatalogWithMoves = await queryFull<ProjectMaterialFinanceCatalogResult>(
+      org.orgId,
+      pmMember.userId,
+      'projects.material.finance_catalog',
+      { projectId: projA.id, month: '2026-09', itemId: stockItem.id },
+    );
+    expect(pmCatalogWithMoves.canDirectStockWrite).toBe(false);
+    expect(pmCatalogWithMoves.outboundMoves.some((m) => m.moveId === preRecordedOut.id)).toBe(true);
+    expect(pmCatalogWithMoves.outboundMoves.some((m) => m.moveId === directIssue.issue.financeStockMoveId)).toBe(false);
+
+    const linked = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      pmMember.userId,
+      'projects.material.link_finance_move',
+      {
+        projectId: projA.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: preRecordedOut.id,
+        note: 'Liên kết phiếu xuất kho của kế toán',
+      },
+    );
+    expect(linked.issue.financeStockMoveId).toBe(preRecordedOut.id);
+    expect(linked.issue.quantity).toBe('3');
+    expect(linked.issue.netCostAmount).toBe('750000.0000');
+    expect(linked.marginSummary.materialCostAmount).toBe('1750000.0000');
+
+    // Org-wide uniqueness: attempting to link the same move again (even on projB) fails with 409!
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.link_finance_move', {
+        projectId: projB.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: preRecordedOut.id,
+      }),
+      'PROJECT_MATERIAL_FINANCE_MOVE_ALREADY_LINKED',
+    );
+
+    // Inbound (+qty) move cannot be linked (422); reversed outbound move cannot be linked (409).
+    const inboundMove = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_move.record', {
+      itemId: stockItem.id,
+      date: '2026-09-07',
+      quantity: '2',
+    });
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.link_finance_move', {
+        projectId: projA.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: inboundMove.id,
+      }),
+      'PROJECT_MATERIAL_FINANCE_MOVE_NOT_OUTBOUND',
+    );
+    const revOutMove = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_move.record', {
+      itemId: stockItem.id,
+      date: '2026-09-07',
+      quantity: '-1',
+    });
+    await execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+      moveId: revOutMove.id,
+      reason: 'Nhập nhầm số lượng',
+    });
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.link_finance_move', {
+        projectId: projA.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: revOutMove.id,
+      }),
+      'PROJECT_MATERIAL_FINANCE_MOVE_REVERSED',
+    );
+
+    // 5. Partial return by admin syncs inbound +1 move to Finance stock!
+    // Before return: onHand = 20 - 4 - 3 + 2 - 1 + 1 = 15.
+    const adminReturn = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      adminUser.userId,
+      'projects.material.return',
+      {
+        projectId: projA.id,
+        issueId: directIssue.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-09-08',
+        quantity: '1',
+        returnNote: 'Trả thừa 1 cây thép',
+      },
+    );
+    expect(adminReturn.financeSynced).toBe(true);
+    expect(adminReturn.materialReturn.financeReturnMoveId).toBeTruthy();
+    expect(adminReturn.issue.netQuantity).toBe('3');
+    // onHand restored 15 -> 16.
+    const stockAfterReturn = await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {});
+    expect(stockAfterReturn.find((i) => i.id === stockItem.id)?.onHand).toBe('16');
+
+    // Non-admin pmMember explicit syncFinanceStock: true -> 403, default -> project-only return (financeSynced=false).
+    await expectErrorCode(
+      execFull(org.orgId, pmMember.userId, 'projects.material.return', {
+        projectId: projA.id,
+        issueId: linked.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-09-09',
+        quantity: '1',
+        syncFinanceStock: true,
+      }),
+      'PROJECT_MATERIAL_FINANCE_STOCK_FORBIDDEN',
+    );
+    const pmReturn = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      pmMember.userId,
+      'projects.material.return',
+      {
+        projectId: projA.id,
+        issueId: linked.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-09-09',
+        quantity: '1',
+      },
+    );
+    expect(pmReturn.financeSynced).toBe(false);
+    expect(pmReturn.issue.netQuantity).toBe('2');
+
+    // 6. Full void reversal by admin on a fresh Finance-linked issue reverses the Finance stock move!
+    const voidableIssue = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projA.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-09-10',
+        quantity: '2',
+      },
+    );
+    const voidedRes = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projA.id,
+        issueId: voidableIssue.issue.id,
+        returnKind: 'void',
+        returnedOn: '2026-09-10',
+        returnNote: 'Hủy phiếu xuất sai công trình',
+      },
+    );
+    expect(voidedRes.financeSynced).toBe(true);
+    expect(voidedRes.issue.status).toBe('voided');
+    expect(voidedRes.issue.netCostAmount).toBe('0.0000');
+
+    // 7. Close 2026-09 stock period in Finance (four-eyes: admin proposes, owner approves with MFA) -> sync_finance_costs!
+    const closeReq = await execFull<{ proposalId: string }>(
+      org.orgId,
+      adminUser.userId,
+      'kernel.proposal.request',
+      { command: 'finance.stock.close_period', input: { month: '2026-09' } },
+    );
+    const closeDetail = await queryFull<{ revision: number }>(
+      org.orgId,
+      owner.userId,
+      'kernel.inbox.get',
+      { id: closeReq.proposalId },
+    );
+    await execMfa(org.orgId, owner.userId, 'kernel.proposal.approve', {
+      id: closeReq.proposalId,
+      revision: closeDetail.revision,
+    });
+
+    const synced = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId: projA.id },
+    );
+    expect(zProjectMaterialSyncFinanceCostsResult.safeParse(synced).success).toBe(true);
+    expect(synced.checkedCount).toBe(2);
+    expect(synced.updatedCount).toBe(2);
+    expect(synced.finalizedCount).toBe(2);
+    expect(synced.stillProvisionalCount).toBe(0);
+    expect(synced.marginSummary.hasProvisionalMaterialCost).toBe(false);
+    // Net remaining across projA: directIssue (3) + linked (2) = 5 * 250,000 = 1,250,000 VND.
+    expect(synced.marginSummary.materialCostAmount).toBe('1250000.0000');
+
+    // 8. USD project requires FX exchangeRate when issuing from VND Finance stock (250,000 / 25,000 = 10 USD).
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.issue', {
+        projectId: projUsd.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-10-05',
+        quantity: '2',
+      }),
+      'PROJECT_MATERIAL_RATE_REQUIRED',
+    );
+    const usdIssued = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projUsd.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-10-05',
+        quantity: '2',
+        exchangeRate: '25000',
+      },
+    );
+    expect(usdIssued.issue.currency).toBe('USD');
+    expect(usdIssued.issue.unitCost).toBe('10.0000');
+    expect(usdIssued.issue.netCostAmount).toBe('20.0000');
+
+    // 9. RBAC & RLS isolation: plainMember & viewer get 403; non-member on private projB & cross-org get 404.
+    await expectErrorCode(
+      queryFull(org.orgId, plainMember.userId, 'projects.material.list', { projectId: projA.id }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      queryFull(org.orgId, viewer.userId, 'projects.material.list', { projectId: projA.id }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      queryFull(org.orgId, pmMember.userId, 'projects.material.list', { projectId: projB.id }),
+      'PROJECT_NOT_FOUND',
+    );
+    await expectErrorCode(
+      queryFull(otherOrg.orgId, outsider.userId, 'projects.material.list', { projectId: projA.id }),
+      'PROJECT_NOT_FOUND',
+    );
+  });
+});

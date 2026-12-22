@@ -238,6 +238,32 @@ export {
   projectCashAdvanceUpdate,
 };
 import {
+  computeMaterialNetAmount,
+  convertBookUnitCostToProjectCurrency,
+  projectMaterialCommands,
+  projectMaterialFinanceCatalog,
+  projectMaterialGet,
+  projectMaterialIssue,
+  projectMaterialLinkFinanceMove,
+  projectMaterialList,
+  projectMaterialQueries,
+  projectMaterialReturn,
+  projectMaterialSyncFinanceCosts,
+  projectMaterialUpdateManual,
+} from './materials.ts';
+export {
+  computeMaterialNetAmount,
+  convertBookUnitCostToProjectCurrency,
+  projectMaterialFinanceCatalog,
+  projectMaterialGet,
+  projectMaterialIssue,
+  projectMaterialLinkFinanceMove,
+  projectMaterialList,
+  projectMaterialReturn,
+  projectMaterialSyncFinanceCosts,
+  projectMaterialUpdateManual,
+};
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -1255,6 +1281,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectChangeOrderCommands,
   ...projectWorkOrderCommands,
   ...projectCashAdvanceCommands,
+  ...projectMaterialCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1341,4 +1368,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectWorkOrderQueries,
   ...projectWorkOrderAuditQueries,
   ...projectCashAdvanceQueries,
+  ...projectMaterialQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

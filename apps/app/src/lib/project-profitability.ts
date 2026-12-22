@@ -409,6 +409,7 @@ export interface ProfitabilityCsvLabels {
     recognizedRevenue: string;
     laborCost: string;
     directExpense: string;
+    materialCost?: string | undefined;
     totalCost: string;
     netProfit: string;
     netMarginPct: string;
@@ -452,6 +453,7 @@ export function buildProjectsProfitabilityCsv(
     labels.headers.unbilledWip,
     labels.headers.recognizedRevenue,
     labels.headers.laborCost,
+    ...(labels.headers.materialCost ? [labels.headers.materialCost] : []),
     labels.headers.directExpense,
     labels.headers.totalCost,
     labels.headers.netProfit,
@@ -475,6 +477,7 @@ export function buildProjectsProfitabilityCsv(
       formatCsvNumericCell(row.unbilledWipAmount),
       formatCsvNumericCell(row.recognizedRevenueAmount),
       formatCsvNumericCell(row.laborCostAmount),
+      ...(labels.headers.materialCost ? [formatCsvNumericCell(row.materialCostAmount ?? '0.0000')] : []),
       formatCsvNumericCell(row.directExpenseAmount),
       formatCsvNumericCell(row.totalCostAmount),
       formatCsvNumericCell(row.netProfitAmount),
@@ -503,6 +506,7 @@ export function buildClientsProfitabilityCsv(
     labels.headers.unbilledWip,
     labels.headers.recognizedRevenue,
     labels.headers.laborCost,
+    ...(labels.headers.materialCost ? [labels.headers.materialCost] : []),
     labels.headers.directExpense,
     labels.headers.totalCost,
     labels.headers.netProfit,
@@ -523,6 +527,7 @@ export function buildClientsProfitabilityCsv(
       formatCsvNumericCell(row.unbilledWipAmount),
       formatCsvNumericCell(row.recognizedRevenueAmount),
       formatCsvNumericCell(row.laborCostAmount),
+      ...(labels.headers.materialCost ? [formatCsvNumericCell(row.materialCostAmount ?? '0.0000')] : []),
       formatCsvNumericCell(row.directExpenseAmount),
       formatCsvNumericCell(row.totalCostAmount),
       formatCsvNumericCell(row.netProfitAmount),
