@@ -88,7 +88,7 @@ export interface QuickCaptureSheetProps {
   voiceAiStructuring?: boolean;
   voiceAiResult?: VoiceCaptureStructureApiResult | null;
   voiceAiError?: string | null;
-  voicePendingRetrySignature?: string | null;
+  voicePendingRetrySignatures?: ReadonlySet<string> | null;
   onClose?: () => void;
   onSubmit: (draft: QuickCaptureSubmitDraft) => Promise<boolean>;
   onStructureVoice?: (input: VoiceStructureRequestInput) => void;
@@ -190,7 +190,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     voiceAiStructuring = false,
     voiceAiResult = null,
     voiceAiError = null,
-    voicePendingRetrySignature = null,
+    voicePendingRetrySignatures = null,
     onClose,
     onSubmit,
     onStructureVoice,
@@ -759,9 +759,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     }
 
     const cleanDraft = validated.draft;
-    const matchesPendingRetry =
-      voicePendingRetrySignature !== null &&
-      voicePendingRetrySignature === computeVoiceDraftSignature(scopeKey, cleanDraft);
+    const matchesPendingRetry = Boolean(
+      voicePendingRetrySignatures?.has(computeVoiceDraftSignature(scopeKey, cleanDraft)),
+    );
     if (
       cleanDraft.target === 'todo' &&
       onSubmitVoiceOnlineTodo &&

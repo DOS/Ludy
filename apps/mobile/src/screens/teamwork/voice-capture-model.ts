@@ -588,38 +588,50 @@ function dayOfWeekUtc(ymd: string): number {
 
 export interface VoicePendingRetryTracker {
   beginAttempt(): number;
+  resolveKey(signature: string, mintKey: () => string): string;
   markAmbiguousTimeout(attemptSeq: number, signature: string): boolean;
   matchesPending(signature: string): boolean;
-  pendingSignature(): string | null;
+  pendingSignatures(): ReadonlySet<string>;
   clear(): void;
 }
 
 /**
  * Pure sequence-fenced tracker for ambiguous online voice-capture timeouts.
- * Prevents an in-flight request from re-arming retry state after unmount, Clear, or org switch,
- * and binds the retry lock strictly to the exact draft signature that timed out.
+ * Keeps a Map<signature, idempotencyKey> and Set<signature> until success, Clear, unmount,
+ * or org switch so reverting from an edited draft B back to timed-out draft A still reuses
+ * A's original idempotencyKey and blocks duplicate offline enqueueing.
  */
 export function createVoicePendingRetryTracker(): VoicePendingRetryTracker {
   let seq = 0;
-  let pendingSig: string | null = null;
+  let pendingSet = new Set<string>();
+  const keysBySignature = new Map<string, string>();
   return {
     beginAttempt() {
       return seq;
     },
+    resolveKey(signature: string, mintKey: () => string) {
+      const existing = keysBySignature.get(signature);
+      if (existing) return existing;
+      const fresh = mintKey();
+      keysBySignature.set(signature, fresh);
+      return fresh;
+    },
     markAmbiguousTimeout(attemptSeq: number, signature: string) {
       if (attemptSeq !== seq) return false;
-      pendingSig = signature;
+      pendingSet = new Set(pendingSet);
+      pendingSet.add(signature);
       return true;
     },
     matchesPending(signature: string) {
-      return pendingSig !== null && pendingSig === signature;
+      return pendingSet.has(signature);
     },
-    pendingSignature() {
-      return pendingSig;
+    pendingSignatures() {
+      return pendingSet;
     },
     clear() {
       seq += 1;
-      pendingSig = null;
+      pendingSet = new Set<string>();
+      keysBySignature.clear();
     },
   };
 }
@@ -722,7 +734,7 @@ function parseDueDateAndTime(
       },
       {
         kind: 'vn',
-        re: /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])(?:h|\s+gio)(?:\s*(ruoi|kem\s+([1-5]?\d)|([0-5]\d)(?:\s*phut)?))?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
+        re: /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])(?:h|\s+gio)(?:\s*(ruoi|kem\s+([1-5]?\d)(?:\s*phut)?|([0-5]\d)(?:\s*phut)?))?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       },
       {
         kind: 'ampm',
@@ -876,8 +888,93 @@ function parseDueDateAndTime(
 
   // 2. Date extraction on workingAfterTime (falls back to original working if no date found)
   const { folded, map } = foldWithIndexMap(workingAfterTime);
+  const dateHasDiacritics = hasNonAsciiChar(workingAfterTime);
+  const leadingDatePeriodAccentRe: Record<'sang' | 'trua' | 'chieu' | 'toi' | 'dem', RegExp> = {
+    sang: /^sáng$/i,
+    trua: /^trưa$/i,
+    chieu: /^chiều$/i,
+    toi: /^tối$/i,
+    dem: /^đêm$/i,
+  };
 
-  const tryApplyDate = (ymd: string | null, start: number, end: number): boolean => {
+  const applyDatePeriodToDueTime = (
+    datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem' | null,
+  ) => {
+    if (!datePeriod || !dueTime || timeHadExplicitPeriod) return;
+    const parts = dueTime.split(':');
+    let hh = rawSpokenHour !== null ? rawSpokenHour : Number(parts[0]);
+    let mmNum = pendingKemMinutes > 0 ? 0 : Number(parts[1] ?? '0');
+    if (Number.isNaN(hh) || Number.isNaN(mmNum)) return;
+    let rolledOver = false;
+    if (datePeriod === 'trua' && hh >= 1 && hh <= 2) {
+      hh += 12;
+    } else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) {
+      hh += 12;
+    } else if (datePeriod === 'toi') {
+      if (hh === 12) {
+        hh = 0;
+        rolledOver = true;
+      } else if (hh >= 1 && hh < 12) {
+        hh += 12;
+      }
+    } else if (datePeriod === 'dem') {
+      if (hh === 12) {
+        hh = 0;
+        rolledOver = true;
+      } else if (hh >= 6 && hh <= 11) {
+        hh += 12;
+      } else if (hh >= 1 && hh <= 5) {
+        rolledOver = true;
+      }
+    } else if (datePeriod === 'sang' && hh === 12) {
+      hh = 0;
+    }
+    if (pendingKemMinutes >= 1 && pendingKemMinutes <= 59) {
+      const baseTotal = (hh === 0 ? 24 : hh) * 60 - pendingKemMinutes;
+      const normalizedTotal = ((baseTotal % 1440) + 1440) % 1440;
+      hh = Math.floor(normalizedTotal / 60);
+      mmNum = normalizedTotal % 60;
+      if (hh >= 6) rolledOver = false;
+    }
+    dueTime = `${String(hh).padStart(2, '0')}:${String(mmNum).padStart(2, '0')}`;
+    if (rolledOver && dueOn) {
+      const next = validateDueDateYmd(addLocalDays(dueOn, 1));
+      if (next.ok) dueOn = next.ymd;
+    }
+  };
+
+  const consumeLeadingDatePeriod = (
+    start: number,
+  ): { expandedStart: number; datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem' | null } => {
+    const before = folded.slice(0, start);
+    const m = /(?:^|[\s,])(?:(?:han|truoc|vao)\s+)?(sang|trua|chieu|toi|dem)\s+$/.exec(before);
+    if (!m?.[1]) return { expandedStart: start, datePeriod: null };
+    const periodWord = m[1] as 'sang' | 'trua' | 'chieu' | 'toi' | 'dem';
+    const leadOffset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+    const expandedStart = m.index + leadOffset;
+    const periodFoldStart = start - (before.length - before.trimEnd().length) - periodWord.length;
+    const origPeriod = sliceOriginalByFoldedSpan(
+      workingAfterTime,
+      map,
+      periodFoldStart,
+      periodFoldStart + periodWord.length,
+    ).trim();
+    if (
+      (hasNonAsciiChar(origPeriod) || dateHasDiacritics) &&
+      !leadingDatePeriodAccentRe[periodWord].test(origPeriod)
+    ) {
+      return { expandedStart: start, datePeriod: null };
+    }
+    return { expandedStart, datePeriod: periodWord };
+  };
+
+  const tryApplyDate = (
+    ymd: string | null,
+    start: number,
+    end: number,
+    explicitPeriod: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem' | null = null,
+    checkLeadingPeriod = true,
+  ): boolean => {
     if (!ymd) return false;
     const valid = validateDueDateYmd(ymd);
     if (!valid.ok) return false;
@@ -885,12 +982,24 @@ function parseDueDateAndTime(
     const finalValid = validateDueDateYmd(finalYmd);
     if (!finalValid.ok) return false;
     dueOn = finalValid.ymd;
-    const candidate = removeFoldedSpan(workingAfterTime, map, start, end);
+
+    let effectiveStart = start;
+    let resolvedPeriod = explicitPeriod;
+    if (checkLeadingPeriod) {
+      const lead = consumeLeadingDatePeriod(start);
+      if (lead.datePeriod) {
+        effectiveStart = lead.expandedStart;
+        if (!resolvedPeriod) resolvedPeriod = lead.datePeriod;
+      }
+    }
+
+    const candidate = removeFoldedSpan(workingAfterTime, map, effectiveStart, end);
     if (cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0) {
       working = candidate;
     } else {
       working = workingAfterTime;
     }
+    applyDatePeriodToDueTime(resolvedPeriod);
     return true;
   };
 
@@ -944,37 +1053,6 @@ function parseDueDateAndTime(
   }
 
   // 2c. Day-level relative VI/EN keywords ("day after tomorrow" before "tomorrow", "cuoi tuan sau" before "cuoi tuan")
-  const applyDatePeriodToDueTime = (datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | null) => {
-    if (!datePeriod || !dueTime || timeHadExplicitPeriod) return;
-    const parts = dueTime.split(':');
-    let hh = rawSpokenHour !== null ? rawSpokenHour : Number(parts[0]);
-    let mmNum = pendingKemMinutes > 0 ? 0 : Number(parts[1] ?? '0');
-    if (Number.isNaN(hh) || Number.isNaN(mmNum)) return;
-    let rolledOver = false;
-    if (datePeriod === 'trua' && hh >= 1 && hh <= 2) hh += 12;
-    else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) hh += 12;
-    else if (datePeriod === 'toi') {
-      if (hh === 12) {
-        hh = 0;
-        rolledOver = true;
-      } else if (hh >= 1 && hh < 12) {
-        hh += 12;
-      }
-    } else if (datePeriod === 'sang' && hh === 12) hh = 0;
-    if (pendingKemMinutes >= 1 && pendingKemMinutes <= 59) {
-      const baseTotal = (hh === 0 ? 24 : hh) * 60 - pendingKemMinutes;
-      const normalizedTotal = ((baseTotal % 1440) + 1440) % 1440;
-      hh = Math.floor(normalizedTotal / 60);
-      mmNum = normalizedTotal % 60;
-      if (hh >= 6) rolledOver = false;
-    }
-    dueTime = `${String(hh).padStart(2, '0')}:${String(mmNum).padStart(2, '0')}`;
-    if (rolledOver && dueOn) {
-      const next = validateDueDateYmd(addLocalDays(dueOn, 1));
-      if (next.ok) dueOn = next.ymd;
-    }
-  };
-
   const dayRelativeMatchers: ReadonlyArray<{
     re: RegExp;
     accentedAllowRe: RegExp;
@@ -1078,8 +1156,15 @@ function parseDueDateAndTime(
         m = item.re.exec(folded);
         continue;
       }
-      if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
-        applyDatePeriodToDueTime(item.datePeriod ?? null);
+      if (
+        tryApplyDate(
+          item.resolve(),
+          spanStart,
+          spanEnd,
+          item.datePeriod ?? null,
+          item.datePeriod === undefined,
+        )
+      ) {
         return { dueOn, dueTime, cleanedText: working };
       }
       m = item.re.exec(folded);
@@ -1155,13 +1240,43 @@ function parseDueDateAndTime(
         }
 
         if (!rejected) {
+          let effectiveSpanEnd = spanEnd;
+          let trailingPeriod: 'toi' | null = null;
+          // Distinguish weekday suffix "tới" (next), "tối" (evening), and "tôi" (pronoun I).
+          if (m[5] === 'toi') {
+            const suffixOrig = sliceOriginalByFoldedSpan(
+              workingAfterTime,
+              map,
+              spanEnd - 3,
+              spanEnd,
+            ).trim();
+            if (/^tối$/i.test(suffixOrig)) {
+              trailingPeriod = 'toi';
+            } else if (/^tới$/i.test(suffixOrig) || !textHasDiacritics) {
+              // Keep "tới" (or unaccented "toi") as weekday modifier.
+            } else {
+              // Pronoun "tôi" or other accented word: do not consume it as a weekday suffix.
+              let trimmedEnd = spanEnd - 3;
+              while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+                trimmedEnd -= 1;
+              }
+              effectiveSpanEnd = trimmedEnd;
+            }
+          }
           const weekMode: 'auto' | 'next' | 'this' =
             m[5] === 'tuan sau' || m[5] === 'tuan toi'
               ? 'next'
               : m[5] === 'tuan nay'
                 ? 'this'
                 : 'auto';
-          if (tryApplyDate(resolveNextWeekday(todayIso, targetDow, weekMode), spanStart, spanEnd)) {
+          if (
+            tryApplyDate(
+              resolveNextWeekday(todayIso, targetDow, weekMode),
+              spanStart,
+              effectiveSpanEnd,
+              trailingPeriod,
+            )
+          ) {
             return { dueOn, dueTime, cleanedText: working };
           }
         }
@@ -1309,7 +1424,11 @@ function parsePriority(
       const spanStart = m.index + offset;
       const spanEnd = m.index + m[0].length;
       const beforePriority = folded.slice(0, spanStart).trimEnd();
-      if (/(?:^|[\s,.;:(])(?:khong|chua|not|non)$/.test(beforePriority)) {
+      if (
+        /(?:^|[\s,.;:(])(?:khong|chua|not|non)(?:\s+(?:can|qua|phai|he|that su|really|very|too))?$/.test(
+          beforePriority,
+        )
+      ) {
         m = rule.re.exec(folded);
         continue;
       }

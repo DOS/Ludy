@@ -343,11 +343,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [voiceAiStructuring, setVoiceAiStructuring] = useState(false);
   const [voiceAiResult, setVoiceAiResult] = useState<VoiceCaptureStructureApiResult | null>(null);
   const [voiceAiError, setVoiceAiError] = useState<string | null>(null);
-  const [voicePendingRetrySignature, setVoicePendingRetrySignature] = useState<string | null>(null);
+  const [voicePendingRetrySignatures, setVoicePendingRetrySignatures] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const voiceStructuringRef = useRef(false);
   const voiceStructureSeqRef = useRef(0);
   const voicePendingRetryTrackerRef = useRef(createVoicePendingRetryTracker());
-  const voiceConfirmKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
   const [shareSheetTarget, setShareSheetTarget] = useState<ShareLinkSheetTarget | null>(null);
@@ -489,11 +490,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       voiceStructureSeqRef.current += 1;
       voiceStructuringRef.current = false;
       voicePendingRetryTrackerRef.current.clear();
-      voiceConfirmKeyRef.current = null;
       setVoiceAiStructuring(false);
       setVoiceAiResult(null);
       setVoiceAiError(null);
-      setVoicePendingRetrySignature(null);
+      setVoicePendingRetrySignatures(new Set());
       setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
@@ -2286,8 +2286,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleClearVoicePendingRetry = useCallback(() => {
     voicePendingRetryTrackerRef.current.clear();
-    voiceConfirmKeyRef.current = null;
-    setVoicePendingRetrySignature(null);
+    setVoicePendingRetrySignatures(new Set());
   }, []);
 
   async function handleStructureVoiceTranscript(input: VoiceStructureRequestInput) {
@@ -2337,13 +2336,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     key: string;
   } {
     const signature = computeVoiceDraftSignature(voiceScopeKey, draft);
-    if (!voiceConfirmKeyRef.current || voiceConfirmKeyRef.current.signature !== signature) {
-      voiceConfirmKeyRef.current = {
-        signature,
-        key: createIdempotencyKey(deviceCrypto),
-      };
-    }
-    return { signature, key: voiceConfirmKeyRef.current.key };
+    const key = voicePendingRetryTrackerRef.current.resolveKey(signature, () =>
+      createIdempotencyKey(deviceCrypto),
+    );
+    return { signature, key };
   }
 
   async function handleSubmitVoiceProjectTask(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
@@ -2376,7 +2372,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (outcome.kind === 'offline') {
           // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
           if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
-            setVoicePendingRetrySignature(signature);
+            setVoicePendingRetrySignatures(voicePendingRetryTrackerRef.current.pendingSignatures());
           }
           setCaptureFeedback({
             tone: 'warn',
@@ -2399,8 +2395,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return false;
       }
       voicePendingRetryTrackerRef.current.clear();
-      voiceConfirmKeyRef.current = null;
-      setVoicePendingRetrySignature(null);
+      setVoicePendingRetrySignatures(new Set());
       setCaptureFeedback({
         tone: 'info',
         text: t('teamwork.voice.feedback.projectTaskCreated', { title: draft.title }),
@@ -2463,7 +2458,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (outcome.kind === 'offline') {
           // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
           if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
-            setVoicePendingRetrySignature(signature);
+            setVoicePendingRetrySignatures(voicePendingRetryTrackerRef.current.pendingSignatures());
           }
           setCaptureFeedback({
             tone: 'warn',
@@ -2485,8 +2480,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
       }
       voicePendingRetryTrackerRef.current.clear();
-      voiceConfirmKeyRef.current = null;
-      setVoicePendingRetrySignature(null);
+      setVoicePendingRetrySignatures(new Set());
       setCaptureFeedback({
         tone: 'info',
         text: t('teamwork.voice.feedback.todoCreated', { title: draft.title }),
@@ -7361,7 +7355,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           voiceAiStructuring={voiceAiStructuring}
           voiceAiResult={voiceAiResult}
           voiceAiError={voiceAiError}
-          voicePendingRetrySignature={voicePendingRetrySignature}
+          voicePendingRetrySignatures={voicePendingRetrySignatures}
           onClose={() => setSubTab('my-work')}
           onSubmit={handleQuickCaptureSubmit}
           onStructureVoice={(input) => void handleStructureVoiceTranscript(input)}

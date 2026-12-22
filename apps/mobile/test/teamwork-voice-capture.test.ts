@@ -652,6 +652,63 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(pastThisWeek.dueOn).toBe('2026-12-21');
     expect(pastThisWeek.title).toBe('Đối soát');
 
+    // Day periods before weekdays and explicit dates
+    const chieuThu6 = parseVoiceCaptureTranscript('Chiều thứ 6 họp lúc 3h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chieuThu6.dueOn).toBe('2026-12-25');
+    expect(chieuThu6.dueTime).toBe('15:00');
+    expect(chieuThu6.title).toBe('họp');
+
+    const toiThu5 = parseVoiceCaptureTranscript('Tối thứ 5 8h gọi khách', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(toiThu5.dueOn).toBe('2026-12-24');
+    expect(toiThu5.dueTime).toBe('20:00');
+    expect(toiThu5.title).toBe('gọi khách');
+
+    const chieuNgay25 = parseVoiceCaptureTranscript('Chiều ngày 25/12 họp lúc 3h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chieuNgay25.dueOn).toBe('2026-12-25');
+    expect(chieuNgay25.dueTime).toBe('15:00');
+    expect(chieuNgay25.title).toBe('họp');
+
+    // Weekday suffix "tối" vs "tôi" vs "tới"
+    const thu5Toi8h = parseVoiceCaptureTranscript('Họp thứ 5 tối 8h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu5Toi8h.dueOn).toBe('2026-12-24');
+    expect(thu5Toi8h.dueTime).toBe('20:00');
+    expect(thu5Toi8h.title).toBe('Họp');
+
+    const thu5PronounToi = parseVoiceCaptureTranscript('Thứ 5 tôi gặp khách', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu5PronounToi.dueOn).toBe('2026-12-24');
+    expect(thu5PronounToi.title).toBe('tôi gặp khách');
+
+    // "kém N phút" consumes trailing "phút"
+    const kem15Phut = parseVoiceCaptureTranscript('Họp 3 giờ kém 15 phút chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(kem15Phut.dueOn).toBe('2026-12-23');
+    expect(kem15Phut.dueTime).toBe('14:45');
+    expect(kem15Phut.title).toBe('Họp');
+
+    // Extended negation phrases ("không cần gấp", "không quá gấp")
+    for (const phrase of ['Việc này không cần gấp', 'Việc này không quá gấp']) {
+      const res = parseVoiceCaptureTranscript(phrase, { todayIso: TODAY_ISO, locale: 'vi' });
+      expect(res.todoPriority, phrase).toBe(4);
+      expect(res.title, phrase).toBe(phrase);
+    }
+
     // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
     const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {
       todayIso: TODAY_ISO,
@@ -1216,18 +1273,27 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     const attempt1 = tracker.beginAttempt();
     tracker.clear();
     expect(tracker.markAmbiguousTimeout(attempt1, sigA)).toBe(false);
-    expect(tracker.pendingSignature()).toBeNull();
+    expect(tracker.pendingSignatures().size).toBe(0);
     expect(tracker.matchesPending(sigA)).toBe(false);
 
-    // 2. Live timeout arms retry ONLY for sigA, not for a new/edited draft sigB
+    // 2. Live timeout arms retry ONLY for sigA, and keeps sigA's idempotencyKey even if sigB is tried
+    let counter = 0;
+    const mint = () => `key-${++counter}`;
+    const keyA1 = tracker.resolveKey(sigA, mint);
     const attempt2 = tracker.beginAttempt();
     expect(tracker.markAmbiguousTimeout(attempt2, sigA)).toBe(true);
     expect(tracker.matchesPending(sigA)).toBe(true);
     expect(tracker.matchesPending(sigB)).toBe(false);
+    const keyB = tracker.resolveKey(sigB, mint);
+    expect(keyB).not.toBe(keyA1);
+    // Reverting to draft A still reuses keyA1 and remains pending!
+    expect(tracker.resolveKey(sigA, mint)).toBe(keyA1);
+    expect(tracker.matchesPending(sigA)).toBe(true);
 
-    // 3. Explicit clear resets pending retry cleanly
+    // 3. Explicit clear resets pending retry and keys cleanly
     tracker.clear();
     expect(tracker.matchesPending(sigA)).toBe(false);
+    expect(tracker.resolveKey(sigA, mint)).not.toBe(keyA1);
   });
 
   it('maintains full VI/EN parity, identical placeholders, zero em/en dashes, and zero assistant/tro ly wording', () => {
