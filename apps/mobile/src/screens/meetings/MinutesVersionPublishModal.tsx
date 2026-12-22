@@ -864,7 +864,11 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                           ) {
                             return;
                           }
-                          setDraft((prev) => ({ ...prev, [seg.key]: seg.text }));
+                          // Copy what is shown: publishing refuses hidden characters the recorder cannot see.
+                          setDraft((prev) => ({
+                            ...prev,
+                            [seg.key]: sanitizePublishSegmentText(seg.text),
+                          }));
                           if (submitError && !isStaleError) setSubmitError(null);
                         }}
                       />

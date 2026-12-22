@@ -1437,6 +1437,11 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
       `${copyLabel}: ${t('meetings.detail.minutesVersion.modal.segmentItem', { index: '1' })}`,
     ]);
 
+    // Copying takes the text as shown, without the hidden characters publishing would refuse
+    (copyButtons[0]!.props['onPress'] as () => void)();
+    const copied = findElementsByType(driver.flushDirty(), stubComponents.TextInput);
+    expect(copied[0]?.props['value']).toBe('Dòng một\nDòng hai');
+
     const hints = findElementsByType(tree, stubComponents.Banner).filter(
       (b) => b.props['tone'] === 'warn',
     );
