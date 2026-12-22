@@ -367,6 +367,8 @@ const EMAIL_TOKEN_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi;
 const PHONE_TOKEN_RE = /(?:\+?\d[\d\s().-]{7,}\d)/g;
 const CURRENCY_OR_PCT_AMOUNT_RE =
   /(?:[₫$€£¥₩]\s*\d+(?:[.,]\d+)*(?![\p{L}\p{N}])|(?<![\p{L}\p{N}.,])\d+(?:[.,]\d+)*\s*(?:%|₫|\$|€|£|¥|₩|(?:vnd|usd|eur|gbp|jpy|sgd|thb|cny|đồng|dong|đ|d|triệu|trieu|tr|tỷ|ty|tỉ|ti|nghìn|nghin|ngàn|ngan|k|m|b|million|billion|thousand)(?![\p{L}\p{N}])))/giu;
+const WORDED_MONEY_PHRASE_RE =
+  /(?<![\p{L}\p{N}])(?:(?:một|mot|hai|ba|bốn|bon|tư|tu|năm|nam|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi|mươi|mốt|lăm|rưỡi|nửa|vài|chục|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a|half)\s+){1,4}(?:trăm|tram|nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|tỉ|ti|đồng|dong|đô|vnd|vnđ|usd|hundred|thousand|million|billion|dollars?|euros?)(?:\s+(?:trăm|tram|nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|tỉ|ti|đồng|dong|đô|vnd|vnđ|usd|rưỡi|ruoi|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|dollars?|euros?))?(?![\p{L}\p{N}])/giu;
 
 function normalizeDigitsOnly(s: string): string {
   return s.replace(/\D/g, '');
@@ -440,7 +442,20 @@ function isSafeDraftText(
     }
   }
 
-  // Ground EVERY worded money/scale phrase (e.g. "năm triệu đồng", "5 tỷ đồng") strictly against source matches.
+  // Ground EVERY worded money/scale phrase (e.g. "năm triệu đồng", "five million dollars") strictly against source matches.
+  const wordedMoneyMatches = [...cleaned.matchAll(WORDED_MONEY_PHRASE_RE)];
+  if (wordedMoneyMatches.length > 0) {
+    if (!src) return null;
+    const sourceWordedSet = new Set(
+      [...src.matchAll(WORDED_MONEY_PHRASE_RE)].map((m) => normalizePhraseForGrounding(m[0])),
+    );
+    for (const m of wordedMoneyMatches) {
+      if (!sourceWordedSet.has(normalizePhraseForGrounding(m[0]))) {
+        return null;
+      }
+    }
+  }
+
   const moneyScaleMatches = ungroundedMoneyOrScaleMatches(cleaned);
   if (moneyScaleMatches.length > 0) {
     if (!src) return null;

@@ -251,7 +251,9 @@ export function createVoiceSpeechSession(
       recognition = instance;
       try {
         instance.start();
-        options.onStateChange('listening');
+        if (recognition === instance && !disposed && lastErrorState === null) {
+          options.onStateChange('listening');
+        }
         return true;
       } catch {
         detachHandlers(instance);

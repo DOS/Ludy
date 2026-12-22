@@ -745,20 +745,20 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     });
     expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
     expect(descInput.value).toBe(preservedOverflow);
-    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-capture-vy-surface"]')).not.toBeNull();
 
     // Tapping already-selected VI is a no-op (keeps @Vy draft and attribution banner intact)
     await act(async () => {
       clickNode(langViBtn);
     });
     expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
-    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-capture-vy-surface"]')).not.toBeNull();
 
     // Switching to EN clears @Vy banner and re-parses deterministically
     await act(async () => {
       clickNode(langEnBtn);
     });
-    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="voice-capture-vy-surface"]')).toBeNull();
     expect(titleInput.value).not.toBe('Gửi báo giá gói triển khai');
 
     // Switching language mid-flight invalidates pending @Vy response
@@ -803,7 +803,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       await Promise.resolve();
     });
     expect(titleInput.value).not.toBe('STALE LANG SWITCH TITLE');
-    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="voice-capture-vy-surface"]')).toBeNull();
   });
 
   it('disables @Vy while listening so late onresult after stop() completes before @Vy runs, and reuses idempotencyKey across retries', async () => {
