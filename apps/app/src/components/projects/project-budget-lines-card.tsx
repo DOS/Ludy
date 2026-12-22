@@ -656,6 +656,7 @@ function ProjectBudgetLineFormDialog({
                 </Label>
                 <Input
                   id={`${idPrefix}-code`}
+                  type="text"
                   maxLength={PROJECT_BUDGET_LINE_CODE_MAX}
                   value={draft.code}
                   placeholder={t('form.codePlaceholder')}
@@ -698,6 +699,7 @@ function ProjectBudgetLineFormDialog({
                 </Label>
                 <Input
                   id={`${idPrefix}-name`}
+                  type="text"
                   maxLength={PROJECT_BUDGET_LINE_NAME_MAX}
                   value={draft.name}
                   placeholder={t('form.namePlaceholder')}
@@ -716,6 +718,7 @@ function ProjectBudgetLineFormDialog({
                 </Label>
                 <Input
                   id={`${idPrefix}-unit`}
+                  type="text"
                   maxLength={PROJECT_BUDGET_LINE_UNIT_MAX}
                   value={draft.unit}
                   placeholder={t('form.unitPlaceholder')}
