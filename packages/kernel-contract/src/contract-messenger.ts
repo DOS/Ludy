@@ -92,10 +92,10 @@ export const messengerContract = {
     .input(zMessengerIncomingWebhookListInput)
     .output(z.array(zMessengerIncomingWebhookRecord)),
   incomingWebhookCreate: oc
-    .input(zMessengerIncomingWebhookCreateInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .input(zMessengerIncomingWebhookCreateInput)
     .output(zMessengerIncomingWebhookCreateResult),
   incomingWebhookRotate: oc
-    .input(zMessengerIncomingWebhookRotateInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .input(zMessengerIncomingWebhookRotateInput)
     .output(zMessengerIncomingWebhookRotateResult),
   incomingWebhookRevoke: oc
     .input(zMessengerIncomingWebhookRevokeInput.extend({ idempotencyKey: zIdempotencyKey }))
@@ -107,13 +107,13 @@ export const messengerContract = {
     .input(zMessengerOutgoingWebhookListInput)
     .output(zMessengerOutgoingWebhookListResult),
   outgoingWebhookCreate: oc
-    .input(zMessengerOutgoingWebhookCreateInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .input(zMessengerOutgoingWebhookCreateInput)
     .output(zMessengerOutgoingWebhookCreateResult),
   outgoingWebhookUpdate: oc
     .input(zMessengerOutgoingWebhookUpdateInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMessengerOutgoingWebhookRecord),
   outgoingWebhookRotate: oc
-    .input(zMessengerOutgoingWebhookRotateInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .input(zMessengerOutgoingWebhookRotateInput)
     .output(zMessengerOutgoingWebhookRotateResult),
   outgoingWebhookDelete: oc
     .input(zMessengerOutgoingWebhookDeleteInput.extend({ idempotencyKey: zIdempotencyKey }))

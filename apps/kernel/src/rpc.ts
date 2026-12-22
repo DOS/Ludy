@@ -17857,21 +17857,20 @@ export function createRpcHandler(
       incomingWebhookCreate: os.messenger.incomingWebhookCreate.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được Incoming Webhook');
-          const { idempotencyKey, ...rest } = input;
           const webhookId = randomUUID();
           const minted = makeMessengerIncomingWebhookCredentials();
           const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
             'messenger.incoming_webhook.create',
             {
               id: webhookId,
-              channelId: rest.channelId,
-              name: rest.name,
-              description: rest.description,
+              channelId: input.channelId,
+              name: input.name,
+              description: input.description,
               hookKeySha256: minted.hookKeySha256,
               tokenSha256: minted.tokenSha256,
               tokenHint: minted.tokenHint,
             },
-            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            { actor, orgId },
           );
           return {
             webhook,
@@ -17884,16 +17883,15 @@ export function createRpcHandler(
       incomingWebhookRotate: os.messenger.incomingWebhookRotate.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được token Incoming Webhook');
-          const { idempotencyKey, webhookId } = input;
           const minted = makeMessengerIncomingWebhookToken();
           const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
             'messenger.incoming_webhook.rotate',
             {
-              webhookId,
+              webhookId: input.webhookId,
               tokenSha256: minted.tokenSha256,
               tokenHint: minted.tokenHint,
             },
-            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            { actor, orgId },
           );
           return { webhook, token: minted.token };
         }),
@@ -17909,23 +17907,22 @@ export function createRpcHandler(
             throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
           }
           await assertWakeHostPublic(input.url, channels?.wakeResolve);
-          const { idempotencyKey, ...rest } = input;
           const webhookId = randomUUID();
           const made = makeMessengerOutgoingWebhookSecret(broker, orgId, webhookId);
           const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
             'messenger.outgoing_webhook.create',
             {
               id: webhookId,
-              channelId: rest.channelId ?? null,
-              name: rest.name,
-              url: rest.url,
-              events: rest.events,
-              enabled: rest.enabled,
+              channelId: input.channelId ?? null,
+              name: input.name,
+              url: input.url,
+              events: input.events,
+              enabled: input.enabled,
               keyId: made.credential.keyId,
               secretEnvelope: made.credential.secretEnvelope,
               secretHint: made.credential.secretHint,
             },
-            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            { actor, orgId },
           );
           return { webhook, secret: made.secret };
         }),
@@ -17949,17 +17946,16 @@ export function createRpcHandler(
           if (!broker || broker.id === 'none') {
             throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
           }
-          const { idempotencyKey, webhookId } = input;
-          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, webhookId);
+          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, input.webhookId);
           const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
             'messenger.outgoing_webhook.rotate',
             {
-              webhookId,
+              webhookId: input.webhookId,
               keyId: made.credential.keyId,
               secretEnvelope: made.credential.secretEnvelope,
               secretHint: made.credential.secretHint,
             },
-            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            { actor, orgId },
           );
           return { webhook, secret: made.secret };
         }),

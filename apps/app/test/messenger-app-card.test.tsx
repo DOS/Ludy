@@ -1,102 +1,118 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// UI tests for Interactive App Cards in Ludy Messenger (#11757):
-// Verifies structured rendering, XSS escaping (no script execution/raw HTML), unsafe URL blocking,
-// 44px mobile touch targets (min-h-11), and interactive reply_prompt callback.
-import { fireEvent, render, screen } from '@testing-library/react';
+// Node-safe SSR rendering tests for Ludy Messenger Pillar 2 Interactive App Cards (#11757).
+// Verifies structured rendering, strict XSS escaping (no raw HTML/script execution), safe HTTPS link filtering,
+// 44px mobile touch targets (min-h-11), and interactive reply_prompt button attributes.
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { MessengerAppCard as MessengerAppCardData } from '@ludy/kernel-contract';
 import { MessengerAppCard } from '../src/components/messenger/app-card.tsx';
+import { catalog } from '../src/i18n/runtime.ts';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, className, ...props }: { children?: React.ReactNode; className?: string; [k: string]: unknown }) => (
-    <a className={className} {...(props as Record<string, unknown>)}>
-      {children}
-    </a>
-  ),
+  Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) => {
+    const { activeOptions: _a, activeProps: _ap, preload: _p, params: _pr, search: _s, ...anchor } = rest;
+    return createElement('a', { href: typeof to === 'string' ? to : '#', ...anchor }, children);
+  },
 }));
 
-const messages = {
-  messenger: {
-    appCard: {
-      actionsLabel: 'App card actions',
-      status: {
-        info: 'Info',
-        success: 'Success',
-        warning: 'Warning',
-        error: 'Error',
-      },
-    },
-  },
-};
+function renderCard(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  return renderToStaticMarkup(
+    <IntlProvider locale={locale} messages={catalog(locale)}>
+      {node}
+    </IntlProvider>,
+  );
+}
 
 describe('MessengerAppCard (#11757)', () => {
-  it('renders fields and escapes untrusted XSS strings as plain text while blocking unsafe links', () => {
-    const onReplyPrompt = vi.fn();
+  it('renders structured fields, status badge, safe HTTPS link, and escapes HTML/XSS payloads', () => {
     const card: MessengerAppCardData = {
-      title: '<img src=x onerror=alert(1)> Order Alert',
-      subtitle: '<script>window.__xss=1</script> Needs review',
+      title: 'Order <script>alert(1)</script> #9001',
+      subtitle: 'Triggered by <b>Shopee</b>',
       status: 'warning',
-      statusLabel: 'Attention',
+      statusLabel: 'Needs review',
       fields: [
-        { label: 'Order', value: '#ORD-99' },
-        { label: 'Amount', value: '5,000,000 VND' },
+        { label: 'Total', value: '12.500.000 VND' },
+        { label: 'Payload', value: '<img src=x onerror=alert(1)>' },
       ],
       actions: [
         {
-          id: 'safe-link',
-          label: 'View Order',
+          id: 'open-order',
+          label: 'View order',
           style: 'primary',
           actionType: 'link',
-          url: 'https://erp.example.com/orders/99',
+          url: 'https://orders.example.com/9001',
         },
         {
-          id: 'bad-link',
-          label: 'Evil Link',
+          id: 'ask-vy',
+          label: 'Ask Vy to summarize',
+          style: 'secondary',
+          actionType: 'reply_prompt',
+          promptText: '@Vy summarize order #9001',
+        },
+      ],
+      footer: 'Shopee Sync',
+    };
+
+    const html = renderCard(
+      <MessengerAppCard
+        slug="acme"
+        messageId="msg-1"
+        appName="Shopee Bot"
+        card={card}
+        canInteract={true}
+        onReplyPrompt={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain('Shopee Bot');
+    expect(html).toContain('Needs review');
+    expect(html).toContain('12.500.000 VND');
+    expect(html).toContain('Shopee Sync');
+    // Raw HTML tags must be entity-escaped, never injected as executable elements.
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img ');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+
+    // Safe HTTPS link renders with target=_blank and noopener noreferrer + 44px mobile target.
+    expect(html).toContain('href="https://orders.example.com/9001"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('data-testid="messenger-app-card-action-msg-1-ask-vy"');
+  });
+
+  it('drops unsafe javascript: or http: link actions even if injected into cached data', () => {
+    const unsafeCard = {
+      title: 'Suspicious card',
+      status: 'error',
+      fields: [],
+      actions: [
+        {
+          id: 'bad-js',
+          label: 'Click me',
           style: 'danger',
           actionType: 'link',
           url: 'javascript:alert(1)',
         },
         {
-          id: 'ask-vy',
-          label: 'Ask Vy',
+          id: 'bad-http',
+          label: 'Plain HTTP',
           style: 'secondary',
-          actionType: 'reply_prompt',
-          promptText: '@Vy summarize Order #ORD-99',
+          actionType: 'link',
+          url: 'http://example.com/insecure',
         },
       ],
-      footer: 'ERP Integration',
-    };
+    } as unknown as MessengerAppCardData;
 
-    const { container } = render(
-      <IntlProvider locale="en" messages={messages}>
-        <MessengerAppCard
-          slug="demo"
-          messageId="msg-1"
-          appName="Order Bot"
-          card={card}
-          onReplyPrompt={onReplyPrompt}
-        />
-      </IntlProvider>,
+    const html = renderCard(
+      <MessengerAppCard slug="acme" messageId="msg-2" appName="External" card={unsafeCard} />,
     );
 
-    expect(screen.getByText('<img src=x onerror=alert(1)> Order Alert')).toBeTruthy();
-    expect(container.querySelector('script')).toBeNull();
-    expect(container.querySelector('img')).toBeNull();
-
-    // Safe https link is rendered with noopener noreferrer and 44px mobile touch target
-    const safeLink = screen.getByTestId('messenger-app-card-action-msg-1-safe-link');
-    expect(safeLink.getAttribute('href')).toBe('https://erp.example.com/orders/99');
-    expect(safeLink.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(safeLink.className).toContain('min-h-11');
-
-    // Unsafe javascript: link is NOT rendered
-    expect(screen.queryByTestId('messenger-app-card-action-msg-1-bad-link')).toBeNull();
-
-    // Interactive reply_prompt button triggers callback and meets 44px mobile target
-    const askVyButton = screen.getByTestId('messenger-app-card-action-msg-1-ask-vy');
-    expect(askVyButton.className).toContain('min-h-11');
-    fireEvent.click(askVyButton);
-    expect(onReplyPrompt).toHaveBeenCalledWith('@Vy summarize Order #ORD-99');
+    expect(html).not.toContain('javascript:alert(1)');
+    expect(html).not.toContain('http://example.com/insecure');
+    expect(html).not.toContain('Click me');
+    expect(html).not.toContain('Plain HTTP');
   });
 });

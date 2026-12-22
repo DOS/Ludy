@@ -21,10 +21,24 @@ export type MessengerAppCardActionType = (typeof MESSENGER_APP_CARD_ACTION_TYPES
 export const zMessengerAppCardActionType = z.enum(MESSENGER_APP_CARD_ACTION_TYPES);
 
 // Strip ASCII control characters (except space/newline/tab) and zero-width BiDi overrides from untrusted webhook text.
-const UNSAFE_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
-
 export function sanitizeAppCardText(value: string): string {
-  return value.replace(UNSAFE_CONTROL_RE, '').trim();
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      (code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      continue;
+    }
+    out += value[i];
+  }
+  return out.trim();
 }
 
 export function isSafeAppCardUrl(raw: string): boolean {
@@ -107,7 +121,7 @@ export type MessengerAppCard = z.infer<typeof zMessengerAppCard>;
  * Formats an App Card into a single-line plain-text summary for Vy (gm) channel context (never raw HTML, newlines, or URLs).
  */
 export function summarizeAppCardForVy(appName: string | null, card: MessengerAppCard): string {
-  const flat = (value: string) => sanitizeAppCardText(value).replace(/\s+/g, ' ').trim();
+  const flat = (value: string) => sanitizeAppCardText(value.replace(/\s+/g, ' ')).trim();
   const parts: string[] = [];
   const prefix = appName ? `[App: ${flat(appName)}]` : '[App Card]';
   const statusTag = card.statusLabel ? `(${flat(card.statusLabel)})` : `(${card.status})`;

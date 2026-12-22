@@ -26,8 +26,8 @@ export interface MessengerAppCardProps {
 
 const STATUS_BORDER: Record<MessengerAppCardStatus, string> = {
   info: 'border-l-primary',
-  success: 'border-l-emerald-600 dark:border-l-emerald-500',
-  warning: 'border-l-amber-500 dark:border-l-amber-400',
+  success: 'border-l-success',
+  warning: 'border-l-warning',
   error: 'border-l-destructive',
 };
 
@@ -89,7 +89,7 @@ export function MessengerAppCard({
       {card.fields.length > 0 ? (
         <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 border-t border-border/60 pt-2.5 sm:grid-cols-2">
           {card.fields.map((field, index) => (
-            <div key={`${field.label}-${index}`} className="min-w-0">
+            <div key={`${field.label}-${index}`}>
               <dt className="truncate text-xs font-medium text-muted-foreground">{field.label}</dt>
               <dd className="break-words text-sm text-foreground">{field.value}</dd>
             </div>
@@ -152,7 +152,7 @@ export function MessengerAppCard({
                 variant={ACTION_BUTTON_VARIANT[action.style]}
                 disabled={!canInteract || !onReplyPrompt || !action.promptText}
                 onClick={() => {
-                  if (action.promptText) onReplyPrompt?.(action.promptText);
+                  if (onReplyPrompt && action.promptText) onReplyPrompt(action.promptText);
                 }}
                 className="min-h-11 md:min-h-8"
                 data-testid={`messenger-app-card-action-${messageId}-${actionKey}`}

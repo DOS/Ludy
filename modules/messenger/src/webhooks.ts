@@ -225,7 +225,6 @@ const incomingWebhookCreate = defineCommand({
     ctx.audit({
       webhookId: item.id,
       channelId: item.channelId,
-      name: item.name,
       tokenHint: item.tokenHint,
     });
     return item;

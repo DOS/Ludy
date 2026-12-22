@@ -9,7 +9,7 @@
 //   ludy_messenger.outgoing_webhook_open, skips orgs where Messenger is switched off, and hands singleton jobs to
 //   messenger-hook-deliver; runMessengerHookDelivery (egress: ['tenant_url']) opens active + 24h grace secrets via
 //   ludy_worker-only definers, re-validates the canonical payload through messengerWebhookBody, and calls postSigned
-//   from mcp-wake.ts (SSRF-safe egressFetch + HMAC-SHA256 Ludy-Signature header).
+//   from mcp-wake.ts (SSRF-safe egressFetch + HMAC-SHA256 webhook signature header).
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';

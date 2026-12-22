@@ -65,10 +65,8 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
 
   // Never keep one-time revealed secrets in component state across dialog close or channel switch.
   useEffect(() => {
-    if (!open) {
-      setRevealedIncoming(null);
-      setRevealedOutgoing(null);
-    }
+    setRevealedIncoming(null);
+    setRevealedOutgoing(null);
   }, [open, channel.id]);
 
   const incomingQuery = useQuery({
@@ -81,9 +79,17 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
     enabled: open,
   });
 
+  const outgoingItemsForQuery = outgoingQuery.data?.items ?? [];
+  const primaryWebhookId = outgoingItemsForQuery[0]?.id;
+
   const deliveriesQuery = useQuery({
-    ...orpc.messenger.outgoingWebhookDeliveries.queryOptions({ input: { limit: 20 } }),
-    enabled: open && tab === 'outgoing',
+    ...orpc.messenger.outgoingWebhookDeliveries.queryOptions({
+      input: {
+        ...(primaryWebhookId ? { webhookId: primaryWebhookId } : {}),
+        limit: 20,
+      },
+    }),
+    enabled: open && tab === 'outgoing' && outgoingItemsForQuery.length > 0,
   });
 
   const invalidateWebhooks = async () => {
@@ -236,7 +242,11 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" data-testid="messenger-webhooks-dialog">
+      <DialogContent
+        className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"
+        closeLabel={t('close')}
+        data-testid="messenger-webhooks-dialog"
+      >
         <DialogHeader>
           <DialogTitle>{t('title', { channel: channel.name })}</DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>
@@ -537,7 +547,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
 
             {deliveries.length > 0 ? (
               <div className="space-y-1.5 border-t border-border pt-3">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="text-xs font-semibold text-muted-foreground">
                   {t('outgoing.recentDeliveries')}
                 </h4>
                 <ul className="space-y-1">

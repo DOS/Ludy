@@ -2,7 +2,7 @@
 // Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   MessengerMessageListResult,
@@ -88,6 +88,7 @@ export function MessengerThreadPanel({
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
   const tVyPackager = useTranslations('messenger.vyPackager');
+  const [replyPrefill, setReplyPrefill] = useState<{ text: string; nonce: number } | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -234,6 +235,9 @@ export function MessengerThreadPanel({
             onEditMessage={onEditMessage}
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
+            onAppCardReplyPrompt={(promptText) =>
+              setReplyPrefill((prev) => ({ text: promptText, nonce: (prev?.nonce ?? 0) + 1 }))
+            }
           />
         </div>
 
@@ -265,6 +269,9 @@ export function MessengerThreadPanel({
                 onEditMessage={onEditMessage}
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
+                onAppCardReplyPrompt={(promptText) =>
+                  setReplyPrefill((prev) => ({ text: promptText, nonce: (prev?.nonce ?? 0) + 1 }))
+                }
               />
             ))
           )}
@@ -280,6 +287,7 @@ export function MessengerThreadPanel({
         aiStatus={aiStatus}
         disabled={!canSend}
         sending={sendReply.isPending}
+        prefill={replyPrefill}
         testIdPrefix="messenger-thread-composer"
         onSend={(body) =>
           sendReply.mutateAsync({
