@@ -42,6 +42,8 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Giao hai kilô gạo.', 'Giao ba kg gạo.'],
   ['Giao hai kilogam gạo.', 'Giao ba ký gạo.'],
   ['Giao hai kilô gạo.', 'Giao hai tấn gạo.'],
+  ['Giao hai kilôgam gạo.', 'Giao ba kg gạo.'],
+  ['Giao hai kílô gạo.', 'Giao ba kg gạo.'],
   // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
   ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
   ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],

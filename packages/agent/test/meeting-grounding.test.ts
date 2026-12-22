@@ -148,7 +148,7 @@ describe('meeting grounding checks', () => {
 
   // (#11448) "kí", "kilô" and "kilogam" are count units of a lone digit word like "ký" and "kg": the number is compared, and the four spellings are one key.
   it('compares a lone digit word before kí, kilô and kilogam like one before kg and ký (#11448)', () => {
-    for (const unit of ['kí', 'kilô', 'kilogam', 'KILÔ']) {
+    for (const unit of ['kí', 'kilô', 'kílô', 'kilôgam', 'kilogam', 'KILÔ']) {
       expect(spokenNumbersIn(`Giao hai ${unit} gạo.`)).toEqual(['hai kg']);
       expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao ba kg gạo.')).toBe(false);
       expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao hai tấn gạo.')).toBe(false);
@@ -158,6 +158,15 @@ describe('meeting grounding checks', () => {
         expect(numberWordsGrounded('Giao hai kg gạo.', cited)).toBe(true);
       }
     }
+  });
+  // "kí" also starts other words: a lone digit word before "kí hiệu", "kí túc xá", "kí tên", "kí hợp đồng" ... is no weight, so those honest sentences are kept ("ký" has no such guard: the same on dev).
+  it('does not read a lone digit word before kí hiệu, kí túc xá, kí tên and the like as a weight (#11448)', () => {
+    for (const compound of ['hiệu', 'ức', 'túc xá', 'tên', 'gửi', 'kết', 'giả', 'sinh', 'sự', 'hợp đồng', 'nhận', 'duyệt', 'xác nhận']) {
+      expect(spokenNumbersIn(`Có hai kí ${compound}.`), compound).toEqual([]);
+      expect(numberWordsGrounded(`Có hai kí ${compound}.`, 'Họp về kế hoạch quý.'), compound).toBe(true);
+    }
+    // but a weight stays a weight
+    expect(numberWordsGrounded('Có hai kí gạo.', 'Họp về kế hoạch quý.')).toBe(false);
   });
 
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
