@@ -3706,12 +3706,133 @@ function sameRuleIds(stored: readonly RuleRef[], fresh: readonly RuleRef[]): boo
   return a.every((id, i) => id === b[i]);
 }
 
+interface CanonicalAppliedDeductionRule {
+  ruleId: string;
+  code: string;
+  label: string;
+  kind: string;
+  calcMode: string;
+  amount: Decimal;
+}
+
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareAppliedDeductionRules(a: CanonicalAppliedDeductionRule, b: CanonicalAppliedDeductionRule): number {
+  return (
+    compareLex(a.ruleId, b.ruleId) ||
+    compareLex(a.code, b.code) ||
+    compareLex(a.kind, b.kind) ||
+    compareLex(a.calcMode, b.calcMode) ||
+    compareLex(a.label, b.label) ||
+    a.amount.comparedTo(b.amount)
+  );
+}
+
+function parseAppliedDeductionRules(breakdown: unknown): CanonicalAppliedDeductionRule[] | null {
+  if (breakdown === null || breakdown === undefined) return [];
+  let parsed: unknown = breakdown;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const raw = (parsed as Record<string, unknown>).appliedDeductionRules;
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) return null;
+  const rules: CanonicalAppliedDeductionRule[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.ruleId !== 'string' ||
+      typeof rec.code !== 'string' ||
+      typeof rec.label !== 'string' ||
+      typeof rec.kind !== 'string' ||
+      typeof rec.calcMode !== 'string' ||
+      typeof rec.amount !== 'string' ||
+      rec.amount.trim() === ''
+    ) {
+      return null;
+    }
+    let amount: Decimal;
+    try {
+      amount = money(rec.amount);
+    } catch {
+      return null;
+    }
+    if (!amount.isFinite()) return null;
+    rules.push({
+      ruleId: rec.ruleId,
+      code: rec.code,
+      label: rec.label,
+      kind: rec.kind,
+      calcMode: rec.calcMode,
+      amount,
+    });
+  }
+  return rules.sort(compareAppliedDeductionRules);
+}
+
+function sameAppliedDeductionRules(storedBreakdown: unknown, freshBreakdown: unknown): boolean {
+  const stored = parseAppliedDeductionRules(storedBreakdown);
+  const fresh = parseAppliedDeductionRules(freshBreakdown);
+  if (stored === null || fresh === null) return false;
+  if (stored.length !== fresh.length) return false;
+  return stored.every((s, i) => {
+    const f = fresh[i];
+    return (
+      f !== undefined &&
+      s.ruleId === f.ruleId &&
+      s.code === f.code &&
+      s.label === f.label &&
+      s.kind === f.kind &&
+      s.calcMode === f.calcMode &&
+      s.amount.equals(f.amount)
+    );
+  });
+}
+
+function canonicalAppliedDeductionRulesKey(breakdown: unknown): readonly [string, string, string, string, string, string][] {
+  const parsed = parseAppliedDeductionRules(breakdown);
+  if (!parsed || parsed.length === 0) return [];
+  return parsed.map((r) => [r.ruleId, r.code, r.label, r.kind, r.calcMode, r.amount.toFixed()]);
+}
+
 // The fingerprint of the figures a person looks at: the run's month and working days, and every line's identity, inputs, figures and rules. If any of it changes after the sheet was
 // shown, an approval that names the old fingerprint is refused and the person looks again.
-function fingerprintOf(run: { id: string; month: string; working_days: string }, lines: readonly StoredLine[]): string {
+function fingerprintOf(
+  run: { id: string; month: string; working_days: string },
+  lines: readonly (StoredLine & { breakdown?: unknown })[],
+): string {
   const rows = [...lines]
     .sort((a, b) => (a.id < b.id ? -1 : 1))
-    .map((l) => [l.id, l.employee_id, l.employment_id, l.kind, l.status, JSON.stringify(l.inputs), l.gross, l.employee_insurance, l.employer_insurance, l.union_fee, l.taxable_income, l.pit, l.net, l.employer_cost, l.refusal, refsOf(l.rules_used).map((r) => r.id)]);
+    .map((l) => {
+      const appliedRules = canonicalAppliedDeductionRulesKey(l.breakdown);
+      return [
+        l.id,
+        l.employee_id,
+        l.employment_id,
+        l.kind,
+        l.status,
+        JSON.stringify(l.inputs),
+        l.gross,
+        l.employee_insurance,
+        l.employer_insurance,
+        l.union_fee,
+        l.taxable_income,
+        l.pit,
+        l.net,
+        l.employer_cost,
+        l.refusal,
+        refsOf(l.rules_used).map((r) => r.id),
+        ...(appliedRules.length > 0 ? [appliedRules] : []),
+      ];
+    });
   return createHash('sha256').update(JSON.stringify({ run: [run.id, run.month, run.working_days], rows })).digest('hex');
 }
 
@@ -3754,7 +3875,7 @@ export const runApprove = defineCommand({
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);
     if (run.status !== 'draft') throw new DomainError('HR_RUN_NOT_DRAFT', 409, 'Bảng lương này đã được duyệt');
-    const lines = (await ctx.trx.selectFrom('ludy_hr.payroll_line').select(LINE_COLUMNS).where('org_id', '=', ctx.orgId).where('run_id', '=', run.id).execute()) as StoredLine[];
+    const lines = (await ctx.trx.selectFrom('ludy_hr.payroll_line').select([...LINE_COLUMNS, 'breakdown']).where('org_id', '=', ctx.orgId).where('run_id', '=', run.id).execute()) as (StoredLine & { breakdown: unknown })[];
     if (lines.length === 0) throw new DomainError('HR_RUN_EMPTY', 422, 'Bảng lương chưa có dòng nào để duyệt');
     const refused = lines.filter((l) => l.status === 'refused').length;
     if (refused > 0) throw new DomainError('HR_RUN_HAS_REFUSED', 422, `${refused} dòng chưa tính được; sửa số liệu của các dòng đó rồi mới duyệt`, { refused });
@@ -3792,7 +3913,8 @@ export const runApprove = defineCommand({
         same(f.net, l.net) &&
         same(f.employer_cost, l.employer_cost) &&
         sameChecks(checksOf(l.checks), freshChecks) &&
-        sameRuleIds(refsOf(l.rules_used), freshRules)
+        sameRuleIds(refsOf(l.rules_used), freshRules) &&
+        sameAppliedDeductionRules(l.breakdown, f.breakdown)
       );
     });
     // A pay line of a person no longer paid in this month (ended before it, erased, no terms in force) is stale too: approving would freeze pay for someone who is not paid.
