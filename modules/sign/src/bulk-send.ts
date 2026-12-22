@@ -19,13 +19,19 @@ import {
   tableWrite,
   zId,
   zSignBulkCancelInput,
+  zSignBulkCancelPendingInput,
   zSignBulkCreateInput,
+  zSignBulkExportCsvInput,
   zSignBulkGetInput,
   zSignBulkListInput,
   zSignBulkMarkRecipientFailedInput,
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
   zSignFieldType,
+  type SignBulkAnomalyCounts,
+  type SignBulkAnomalyReasonGroup,
+  type SignBulkOpsStatus,
+  type SignBulkStatusBreakdown,
   type SignBulkSummary,
 } from '@ludy/kernel-contract';
 
@@ -1285,6 +1291,120 @@ const bulkSendCancel = defineCommand({
       bulkSendId: batch.id,
       status: 'cancelled' as const,
       cancelledCount: totalCancelled,
+      version: nextVersion,
+    };
+  },
+});
+
+const bulkSendCancelPending = defineCommand({
+  name: 'sign.bulk.cancel_pending',
+  input: zSignBulkCancelPendingInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SIGN_WRITERS,
+  target: (input) => ({ type: 'sign.bulk_send', id: input.bulkSendId }),
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'bulk_send', [
+      'status',
+      'cancelled_at',
+      'cancelled_by',
+      'finished_at',
+      'cancelled_count',
+      'version',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'bulk_send_recipient', ['status', 'updated_at']),
+  ],
+  handler: async (ctx, input) => {
+    const userId = userIdOf(ctx);
+    const batch = await ctx.trx
+      .selectFrom('ludy_sign.bulk_send')
+      .select(['id', 'status', 'created_by', 'cancelled_count', 'finished_at', 'version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.bulkSendId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!batch) {
+      throw new DomainError('SIGN_BULK_NOT_FOUND', 404, 'Bulk send batch not found');
+    }
+    if (ctx.role !== 'owner' && ctx.role !== 'admin' && batch.created_by !== userId) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the batch creator, organization owner, or admin can cancel pending bulk send recipients',
+      );
+    }
+    if (batch.status === 'cancelled') {
+      return {
+        bulkSendId: batch.id,
+        status: 'cancelled' as const,
+        cancelledCount: batch.cancelled_count,
+        remainingMergingCount: 0,
+        version: batch.version,
+      };
+    }
+    if (batch.status !== 'queued' && batch.status !== 'processing') {
+      throw new DomainError(
+        'SIGN_BULK_NOT_ACTIVE',
+        409,
+        'Only queued or processing bulk send batches have pending recipients to cancel',
+      );
+    }
+
+    const recipients = await ctx.trx
+      .selectFrom('ludy_sign.bulk_send_recipient')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('bulk_send_id', '=', batch.id)
+      .orderBy('row_index', 'asc')
+      .forUpdate()
+      .execute();
+
+    const queuedIds = recipients.filter((r) => r.status === 'queued').map((r) => r.id);
+    if (queuedIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_sign.bulk_send_recipient')
+        .set({ status: 'cancelled', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('bulk_send_id', '=', batch.id)
+        .where('id', 'in', queuedIds)
+        .execute();
+    }
+
+    const mergingCount = recipients.filter((r) => r.status === 'merging').length;
+    const alreadyCancelled = recipients.filter((r) => r.status === 'cancelled').length;
+    const totalCancelled = alreadyCancelled + queuedIds.length;
+    const nextVersion = batch.version + 1;
+    const cleanReason = input.reason ? sanitizeBulkSingleLineText(input.reason).slice(0, 300) || null : null;
+
+    await ctx.trx
+      .updateTable('ludy_sign.bulk_send')
+      .set({
+        status: 'cancelled',
+        cancelled_at: ctx.now,
+        cancelled_by: userId,
+        cancelled_count: totalCancelled,
+        finished_at: mergingCount === 0 ? ctx.now : batch.finished_at,
+        version: nextVersion,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', batch.id)
+      .execute();
+
+    ctx.audit({
+      bulkSendId: batch.id,
+      cancelledCount: queuedIds.length,
+      totalCancelled,
+      remainingMergingCount: mergingCount,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+    });
+
+    return {
+      bulkSendId: batch.id,
+      status: 'cancelled' as const,
+      cancelledCount: totalCancelled,
+      remainingMergingCount: mergingCount,
       version: nextVersion,
     };
   },
@@ -2781,6 +2901,197 @@ const bulkSendList = defineQuery({
   },
 });
 
+const FORMULA_INJECTION_LEADING = /^[=+\-@\t\r]/;
+const STALLED_THRESHOLD_MS = 48 * 3_600_000;
+
+export function formatBulkOpsCsvCell(value: string): string {
+  const safe = FORMULA_INJECTION_LEADING.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function resolveBulkRecipientOpsStatus(input: {
+  recipientStatus: 'queued' | 'merging' | 'sent' | 'failed' | 'cancelled';
+  envelopeStatus: string | null;
+  signerStatus: string | null;
+  viewedAt: string | null;
+  signedAt: string | null;
+}): SignBulkOpsStatus {
+  if (input.recipientStatus === 'failed') return 'failed';
+  if (input.recipientStatus === 'cancelled') return 'cancelled';
+  if (input.recipientStatus === 'queued' || input.recipientStatus === 'merging') return 'queued';
+  if (input.signerStatus === 'signed' || input.signedAt !== null || input.envelopeStatus === 'completed') {
+    return 'signed';
+  }
+  if (input.signerStatus === 'declined' || input.envelopeStatus === 'declined') {
+    return 'declined';
+  }
+  if (input.envelopeStatus === 'voided' || input.signerStatus === 'voided') {
+    return 'cancelled';
+  }
+  if (input.envelopeStatus === 'expired' || input.signerStatus === 'expired') {
+    return 'failed';
+  }
+  if (input.signerStatus === 'viewed' || input.viewedAt !== null) {
+    return 'viewed';
+  }
+  return 'sent';
+}
+
+interface EnrichedBulkRecipientRow {
+  id: string;
+  rowIndex: number;
+  recipientName: string;
+  recipientEmail: string | null;
+  recipientPhone: string | null;
+  crmPartyId: string | null;
+  envelopeId: string | null;
+  status: 'queued' | 'merging' | 'sent' | 'failed' | 'cancelled';
+  opsStatus: SignBulkOpsStatus;
+  errorCode: string | null;
+  attempts: number;
+  processedAt: string | null;
+  sentAt: string | null;
+  viewedAt: string | null;
+  signedAt: string | null;
+  envelopeStatus: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+async function loadEnrichedBulkRecipients(
+  trx: Parameters<typeof isSignAiStoppedOnTrx>[0],
+  orgId: string,
+  batch: { id: string; target_role_key: string },
+): Promise<{ recipients: EnrichedBulkRecipientRow[]; statusBreakdown: SignBulkStatusBreakdown }> {
+  const rows = await trx
+    .selectFrom('ludy_sign.bulk_send_recipient')
+    .select([
+      'id',
+      'row_index',
+      'recipient_name',
+      'recipient_email',
+      'recipient_phone',
+      'crm_party_id',
+      'envelope_id',
+      'status',
+      'error_code',
+      'attempts',
+      'processed_at',
+      'created_at',
+      'updated_at',
+    ])
+    .where('org_id', '=', orgId)
+    .where('bulk_send_id', '=', batch.id)
+    .orderBy('row_index', 'asc')
+    .execute();
+
+  const envelopeIds = Array.from(
+    new Set(rows.map((r) => r.envelope_id).filter((id): id is string => typeof id === 'string')),
+  );
+
+  const envelopeById = new Map<
+    string,
+    { status: string; sentAt: string | null; completedAt: string | null }
+  >();
+  const signerByEnvelopeId = new Map<
+    string,
+    { status: string; viewedAt: string | null; signedAt: string | null }
+  >();
+
+  if (envelopeIds.length > 0) {
+    const [envRows, signerRows] = await Promise.all([
+      trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['id', 'status', 'sent_at', 'completed_at'])
+        .where('org_id', '=', orgId)
+        .where('id', 'in', envelopeIds)
+        .execute(),
+      trx
+        .selectFrom('ludy_sign.signer')
+        .select(['envelope_id', 'status', 'viewed_at', 'signed_at', 'user_id'])
+        .where('org_id', '=', orgId)
+        .where('envelope_id', 'in', envelopeIds)
+        .where('role_key', '=', batch.target_role_key)
+        .orderBy('created_at', 'desc')
+        .execute(),
+    ]);
+
+    for (const env of envRows) {
+      envelopeById.set(env.id, {
+        status: env.status,
+        sentAt: env.sent_at ? new Date(env.sent_at).toISOString() : null,
+        completedAt: env.completed_at ? new Date(env.completed_at).toISOString() : null,
+      });
+    }
+    for (const signer of signerRows) {
+      if (signer.user_id !== null) continue;
+      if (!signerByEnvelopeId.has(signer.envelope_id)) {
+        signerByEnvelopeId.set(signer.envelope_id, {
+          status: signer.status,
+          viewedAt: signer.viewed_at ? new Date(signer.viewed_at).toISOString() : null,
+          signedAt: signer.signed_at ? new Date(signer.signed_at).toISOString() : null,
+        });
+      }
+    }
+  }
+
+  const statusBreakdown: SignBulkStatusBreakdown = {
+    queued: 0,
+    sent: 0,
+    viewed: 0,
+    signed: 0,
+    declined: 0,
+    failed: 0,
+    cancelled: 0,
+  };
+
+  const recipients: EnrichedBulkRecipientRow[] = rows.map((r) => {
+    const env = r.envelope_id ? envelopeById.get(r.envelope_id) ?? null : null;
+    const signer = r.envelope_id ? signerByEnvelopeId.get(r.envelope_id) ?? null : null;
+    const processedAt = r.processed_at ? new Date(r.processed_at).toISOString() : null;
+    const sentAt = env?.sentAt ?? (r.status === 'sent' ? processedAt : null);
+    const viewedAt = signer?.viewedAt ?? null;
+    const signedAt = signer?.signedAt ?? (env?.status === 'completed' ? env.completedAt : null);
+    const opsStatus = resolveBulkRecipientOpsStatus({
+      recipientStatus: r.status,
+      envelopeStatus: env?.status ?? null,
+      signerStatus: signer?.status ?? null,
+      viewedAt,
+      signedAt,
+    });
+    const effectiveErrorCode =
+      r.error_code ??
+      (opsStatus === 'failed' && (env?.status === 'expired' || signer?.status === 'expired')
+        ? 'SIGN_ENVELOPE_EXPIRED'
+        : null);
+
+    statusBreakdown[opsStatus] += 1;
+
+    return {
+      id: r.id,
+      rowIndex: r.row_index,
+      recipientName: r.recipient_name,
+      recipientEmail: r.recipient_email,
+      recipientPhone: r.recipient_phone,
+      crmPartyId: r.crm_party_id,
+      envelopeId: r.envelope_id,
+      status: r.status,
+      opsStatus,
+      errorCode: effectiveErrorCode,
+      attempts: r.attempts,
+      processedAt,
+      sentAt,
+      viewedAt,
+      signedAt,
+      envelopeStatus: env?.status ?? null,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  });
+
+  return { recipients, statusBreakdown };
+}
+
 const bulkSendGet = defineQuery({
   name: 'sign.bulk.get',
   input: zSignBulkGetInput,
@@ -2802,48 +3113,188 @@ const bulkSendGet = defineQuery({
       throw new DomainError('SIGN_BULK_NOT_FOUND', 404, 'Bulk send batch not found');
     }
 
-    const recipients = await ctx.trx
-      .selectFrom('ludy_sign.bulk_send_recipient')
-      .select([
-        'id',
-        'row_index',
-        'recipient_name',
-        'recipient_email',
-        'recipient_phone',
-        'crm_party_id',
-        'envelope_id',
-        'status',
-        'error_code',
-        'attempts',
-        'processed_at',
-        'created_at',
-        'updated_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('bulk_send_id', '=', row.id)
-      .orderBy('row_index', 'asc')
-      .execute();
+    const { recipients, statusBreakdown } = await loadEnrichedBulkRecipients(ctx.trx, ctx.orgId, {
+      id: row.id,
+      target_role_key: row.target_role_key,
+    });
 
     const canManage = ctx.role === 'owner' || ctx.role === 'admin' || (userId !== null && row.created_by === userId);
     return {
       batch: toBulkSummary(row),
       templateTitle: row.template_title ?? row.title,
       canManage,
-      recipients: recipients.map((r) => ({
-        id: r.id,
-        rowIndex: r.row_index,
-        recipientName: r.recipient_name,
-        recipientEmail: r.recipient_email,
-        recipientPhone: r.recipient_phone,
-        crmPartyId: r.crm_party_id,
-        envelopeId: r.envelope_id,
-        status: r.status,
-        errorCode: r.error_code,
-        attempts: r.attempts,
-        processedAt: r.processed_at ? new Date(r.processed_at).toISOString() : null,
-        createdAt: new Date(r.created_at).toISOString(),
-        updatedAt: new Date(r.updated_at).toISOString(),
-      })),
+      statusBreakdown,
+      recipients,
+    };
+  },
+});
+
+const bulkSendExportCsv = defineQuery({
+  name: 'sign.bulk.export_csv',
+  input: zSignBulkExportCsvInput,
+  access: SIGN_READERS,
+  handler: async (ctx, input) => {
+    assertUserQuery(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.bulk_send')
+      .select(['id', 'target_role_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.bulkSendId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_BULK_NOT_FOUND', 404, 'Bulk send batch not found');
+    }
+
+    const { recipients } = await loadEnrichedBulkRecipients(ctx.trx, ctx.orgId, {
+      id: row.id,
+      target_role_key: row.target_role_key,
+    });
+
+    const filter = input.statusFilter ?? 'all';
+    const filtered = filter === 'all' ? recipients : recipients.filter((r) => r.opsStatus === filter);
+    const locale = input.locale ?? 'vi';
+    const headers =
+      locale === 'en'
+        ? [
+            'Row',
+            'Recipient Name',
+            'Email',
+            'Phone',
+            'Status',
+            'Failure Reason Code',
+            'Signed At',
+            'Envelope ID',
+            'Attempts',
+          ]
+        : [
+            'STT',
+            'Tên người nhận',
+            'Email',
+            'Số điện thoại',
+            'Trạng thái',
+            'Mã lý do lỗi',
+            'Thời điểm ký',
+            'Mã hồ sơ ký',
+            'Số lần thử',
+          ];
+
+    const lines = [headers.map(formatBulkOpsCsvCell).join(',')];
+    for (const r of filtered) {
+      lines.push(
+        [
+          String(r.rowIndex),
+          r.recipientName,
+          r.recipientEmail ?? '',
+          r.recipientPhone ?? '',
+          r.opsStatus,
+          r.errorCode ?? '',
+          r.signedAt ?? '',
+          r.envelopeId ?? '',
+          String(r.attempts),
+        ]
+          .map(formatBulkOpsCsvCell)
+          .join(','),
+      );
+    }
+
+    const suffix = filter === 'all' ? 'ops' : filter;
+    return {
+      bulkSendId: row.id,
+      filename: `bulk-send-${row.id.slice(0, 8)}-${suffix}.csv`,
+      csv: `\uFEFF${lines.join('\r\n')}\r\n`,
+      rowCount: filtered.length,
+    };
+  },
+});
+
+const bulkSendAnomalySource = defineQuery({
+  name: 'sign.bulk.anomaly_source',
+  input: zSignBulkGetInput,
+  access: SIGN_READERS,
+  handler: async (ctx, input) => {
+    assertUserQuery(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.bulk_send')
+      .select(['id', 'title', 'status', 'delivery_mode', 'target_role_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.bulkSendId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_BULK_NOT_FOUND', 404, 'Bulk send batch not found');
+    }
+
+    const [{ recipients, statusBreakdown }, aiStopped] = await Promise.all([
+      loadEnrichedBulkRecipients(ctx.trx, ctx.orgId, {
+        id: row.id,
+        target_role_key: row.target_role_key,
+      }),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    const nowMs = ctx.now.getTime();
+    const reasonCounts = new Map<string, number>();
+    const stalledRecipientIds: string[] = [];
+    const invalidRecipientIds: string[] = [];
+    let retryableFailed = 0;
+
+    for (const r of recipients) {
+      if (r.opsStatus === 'failed') {
+        const code = r.errorCode ?? 'SIGN_BULK_DISPATCH_FAILED';
+        reasonCounts.set(code, (reasonCounts.get(code) ?? 0) + 1);
+      }
+      if (
+        r.status === 'failed' &&
+        r.attempts < SIGN_BULK_MAX_RETRY_ATTEMPTS &&
+        r.recipientName !== '[erased]'
+      ) {
+        retryableFailed += 1;
+      }
+      const hasInvalidEmail =
+        row.delivery_mode === 'email' && (!r.recipientEmail || !isMailAddress(r.recipientEmail));
+      if (
+        hasInvalidEmail ||
+        r.errorCode === 'SIGN_RECIPIENT_ERASED' ||
+        r.errorCode === 'SIGN_INVALID_SIGNER' ||
+        r.errorCode === 'SIGN_MAIL_FAILED'
+      ) {
+        invalidRecipientIds.push(r.id);
+      }
+      if (r.opsStatus === 'sent' || r.opsStatus === 'viewed') {
+        const anchorIso = r.viewedAt ?? r.sentAt ?? r.processedAt;
+        if (anchorIso) {
+          const anchorMs = new Date(anchorIso).getTime();
+          if (Number.isFinite(anchorMs) && nowMs - anchorMs >= STALLED_THRESHOLD_MS) {
+            stalledRecipientIds.push(r.id);
+          }
+        }
+      }
+    }
+
+    const failureReasonGroups: SignBulkAnomalyReasonGroup[] = Array.from(reasonCounts.entries())
+      .map(([errorCode, count]) => ({ errorCode, count }))
+      .sort((a, b) => b.count - a.count || a.errorCode.localeCompare(b.errorCode));
+
+    const counts: SignBulkAnomalyCounts = {
+      total: recipients.length,
+      failed: statusBreakdown.failed,
+      retryableFailed,
+      invalidEmailOrErased: invalidRecipientIds.length,
+      stalledOver48h: stalledRecipientIds.length,
+      declined: statusBreakdown.declined,
+      pendingQueued: statusBreakdown.queued,
+    };
+
+    return {
+      bulkSendId: row.id,
+      title: row.title,
+      batchStatus: row.status,
+      deliveryMode: row.delivery_mode,
+      statusBreakdown,
+      counts,
+      failureReasonGroups,
+      stalledRecipientIds,
+      invalidRecipientIds,
+      aiStopped,
     };
   },
 });
@@ -2971,6 +3422,7 @@ const bulkSendCleanupStale = defineCommand({
 export const signBulkCommands: SignCommandList = [
   bulkSendCreate,
   bulkSendCancel,
+  bulkSendCancelPending,
   bulkSendRetryFailed,
   bulkSendMintLink,
   bulkSendProcessRecipient,
@@ -2982,6 +3434,8 @@ export const signBulkCommands: SignCommandList = [
 export const signBulkQueries: SignQueryList = [
   bulkSendList,
   bulkSendGet,
+  bulkSendExportCsv,
+  bulkSendAnomalySource,
   bulkSendPendingRecipients,
   bulkSendCheckSource,
 ];

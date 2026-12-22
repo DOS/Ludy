@@ -10,6 +10,7 @@ import {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_COMMENT_BODY_MAX,
   SIGN_COMMENT_QUOTE_MAX,
@@ -97,19 +98,26 @@ import {
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
   type SignBulkCancelResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignBulkCreateInput,
   type SignBulkCreateResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
   type SignBulkGetResult,
   type SignBulkListInput,
   type SignBulkListResult,
   type SignBulkMintLinkResult,
+  type SignBulkOpsStatus,
   type SignBulkRecipientStatus,
   type SignBulkRetryFailedResult,
   type SignBulkSourceKind,
   type SignBulkStatus,
+  type SignBulkStatusBreakdown,
   type SignBulkSummary,
   type SignCommentDraftReplyResult,
   type SignCommentReplyResult,
@@ -250,8 +258,16 @@ export {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
+  type SignBulkOpsStatus,
+  type SignBulkStatusBreakdown,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -1948,8 +1964,14 @@ export const signApi = {
     }),
   cancelBulkBatch: (bulkSendId: string): Promise<SignBulkCancelResult> =>
     client.sign.bulk.cancel({ bulkSendId, idempotencyKey: crypto.randomUUID() }),
+  cancelPendingBulkBatch: (input: { bulkSendId: string; reason?: string }): Promise<SignBulkCancelPendingResult> =>
+    client.sign.bulk.cancel_pending({ ...input, idempotencyKey: crypto.randomUUID() }),
   retryFailedBulkBatch: (input: { bulkSendId: string; recipientIds?: string[] }): Promise<SignBulkRetryFailedResult> =>
     client.sign.bulk.retry_failed({ ...input, idempotencyKey: crypto.randomUUID() }),
+  exportBulkCsv: (input: SignBulkExportCsvInput): Promise<SignBulkExportCsvResult> =>
+    client.sign.bulk.export_csv(input),
+  getBulkAnomalySummary: (input: SignBulkAnomalySummaryInput): Promise<SignBulkAnomalySummaryResult> =>
+    client.sign.bulk.anomaly_summary(input),
   mintBulkRecipientLink: (input: {
     bulkSendId: string;
     recipientId: string;
@@ -2227,6 +2249,28 @@ export function useCancelSignBulkMutation() {
     onSuccess: async (_res, bulkSendId) => {
       await invalidateSignBulkQueries(qc, bulkSendId);
     },
+  });
+}
+
+export function useCancelPendingSignBulkMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { bulkSendId: string; reason?: string }) => signApi.cancelPendingBulkBatch(input),
+    onSuccess: async (_res, vars) => {
+      await invalidateSignBulkQueries(qc, vars.bulkSendId);
+    },
+  });
+}
+
+export function useExportSignBulkCsvMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkExportCsvInput) => signApi.exportBulkCsv(input),
+  });
+}
+
+export function useSignBulkAnomalySummaryMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkAnomalySummaryInput) => signApi.getBulkAnomalySummary(input),
   });
 }
 

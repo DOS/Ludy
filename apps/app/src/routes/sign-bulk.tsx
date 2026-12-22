@@ -20,18 +20,24 @@ import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
 import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
-  SIGN_BULK_RECIPIENT_STATUSES,
+  SIGN_BULK_OPS_STATUSES,
   shouldPollSignBulkBatch,
   signApi,
-  useCancelSignBulkMutation,
+  useCancelPendingSignBulkMutation,
+  useExportSignBulkCsvMutation,
   useMintSignBulkLinkMutation,
   useRetryFailedSignBulkMutation,
+  useSignBulkAnomalySummaryMutation,
   useSignBulkBatch,
   useSignBulkBatches,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkOpsStatus,
   type SignBulkRecipientStatus,
   type SignBulkStatus,
+  type SignBulkStatusBreakdown,
   type SignTemplateDetail,
   type SignTemplateSummary,
 } from '../lib/sign-api.ts';
@@ -48,13 +54,24 @@ const BATCH_BADGE_VARIANT: Record<SignBulkStatus, 'secondary' | 'brand' | 'succe
   cancelled: 'outline',
 };
 
-const RECIPIENT_BADGE_VARIANT: Record<SignBulkRecipientStatus, 'secondary' | 'brand' | 'success' | 'destructive' | 'outline'> = {
+const OPS_BADGE_VARIANT: Record<SignBulkOpsStatus, 'secondary' | 'brand' | 'success' | 'warning' | 'destructive' | 'outline'> = {
   queued: 'secondary',
-  merging: 'brand',
-  sent: 'success',
+  sent: 'brand',
+  viewed: 'outline',
+  signed: 'success',
+  declined: 'warning',
   failed: 'destructive',
   cancelled: 'outline',
 };
+
+function resolveRecipientOpsStatus(recipient: {
+  status: SignBulkRecipientStatus;
+  opsStatus?: SignBulkOpsStatus | undefined;
+}): SignBulkOpsStatus {
+  if (recipient.opsStatus) return recipient.opsStatus;
+  if (recipient.status === 'merging') return 'queued';
+  return recipient.status;
+}
 
 export function SignBulkPage() {
   const t = useTranslations('sign.bulk');
@@ -279,12 +296,16 @@ export function SignBulkPage() {
 export function SignBulkBatchDetailPage() {
   const t = useTranslations('sign.bulk');
   const signT = useTranslations('sign');
+  const f = useFormat();
+  const coworkerNames = useCoworkerNames();
+  const gmName = coworkerNames.gm;
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const { slug, batchId = '' } = useParams({ strict: false }) as { slug?: string; batchId?: string };
 
-  const [statusFilter, setStatusFilter] = useState<SignBulkRecipientStatus | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<SignBulkOpsStatus | 'all'>('all');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
+  const [anomalySummary, setAnomalySummary] = useState<SignBulkAnomalySummaryResult | null>(null);
   const mintReqSeqRef = useRef(0);
   const prevSlugForResetRef = useRef(slug);
   const [latestMintedLink, setLatestMintedLink] = useState<{
@@ -294,8 +315,10 @@ export function SignBulkBatchDetailPage() {
   } | null>(null);
 
   const batchQuery = useSignBulkBatch(batchId);
-  const cancelMutation = useCancelSignBulkMutation();
+  const cancelMutation = useCancelPendingSignBulkMutation();
   const retryMutation = useRetryFailedSignBulkMutation();
+  const exportCsvMutation = useExportSignBulkCsvMutation();
+  const anomalyMutation = useSignBulkAnomalySummaryMutation();
   const mintLinkMutation = useMintSignBulkLinkMutation();
 
   useEffect(() => {
@@ -305,6 +328,7 @@ export function SignBulkBatchDetailPage() {
     setLatestMintedLink(null);
     setCancelOpen(false);
     setStatusFilter('all');
+    setAnomalySummary(null);
     return () => {
       mintReqSeqRef.current += 1;
     };
@@ -315,8 +339,28 @@ export function SignBulkBatchDetailPage() {
   const recipients = detail?.recipients ?? [];
   const isActive = shouldPollSignBulkBatch(batch);
 
+  const statusBreakdown = useMemo<SignBulkStatusBreakdown>(() => {
+    if (detail?.statusBreakdown) return detail.statusBreakdown;
+    const counts: SignBulkStatusBreakdown = {
+      queued: 0,
+      sent: 0,
+      viewed: 0,
+      signed: 0,
+      declined: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+    for (const r of recipients) {
+      counts[resolveRecipientOpsStatus(r)] += 1;
+    }
+    return counts;
+  }, [detail?.statusBreakdown, recipients]);
+
   const filteredRecipients = useMemo(
-    () => (statusFilter === 'all' ? recipients : recipients.filter((r) => r.status === statusFilter)),
+    () =>
+      statusFilter === 'all'
+        ? recipients
+        : recipients.filter((r) => resolveRecipientOpsStatus(r) === statusFilter),
     [recipients, statusFilter],
   );
 
@@ -330,6 +374,47 @@ export function SignBulkBatchDetailPage() {
       ).length,
     [recipients],
   );
+
+  const deterministicAnomalies = useMemo(() => {
+    const nowMs = Date.now();
+    const stalledCutoffMs = 48 * 3_600_000;
+    let invalidOrErased = 0;
+    let stalledOver48h = 0;
+    const reasonCounts = new Map<string, number>();
+
+    for (const r of recipients) {
+      const ops = resolveRecipientOpsStatus(r);
+      if (ops === 'failed') {
+        const code = r.errorCode ?? 'SIGN_BULK_DISPATCH_FAILED';
+        reasonCounts.set(code, (reasonCounts.get(code) ?? 0) + 1);
+      }
+      if (
+        r.errorCode === 'SIGN_RECIPIENT_ERASED' ||
+        r.errorCode === 'SIGN_INVALID_SIGNER' ||
+        r.errorCode === 'SIGN_MAIL_FAILED' ||
+        (batch?.deliveryMode === 'email' && !r.recipientEmail)
+      ) {
+        invalidOrErased += 1;
+      }
+      if (ops === 'sent' || ops === 'viewed') {
+        const anchorIso = r.viewedAt ?? r.sentAt ?? r.processedAt;
+        if (anchorIso) {
+          const anchorMs = new Date(anchorIso).getTime();
+          if (Number.isFinite(anchorMs) && nowMs - anchorMs >= stalledCutoffMs) {
+            stalledOver48h += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      invalidOrErased,
+      stalledOver48h,
+      reasonGroups: Array.from(reasonCounts.entries())
+        .map(([errorCode, count]) => ({ errorCode, count }))
+        .sort((a, b) => b.count - a.count || a.errorCode.localeCompare(b.errorCode)),
+    };
+  }, [recipients, batch?.deliveryMode]);
 
   const formatRecipientError = (errorCode: string | null): string | null => {
     if (!errorCode) return null;
@@ -362,9 +447,23 @@ export function SignBulkBatchDetailPage() {
   const handleCancelBatch = async () => {
     if (!batch) return;
     try {
-      await cancelMutation.mutateAsync(batch.id);
+      await cancelMutation.mutateAsync({ bulkSendId: batch.id });
       setCancelOpen(false);
       toast(t('cancelledToast'));
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  };
+
+  const handleRunVyAnomalySummary = async () => {
+    if (!batch) return;
+    try {
+      const result = await anomalyMutation.mutateAsync({
+        bulkSendId: batch.id,
+        useAi: true,
+        language: locale,
+      });
+      setAnomalySummary(result);
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
@@ -401,17 +500,31 @@ export function SignBulkBatchDetailPage() {
     }
   };
 
-  const handleExportCsv = (onlyFailed: boolean) => {
+  const handleExportCsv = async (onlyFailed: boolean) => {
     if (!batch) return;
-    const rows = onlyFailed ? recipients.filter((r) => r.status === 'failed') : recipients;
-    const csv = buildBulkResultsCsv({
-      recipients: rows,
-      locale,
-      statusLabel: (status) => t(`recipientStatuses.${status}`),
-      errorLabel: (code) => formatRecipientError(code) ?? '',
-    });
-    const suffix = onlyFailed ? 'failed' : 'results';
-    downloadBulkCsvFile(`bulk-send-${batch.id.slice(0, 8)}-${suffix}.csv`, csv);
+    const exportFilter: SignBulkOpsStatus | 'all' = onlyFailed ? 'failed' : statusFilter;
+    try {
+      const exported = await exportCsvMutation.mutateAsync({
+        bulkSendId: batch.id,
+        statusFilter: exportFilter,
+        locale,
+      });
+      downloadBulkCsvFile(exported.filename, exported.csv);
+      toast(t('exportOpsCsvToast', { count: String(exported.rowCount) }));
+      return;
+    } catch {
+      const rows = onlyFailed
+        ? recipients.filter((r) => resolveRecipientOpsStatus(r) === 'failed')
+        : filteredRecipients;
+      const csv = buildBulkResultsCsv({
+        recipients: rows,
+        locale,
+        statusLabel: (status) => t(`recipientStatuses.${status}`),
+        errorLabel: (code) => formatRecipientError(code) ?? '',
+      });
+      const suffix = onlyFailed ? 'failed' : 'results';
+      downloadBulkCsvFile(`bulk-send-${batch.id.slice(0, 8)}-${suffix}.csv`, csv);
+    }
   };
 
   return (
@@ -500,7 +613,7 @@ export function SignBulkBatchDetailPage() {
                       onClick={() => setCancelOpen(true)}
                       data-testid="sign-bulk-cancel-batch-btn"
                     >
-                      {t('cancelBatchButton')}
+                      {t('cancelPendingButton')}
                     </Button>
                   ) : null}
 
@@ -508,21 +621,23 @@ export function SignBulkBatchDetailPage() {
                     type="button"
                     variant="outline"
                     className="min-h-11"
-                    onClick={() => handleExportCsv(false)}
+                    loading={exportCsvMutation.isPending}
+                    onClick={() => void handleExportCsv(false)}
                     data-testid="sign-bulk-export-all-csv-btn"
                   >
                     {t('exportAllCsvButton')}
                   </Button>
 
-                  {batch.failedCount > 0 ? (
+                  {statusBreakdown.failed > 0 ? (
                     <Button
                       type="button"
                       variant="outline"
                       className="min-h-11"
-                      onClick={() => handleExportCsv(true)}
+                      loading={exportCsvMutation.isPending}
+                      onClick={() => void handleExportCsv(true)}
                       data-testid="sign-bulk-export-failed-csv-btn"
                     >
-                      {t('exportFailedCsvButton', { count: String(batch.failedCount) })}
+                      {t('exportFailedCsvButton', { count: String(statusBreakdown.failed) })}
                     </Button>
                   ) : null}
                 </div>
@@ -542,12 +657,112 @@ export function SignBulkBatchDetailPage() {
                 </div>
               ) : null}
 
+              <div className="space-y-2" data-testid="sign-bulk-ops-breakdown">
+                <p className="text-xs font-medium text-muted-foreground">{t('opsBreakdownTitle')}</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  {SIGN_BULK_OPS_STATUSES.map((st) => {
+                    const count = statusBreakdown[st];
+                    const active = statusFilter === st;
+                    return (
+                      <Button
+                        key={st}
+                        type="button"
+                        variant={active ? 'secondary' : 'outline'}
+                        className="h-auto min-h-11 flex-col items-start justify-center gap-0.5 px-3 py-2 text-left"
+                        aria-pressed={active}
+                        onClick={() => setStatusFilter(active ? 'all' : st)}
+                        data-testid={`sign-bulk-ops-pill-${st}`}
+                      >
+                        <span className="text-xs text-muted-foreground">{t(`opsStatuses.${st}`)}</span>
+                        <span className="text-base font-semibold tabular-nums text-foreground">{count}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <SignBulkProgressStrip
                 recipients={recipients}
-                activeFilter={statusFilter}
-                onSelectFilter={setStatusFilter}
+                activeFilter={
+                  statusFilter === 'viewed' || statusFilter === 'signed' || statusFilter === 'declined'
+                    ? 'sent'
+                    : statusFilter
+                }
+                onSelectFilter={(next) => setStatusFilter(next === 'merging' ? 'queued' : next)}
                 resetKey={`${slug ?? ''}\0${batchId}`}
               />
+            </CardContent>
+          </Card>
+
+          <Card data-testid="sign-bulk-anomaly-card">
+            <CardHeader className="flex flex-col gap-2 pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-base">{t('anomalyCardTitle')}</CardTitle>
+                <Badge variant={anomalySummary?.source === 'ai' ? 'brand' : 'secondary'}>
+                  {anomalySummary?.source === 'ai' ? t('anomalyVyBadge', { gm: gmName }) : t('anomalyDeterministicBadge')}
+                </Badge>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                loading={anomalyMutation.isPending}
+                onClick={() => void handleRunVyAnomalySummary()}
+                data-testid="sign-bulk-vy-anomaly-btn"
+              >
+                {anomalyMutation.isPending
+                  ? t('anomalyRunningVyButton', { gm: gmName })
+                  : t('anomalyRunVyButton', { gm: gmName })}
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-invalid">
+                  <p className="text-xs text-muted-foreground">{t('anomalyInvalidLabel')}</p>
+                  <p className="text-base font-semibold tabular-nums text-foreground">
+                    {anomalySummary ? anomalySummary.counts.invalidEmailOrErased : deterministicAnomalies.invalidOrErased}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-stalled">
+                  <p className="text-xs text-muted-foreground">{t('anomalyStalledLabel')}</p>
+                  <p className="text-base font-semibold tabular-nums text-foreground">
+                    {anomalySummary ? anomalySummary.counts.stalledOver48h : deterministicAnomalies.stalledOver48h}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-retryable">
+                  <p className="text-xs text-muted-foreground">{t('anomalyRetryableLabel')}</p>
+                  <p className="text-base font-semibold tabular-nums text-foreground">
+                    {anomalySummary ? anomalySummary.counts.retryableFailed : retryableCount}
+                  </p>
+                </div>
+              </div>
+
+              {(anomalySummary?.failureReasonGroups ?? deterministicAnomalies.reasonGroups).length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {(anomalySummary?.failureReasonGroups ?? deterministicAnomalies.reasonGroups).map((group) => (
+                    <Badge key={group.errorCode} variant="destructive">
+                      {group.errorCode}: {group.count}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              {anomalySummary ? (
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3 text-sm" data-testid="sign-bulk-anomaly-summary-text">
+                  <p className="text-foreground">{anomalySummary.summaryText}</p>
+                  <p className="text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">{t('anomalySuggestedActionLabel')} </span>
+                    {anomalySummary.suggestedNextAction}
+                  </p>
+                  {anomalySummary.ai !== 'used' ? (
+                    <p className="text-xs text-muted-foreground">{t('anomalyAiOffHint')}</p>
+                  ) : null}
+                </div>
+              ) : deterministicAnomalies.invalidOrErased === 0 &&
+                deterministicAnomalies.stalledOver48h === 0 &&
+                retryableCount === 0 ? (
+                <p className="text-xs text-muted-foreground">{t('anomalyNoIssues')}</p>
+              ) : null}
             </CardContent>
           </Card>
 
@@ -564,7 +779,7 @@ export function SignBulkBatchDetailPage() {
           <Card className="overflow-hidden">
             <Tabs
               value={statusFilter}
-              onValueChange={(value) => setStatusFilter(value as SignBulkRecipientStatus | 'all')}
+              onValueChange={(value) => setStatusFilter(value as SignBulkOpsStatus | 'all')}
             >
               <FilterBar
                 variant="embedded"
@@ -573,12 +788,12 @@ export function SignBulkBatchDetailPage() {
                     className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
                     aria-label={t('filterStatusLabel')}
                   >
-                    <TabsTrigger value="all" data-testid="sign-bulk-filter-all">
+                    <TabsTrigger value="all" className="min-h-11" data-testid="sign-bulk-filter-all">
                       {t('filterAll', { count: String(recipients.length) })}
                     </TabsTrigger>
-                    {SIGN_BULK_RECIPIENT_STATUSES.map((st) => (
-                      <TabsTrigger key={st} value={st} data-testid={`sign-bulk-filter-${st}`}>
-                        {t(`recipientStatuses.${st}`)}
+                    {SIGN_BULK_OPS_STATUSES.map((st) => (
+                      <TabsTrigger key={st} value={st} className="min-h-11" data-testid={`sign-bulk-filter-${st}`}>
+                        {t(`opsStatuses.${st}`)} ({statusBreakdown[st]})
                       </TabsTrigger>
                     ))}
                   </TabsList>
@@ -591,10 +806,11 @@ export function SignBulkBatchDetailPage() {
               <CardContent className="pt-4">
                 <TabsContent value={statusFilter} className="mt-0">
                   <DataTable
-                head={[t('colRow'), t('colName'), t('colEmail'), t('colStatus'), '']}
+                head={[t('colRow'), t('colName'), t('colEmail'), t('colStatus'), t('colSignedAt'), '']}
                 stacked
               >
                 {filteredRecipients.map((recipient) => {
+                  const opsStatus = resolveRecipientOpsStatus(recipient);
                   const errText = formatRecipientError(recipient.errorCode);
                   const canMintLink =
                     detail.canManage &&
@@ -614,10 +830,16 @@ export function SignBulkBatchDetailPage() {
                         {recipient.recipientPhone ? <div>{recipient.recipientPhone}</div> : null}
                       </TableCell>
                       <TableCell data-label={t('colStatus')} className="space-y-1">
-                        <Badge variant={RECIPIENT_BADGE_VARIANT[recipient.status]}>
-                          {t(`recipientStatuses.${recipient.status}`)}
+                        <Badge variant={OPS_BADGE_VARIANT[opsStatus]}>
+                          {t(`opsStatuses.${opsStatus}`)}
                         </Badge>
+                        {recipient.errorCode ? (
+                          <p className="text-xs font-mono text-destructive">{recipient.errorCode}</p>
+                        ) : null}
                         {errText ? <p className="text-xs text-destructive">{errText}</p> : null}
+                      </TableCell>
+                      <TableCell data-label={t('colSignedAt')} className="text-xs tabular-nums text-muted-foreground">
+                        {recipient.signedAt ? f.dateTime(recipient.signedAt) : '-'}
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex flex-wrap justify-end gap-2">
@@ -659,9 +881,9 @@ export function SignBulkBatchDetailPage() {
           <ConfirmDialog
             open={cancelOpen}
             onOpenChange={setCancelOpen}
-            title={t('cancelBatchConfirmTitle')}
-            description={t('cancelBatchConfirmBody')}
-            confirm={t('cancelBatchButton')}
+            title={t('cancelPendingConfirmTitle')}
+            description={t('cancelPendingConfirmBody')}
+            confirm={t('cancelPendingButton')}
             onConfirm={() => void handleCancelBatch()}
           />
         </>
