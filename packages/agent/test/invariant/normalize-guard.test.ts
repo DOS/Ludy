@@ -3,13 +3,13 @@
 // `safeNormalize` (`mark-run-cap.ts`, #11717). A raw `.normalize(` on text the checks did not write is quadratic in a long run of combining marks (200,000 alternating marks take 25 s), and one came back through a review
 // (#11739) and through a merge (#11729). The test walks the static import closure and fails on any use of `normalize` as a member (a call, `.call(`, `.apply(`, an alias `const n = s.normalize`, `['normalize']`) anywhere in
 // it, except the literal allow-list below, whose files are pinned to an exact count. Comments are NOT stripped: stripping needs a parser (a string or a regular expression that holds "/*" would hide code), so a hit in a
-// comment fails too and the comment is reworded. The timing of the guards themselves is `mark-run-cap.test.ts`.
+// comment fails too and the comment is reworded. The timing of the guards themselves is `../mark-run-cap.test.ts`. This file is in `test/invariant/` (the base branch's copy runs against a PR's code), so a PR cannot relax the allow-list and the check together; it stays self-contained.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
+const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 
 // The only files of the closure that may use `normalize` as a member themselves, each pinned to the number of hits it has today (comments included) and with its reason. A file is added here only when the call is chained after
 // `MARK_RUN_CUT_RE` or sits in `safeNormalize` itself; a second hit in one of these files fails, so the pin is raised only with the reason.
@@ -106,12 +106,13 @@ describe('no raw .normalize( in the injection guards and the meeting checks', ()
     expect(raw).toEqual([]);
   });
 
-  it('keeps the allow-list literal, live and pinned: each file is in the closure with exactly its count, and the chained sites still cut first', () => {
+  it('keeps the allow-list literal, live and pinned: each file is in the closure with exactly its count, and each chained site cuts the runs in the same chain right before `.normalize(`', () => {
     for (const [file, { count, reason }] of ALLOWED) {
       expect(CLOSURE, file).toContain(file);
       const text = readFileSync(join(SRC, file), 'utf8');
       expect(rawNormalizeCalls(text), `${file}: ${reason}`).toBe(count);
-      if (file !== 'mark-run-cap.ts') expect(text, file).toContain('MARK_RUN_CUT_RE');
+      // the cut is chained right before the call (not only imported): `.replace(MARK_RUN_CUT_RE, '$1')` then `.normalize(`; removing or reordering the step fails here
+      if (file !== 'mark-run-cap.ts') expect(text, file).toMatch(/\.replace\(MARK_RUN_CUT_RE, '\$1'\)\s*\.normalize\(/u);
     }
     expect(ALLOWED.size).toBe(4);
   });
