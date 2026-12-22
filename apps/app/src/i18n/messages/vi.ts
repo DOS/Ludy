@@ -23320,6 +23320,7 @@ export const vi = {
       disconnect: 'Ngắt kết nối',
       disconnectTitle: 'Ngắt kết nối {name}?',
       disconnectDescription: 'Vy sẽ không còn truy cập được dữ liệu từ connector này cho tới khi quản trị viên kết nối lại.',
+      invalidAuthUrl: 'Cổng kết nối trả về địa chỉ xác thực không hợp lệ. Hãy thử lại sau.',
     },
   },
   einvoiceConnections: {

@@ -418,7 +418,7 @@ export function createExternalAgentConnectorsHttpClient(
       if (response.status === 401) cached = null;
       throw await readHttpError(response);
     }
-    if (allowEmptySuccess && (response.status === 204 || response.status === 205)) {
+    if (allowEmptySuccess) {
       await response.body?.cancel().catch(() => undefined);
       return null;
     }

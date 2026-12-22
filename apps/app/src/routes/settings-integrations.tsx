@@ -73,9 +73,11 @@ function ExternalConnectorCard({
       return startExternalConnectorOAuth({ orgId, orgSlug, connectorId: connector.id, redirectUri });
     },
     onSuccess: (res) => {
-      setActionError(null);
       if (typeof window !== 'undefined' && res.authorizationUrl && isSafeOAuthRedirectUrl(res.authorizationUrl)) {
+        setActionError(null);
         window.location.assign(res.authorizationUrl);
+      } else {
+        setActionError(t('bridge.invalidAuthUrl'));
       }
     },
     onError: (err) => setActionError(errorMessage(err)),

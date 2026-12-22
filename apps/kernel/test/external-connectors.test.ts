@@ -263,4 +263,38 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
       expect.objectContaining({ orgId: ORG_ID }),
     );
   });
+
+  it('allows disconnect when Vy is inactive and audits requested then completed', async () => {
+    const query = vi.fn(async () => ({ vyActive: false, externalAgentId: null }));
+    const execute = vi.fn(async (_cmd: string, input: { connectorId: string }) => ({
+      connectorId: input.connectorId,
+      recorded: true,
+    }));
+    const port: ExternalAgentConnectorsPort = {
+      listConnectors: vi.fn(),
+      startConnect: vi.fn(),
+      disconnect: vi.fn(async ({ connectorId }) => ({ connectorId, disconnected: true })),
+    };
+
+    const app = buildTestApp({ runtime: { query, execute }, externalAgentConnectors: port });
+    const delRes = await app.request(
+      `https://api.example.test/api/orgs/${ORG_ID}/external-connectors/slack`,
+      {
+        method: 'DELETE',
+        headers: { origin: 'https://app.example.test' },
+      },
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ connectorId: 'slack', disconnected: true });
+    expect(execute).toHaveBeenCalledWith(
+      'kernel.external_connector.disconnect',
+      { connectorId: 'slack', phase: 'requested' },
+      expect.objectContaining({ orgId: ORG_ID }),
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'kernel.external_connector.disconnect',
+      { connectorId: 'slack', phase: 'completed' },
+      expect.objectContaining({ orgId: ORG_ID }),
+    );
+  });
 });

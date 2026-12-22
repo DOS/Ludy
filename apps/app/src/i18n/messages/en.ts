@@ -23299,6 +23299,7 @@ export const en = {
       disconnect: 'Disconnect',
       disconnectTitle: 'Disconnect {name}?',
       disconnectDescription: 'Vy will no longer be able to access data from this connector until an admin reconnects it.',
+      invalidAuthUrl: 'The connector gateway returned an invalid authorization URL. Please try again later.',
     },
   },
   einvoiceConnections: {

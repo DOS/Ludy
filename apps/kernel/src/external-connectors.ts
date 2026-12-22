@@ -217,20 +217,13 @@ export function mountExternalConnectorRoutes(
       const orgId = requireParamOrgId(c);
       const connectorId = requireParamConnectorId(c);
       const actor = actorOf(user);
-      const preflight = await runtime.query<ExternalConnectorPreflightResult>(
+      await runtime.query<ExternalConnectorPreflightResult>(
         'kernel.external_connector.preflight',
         {},
         { actor, orgId },
       );
       if (!enabled) {
         throw new ExternalAgentNotConfiguredError();
-      }
-      if (!preflight.vyActive) {
-        throw new DomainError(
-          'COWORKER_NOT_ACTIVE',
-          403,
-          'Vy chưa được kích hoạt cho tổ chức này nên chưa thể kết nối connector mới',
-        );
       }
       // Record intent BEFORE calling the external gateway so an org-wide credential revocation
       // always leaves an audit trail even if the client disconnects mid-flight or the gateway times out.
@@ -245,12 +238,13 @@ export function mountExternalConnectorRoutes(
       try {
         result = await externalAgentConnectors.disconnect({ orgId, connectorId });
       } catch (error) {
-        // 503/504 gateway outages or timeouts leave revocation outcome uncertain (may have committed upstream).
-        const uncertain = error instanceof ExternalAgentHttpError && error.status >= 500;
+        // Only definite 4xx rejections prove revocation did not happen; any other failure is uncertain.
+        const definiteRejection =
+          error instanceof ExternalAgentHttpError && error.status >= 400 && error.status < 500;
         await runtime
           .execute(
             'kernel.external_connector.disconnect',
-            { connectorId, phase: uncertain ? 'unknown' : 'failed' },
+            { connectorId, phase: definiteRejection ? 'failed' : 'unknown' },
             { actor, orgId },
           )
           .catch(() => undefined);
