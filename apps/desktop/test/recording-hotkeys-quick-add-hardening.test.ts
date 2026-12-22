@@ -116,7 +116,7 @@ describe('recording-hotkeys.ts hardening (#11674)', () => {
     const match = /\(([^)]+)\)/.exec(longErr ?? '');
     expect(match).not.toBeNull();
     expect(Array.from(match![1]!).length).toBeLessThanOrEqual(64);
-    expect(match![1]).not.toMatch(/[\uD800-\uDFFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(/\p{Cs}/u.test(match![1]!)).toBe(false);
   });
 
   it('sanitizes OS and action errors in safeLog against CR/LF log injection, BiDi/invisible chars, and unbounded length', async () => {
@@ -607,11 +607,12 @@ describe('quick-add.ts hardening (#11674)', () => {
     const exactBoundaryTag = `${'x'.repeat(16_380)},hello`;
     expect(parseQuickAddTags(exactBoundaryTag)).toEqual([]);
 
-    // Stray U+FE0F after ASCII keycap bases (#, *, 0-9 without U+20E3) is stripped and cannot create invisible or duplicate tags.
+    // Stray U+FE0F after ASCII keycap bases (#, *, 0-9 without U+20E3) is stripped and cannot create invisible or duplicate tags,
+    // while valid #️⃣ keycap emoji tags survive intact.
     expect(parseQuickAddTags('#\uFE0F, #\uFE0Fsales, sales, 2026\uFE0F, 2026, #\uFE0F\u20E3')).toEqual([
       'sales',
       '2026',
-      '\u20E3',
+      '#\uFE0F\u20E3',
     ]);
   });
 

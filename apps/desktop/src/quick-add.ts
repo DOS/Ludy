@@ -278,7 +278,7 @@ export function parseQuickAddTags(raw: string): string[] {
     if (partEnd > pos) {
       const strippedHash = sanitizeEmojiSafeText(source.slice(pos, partEnd), isUnsafeTagChar)
         .trim()
-        .replace(/^#+/, '');
+        .replace(/^(?:#(?!\uFE0F?\u20E3))+/, '');
       const clean = stripStrayEmojiInvisibleChars(strippedHash)
         .trim()
         .normalize('NFC')
