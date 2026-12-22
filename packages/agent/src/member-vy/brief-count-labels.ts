@@ -333,14 +333,14 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
   // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
   if (!restEmpty) return false;
   for (let k = 0; k < from - 1; k += 1) {
-    const word = tokens[k]!.raw.normalize('NFC');
+    const word = safeNormalize(tokens[k]!.raw, 'NFC');
     if (tokens[k]!.figure) return false;
     if (word === 'hiện' && (tokens[k + 1]?.raw === 'tại' || tokens[k + 1]?.raw === 'nay') && k + 1 < from - 1) { k += 1; continue; }
     if (!PLAIN_LEAD.has(word)) return false;
   }
   let end = tokens.length;
   while (end > from && /^[.!]$/u.test(tokens[end - 1]!.raw)) end -= 1;
-  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
+  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && safeNormalize(tokens[at + k]!.raw, 'NFC') === word);
   let states = 0;
   let at = from;
   while (at < end) {
@@ -348,7 +348,7 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
     if (noun !== undefined) { at += noun.length; continue; }
     const state = PLAIN_STATES.find((words) => matches(words, at));
     if (state !== undefined) { states += 1; at += state.length; if (states > 1) return false; continue; }
-    if (PLAIN_LINKS.has(tokens[at]!.raw.normalize('NFC')) && !tokens[at]!.figure) { at += 1; continue; }
+    if (PLAIN_LINKS.has(safeNormalize(tokens[at]!.raw, 'NFC')) && !tokens[at]!.figure) { at += 1; continue; }
     return false;
   }
   return true;
@@ -481,7 +481,7 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
 export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
-  const text = clause.normalize('NFKC');
+  const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
   const taken = new Set<number>();
