@@ -11105,6 +11105,83 @@ export function formatBriefMoneyDisplay(amount: string, currency = 'VND'): strin
   return `${groupedMoneyAmount(amount)} ${cleanCurrency}`;
 }
 
+function isBriefWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0x0085 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+// Hermes-safe classifier mirroring `packages/kernel-contract/src/meeting-brief.ts` `oneLine`
+// (brief-only; `flattenDigestText` stays untouched for `meeting-digest.ts` parity).
+function isBriefStrippedCodePoint(code: number): boolean {
+  if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  if (code >= 0xe0100 && code <= 0xe01ef) return true;
+  if (code >= 0xfe00 && code <= 0xfe0f) return true;
+  return (
+    code === 0x00ad ||
+    code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x17b4 ||
+    code === 0x17b5 ||
+    (code >= 0x180b && code <= 0x180f) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    code === 0x110bd ||
+    code === 0x110cd ||
+    (code >= 0x13430 && code <= 0x1343f) ||
+    (code >= 0x1bca0 && code <= 0x1bca3) ||
+    (code >= 0x1d173 && code <= 0x1d17a)
+  );
+}
+
+function flattenBriefText(value: unknown, maxCodePoints: number): string {
+  if (typeof value !== 'string' || typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) {
+    return '';
+  }
+  const limit = Math.floor(maxCodePoints);
+  if (limit <= 0 || value.length === 0) return '';
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (isBriefWhitespace(code)) {
+      out += ' ';
+      continue;
+    }
+    if (!isBriefStrippedCodePoint(code)) {
+      out += ch;
+    }
+  }
+  const normalized = out.normalize('NFC').replace(/ +/g, ' ').trim();
+  if (normalized.length === 0) return '';
+  return Array.from(normalized).slice(0, limit).join('');
+}
+
 /**
  * Builds the numbered fact lines of `MeetingBriefFacts` in the exact server order and wording
  * so `meetingBriefPageFactsKey` matches server `factsKey` byte-for-byte.
@@ -11118,22 +11195,27 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
     for (const decision of facts.decisions) {
       lines.push({
         kind: 'decision',
-        text: `Decision of the last meeting: ${flattenDigestText(decision, DIGEST_LINE_TEXT_MAX)}`,
+        text: `Decision of the last meeting: ${flattenBriefText(decision, DIGEST_LINE_TEXT_MAX)}`,
         source,
       });
     }
     for (const item of facts.items) {
-      const owner = flattenDigestText(digestItemOwner(item), DIGEST_OWNER_MAX);
-      const due = digestItemDueDate(item);
+      const owner = flattenBriefText(digestItemOwner(item), DIGEST_OWNER_MAX);
+      const rawDue = digestItemDueDate(item);
+      const due = rawDue !== null ? flattenBriefText(rawDue, 60) : '';
+      const rawStatus = typeof item.taskStatus === 'string' ? item.taskStatus : null;
+      const mappedStatus =
+        rawStatus !== null && Object.hasOwn(DIGEST_STATUS_TEXT, rawStatus)
+          ? DIGEST_STATUS_TEXT[rawStatus]
+          : undefined;
+      const statusText = mappedStatus ?? (rawStatus !== null ? flattenBriefText(rawStatus, 40) : '');
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),
-        ...(due !== null ? [`due: ${due}`] : []),
-        ...(item.taskStatus !== null
-          ? [`status: ${DIGEST_STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`]
-          : []),
+        ...(due !== '' ? [`due: ${due}`] : []),
+        ...(statusText !== '' ? [`status: ${statusText}`] : []),
       ];
-      const title = flattenDigestText(item.title, DIGEST_LINE_TEXT_MAX);
+      const title = flattenBriefText(item.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'item',
         text: `Open item: ${title} (${parts.join('; ')})`,
@@ -11143,17 +11225,17 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
     }
   }
 
-  const customerSuffix = facts.customer
-    ? ` for ${flattenDigestText(facts.customer.name, DIGEST_OWNER_MAX)}`
-    : '';
+  const customerName = facts.customer ? flattenBriefText(facts.customer.name, DIGEST_OWNER_MAX) : '';
+  const customerSuffix = customerName !== '' ? ` for ${customerName}` : '';
 
   for (const deal of facts.deals) {
+    const expectedClose = deal.expectedClose !== null ? flattenBriefText(deal.expectedClose, 60) : '';
     const parts = [
-      `stage: ${flattenDigestText(deal.stage, DIGEST_OWNER_MAX)}`,
+      `stage: ${flattenBriefText(deal.stage, DIGEST_OWNER_MAX)}`,
       ...(deal.amount !== null ? [`amount: ${groupedMoneyAmount(deal.amount)} VND`] : []),
-      ...(deal.expectedClose !== null ? [`expected close: ${deal.expectedClose}`] : []),
+      ...(expectedClose !== '' ? [`expected close: ${expectedClose}`] : []),
     ];
-    const title = flattenDigestText(deal.title, DIGEST_LINE_TEXT_MAX);
+    const title = flattenBriefText(deal.title, DIGEST_LINE_TEXT_MAX);
     lines.push({
       kind: 'deal',
       text: `Open deal${customerSuffix}: ${title} (${parts.join('; ')})`,
@@ -11169,18 +11251,20 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
     };
     if (facts.supplier.payableCount > 0 && facts.supplier.payableTotals.length > 0) {
       const totals = facts.supplier.payableTotals
-        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
         .join(', ');
       const omitted = facts.supplier.omittedCurrencyCount;
+      const oldestPayableDate =
+        facts.supplier.oldestPayableDate !== null
+          ? flattenBriefText(facts.supplier.oldestPayableDate, 30)
+          : '';
       const parts = [
         totals,
         ...(omitted > 0
           ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`]
           : []),
         `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
-        ...(facts.supplier.oldestPayableDate !== null
-          ? [`since ${facts.supplier.oldestPayableDate}`]
-          : []),
+        ...(oldestPayableDate !== '' ? [`since ${oldestPayableDate}`] : []),
       ];
       lines.push({
         kind: 'supplier_payable',
@@ -11189,11 +11273,12 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
       });
     }
     for (const bill of facts.supplier.recentBills.slice(0, BRIEF_BILLS_MAX)) {
-      const num = flattenDigestText(bill.number, 60);
+      const num = flattenBriefText(bill.number, 60);
+      const date = flattenBriefText(bill.date, 30);
       const parts = [
         ...(num !== '' ? [`number: ${num}`] : []),
-        `date: ${bill.date}`,
-        `total: ${groupedMoneyAmount(bill.total)} ${flattenDigestText(bill.currency, 10)}`,
+        ...(date !== '' ? [`date: ${date}`] : []),
+        `total: ${groupedMoneyAmount(bill.total)} ${flattenBriefText(bill.currency, 10)}`,
         bill.paid ? 'paid' : 'unpaid',
       ];
       lines.push({
@@ -11211,15 +11296,23 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
     };
     if (facts.receivable.openCount > 0 && facts.receivable.openTotals.length > 0) {
       const totals = facts.receivable.openTotals
-        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
         .join(', ');
       const omitted = facts.receivable.omittedCurrencyCount;
       const overdueTotals =
         facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0
           ? `overdue: ${facts.receivable.overdueTotals
-              .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+              .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
               .join(', ')}`
           : null;
+      const oldestOverdueDate =
+        facts.receivable.oldestOverdueDate !== null
+          ? flattenBriefText(facts.receivable.oldestOverdueDate, 30)
+          : '';
+      const lastPaidDate =
+        facts.receivable.lastPaidDate !== null
+          ? flattenBriefText(facts.receivable.lastPaidDate, 30)
+          : '';
       const parts = [
         totals,
         ...(omitted > 0
@@ -11228,12 +11321,8 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
         `${facts.receivable.openCount} open ${facts.receivable.openCount === 1 ? 'invoice' : 'invoices'}`,
         ...(facts.receivable.overdueCount > 0 ? [`${facts.receivable.overdueCount} overdue`] : []),
         ...(overdueTotals !== null ? [overdueTotals] : []),
-        ...(facts.receivable.oldestOverdueDate !== null
-          ? [`oldest overdue due: ${facts.receivable.oldestOverdueDate}`]
-          : []),
-        ...(facts.receivable.lastPaidDate !== null
-          ? [`last paid: ${facts.receivable.lastPaidDate}`]
-          : []),
+        ...(oldestOverdueDate !== '' ? [`oldest overdue due: ${oldestOverdueDate}`] : []),
+        ...(lastPaidDate !== '' ? [`last paid: ${lastPaidDate}`] : []),
       ];
       lines.push({
         kind: 'customer_receivable',
@@ -11242,13 +11331,16 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
       });
     }
     for (const inv of facts.receivable.recentInvoices.slice(0, BRIEF_INVOICES_MAX)) {
-      const num = flattenDigestText(inv.number, 60);
+      const num = flattenBriefText(inv.number, 60);
+      const issuedOn = flattenBriefText(inv.issuedOn, 30);
+      const dueOn = flattenBriefText(inv.dueOn, 30);
+      const status = flattenBriefText(inv.status, 30);
       const parts = [
         ...(num !== '' ? [`number: ${num}`] : []),
-        `issued: ${inv.issuedOn}`,
-        `due: ${inv.dueOn}`,
-        `total: ${groupedMoneyAmount(inv.total)} ${flattenDigestText(inv.currency, 10)}`,
-        inv.status,
+        ...(issuedOn !== '' ? [`issued: ${issuedOn}`] : []),
+        ...(dueOn !== '' ? [`due: ${dueOn}`] : []),
+        `total: ${groupedMoneyAmount(inv.total)} ${flattenBriefText(inv.currency, 10)}`,
+        ...(status !== '' ? [status] : []),
       ];
       lines.push({
         kind: 'customer_invoice',
@@ -11260,18 +11352,23 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
 
   if (facts.sign !== null) {
     for (const contract of facts.sign.contracts.slice(0, BRIEF_CONTRACTS_MAX)) {
-      const statusText = contract.status === 'in_progress' ? 'in progress' : contract.status;
+      const statusText =
+        contract.status === 'in_progress' ? 'in progress' : flattenBriefText(contract.status, 30);
+      const expiresDate =
+        contract.expiresAt !== null && contract.status !== 'completed'
+          ? vnDateOfInstant(contract.expiresAt)
+          : '';
+      const completedDate =
+        contract.completedAt !== null && contract.status === 'completed'
+          ? vnDateOfInstant(contract.completedAt)
+          : '';
       const parts = [
-        statusText,
+        ...(statusText !== '' ? [statusText] : []),
         `signed: ${contract.signedCount} of ${contract.signerCount}`,
-        ...(contract.expiresAt !== null && contract.status !== 'completed'
-          ? [`expires: ${vnDateOfInstant(contract.expiresAt)}`]
-          : []),
-        ...(contract.completedAt !== null && contract.status === 'completed'
-          ? [`completed: ${vnDateOfInstant(contract.completedAt)}`]
-          : []),
+        ...(expiresDate !== '' ? [`expires: ${expiresDate}`] : []),
+        ...(completedDate !== '' ? [`completed: ${completedDate}`] : []),
       ];
-      const title = flattenDigestText(contract.title, DIGEST_LINE_TEXT_MAX);
+      const title = flattenBriefText(contract.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'sign_contract',
         text: `eSign contract${customerSuffix}: ${title} (${parts.join('; ')})`,
@@ -11282,13 +11379,16 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
     for (const obl of facts.sign.obligations.slice(0, BRIEF_OBLIGATIONS_MAX)) {
       const parts: string[] = [];
       if (obl.contractValue !== null) {
-        parts.push(`value: ${groupedMoneyAmount(obl.contractValue)} ${flattenDigestText(obl.currency, 10)}`);
+        parts.push(`value: ${groupedMoneyAmount(obl.contractValue)} ${flattenBriefText(obl.currency, 10)}`);
       }
-      if (obl.expiryDate !== null) {
-        parts.push(`expires: ${obl.expiryDate}`);
+      const expiryDate = obl.expiryDate !== null ? flattenBriefText(obl.expiryDate, 30) : '';
+      if (expiryDate !== '') {
+        parts.push(`expires: ${expiryDate}`);
       }
-      if (obl.renewalNoticeDate !== null) {
-        parts.push(`renewal notice: ${obl.renewalNoticeDate}`);
+      const renewalNoticeDate =
+        obl.renewalNoticeDate !== null ? flattenBriefText(obl.renewalNoticeDate, 30) : '';
+      if (renewalNoticeDate !== '') {
+        parts.push(`renewal notice: ${renewalNoticeDate}`);
       }
       if (obl.autoRenew) {
         parts.push('auto-renew');
@@ -11299,10 +11399,11 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
         );
       }
       for (const item of obl.pendingItems.slice(0, BRIEF_SIGN_OBLIGATION_ITEMS_MAX)) {
-        const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
-        parts.push(`${flattenDigestText(item.title, DIGEST_OWNER_MAX)}${due}`);
+        const itemDue = item.dueDate !== null ? flattenBriefText(item.dueDate, 30) : '';
+        const due = itemDue !== '' ? ` due ${itemDue}${item.overdue ? ' overdue' : ''}` : '';
+        parts.push(`${flattenBriefText(item.title, DIGEST_OWNER_MAX)}${due}`);
       }
-      const title = flattenDigestText(obl.title, DIGEST_LINE_TEXT_MAX);
+      const title = flattenBriefText(obl.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'sign_obligation',
         text: `Confirmed obligation${customerSuffix}: ${title} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
