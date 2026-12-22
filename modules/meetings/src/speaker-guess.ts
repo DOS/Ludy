@@ -25,28 +25,50 @@ import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { dayText, vnDay } from './retention.ts';
 import { attendeeNames, cleanName } from './speaker.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const SPEAKER_GUESS_FEATURE = 'meetings.speaker_guess';
 
-const SPEAKER_GUESS_START_LOCK_PREFIX = 'meetings.speaker_guess.start';
+export const SPEAKER_GUESS_START_LOCK_PREFIX = 'meetings.speaker_guess.start';
 const MEETING_LINKS_MAX = 100;
 const DEAL_LOOKUP_MAX = 3;
 const CALENDAR_EVENTS_MAX = 10;
 const CALENDAR_AGENDA_MAX = 3;
 const DRAFT_SPEAKER_LABELS_MAX = 500;
 const TEXT_FIELD_MAX = 200;
-const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+function sameUuid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+function dedupeIdsCaseInsensitive(values: readonly (string | null | undefined)[], max: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed === '') continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+}
 
 /**
- * Truncates `value` to at most `maxUnits` UTF-16 code units without splitting any surrogate pair
- * (preventing lone UTF-16 surrogates while staying within Zod `.max(maxUnits)` string bounds).
- * Pre-existing unpaired surrogates are stripped first.
+ * Strips unsafe Unicode (lone surrogates, control/BiDi/format/tag chars), normalizes NFC,
+ * and truncates `value` to at most `maxUnits` UTF-16 code units without splitting any surrogate pair
+ * (staying within Zod `.max(maxUnits)` string bounds).
  */
 export function truncateCodePointSafe(value: string, maxUnits: number): string {
   const limit = Number.isFinite(maxUnits) && maxUnits > 0 ? Math.floor(maxUnits) : 0;
   if (limit === 0) return '';
-  const safe = value.replace(LONE_SURROGATE_RE, '').trim();
+  const safe = stripUnsafeUnicode(value)
+    .replace(/[\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .trim()
+    .normalize('NFC');
   if (safe.length <= limit) return safe;
   let out = '';
   for (const ch of safe) {
@@ -56,12 +78,16 @@ export function truncateCodePointSafe(value: string, maxUnits: number): string {
   return out.trimEnd();
 }
 
-/** Deduplicates calendar and agenda titles using NFC normalization and Vietnamese locale case folding. */
+/** Strips unsafe Unicode, normalizes NFC, and deduplicates calendar and agenda titles using Vietnamese locale case folding. */
 export function dedupeCalendarTitles(titles: readonly (string | null | undefined)[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of titles) {
-    const cleaned = (raw ?? '').replace(LONE_SURROGATE_RE, '').trim().normalize('NFC');
+    if (typeof raw !== 'string') continue;
+    const cleaned = stripUnsafeUnicode(raw)
+      .replace(/[\p{Zl}\p{Zp}\s]+/gu, ' ')
+      .trim()
+      .normalize('NFC');
     if (!cleaned) continue;
     const key = cleaned.toLocaleLowerCase('vi');
     if (seen.has(key)) continue;
@@ -92,26 +118,35 @@ export function assertVyReasonAllowed(reason: Awaited<ReturnType<typeof vyReason
   throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
 }
 
-/** Fetches linked CRM deal party IDs concurrently (bounded to DEAL_LOOKUP_MAX) while tolerating recoverable CRM errors. */
+/** Fetches linked CRM deal party IDs sequentially (bounded to DEAL_LOOKUP_MAX) while tolerating recoverable CRM errors. */
 export async function fetchDealPartyIds(ctx: Pick<QueryContext, 'query'>, dealIds: readonly string[]): Promise<string[]> {
-  const capped = dealIds.slice(0, DEAL_LOOKUP_MAX);
-  const results = await Promise.all(
-    capped.map(async (dealId): Promise<string | null> => {
-      try {
-        const res = await ctx.query<{ partyId?: string | null }>('crm.deal.get', { dealId });
-        return res.status === 'ok' && res.value.partyId ? res.value.partyId : null;
-      } catch (error: unknown) {
-        if (
-          error instanceof DomainError &&
-          (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === 'NOT_FOUND' || error.code === 'DEAL_NOT_FOUND')
-        ) {
-          return null;
+  const capped = dedupeIdsCaseInsensitive(dealIds, DEAL_LOOKUP_MAX);
+  const partyIds: string[] = [];
+  const seenParties = new Set<string>();
+  for (const dealId of capped) {
+    try {
+      const res = await ctx.query<{ partyId?: string | null }>('crm.deal.get', { dealId });
+      if (res.status === 'ok' && typeof res.value.partyId === 'string') {
+        const partyId = res.value.partyId.trim();
+        if (partyId !== '') {
+          const key = partyId.toLowerCase();
+          if (!seenParties.has(key)) {
+            seenParties.add(key);
+            partyIds.push(partyId);
+          }
         }
-        throw error;
       }
-    }),
-  );
-  return results.flatMap((partyId) => (partyId ? [partyId] : []));
+    } catch (error: unknown) {
+      if (
+        error instanceof DomainError &&
+        (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === 'NOT_FOUND' || error.code === 'DEAL_NOT_FOUND')
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return partyIds;
 }
 
 async function isTranscribing(ctx: Pick<QueryContext, 'query'>, meetingId: string): Promise<boolean> {
@@ -119,8 +154,14 @@ async function isTranscribing(ctx: Pick<QueryContext, 'query'>, meetingId: strin
   return live.status !== 'ok' || live.value.live;
 }
 
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.speaker.guess_start` calls per (org, meeting). */
+export function speakerGuessStartLockKey(orgId: string, meetingId: string): string {
+  return `${SPEAKER_GUESS_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`;
+}
+
 async function lockSpeakerGuessStart(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${SPEAKER_GUESS_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`}, 0))`.execute(trx);
+  const key = speakerGuessStartLockKey(orgId, meetingId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 async function readDraftSpeakerLabels(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<string[]> {
@@ -147,38 +188,37 @@ async function gatherParticipantsAndCalendar(
   const add = (rawName: string | null | undefined, kind: SpeakerGuessParticipant['kind'], contactId?: string | null) => {
     const cleaned = cleanName(rawName);
     if (!cleaned) return;
-    const key = `${kind}:${contactId ?? ''}:${cleaned.normalize('NFC').toLocaleLowerCase('vi')}`;
+    const key = `${kind}:${(contactId ?? '').toLowerCase()}:${cleaned.normalize('NFC').toLocaleLowerCase('vi')}`;
     if (seen.has(key)) return;
     if (participants.length >= SPEAKER_GUESS_PARTICIPANTS_MAX) return;
     seen.add(key);
     participants.push({ name: cleaned, kind, contactId: kind === 'contact' ? (contactId ?? null) : null });
   };
 
-  const [attendees, linkRows] = await Promise.all([
-    attendeeNames(ctx, meetingId, recorderUserId),
-    ctx.trx
-      .selectFrom('ludy_meetings.meeting_link')
-      .select(['party_id', 'deal_id', 'calendar_event_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', meetingId)
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(MEETING_LINKS_MAX)
-      .execute(),
-  ]);
+  const attendees = await attendeeNames(ctx, meetingId, recorderUserId);
+  const linkRows = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_link')
+    .select(['party_id', 'deal_id', 'calendar_event_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('meeting_id', '=', meetingId)
+    .orderBy('created_at')
+    .orderBy('id')
+    .limit(MEETING_LINKS_MAX)
+    .execute();
 
   for (const a of attendees) {
     add(a.name, 'attendee', null);
   }
 
-  const directPartyIds = new Set(linkRows.flatMap((l) => (l.party_id ? [l.party_id] : [])));
-  const dealIds = [...new Set(linkRows.flatMap((l) => (l.deal_id ? [l.deal_id] : [])))].slice(0, DEAL_LOOKUP_MAX);
+  const dealIds = dedupeIdsCaseInsensitive(
+    linkRows.map((l) => l.deal_id),
+    DEAL_LOOKUP_MAX,
+  );
   const dealPartyIds = await fetchDealPartyIds(ctx, dealIds);
-  for (const partyId of dealPartyIds) {
-    directPartyIds.add(partyId);
-  }
-
-  const partyIdList = [...directPartyIds].slice(0, MEETING_LINKS_MAX);
+  const partyIdList = dedupeIdsCaseInsensitive(
+    [...linkRows.map((l) => l.party_id), ...dealPartyIds],
+    MEETING_LINKS_MAX,
+  );
   if (partyIdList.length > 0) {
     const parties = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -214,10 +254,13 @@ async function gatherParticipantsAndCalendar(
     }
   }
 
-  const calEventIds = [...new Set(linkRows.flatMap((l) => (l.calendar_event_id ? [l.calendar_event_id] : [])))].slice(0, CALENDAR_EVENTS_MAX);
-  const [calEvents, agendaRows] = await Promise.all([
+  const calEventIds = dedupeIdsCaseInsensitive(
+    linkRows.map((l) => l.calendar_event_id),
+    CALENDAR_EVENTS_MAX,
+  );
+  const calEvents =
     calEventIds.length > 0
-      ? ctx.trx
+      ? await ctx.trx
           .selectFrom('ludy_kernel.calendar_event')
           .select('title')
           .where('org_id', '=', ctx.orgId)
@@ -226,18 +269,17 @@ async function gatherParticipantsAndCalendar(
           .orderBy('id')
           .limit(CALENDAR_EVENTS_MAX)
           .execute()
-      : Promise.resolve([]),
-    ctx.trx
-      .selectFrom('ludy_meetings.calendar_agenda')
-      .select('title')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', recorderUserId)
-      .where('meeting_id', '=', meetingId)
-      .orderBy('starts_at')
-      .orderBy('id')
-      .limit(CALENDAR_AGENDA_MAX)
-      .execute(),
-  ]);
+      : [];
+  const agendaRows = await ctx.trx
+    .selectFrom('ludy_meetings.calendar_agenda')
+    .select('title')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', recorderUserId)
+    .where('meeting_id', '=', meetingId)
+    .orderBy('starts_at')
+    .orderBy('id')
+    .limit(CALENDAR_AGENDA_MAX)
+    .execute();
   const calTitles = dedupeCalendarTitles([...calEvents.map((e) => e.title), ...agendaRows.map((a) => a.title)]);
   const calendarContextRaw = calTitles.length > 0 ? truncateCodePointSafe(calTitles.join(' / '), TEXT_FIELD_MAX) : '';
   const calendarContext = calendarContextRaw !== '' ? calendarContextRaw : undefined;
@@ -251,22 +293,21 @@ export const speakerGuessStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<SpeakerGuessStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) {
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) {
       return zSpeakerGuessStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_recorder', estimate: null });
     }
-    const [aggRows, labelRows] = await Promise.all([
-      sql<{ draft_count: string; draft_bytes: string }>`
-        SELECT pg_catalog.count(*)::text AS draft_count,
-               COALESCE(pg_catalog.sum(LEAST(pg_catalog.octet_length(text), 300) + 48), 0)::text AS draft_bytes
-        FROM ludy_meetings.transcript_segment
-        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx),
-      readDraftSpeakerLabels(ctx.trx, ctx.orgId, input.meetingId),
-    ]);
+    const aggRows = await sql<{ draft_count: string; draft_bytes: string }>`
+      SELECT pg_catalog.count(*)::text AS draft_count,
+             COALESCE(pg_catalog.sum(LEAST(pg_catalog.octet_length(text), 300) + 48), 0)::text AS draft_bytes
+      FROM ludy_meetings.transcript_segment
+      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx);
     const draftCount = nonNegativeFinite(aggRows.rows[0]?.draft_count ?? '0');
     if (draftCount === 0) {
       return zSpeakerGuessStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
     }
+    const labelRows = await readDraftSpeakerLabels(ctx.trx, ctx.orgId, input.meetingId);
     if (!labelRows.some((label) => isGenericSpeakerLabel(label))) {
       return zSpeakerGuessStatus.parse({ meetingId: input.meetingId, available: false, reason: 'no_targets', estimate: null });
     }
@@ -300,8 +341,9 @@ export const speakerGuessFacts = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<SpeakerGuessFacts> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) {
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to guess speaker names');
     }
     assertVyReasonAllowed(await vyReason(ctx));
@@ -324,18 +366,16 @@ export const speakerGuessFacts = defineQuery({
     if (!rows.some((r) => isGenericSpeakerLabel(r.speaker_label))) {
       throw new DomainError('SPEAKER_GUESS_NO_TARGETS', 409, 'All speakers in this draft already have custom names');
     }
-    const [meta, { participants, calendarContext }] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_meetings.meeting')
-        .select(['title', 'language'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.meetingId)
-        .executeTakeFirst(),
-      gatherParticipantsAndCalendar(ctx, input.meetingId, userId),
-    ]);
+    const meta = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['title', 'language'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
     if (!meta) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
+    const { participants, calendarContext } = await gatherParticipantsAndCalendar(ctx, input.meetingId, userId);
     const title = truncateCodePointSafe(meta.title ?? '', TEXT_FIELD_MAX);
     return zSpeakerGuessFacts.parse({
       meetingId: input.meetingId,
@@ -363,12 +403,13 @@ export const speakerGuessStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const preMeeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (preMeeting.recorder_user_id !== userId) {
+    const now = clockNow(ctx);
+    const preMeeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (!sameUuid(preMeeting.recorder_user_id, userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to guess speaker names');
     }
-    // Lock order: media advisory lock -> speaker-guess start lock -> meeting FOR SHARE,
-    // then revalidate existence, retention, ownership, Vy gates, live transcription, and draft targets under lock.
+    // Lock order: media advisory lock -> speaker-guess start lock, then unlocked re-read of the meeting row
+    // (never FOR SHARE) to revalidate existence, retention, ownership, Vy gates, live transcription, and draft targets under lock.
     await lockMeetingMedia(ctx, input.meetingId);
     await lockSpeakerGuessStart(ctx.trx, ctx.orgId, input.meetingId);
     const locked = await ctx.trx
@@ -376,30 +417,11 @@ export const speakerGuessStart = defineCommand({
       .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .forShare()
       .executeTakeFirst();
-    if (!locked) {
-      // FOR SHARE evaluates both meeting_read and meeting_update RLS (which requires recorder_user_id = ctx_user_id()).
-      // Distinguish a concurrent recorder transfer on a still-readable meeting (403) from delete/expiry/unreadable (404).
-      const readable = await ctx.trx
-        .selectFrom('ludy_meetings.meeting')
-        .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.meetingId)
-        .executeTakeFirst();
-      if (
-        readable &&
-        (readable.text_day === null || dayText(readable.text_day) > vnDay(ctx.now)) &&
-        readable.recorder_user_id !== userId
-      ) {
-        throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to guess speaker names');
-      }
+    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
-    if (locked.text_day !== null && dayText(locked.text_day) <= vnDay(ctx.now)) {
-      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    }
-    if (locked.recorder_user_id !== userId) {
+    if (!sameUuid(locked.recorder_user_id, userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to guess speaker names');
     }
     assertVyReasonAllowed(await vyReason(ctx));

@@ -16,6 +16,7 @@ import {
   hasDisallowedCurrency,
   normalizeAgentCurrency,
   normalizeAgentDecimalToken,
+  normalizeCanonicalAgentDecimal,
 } from './currency.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { metered } from './meter.ts';
@@ -139,18 +140,16 @@ function formatCurrencyValue(raw: string, currency: string, language: 'vi' | 'en
   return `${formatNonVndAgentAmount(raw, currency, language)} ${currency}`;
 }
 
-function normalizeDecimalToken(raw: string): string {
-  return normalizeAgentDecimalToken(raw);
-}
-
 function isZeroAmount(raw: string): boolean {
-  return normalizeDecimalToken(raw) === '0';
+  return normalizeCanonicalAgentDecimal(raw) === '0';
 }
 
 function isPositiveAmountForCurrency(raw: string, currency: string): boolean {
   const trimmed = raw.trim();
   if (trimmed.startsWith('-')) return false;
-  return currency === 'VND' ? normalizeWholeDigits(trimmed) !== '0' : normalizeDecimalToken(trimmed) !== '0';
+  return currency === 'VND'
+    ? normalizeWholeDigits(trimmed) !== '0'
+    : normalizeCanonicalAgentDecimal(trimmed) !== '0';
 }
 
 function isNegativeAmount(raw: string): boolean {
@@ -172,7 +171,7 @@ function gapDirectionOf(raw: string): 'gl_higher' | 'subledger_higher' | 'balanc
 
 function collectGroundedVndAmounts(facts: InventoryHealthCommentaryFacts): Set<string> {
   const currency = normalizeAgentCurrency(facts.currency);
-  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeDecimalToken;
+  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeCanonicalAgentDecimal;
   const amounts = new Set<string>([
     norm(facts.glInventoryGrossVnd),
     norm(facts.glInventoryNetVnd),
@@ -198,32 +197,32 @@ function collectGroundedVndAmounts(facts: InventoryHealthCommentaryFacts): Set<s
 
 function collectGroundedPercentages(facts: InventoryHealthCommentaryFacts): Set<string> {
   return new Set<string>([
-    normalizeDecimalToken(facts.stagnant90To179SharePct),
-    normalizeDecimalToken(facts.dead180PlusSharePct),
+    normalizeCanonicalAgentDecimal(facts.stagnant90To179SharePct),
+    normalizeCanonicalAgentDecimal(facts.dead180PlusSharePct),
   ]);
 }
 
 function collectGroundedDays(facts: InventoryHealthCommentaryFacts): Set<string> {
-  const days = new Set<string>([normalizeDecimalToken(String(facts.periodDays))]);
-  if (facts.dioDays !== null) days.add(normalizeDecimalToken(facts.dioDays));
+  const days = new Set<string>([normalizeCanonicalAgentDecimal(String(facts.periodDays))]);
+  if (facts.dioDays !== null) days.add(normalizeCanonicalAgentDecimal(facts.dioDays));
   return days;
 }
 
 function collectGroundedSkuCounts(facts: InventoryHealthCommentaryFacts): Set<string> {
   const counts = new Set<string>([
-    normalizeDecimalToken(String(facts.slowDeadSkuCount)),
-    normalizeDecimalToken(String(facts.neverSoldSkuCount)),
-    normalizeDecimalToken(String(facts.negativeStockSkuCount)),
-    normalizeDecimalToken(String(facts.unpricedSkuCount)),
+    normalizeCanonicalAgentDecimal(String(facts.slowDeadSkuCount)),
+    normalizeCanonicalAgentDecimal(String(facts.neverSoldSkuCount)),
+    normalizeCanonicalAgentDecimal(String(facts.negativeStockSkuCount)),
+    normalizeCanonicalAgentDecimal(String(facts.unpricedSkuCount)),
   ]);
   if (facts.stagnantAndDeadSkuCount !== undefined) {
-    counts.add(normalizeDecimalToken(String(facts.stagnantAndDeadSkuCount)));
+    counts.add(normalizeCanonicalAgentDecimal(String(facts.stagnantAndDeadSkuCount)));
   }
   return counts;
 }
 
 function collectGroundedMonthCounts(facts: InventoryHealthCommentaryFacts): Set<string> {
-  return new Set<string>([normalizeDecimalToken(String(facts.unclosedMonthCount))]);
+  return new Set<string>([normalizeCanonicalAgentDecimal(String(facts.unclosedMonthCount))]);
 }
 
 function collectGroundedNumbers(facts: InventoryHealthCommentaryFacts): Set<string> {
@@ -232,7 +231,7 @@ function collectGroundedNumbers(facts: InventoryHealthCommentaryFacts): Set<stri
     if (value === null || value === undefined) return;
     const str = String(value).trim();
     if (!str) return;
-    grounded.add(normalizeDecimalToken(str));
+    grounded.add(normalizeCanonicalAgentDecimal(str));
   };
 
   for (const vnd of collectGroundedVndAmounts(facts)) grounded.add(vnd);
@@ -257,10 +256,11 @@ function checkCurrencyMatches(
   text: string,
   groundedVnd: Set<string>,
   currency: string,
+  language: 'vi' | 'en',
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
   for (const { isNeg, raw } of extractActiveCurrencyAmounts(text, currency)) {
     if (isNeg) return 'NEGATIVE';
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (!groundedVnd.has(normalized)) return 'UNGROUNDED_NUMBER';
   }
   return null;
@@ -270,18 +270,23 @@ function hasUngroundedUnit(text: string, re: RegExp, allowed: Set<string>): bool
   for (const match of text.matchAll(re)) {
     const raw = match[1];
     if (!raw) continue;
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw);
     if (!allowed.has(normalized)) return true;
   }
   return false;
 }
 
-function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
+function hasUngroundedNumber(
+  text: string,
+  grounded: Set<string>,
+  currency: string,
+  language: 'vi' | 'en',
+): boolean {
   const withoutAccountCitations = text.replace(ALLOWED_ACCOUNT_CITATION_RE, ' ');
   const matches = withoutAccountCitations.match(ALL_NUMBERS_RE);
   if (!matches) return false;
   for (const raw of matches) {
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (grounded.has(normalized)) continue;
     return true;
   }
@@ -540,7 +545,7 @@ export function inventoryHealthCommentaryInstructions(
 
 export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentaryFacts): string {
   const currency = normalizeAgentCurrency(facts.currency);
-  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeDecimalToken;
+  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeCanonicalAgentDecimal;
   return [
     'Aggregate PII-free inventory capital health metrics:',
     ...(currency !== 'VND' ? [`currency=${currency}`] : []),
@@ -646,7 +651,7 @@ export function checkInventoryHealthCommentaryOutput(
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { kind: 'none', code: 'PROMISE' };
 
   const groundedVnd = collectGroundedVndAmounts(facts);
-  const currencyIssue = checkCurrencyMatches(normalized, groundedVnd, currency);
+  const currencyIssue = checkCurrencyMatches(normalized, groundedVnd, currency, facts.language);
   if (currencyIssue !== null) return { kind: 'none', code: currencyIssue };
 
   const groundedPct = collectGroundedPercentages(facts);
@@ -666,7 +671,7 @@ export function checkInventoryHealthCommentaryOutput(
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
   const grounded = collectGroundedNumbers(facts);
-  if (hasUngroundedNumber(normalized, grounded)) {
+  if (hasUngroundedNumber(normalized, grounded, currency, facts.language)) {
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
 

@@ -712,8 +712,10 @@ async function insertHumanTask(
     assigneePositionId: string | null;
     due: string | null;
     checklist?: readonly TaskChecklistStep[];
+    status?: 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
     sourceRef: Record<string, unknown> | null;
     tainted: boolean;
+    suppressCreatedEvent?: boolean;
   },
 ): Promise<{ taskId: string }> {
   if (input.assigneePositionId) {
@@ -727,6 +729,7 @@ async function insertHumanTask(
       title: input.title,
       description: input.description,
       assignee_position_id: input.assigneePositionId,
+      ...(input.status !== undefined ? { status: input.status } : {}),
       source: 'human',
       source_ref: input.sourceRef === null ? null : JSON.stringify(input.sourceRef),
       created_by_type: 'user',
@@ -736,8 +739,12 @@ async function insertHumanTask(
     })
     .returning(['id', 'tainted', 'request_depth'])
     .executeTakeFirstOrThrow();
-  await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
-  await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  if (input.status !== 'done') {
+    await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+  }
+  if (!input.suppressCreatedEvent) {
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  }
   return { taskId: task.id };
 }
 
@@ -964,6 +971,62 @@ export const createTaskFromTemplate = defineCommand({
       tainted: input.tainted,
     });
     ctx.audit({ taskId: created.taskId, templateId: input.templateId, tainted: input.tainted });
+    return created;
+  },
+});
+
+// Tasks imported from an external tool or file (#11625): projects.project.import invokes this via ctx.run inside
+// its atomic transaction. Every imported task is unconditionally marked `tainted: true` because its text originated
+// outside Ludy, and audit records IDs/status only (zero PII). Human browser sessions only; zero RPC route exposes this.
+export const createTaskFromImport = defineCommand({
+  name: 'kernel.task.create_from_import',
+  input: z.strictObject({
+    title: zTaskTitle,
+    description: z.string().max(10000).nullable(),
+    assigneePositionId: zId.nullable(),
+    due: z.iso.datetime({ offset: true }).nullable(),
+    checklist: zTaskChecklist.default([]),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).default('todo'),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input) => {
+    if (
+      ctx.actor.type !== 'user' ||
+      ctx.actor.mcp !== undefined ||
+      ctx.actor.extension !== undefined ||
+      ctx.actor.bot !== undefined ||
+      ctx.agent !== null ||
+      ctx.memberVy !== null ||
+      Boolean(ctx.memberBriefing)
+    ) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng trên trình duyệt mới nhập công việc được');
+    }
+    const created = await insertHumanTask(ctx, {
+      title: input.title,
+      description: input.description,
+      assigneePositionId: input.assigneePositionId,
+      due: input.due,
+      checklist: input.checklist,
+      status: input.status,
+      // Kernel-owned provenance marker: importedDone marks historically completed tasks so HR
+      // completion reports and delivery lead-time analytics never credit import-time timestamps.
+      sourceRef:
+        input.status === 'done'
+          ? { type: 'projects.import', importedDone: true }
+          : { type: 'projects.import' },
+      tainted: true,
+      // Suppress per-task kernel.task.created notifications during bulk migration import so importing
+      // up to 200 tasks does not flood assignees or org owners; projects.project.imported summarizes the batch.
+      suppressCreatedEvent: true,
+    });
+    ctx.audit({
+      taskId: created.taskId,
+      positionId: input.assigneePositionId,
+      status: input.status,
+      tainted: true,
+    });
     return created;
   },
 });
@@ -2671,6 +2734,7 @@ export const agentCommands = [
   createTaskFromNote,
   createTaskFromSource,
   createTaskFromTemplate,
+  createTaskFromImport,
   createTaskFromRoadmap,
   createTaskFromTriage,
   roadmapOtpCleanup,

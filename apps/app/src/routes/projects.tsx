@@ -233,6 +233,11 @@ const LazyProjectTemplateDialog = lazy(() =>
     default: m.ProjectTemplateDialog,
   })),
 );
+const LazyProjectImportDialog = lazy(() =>
+  import('../components/projects/project-import-dialog.tsx').then((m) => ({
+    default: m.ProjectImportDialog,
+  })),
+);
 const LazyProjectCrmKickoffPickerDialog = lazy(() =>
   import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
     default: m.ProjectCrmKickoffPickerDialog,
@@ -641,6 +646,7 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
   const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
@@ -814,6 +820,15 @@ export function ProjectsPage() {
                       {t('crmKickoff.openPickerBtn')}
                     </Button>
                   )}
+                  <Button
+                    variant="outline"
+                    className="min-h-11 md:min-h-9"
+                    onClick={() => setImportOpen(true)}
+                    data-testid="projects-import-button"
+                  >
+                    <ProjectIcon name="upload" />
+                    {t('import.openButton')}
+                  </Button>
                   <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
                     <ProjectIcon name="template" />
                     {t('createFromTemplate')}
@@ -979,6 +994,19 @@ export function ProjectsPage() {
                 open={crmKickoffOpen}
                 onOpenChange={setCrmKickoffOpen}
                 slug={slug}
+              />
+            </Suspense>
+          )}
+
+          {importOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectImportDialog
+                open={importOpen}
+                onOpenChange={setImportOpen}
+                mode="new"
+                onImported={(result) => {
+                  void navigate({ to: '/$slug/projects/$id', params: { slug, id: result.projectId } });
+                }}
               />
             </Suspense>
           )}
@@ -1669,6 +1697,7 @@ export function ProjectDetailView({
   const [attachOpen, setAttachOpen] = useState(false);
   const [proposeSourceOpen, setProposeSourceOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
@@ -1877,6 +1906,7 @@ export function ProjectDetailView({
       attachOpen ||
       proposeSourceOpen ||
       saveTemplateOpen ||
+      importOpen ||
       columnsOpen ||
       labelsOpen ||
       milestonesOpen ||
@@ -1903,6 +1933,7 @@ export function ProjectDetailView({
     attachOpen,
     proposeSourceOpen,
     saveTemplateOpen,
+    importOpen,
     columnsOpen,
     labelsOpen,
     milestonesOpen,
@@ -4252,6 +4283,9 @@ export function ProjectDetailView({
             showExportCsv={true}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
+            onOpenImport={
+              project.canWrite && project.status !== 'archived' ? () => setImportOpen(true) : undefined
+            }
             searchInputRef={inlineSearchRef}
             disableBuiltInSearchShortcut
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -5762,6 +5796,17 @@ export function ProjectDetailView({
             projectId={project.id}
             initialName={project.name}
             initialDescription={project.description}
+          />
+        </Suspense>
+      )}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectImportDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            mode="existing"
+            targetProjectId={project.id}
+            targetProjectName={project.name}
           />
         </Suspense>
       )}

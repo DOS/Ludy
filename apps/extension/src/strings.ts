@@ -607,14 +607,40 @@ const MAX_NAVIGATOR_LANGUAGES = 64;
 function hasControlOrBidi(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+      if (
+        (codePoint >= 0xe0000 && codePoint <= 0xe007f) ||
+        (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
+      ) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
     if (
       code <= 0x1f ||
       (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x034f ||
       code === 0x061c ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
+      code === 0x115f ||
+      code === 0x1160 ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0x2800 ||
+      code === 0x3164 ||
+      (code >= 0xfe00 && code <= 0xfe0f) ||
+      code === 0xfeff ||
+      code === 0xffa0
     ) {
       return true;
     }
@@ -638,8 +664,14 @@ export interface BrowserLanguageEnv {
   readonly navigator?: unknown;
 }
 
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+function validLanguageCandidate(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_LANGUAGE_TAG_LENGTH) {
+    return undefined;
+  }
+  if (value.trim() === '' || hasControlOrBidi(value)) {
+    return undefined;
+  }
+  return value;
 }
 
 function readChromeGlobal(): unknown {
@@ -662,7 +694,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
       if (typeof i18n === 'object' && i18n !== null) {
         const getUILanguage: unknown = (i18n as { getUILanguage?: unknown }).getUILanguage;
         if (typeof getUILanguage === 'function') {
-          const candidate = nonEmptyString((getUILanguage as () => unknown).call(i18n));
+          const candidate = validLanguageCandidate((getUILanguage as () => unknown).call(i18n));
           if (candidate !== undefined) return candidate;
         }
       }
@@ -680,7 +712,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
 
   if (typeof navObj === 'object' && navObj !== null) {
     try {
-      const candidate = nonEmptyString((navObj as { language?: unknown }).language);
+      const candidate = validLanguageCandidate((navObj as { language?: unknown }).language);
       if (candidate !== undefined) return candidate;
     } catch {
       // Fall through to navigator.languages when navigator.language is restricted or throws.
@@ -693,7 +725,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
         for (let i = 0; i < limit; i += 1) {
           try {
             if (!Object.hasOwn(langs, i)) continue;
-            const candidate = nonEmptyString(langs[i]);
+            const candidate = validLanguageCandidate(langs[i]);
             if (candidate !== undefined) return candidate;
           } catch {
             // Skip throwing element getters and continue scanning remaining preferences.
