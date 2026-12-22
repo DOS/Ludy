@@ -258,14 +258,19 @@ function foldMonthWeightedAverage(
       }
       const effectivePoolQty = pool.plus(linkedReturnQty);
       const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
+      const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
+      const hasPositiveEffectivePool =
+        effectivePoolQty.greaterThan(0) && effectivePoolVal.greaterThanOrEqualTo(0);
+      const isExactZeroWriteOff =
+        effectivePoolQty.isZero() && effectivePoolVal.isZero() && otherUnvaluedQty.isZero();
       if (
         linkedReturnQty.greaterThan(0) &&
         !hasUnlinkedPositive &&
-        effectivePoolQty.greaterThan(0) &&
-        effectivePoolVal.greaterThanOrEqualTo(0)
+        (hasPositiveEffectivePool || isExactZeroWriteOff)
       ) {
-        const fallbackAvg = effectivePoolVal.dividedBy(effectivePoolQty);
-        const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
+        const fallbackAvg = hasPositiveEffectivePool
+          ? effectivePoolVal.dividedBy(effectivePoolQty)
+          : linkedReturnVal.dividedBy(linkedReturnQty);
         const otherOutQty = otherUnvaluedQty.negated();
         const outValue = otherOutQty.times(fallbackAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
         const closing = {
@@ -426,9 +431,7 @@ function foldMonthMovingAverage(
         runningQty = runningQty.plus(qty);
         runningVal = runningVal.plus(returnVal);
         outVal = outVal.minus(returnVal);
-        if (runningQty.greaterThan(0)) {
-          lastKnownUnitCost = runningVal.dividedBy(runningQty);
-        }
+        lastKnownUnitCost = runningQty.greaterThan(0) ? runningVal.dividedBy(runningQty) : unitCost;
       } else {
         runningQty = runningQty.plus(qty);
       }
@@ -495,7 +498,14 @@ function foldMonthFifo(
   let priorReturnVal = money(0);
   let shortfallQty = money(0);
   let unpricedMove = false;
-  const shortfallEntries: Array<{ moveId: string | null; totalQty: Dec; remaining: Dec; costAcc: Dec }> = [];
+  const shortfallEntries: Array<{
+    moveId: string | null;
+    totalQty: Dec;
+    remaining: Dec;
+    costAcc: Dec;
+    // Value already booked into `inVal` for valued negative adjustments/counts (0 for unvalued issues).
+    alreadyBookedVal: Dec;
+  }> = [];
 
   const queueAverage = (): Dec | null => {
     let q = money(0);
@@ -556,10 +566,18 @@ function foldMonthFifo(
       const avgCoverCost = cost.dividedBy(consumedQty);
       lastKnownUnitCost = avgCoverCost;
       let toAllocate = consumedQty;
+      let bookedOffset = money(0);
       while (toAllocate.greaterThan(0) && shortfallEntries.length > 0) {
         const entry = shortfallEntries[0]!;
         const take = Decimal.min(entry.remaining, toAllocate);
         entry.costAcc = entry.costAcc.plus(take.times(avgCoverCost));
+        if (entry.alreadyBookedVal.greaterThan(0)) {
+          const bookedSlice = take.equals(entry.remaining)
+            ? entry.alreadyBookedVal
+            : take.times(entry.alreadyBookedVal).dividedBy(entry.remaining).toDecimalPlaces(scale);
+          entry.alreadyBookedVal = entry.alreadyBookedVal.minus(bookedSlice);
+          bookedOffset = bookedOffset.plus(bookedSlice);
+        }
         entry.remaining = entry.remaining.minus(take);
         toAllocate = toAllocate.minus(take);
         if (entry.remaining.isZero()) {
@@ -568,6 +586,9 @@ function foldMonthFifo(
           }
           shortfallEntries.shift();
         }
+      }
+      if (!bookedOffset.isZero()) {
+        outVal = outVal.minus(bookedOffset.toDecimalPlaces(scale));
       }
     }
   };
@@ -637,6 +658,7 @@ function foldMonthFifo(
             totalQty: removeQty,
             remaining: removeQty,
             costAcc: money(0),
+            alreadyBookedVal: removeVal.greaterThan(0) ? removeVal : money(0),
           });
         }
       }
@@ -660,6 +682,7 @@ function foldMonthFifo(
           totalQty: issueQty,
           remaining: leftover,
           costAcc: cost,
+          alreadyBookedVal: money(0),
         });
       } else if (consumedQty.greaterThan(0) && move.id) {
         moveUnitCosts.set(move.id, cost.dividedBy(consumedQty));
@@ -737,14 +760,18 @@ function foldMonthFifo(
   // If any intra-month shortfall remained uncovered at month-end, price it with month fallback if available, else mark unpriced.
   if (shortfallQty.greaterThan(0)) {
     if (fallbackAvg !== null) {
-      outVal = outVal.plus(shortfallQty.times(fallbackAvg).toDecimalPlaces(scale));
-      lastKnownUnitCost = fallbackAvg;
+      let bookedOffset = money(0);
       for (const entry of shortfallEntries) {
+        if (entry.alreadyBookedVal.greaterThan(0)) {
+          bookedOffset = bookedOffset.plus(entry.alreadyBookedVal);
+        }
         if (entry.moveId) {
           const totalCost = entry.costAcc.plus(entry.remaining.times(fallbackAvg));
           moveUnitCosts.set(entry.moveId, totalCost.dividedBy(entry.totalQty));
         }
       }
+      outVal = outVal.plus(shortfallQty.times(fallbackAvg).minus(bookedOffset).toDecimalPlaces(scale));
+      lastKnownUnitCost = fallbackAvg;
       shortfallEntries.length = 0;
     } else {
       unpricedMove = true;

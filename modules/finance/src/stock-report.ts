@@ -725,7 +725,10 @@ export const stockCard = defineQuery({
       } else if (
         figures &&
         money(figures.openingQuantity).isZero() &&
-        money(figures.inQuantity).isZero() &&
+        inMonth
+          .filter((m) => m.value !== null && m.source_type !== 'count')
+          .reduce((sum, m) => sum.plus(money(m.quantity)), money('0'))
+          .isZero() &&
         inMonth.some(
           (m) =>
             m.value === null &&

@@ -195,31 +195,69 @@ describe('the cost of a closed month', () => {
       expect(unlinked.unpriced).toHaveLength(1);
     }
 
-    // Weighted-average: return 4 @ 100,000 after exhausted closed month, followed by a confirmed stock-count
-    // shortage (-1 / -100,000, sourceType='count') closes cleanly with closing = 3 @ 300,000 (no STOCK_CLOSE_UNPRICED).
-    const afterCountShortage = closeMonth(
-      [
-        item(
-          'A',
-          [
-            retMove,
-            { id: 'm2-cnt', date: '2026-11-12', quantity: '-1', value: '-100000', sourceType: 'count' },
-          ],
-          { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts },
-        ),
-      ],
-      '2026-11',
-      'monthly_weighted_average',
-    );
-    expect(afterCountShortage.unpriced).toEqual([]);
-    expect(afterCountShortage.items[0]).toMatchObject({
-      inQuantity: '-1',
-      inValue: '-100000',
-      outQuantity: '-4',
-      outValue: '-400000',
-      closingQuantity: '3',
-      closingValue: '300000',
-      unitCost: '100000',
-    });
+    // Same-day return + count shortage AND full count write-off close cleanly across all 3 methods
+    // with zero double-counting under FIFO and zero STOCK_CLOSE_UNPRICED under weighted average.
+    for (const method of ['monthly_weighted_average', 'moving_average', 'fifo'] as const) {
+      const sameDayPartialCount = closeMonth(
+        [
+          item(
+            'A',
+            [
+              retMove,
+              { id: 'm2-cnt-same', date: '2026-11-05', quantity: '-1', value: '-100000', sourceType: 'count' },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts },
+          ),
+        ],
+        '2026-11',
+        method,
+      );
+      expect(sameDayPartialCount.unpriced).toEqual([]);
+      expect(sameDayPartialCount.items[0]).toMatchObject({
+        inQuantity: '-1',
+        inValue: '-100000',
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '3',
+        closingValue: '300000',
+        unitCost: '100000',
+      });
+      if (method === 'fifo') {
+        expect(sameDayPartialCount.items[0]?.layers).toEqual([
+          {
+            sourceDate: '2026-11-05',
+            sourceMoveId: 'm2-ret-a',
+            remainingQuantity: '3',
+            unitCost: '100000',
+            remainingValue: '300000',
+          },
+        ]);
+      }
+
+      const fullCountWriteOff = closeMonth(
+        [
+          item(
+            'A',
+            [
+              retMove,
+              { id: 'm2-cnt-full', date: '2026-11-05', quantity: '-4', value: '-400000', sourceType: 'count' },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts },
+          ),
+        ],
+        '2026-11',
+        method,
+      );
+      expect(fullCountWriteOff.unpriced).toEqual([]);
+      expect(fullCountWriteOff.items[0]).toMatchObject({
+        inQuantity: '-4',
+        inValue: '-400000',
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '0',
+        closingValue: '0',
+        unitCost: '100000',
+      });
+    }
   });
 });
