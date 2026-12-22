@@ -13318,6 +13318,8 @@ export function createRpcHandler(
       listTemplates: os.projects.listTemplates.handler(projectsQuery('projects.template.list')),
       createTemplate: os.projects.createTemplate.handler(projectsCommand('projects.template.create')),
       archiveTemplate: os.projects.archiveTemplate.handler(projectsCommand('projects.template.archive')),
+      importSeats: os.projects.importSeats.handler(projectsQuery('projects.import.seats')),
+      importProject: os.projects.importProject.handler(projectsCommand('projects.project.import')),
       createFromTemplate: os.projects.createFromTemplate.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
