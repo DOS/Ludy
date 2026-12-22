@@ -3235,6 +3235,7 @@ export function NotesPage() {
       prevQaSlugRef.current = slug;
       setKnowledgeQaOpen(search.askVy === '1');
       setKnowledgeQaInitialQuestion(search.askVy === '1' && search.askQ ? search.askQ : '');
+      setVoiceCaptureOpen(false);
     }
     if (search.askVy === '1') {
       if (search.askQ) {

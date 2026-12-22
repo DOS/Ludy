@@ -818,6 +818,209 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     });
   });
 
+  it('preserves AI taint after editing an @Vy draft + modifying transcript and disables Append mode for AI drafts', async () => {
+    testState.proposeSpy.mockResolvedValue({
+      source: 'ai',
+      fallbackReason: null,
+      proposal: {
+        detectedFormat: 'txt',
+        title: 'Bản đề xuất từ Vy',
+        summary: 'Tóm tắt do AI tạo.',
+        bullets: ['Ý chính 1'],
+        decisions: [],
+        speakers: [],
+        actionItems: [],
+      },
+    });
+    testState.noteCreateSpy.mockResolvedValue({ noteId: CREATED_NOTE_ID, revision: 1 });
+
+    const { container } = await mount(
+      <NoteVoiceCaptureDialog
+        open
+        onOpenChange={vi.fn()}
+        slug="org-a"
+        notebooks={[]}
+        activeNote={{
+          id: ACTIVE_NOTE_ID,
+          title: 'Ghi chú hiện tại',
+          revision: 2,
+          body: 'Nội dung gốc',
+          editable: true,
+        }}
+      />,
+      'vi',
+    );
+
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Bản ghi gốc ban đầu.');
+    });
+    // Start in append mode before structuring with @Vy.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-mode-append"]'));
+    });
+    expect(container.querySelector('[data-testid="note-voice-mode-append"]')?.getAttribute('aria-pressed')).toBe('true');
+
+    // Run @Vy structuring: append mode must disable and switch back to create to preserve AI taint.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-vy-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="note-voice-mode-append"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="note-voice-mode-create"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-testid="note-voice-append-ai-notice"]')).not.toBeNull();
+
+    // Edit 1 character in the AI-populated body, then tweak the transcript -> AI taint must NOT be stripped.
+    const bodyEl = container.querySelector('[data-testid="note-voice-body-input"]')!;
+    await act(async () => {
+      setFieldValue(bodyEl, `${bodyEl.value}!`);
+    });
+    await act(async () => {
+      setFieldValue(
+        container.querySelector('[data-testid="note-voice-transcript"]')!,
+        'Bản ghi gốc ban đầu. Thêm câu mới.',
+      );
+    });
+
+    expect(container.querySelector('[data-testid="note-voice-proposal-surface"]')?.getAttribute('data-source')).toBe(
+      'ai',
+    );
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-save-btn"]')?.disabled).toBe(true);
+
+    // Choose "Keep my edits" (still retains edited AI body) and save -> must create with tainted: true, never update.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-sync-keep-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="note-voice-save-btn"]')?.disabled).toBe(false);
+
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteUpdateSpy).not.toHaveBeenCalled();
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    expect(testState.noteCreateSpy.mock.calls[0]![0].tainted).toBe(true);
+  });
+
+  it('prevents silent speech loss on dictate -> edit body -> resume dictation -> sync append -> save', async () => {
+    domHarness.installScopedDom();
+    const { instances } = installFakeSpeechRecognition();
+    testState.noteCreateSpy.mockResolvedValue({ noteId: CREATED_NOTE_ID, revision: 1 });
+
+    const container = new FakeDomNode(1, 'div');
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrap(<NoteVoiceCaptureDialog open onOpenChange={vi.fn()} slug="org-a" notebooks={[]} />, 'vi'));
+    });
+
+    const recordBtn = container.querySelector('[data-testid="note-voice-record-btn"]');
+    // 1. Dictate first sentence
+    await act(async () => {
+      clickNode(recordBtn);
+    });
+    await act(async () => {
+      instances[0]!.onresult?.({
+        results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Gửi bao giá khách.' } } },
+      });
+    });
+    // 2. Stop and fix typo in body
+    await act(async () => {
+      clickNode(recordBtn);
+    });
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-body-input"]')!, 'Gửi báo giá khách.');
+    });
+    // 3. Resume dictation with a second sentence
+    await act(async () => {
+      clickNode(recordBtn);
+    });
+    await act(async () => {
+      instances[1]!.onresult?.({
+        results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Gọi xác nhận lúc 5 giờ.' } } },
+      });
+    });
+    await act(async () => {
+      clickNode(recordBtn);
+    });
+
+    // Save is blocked with a clear sync banner until user chooses how to merge new speech.
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-save-btn"]')?.disabled).toBe(true);
+
+    // Append new speech into the manually corrected body and save.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-sync-append-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-body-input"]')?.value).toContain('Gửi báo giá khách.');
+    expect(container.querySelector('[data-testid="note-voice-body-input"]')?.value).toContain(
+      'Gọi xác nhận lúc 5 giờ.',
+    );
+
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    const savedBody = String(testState.noteCreateSpy.mock.calls[0]![0].body);
+    expect(savedBody).toContain('Gửi báo giá khách.');
+    expect(savedBody).toContain('Gọi xác nhận lúc 5 giờ.');
+  });
+
+  it('avoids duplicating an appended section when retrying after a dropped update response', async () => {
+    const expectedCombined = 'Nội dung cũ\n\n---\n\n## Ghi chú bổ sung\n\nGhi chú bổ sung.';
+    testState.noteGetSpy
+      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 3, body: 'Nội dung cũ' })
+      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 4, body: expectedCombined });
+    testState.noteUpdateSpy.mockRejectedValueOnce(new Error('Dropped response after commit'));
+
+    const onSaved = vi.fn();
+    const { container } = await mount(
+      <NoteVoiceCaptureDialog
+        open
+        onOpenChange={vi.fn()}
+        slug="org-a"
+        notebooks={[]}
+        activeNote={{
+          id: ACTIVE_NOTE_ID,
+          title: 'Ghi chú đang mở',
+          revision: 3,
+          body: 'Nội dung cũ',
+          editable: true,
+        }}
+        onSaved={onSaved}
+      />,
+      'vi',
+    );
+
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Ghi chú bổ sung.');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-mode-append"]'));
+    });
+
+    // First attempt calls notes.update and gets a dropped-response error.
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="note-voice-save-error"]')).not.toBeNull();
+
+    // Retry sees latest server body already matches combinedBody at revision 4 -> succeeds without a 2nd update.
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteGetSpy).toHaveBeenCalledTimes(2);
+    expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith({
+      mode: 'append',
+      noteId: ACTIVE_NOTE_ID,
+      visibility: 'private',
+      notebookId: null,
+    });
+  });
+
   it('maintains VI/EN parity, SSR rendering, Vy-only wording, semantic tokens, and Notes toolbar mounting', () => {
     const viVoice = viMessages.notes.voiceCapture;
     const enVoice = en.notes.voiceCapture;

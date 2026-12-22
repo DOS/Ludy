@@ -104,6 +104,17 @@ export interface NoteVoiceCaptureDialogProps {
 type VoiceSaveMode = 'create' | 'append';
 type VoiceBlockedReason = 'off' | 'noModel' | 'forbidden' | 'paused' | 'budget';
 
+interface AiProvenanceState {
+  title: boolean;
+  body: boolean;
+}
+
+interface AppendAttemptState {
+  signature: string;
+  baseRevision: number;
+  combinedBody: string;
+}
+
 function resolveVoiceBlockedReason(
   status: NoteVyStatus | undefined,
   aiStatus: AiAvailabilityStatus,
@@ -185,6 +196,17 @@ function deriveVoiceTitleHint(rawTranscript: string, language: TranscriptLanguag
   const sliced = sliceSurrogateSafe(candidate, maxTitleHint).trimEnd();
   const lastSpace = sliced.lastIndexOf(' ');
   return lastSpace >= 16 ? sliced.slice(0, lastSpace).trimEnd() : sliced;
+}
+
+function extractTranscriptDelta(previousTranscript: string, currentTranscript: string): string {
+  const prev = previousTranscript.trim();
+  const curr = currentTranscript.trim();
+  if (!curr) return '';
+  if (!prev) return curr;
+  if (curr.startsWith(prev)) {
+    return curr.slice(prev.length).trim();
+  }
+  return curr;
 }
 
 /** Formats a deterministic or @Vy-structured voice capture into clean Markdown bounded by NOTE_BODY_MAX. */
@@ -330,14 +352,22 @@ export function NoteVoiceCaptureDialog({
   const [rawTranscript, setRawTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
 
-  const [source, setSource] = useState<'deterministic' | 'ai'>('deterministic');
+  // Track AI provenance independently per field so editing + transcript changes can never strip taint.
+  const [aiProvenance, setAiProvenance] = useState<AiProvenanceState>({ title: false, body: false });
+  const aiProvenanceRef = useRef<AiProvenanceState>(aiProvenance);
+  aiProvenanceRef.current = aiProvenance;
+  const hasAiContent = aiProvenance.title || aiProvenance.body;
+  const source: 'deterministic' | 'ai' = hasAiContent ? 'ai' : 'deterministic';
+
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [decisionCount, setDecisionCount] = useState(0);
   const [actionItemCount, setActionItemCount] = useState(0);
+  const [draftOutOfSync, setDraftOutOfSync] = useState(false);
 
   const canAppendActive = Boolean(activeNote && activeNote.editable);
+  const canAppendCurrentDraft = canAppendActive && !hasAiContent;
   const [saveMode, setSaveMode] = useState<VoiceSaveMode>('create');
   const [visibility, setVisibility] = useState<NoteVisibility>('private');
   const [notebookId, setNotebookId] = useState('');
@@ -353,34 +383,61 @@ export function NoteVoiceCaptureDialog({
   const draftVersionRef = useRef(0);
   const titleDirtyRef = useRef(false);
   const bodyDirtyRef = useRef(false);
+  const transcriptAtBodySyncRef = useRef('');
+  const rawTranscriptRef = useRef('');
+  rawTranscriptRef.current = rawTranscript;
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
   const wasOpenRef = useRef(false);
   const prevSlugRef = useRef(slug);
   const submittingRef = useRef(false);
   const noteCreateKeyRef = useRef<TranscriptIdempotencyEntry | null>(null);
+  const appendAttemptRef = useRef<AppendAttemptState | null>(null);
   const transcriptRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
+  const updateAiProvenance = (next: AiProvenanceState) => {
+    aiProvenanceRef.current = next;
+    setAiProvenance(next);
+  };
+
   const applyDeterministicDraft = (nextTranscript: string, lang: TranscriptLanguage) => {
     const trimmed = nextTranscript.trim();
+    const prevProv = aiProvenanceRef.current;
+    const nextAiTitle = titleDirtyRef.current ? prevProv.title : false;
+    const nextAiBody = bodyDirtyRef.current ? prevProv.body : false;
+    updateAiProvenance({ title: nextAiTitle, body: nextAiBody });
+
     if (!trimmed) {
-      setSource('deterministic');
       setFallbackReason(null);
-      setDecisionCount(0);
-      setActionItemCount(0);
+      if (!bodyDirtyRef.current) {
+        setDecisionCount(0);
+        setActionItemCount(0);
+        setBody('');
+        transcriptAtBodySyncRef.current = '';
+        setDraftOutOfSync(false);
+      } else {
+        setDraftOutOfSync(transcriptAtBodySyncRef.current.trim().length > 0);
+      }
       if (!titleDirtyRef.current) setTitle('');
-      if (!bodyDirtyRef.current) setBody('');
       return;
     }
+
     const todayIso = zonedDate(browserTimeZone(), Date.now());
     const draft = buildVoiceNoteDeterministicDraft(trimmed, lang, todayIso);
-    setSource('deterministic');
     setFallbackReason(null);
-    setDecisionCount(draft.decisions.length);
-    setActionItemCount(draft.actionItems.length);
-    if (!titleDirtyRef.current) setTitle(draft.title);
-    if (!bodyDirtyRef.current) setBody(draft.body);
+    if (!titleDirtyRef.current) {
+      setTitle(draft.title);
+    }
+    if (!bodyDirtyRef.current) {
+      setBody(draft.body);
+      setDecisionCount(draft.decisions.length);
+      setActionItemCount(draft.actionItems.length);
+      transcriptAtBodySyncRef.current = nextTranscript;
+      setDraftOutOfSync(false);
+    } else if (trimmed !== transcriptAtBodySyncRef.current.trim()) {
+      setDraftOutOfSync(true);
+    }
   };
 
   const applyDeterministicRef = useRef(applyDeterministicDraft);
@@ -446,7 +503,7 @@ export function NoteVoiceCaptureDialog({
         language,
         fromAi: true,
       });
-      setSource('ai');
+      updateAiProvenance({ title: true, body: true });
       setFallbackReason(null);
       setTitle(res.proposal.title);
       setBody(formattedBody);
@@ -454,7 +511,10 @@ export function NoteVoiceCaptureDialog({
       setActionItemCount(res.proposal.actionItems.length);
       titleDirtyRef.current = false;
       bodyDirtyRef.current = false;
+      transcriptAtBodySyncRef.current = transcript;
+      setDraftOutOfSync(false);
       noteCreateKeyRef.current = null;
+      appendAttemptRef.current = null;
       setStructureError(null);
       setValidationError(null);
     },
@@ -486,18 +546,41 @@ export function NoteVoiceCaptureDialog({
       targetActiveNoteId: string | null;
     }) => {
       const api = clientForOrg(vars.originSlug);
-      if (vars.mode === 'append' && vars.targetActiveNoteId) {
+      const isStale = () =>
+        vars.sessionId !== activeSessionRef.current ||
+        !isSameOrgContext(vars.originSlug, activeSlugRef) ||
+        getCacheEpoch(queryClient) !== vars.originEpoch;
+
+      if (vars.mode === 'append' && vars.targetActiveNoteId && !vars.payloadTainted) {
         if (beforeAppend) {
           await beforeAppend();
         }
-        if (
-          vars.sessionId !== activeSessionRef.current ||
-          !isSameOrgContext(vars.originSlug, activeSlugRef) ||
-          getCacheEpoch(queryClient) !== vars.originEpoch
-        ) {
+        if (isStale()) {
           return { ...vars, aborted: true as const, noteId: vars.targetActiveNoteId };
         }
         const latest = await api.notes.get({ noteId: vars.targetActiveNoteId });
+        if (isStale()) {
+          return { ...vars, aborted: true as const, noteId: vars.targetActiveNoteId };
+        }
+
+        const attemptSignature = JSON.stringify({
+          sessionId: vars.sessionId,
+          slug: vars.originSlug,
+          noteId: vars.targetActiveNoteId,
+          title: vars.payloadTitle,
+          body: vars.payloadBody,
+        });
+        const prevAttempt = appendAttemptRef.current;
+        // If a prior retry committed on the server before a dropped response, avoid appending a duplicate section.
+        if (
+          prevAttempt &&
+          prevAttempt.signature === attemptSignature &&
+          latest.revision > prevAttempt.baseRevision &&
+          latest.body === prevAttempt.combinedBody
+        ) {
+          return { ...vars, aborted: false as const, noteId: vars.targetActiveNoteId };
+        }
+
         const heading = vars.payloadTitle ? `## ${vars.payloadTitle}\n\n` : '';
         const appendChunk = `${heading}${vars.payloadBody}`;
         const existing = latest.body.trimEnd();
@@ -505,6 +588,11 @@ export function NoteVoiceCaptureDialog({
         if (combinedBody.length > NOTE_BODY_MAX) {
           throw new Error('APPEND_BODY_TOO_LONG');
         }
+        appendAttemptRef.current = {
+          signature: attemptSignature,
+          baseRevision: latest.revision,
+          combinedBody,
+        };
         await api.notes.update({
           noteId: vars.targetActiveNoteId,
           revision: latest.revision,
@@ -554,20 +642,22 @@ export function NoteVoiceCaptureDialog({
       ) {
         return;
       }
+      toast(res.mode === 'append' ? t('appendedToast') : t('createdToast', { title: res.payloadTitle }), 'success');
       if (res.sessionId === activeSessionRef.current) {
         noteCreateKeyRef.current = null;
+        appendAttemptRef.current = null;
         onOpenChange(false);
+        onSaved?.({
+          mode: res.mode,
+          noteId: res.noteId,
+          visibility: res.payloadVisibility,
+          notebookId: res.payloadNotebookId,
+        });
       }
-      toast(res.mode === 'append' ? t('appendedToast') : t('createdToast', { title: res.payloadTitle }), 'success');
-      onSaved?.({
-        mode: res.mode,
-        noteId: res.noteId,
-        visibility: res.payloadVisibility,
-        notebookId: res.payloadNotebookId,
-      });
     },
     onError: (err: unknown, vars) => {
       if (
+        vars.sessionId !== activeSessionRef.current ||
         !isSameOrgContext(vars.originSlug, activeSlugRef) ||
         getCacheEpoch(queryClient) !== vars.originEpoch
       ) {
@@ -579,8 +669,10 @@ export function NoteVoiceCaptureDialog({
       }
       setSaveError(errorMessage(err));
     },
-    onSettled: () => {
-      submittingRef.current = false;
+    onSettled: (_data, _err, vars) => {
+      if (vars.sessionId === activeSessionRef.current) {
+        submittingRef.current = false;
+      }
     },
   });
 
@@ -596,8 +688,10 @@ export function NoteVoiceCaptureDialog({
       draftVersionRef.current = 0;
       titleDirtyRef.current = false;
       bodyDirtyRef.current = false;
+      transcriptAtBodySyncRef.current = '';
       submittingRef.current = false;
       noteCreateKeyRef.current = null;
+      appendAttemptRef.current = null;
       sessionRef.current?.dispose();
       sessionRef.current = null;
 
@@ -605,12 +699,13 @@ export function NoteVoiceCaptureDialog({
       setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
       setRawTranscript('');
       setInterimText('');
-      setSource('deterministic');
+      updateAiProvenance({ title: false, body: false });
       setFallbackReason(null);
       setTitle('');
       setBody('');
       setDecisionCount(0);
       setActionItemCount(0);
+      setDraftOutOfSync(false);
       setSaveMode('create');
       setVisibility('private');
       const compatible = filterNotebooksForVisibility(notebooks, 'private');
@@ -635,16 +730,18 @@ export function NoteVoiceCaptureDialog({
     wasOpenRef.current = open;
   }, [open, slug, uiLanguage, notebooks, defaultNotebookId, resetPropose, resetSave]);
 
-  // If the active note becomes unavailable while open, fall back cleanly to create mode.
+  // If the active note becomes unavailable or draft gains AI provenance, fall back cleanly to create mode.
   useEffect(() => {
-    if (!canAppendActive && saveMode === 'append') {
+    if (!canAppendCurrentDraft && saveMode === 'append') {
       setSaveMode('create');
     }
-  }, [canAppendActive, saveMode]);
+  }, [canAppendCurrentDraft, saveMode]);
 
-  // Dispose Web Speech recognition cleanly on unmount.
+  // Dispose Web Speech recognition and fence any in-flight callbacks cleanly on unmount.
   useEffect(() => {
     return () => {
+      activeSessionRef.current += 1;
+      submittingRef.current = false;
       sessionRef.current?.dispose();
       sessionRef.current = null;
     };
@@ -741,6 +838,7 @@ export function NoteVoiceCaptureDialog({
         const clipped = sliceSurrogateSafe(combinedTranscript, NOTE_TRANSCRIPT_MAX_CHARS);
         draftVersionRef.current += 1;
         noteCreateKeyRef.current = null;
+        appendAttemptRef.current = null;
         setInterimText(interimTranscript);
         setRawTranscript(clipped);
         setStructureError(null);
@@ -756,6 +854,7 @@ export function NoteVoiceCaptureDialog({
     const clipped = sliceSurrogateSafe(nextRaw, NOTE_TRANSCRIPT_MAX_CHARS);
     draftVersionRef.current += 1;
     noteCreateKeyRef.current = null;
+    appendAttemptRef.current = null;
     setRawTranscript(clipped);
     setStructureError(null);
     setValidationError(null);
@@ -763,14 +862,50 @@ export function NoteVoiceCaptureDialog({
     applyDeterministicRef.current(clipped, captureLanguage);
   };
 
+  const handleSyncAppendNewSpeech = () => {
+    if (isListening || isBusy) return;
+    const delta = extractTranscriptDelta(transcriptAtBodySyncRef.current, rawTranscript);
+    if (delta) {
+      const existing = body.trimEnd();
+      const merged = existing ? `${existing}\n\n${delta}` : delta;
+      setBody(sliceSurrogateSafe(merged, NOTE_BODY_MAX));
+      bodyDirtyRef.current = true;
+    }
+    transcriptAtBodySyncRef.current = rawTranscript;
+    draftVersionRef.current += 1;
+    noteCreateKeyRef.current = null;
+    appendAttemptRef.current = null;
+    setDraftOutOfSync(false);
+    setValidationError(null);
+  };
+
+  const handleSyncReplaceFromTranscript = () => {
+    if (isListening || isBusy) return;
+    titleDirtyRef.current = false;
+    bodyDirtyRef.current = false;
+    draftVersionRef.current += 1;
+    noteCreateKeyRef.current = null;
+    appendAttemptRef.current = null;
+    applyDeterministicRef.current(rawTranscript, captureLanguage);
+    setDraftOutOfSync(false);
+    setValidationError(null);
+  };
+
+  const handleSyncKeepManualEdits = () => {
+    if (isListening || isBusy) return;
+    transcriptAtBodySyncRef.current = rawTranscript;
+    setDraftOutOfSync(false);
+  };
+
   const handleSpeechLangChange = (nextLang: VoiceSpeechLocale) => {
     if (speechLang === nextLang || isListening || isBusy) return;
     const nextCaptureLang: TranscriptLanguage = nextLang === 'en-US' ? 'en' : 'vi';
     draftVersionRef.current += 1;
     noteCreateKeyRef.current = null;
+    appendAttemptRef.current = null;
     setSpeechLang(nextLang);
     setStructureError(null);
-    if (rawTranscript.trim().length > 0 && source === 'deterministic') {
+    if (rawTranscript.trim().length > 0 && !hasAiContent) {
       applyDeterministicRef.current(rawTranscript, nextCaptureLang);
     }
   };
@@ -822,7 +957,7 @@ export function NoteVoiceCaptureDialog({
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submittingRef.current || isBusy || isListening) return;
+    if (submittingRef.current || isBusy || isListening || draftOutOfSync) return;
     setSubmitAttempted(true);
     setValidationError(null);
     setSaveError(null);
@@ -842,7 +977,8 @@ export function NoteVoiceCaptureDialog({
       return;
     }
 
-    if (saveMode === 'create' && !cleanTitle) {
+    const effectiveMode: VoiceSaveMode = saveMode === 'append' && canAppendCurrentDraft ? 'append' : 'create';
+    if (effectiveMode === 'create' && !cleanTitle) {
       setValidationError(t('errors.titleRequired'));
       titleInputRef.current?.focus();
       return;
@@ -858,7 +994,6 @@ export function NoteVoiceCaptureDialog({
       return;
     }
 
-    const effectiveMode: VoiceSaveMode = saveMode === 'append' && canAppendActive ? 'append' : 'create';
     submittingRef.current = true;
     saveMutation.mutate({
       sessionId: activeSessionRef.current,
@@ -869,7 +1004,7 @@ export function NoteVoiceCaptureDialog({
       payloadBody: cleanBody,
       payloadTags: [captureLanguage === 'en' ? 'voice' : 'giong-noi'],
       payloadVisibility: visibility,
-      payloadTainted: source === 'ai',
+      payloadTainted: hasAiContent,
       payloadNotebookId: effectiveNotebookId || null,
       targetActiveNoteId: effectiveMode === 'append' && activeNote ? activeNote.id : null,
     });
@@ -883,9 +1018,10 @@ export function NoteVoiceCaptureDialog({
   const canSave =
     !isListening &&
     !isBusy &&
+    !draftOutOfSync &&
     !isTranscriptOverLimit &&
     (body.trim().length > 0 || rawTranscript.trim().length > 0) &&
-    (saveMode === 'append' || title.trim().length > 0);
+    ((saveMode === 'append' && canAppendCurrentDraft) || title.trim().length > 0);
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
@@ -1008,7 +1144,7 @@ export function NoteVoiceCaptureDialog({
               )}
             </div>
 
-            {/* Explicit on-demand @Vy structuring trigger (ZERO auto-spend on mount) */}
+            {/* Explicit on-demand @Vy structuring trigger (ZERO auto-spend on mount; focusable when blocked) */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <AiActionButton
                 type="button"
@@ -1017,7 +1153,11 @@ export function NoteVoiceCaptureDialog({
                 loading={isStructuring}
                 blockedReason={blockedText}
                 {...(fallbackBannerMessage !== null ? { blockedReasonId: fallbackBannerId } : {})}
-                disabled={isListening || isSaving || rawTranscript.trim().length === 0 || isTranscriptOverLimit}
+                disabled={
+                  isListening ||
+                  isSaving ||
+                  (blockedText === null && (rawTranscript.trim().length === 0 || isTranscriptOverLimit))
+                }
                 onClick={handleStructureWithVy}
                 className="min-h-11 gap-1.5 md:min-h-9"
                 data-testid="note-voice-vy-btn"
@@ -1051,22 +1191,68 @@ export function NoteVoiceCaptureDialog({
 
           {/* 2. Editable Draft Preview inside ProposalSurface + CoworkerAttribution */}
           <ProposalSurface
-            proposed={source === 'ai'}
+            proposed={hasAiContent}
             className="min-w-0 space-y-3"
             data-testid="note-voice-proposal-surface"
             data-source={source}
           >
             <CoworkerAttribution
               coworker="gm"
-              title={source === 'ai' ? t('proposalTitleAi') : t('proposalTitleDeterministic')}
-              badgeLabel={source === 'ai' ? t('aiBadge') : t('deterministicBadge')}
-              badgeVariant={source === 'ai' ? 'proposal' : 'secondary'}
-              tag={source === 'ai' ? 'ai' : null}
-              source={source === 'ai' ? t('proposalSourceAi') : t('proposalSourceDeterministic')}
+              title={hasAiContent ? t('proposalTitleAi') : t('proposalTitleDeterministic')}
+              badgeLabel={hasAiContent ? t('aiBadge') : t('deterministicBadge')}
+              badgeVariant={hasAiContent ? 'proposal' : 'secondary'}
+              tag={hasAiContent ? 'ai' : null}
+              source={hasAiContent ? t('proposalSourceAi') : t('proposalSourceDeterministic')}
               labelTestId="note-voice-coworker-label"
               badgeTestId="note-voice-source-badge"
               sourceTestId="note-voice-source-desc"
             />
+
+            {draftOutOfSync && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="note-voice-sync-banner"
+                className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+              >
+                <p className="font-medium">{t('syncBannerTitle')}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isListening || isBusy}
+                    onClick={handleSyncAppendNewSpeech}
+                    data-testid="note-voice-sync-append-btn"
+                    className="min-h-11 text-xs md:min-h-9"
+                  >
+                    {t('syncAppendBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isListening || isBusy}
+                    onClick={handleSyncReplaceFromTranscript}
+                    data-testid="note-voice-sync-replace-btn"
+                    className="min-h-11 text-xs md:min-h-9"
+                  >
+                    {t('syncReplaceBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isListening || isBusy}
+                    onClick={handleSyncKeepManualEdits}
+                    data-testid="note-voice-sync-keep-btn"
+                    className="min-h-11 text-xs md:min-h-9"
+                  >
+                    {t('syncKeepBtn')}
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {(decisionCount > 0 || actionItemCount > 0) && (
               <div className="flex flex-wrap items-center gap-1.5" data-testid="note-voice-summary-chips">
@@ -1098,10 +1284,15 @@ export function NoteVoiceCaptureDialog({
                   placeholder={t('titlePlaceholder')}
                   aria-invalid={(submitAttempted && saveMode === 'create' && title.trim().length === 0) || undefined}
                   onChange={(e) => {
+                    const nextVal = e.target.value;
                     draftVersionRef.current += 1;
-                    titleDirtyRef.current = e.target.value.trim().length > 0;
+                    titleDirtyRef.current = nextVal.trim().length > 0;
+                    if (nextVal.trim().length === 0 && aiProvenanceRef.current.title) {
+                      updateAiProvenance({ ...aiProvenanceRef.current, title: false });
+                    }
                     noteCreateKeyRef.current = null;
-                    setTitle(e.target.value);
+                    appendAttemptRef.current = null;
+                    setTitle(nextVal);
                     setValidationError(null);
                   }}
                   className="min-h-11 md:min-h-9"
@@ -1120,10 +1311,17 @@ export function NoteVoiceCaptureDialog({
                   disabled={isBusy}
                   placeholder={t('bodyPlaceholder')}
                   onChange={(e) => {
+                    const nextVal = e.target.value;
                     draftVersionRef.current += 1;
-                    bodyDirtyRef.current = e.target.value.trim().length > 0;
+                    bodyDirtyRef.current = nextVal.trim().length > 0;
+                    transcriptAtBodySyncRef.current = rawTranscriptRef.current;
+                    setDraftOutOfSync(false);
+                    if (nextVal.trim().length === 0 && aiProvenanceRef.current.body) {
+                      updateAiProvenance({ ...aiProvenanceRef.current, body: false });
+                    }
                     noteCreateKeyRef.current = null;
-                    setBody(e.target.value);
+                    appendAttemptRef.current = null;
+                    setBody(nextVal);
                     setValidationError(null);
                   }}
                   data-testid="note-voice-body-input"
@@ -1159,8 +1357,9 @@ export function NoteVoiceCaptureDialog({
                     size="sm"
                     variant={saveMode === 'append' ? 'default' : 'outline'}
                     aria-pressed={saveMode === 'append'}
-                    disabled={isBusy}
+                    disabled={isBusy || !canAppendCurrentDraft}
                     onClick={() => {
+                      if (!canAppendCurrentDraft) return;
                       setSaveMode('append');
                       setValidationError(null);
                       setSaveError(null);
@@ -1171,7 +1370,12 @@ export function NoteVoiceCaptureDialog({
                     {t('saveModeAppend')}
                   </Button>
                 </div>
-                {saveMode === 'append' && (
+                {hasAiContent && (
+                  <p role="status" className="text-xs text-muted-foreground" data-testid="note-voice-append-ai-notice">
+                    {t('appendDisabledForAi')}
+                  </p>
+                )}
+                {saveMode === 'append' && canAppendCurrentDraft && (
                   <p className="text-xs text-muted-foreground" data-testid="note-voice-append-target">
                     {t('appendTargetHint', { title: activeNote.title })}
                   </p>
@@ -1265,7 +1469,7 @@ export function NoteVoiceCaptureDialog({
               <span>
                 {isSaving
                   ? t('saving')
-                  : saveMode === 'append'
+                  : saveMode === 'append' && canAppendCurrentDraft
                     ? t('appendButton')
                     : t('saveButton')}
               </span>
