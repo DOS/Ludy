@@ -26,6 +26,7 @@ import {
   governanceCsvFilename,
   isGovernanceEligibleNote,
   lookupNoteMeta,
+  needsSopReapproval,
   type GovernanceRow,
   type GovernanceStatusFilter,
   type NoteAckSummary,
@@ -37,7 +38,7 @@ import { saveText } from '../../lib/notes-export.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshNotes } from '../notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
-import { NoteSopBadge } from './note-sop-controls.tsx';
+import { NoteSopBadge, NoteSopSignoffStamp } from './note-sop-controls.tsx';
 import { SopOnboardingPacksPanel } from './sop-onboarding-packs-panel.tsx';
 import { SopPackInstallerDialog } from './sop-pack-installer-dialog.tsx';
 
@@ -554,15 +555,25 @@ export function NoteGovernanceTable({
                       </TableCell>
 
                       <TableCell className="whitespace-normal">
-                        {note.verifiedByName ? (
-                          <div className="space-y-0.5 text-xs">
-                            <p className="font-medium text-foreground">{note.verifiedByName}</p>
-                            {note.verifiedAt && (
-                              <p className="text-muted-foreground tabular-nums">{f.date(note.verifiedAt)}</p>
+                        {note.verifiedAt ? (
+                          <div className="space-y-1 text-xs">
+                            {note.verifiedByName && <p className="font-medium text-foreground">{note.verifiedByName}</p>}
+                            <p className="text-muted-foreground tabular-nums">{f.date(note.verifiedAt)}</p>
+                            <NoteSopSignoffStamp note={note} compact />
+                            {note.verifiedSignoffNote && (
+                              <p
+                                className="line-clamp-2 max-w-[220px] text-xs text-muted-foreground"
+                                data-testid={`governance-signoff-note-${note.id}`}
+                              >
+                                {note.verifiedSignoffNote}
+                              </p>
                             )}
                           </div>
-                        ) : note.verifiedAt ? (
-                          <span className="text-xs text-muted-foreground tabular-nums">{f.date(note.verifiedAt)}</span>
+                        ) : needsSopReapproval(note) ? (
+                          <Badge variant="warning" className="gap-1" data-testid={`governance-needs-reapproval-${note.id}`}>
+                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0" />
+                            <span>{t('sop.needsReapproval')}</span>
+                          </Badge>
                         ) : (
                           <span className="text-xs text-muted-foreground">{t('governance.unverified')}</span>
                         )}
@@ -635,7 +646,7 @@ export function NoteGovernanceTable({
                               data-testid={`governance-verify-${note.id}`}
                             >
                               <ProjectIcon name="check" className="size-3" />
-                              <span>{t('governance.actions.verify')}</span>
+                              <span>{t('sop.signoffRevButton', { rev: String(note.revision) })}</span>
                             </Button>
                           )}
                           <a
@@ -727,8 +738,28 @@ export function NoteGovernanceTable({
                     </div>
                     <div>
                       <dt className="text-muted-foreground">{t('governance.columns.verifiedBy')}</dt>
-                      <dd className="mt-0.5 text-foreground">
-                        {note.verifiedByName ?? (note.verifiedAt ? f.date(note.verifiedAt) : t('governance.unverified'))}
+                      <dd className="mt-0.5 space-y-1 text-foreground">
+                        {note.verifiedAt ? (
+                          <>
+                            <p>{note.verifiedByName ?? f.date(note.verifiedAt)}</p>
+                            <NoteSopSignoffStamp note={note} compact />
+                            {note.verifiedSignoffNote && (
+                              <p
+                                className="line-clamp-2 text-xs text-muted-foreground"
+                                data-testid={`governance-mobile-signoff-note-${note.id}`}
+                              >
+                                {note.verifiedSignoffNote}
+                              </p>
+                            )}
+                          </>
+                        ) : needsSopReapproval(note) ? (
+                          <Badge variant="warning" className="gap-1" data-testid={`governance-mobile-needs-reapproval-${note.id}`}>
+                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0" />
+                            <span>{t('sop.needsReapproval')}</span>
+                          </Badge>
+                        ) : (
+                          <span>{t('governance.unverified')}</span>
+                        )}
                       </dd>
                     </div>
                     <div>
@@ -793,7 +824,7 @@ export function NoteGovernanceTable({
                         className="min-h-11 flex-1"
                       >
                         <ProjectIcon name="check" className="size-3.5" />
-                        <span>{t('governance.actions.verify')}</span>
+                        <span>{t('sop.signoffRevButton', { rev: String(note.revision) })}</span>
                       </Button>
                     )}
                     <a

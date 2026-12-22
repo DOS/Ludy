@@ -16,6 +16,7 @@ export type NoteSopStatus = (typeof NOTE_SOP_STATUSES)[number];
 export const NOTE_SOP_STATUS_FILTERS = ['draft', 'active', 'archived', 'review_due'] as const;
 export type NoteSopStatusFilter = (typeof NOTE_SOP_STATUS_FILTERS)[number];
 export const NOTE_SOP_REVIEW_CYCLE_DAYS = [90, 180, 365] as const;
+export const NOTE_SOP_SIGNOFF_NOTE_MAX = 300;
 
 const SOP_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -314,6 +315,14 @@ export const zNoteOutgoingLinksInput = z.strictObject({
 export type NoteOutgoingLinksInput = z.input<typeof zNoteOutgoingLinksInput>;
 
 export const zSopReviewDate = z.iso.date();
+export const zSopSignoffNote = z
+  .string()
+  .refine((raw) => !raw.includes('\u0000'), { message: 'signoffNote must not contain NUL bytes' })
+  .transform((raw) => raw.trim())
+  .refine((trimmed) => trimmed.length <= NOTE_SOP_SIGNOFF_NOTE_MAX, {
+    message: `signoffNote must be at most ${NOTE_SOP_SIGNOFF_NOTE_MAX} characters`,
+  })
+  .transform((trimmed) => (trimmed.length === 0 ? null : trimmed));
 
 // A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
 // optionally filed in a notebook, marked as an SOP, and linked to one record at once.
@@ -358,6 +367,7 @@ export const zNoteSetSopStatus = z
     docKind: z.enum(NOTE_DOC_KINDS),
     sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
     reviewDueOn: zSopReviewDate.nullable().optional(),
+    signoffNote: zSopSignoffNote.nullable().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.docKind === 'note') {
@@ -367,8 +377,20 @@ export const zNoteSetSopStatus = z
       if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
         ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn must be null when docKind is note' });
       }
-    } else if (v.sopStatus === null) {
-      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus cannot be null when docKind is sop' });
+      if (v.signoffNote !== undefined && v.signoffNote !== null) {
+        ctx.addIssue({ code: 'custom', path: ['signoffNote'], message: 'signoffNote must be null when docKind is note' });
+      }
+    } else {
+      if (v.sopStatus === null) {
+        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus cannot be null when docKind is sop' });
+      }
+      if (v.signoffNote !== undefined && v.signoffNote !== null && v.sopStatus !== 'active') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['signoffNote'],
+          message: 'signoffNote is only allowed when activating/verifying an SOP',
+        });
+      }
     }
   });
 export type NoteSetSopStatusInput = z.input<typeof zNoteSetSopStatus>;
@@ -590,6 +612,9 @@ export const zNoteSummary = z.object({
   verifiedBy: z.string().nullable().optional(),
   verifiedByName: z.string().nullable().optional(),
   verifiedAt: z.string().nullable().optional(),
+  verifiedRevision: z.number().int().positive().nullable().optional(),
+  verifiedContentSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
+  verifiedSignoffNote: z.string().max(NOTE_SOP_SIGNOFF_NOTE_MAX).nullable().optional(),
   reviewOverdue: z.boolean().optional(),
   title: z.string(),
   tags: z.array(z.string()),
