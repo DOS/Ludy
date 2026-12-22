@@ -1187,7 +1187,6 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
 
     // 8d. KWD 3-decimal line.inputs.set (retroPay, advance) succeeds cleanly.
     await kwOrg.exec(kwOrg.owner, 'hr.payroll.line.inputs.set', {
-      runId: kwRun.runId,
       lineId: kwLine.id,
       inputs: {
         retroPay: '1.234',
@@ -1223,11 +1222,10 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     const vnPdfSheet0 = await vnPdfOrg.query<HrRunSheet>(vnPdfOrg.owner, 'hr.payroll.run.sheet', { runId: vnPdfRun.runId });
     const vnPdfLineId = vnPdfSheet0.lines[0]!.id;
     await vnPdfOrg.exec(vnPdfOrg.owner, 'hr.payroll.line.inputs.set', {
-      runId: vnPdfRun.runId,
       lineId: vnPdfLineId,
       inputs: {
         allowances: [{ label: 'Lunch', amount: '730000', type: 'meal_cash', namedInContract: false }],
-        overtime: [{ dayKind: 'weekday', night: false, hours: '4' }],
+        overtime: [{ dayKind: 'normal_day', night: false, hours: '4' }],
         nightHours: '3',
         expenseReimbursement: '500000',
       },
