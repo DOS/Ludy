@@ -2278,6 +2278,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setVoiceAiStructuring(false);
     setVoiceAiResult(null);
     setVoiceAiError(null);
+  }, []);
+
+  const handleClearVoicePendingRetry = useCallback(() => {
+    voiceConfirmKeyRef.current = null;
     setVoiceHasPendingOnlineRetry(false);
   }, []);
 
@@ -2286,6 +2290,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const seq = ++voiceStructureSeqRef.current;
     voiceStructuringRef.current = true;
     setVoiceAiStructuring(true);
+    setVoiceAiResult(null);
     setVoiceAiError(null);
     try {
       const outcome = await structureVoiceTranscriptOnServer({
@@ -7361,6 +7366,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onSubmitVoiceProjectTask={handleSubmitVoiceProjectTask}
           onSubmitVoiceOnlineTodo={handleSubmitVoiceOnlineTodo}
           onResetVoiceAi={handleResetVoiceAi}
+          onClearVoicePendingRetry={handleClearVoicePendingRetry}
           onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
           onRetryItem={(itemId) => void handleRetryQueuedItem(itemId)}
           onRemoveItem={(itemId) => void handleRemoveQueuedItem(itemId)}

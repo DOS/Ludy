@@ -326,19 +326,35 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(trua.dueTime).toBe('13:00');
     expect(trua.title).toBe('Họp');
 
+    // Overnight rollover for midnight & small hours (00:00..05:59) attached to "đêm"/"tối":
+    // "2h đêm ngày mai" -> night of tomorrow = 2026-12-24 02:00; "12h đêm nay" -> 2026-12-23 00:00
     const dem2h = parseVoiceCaptureTranscript('Chạy batch 2h đêm ngày mai', {
       todayIso: TODAY_ISO,
       locale: 'vi',
     });
-    expect(dem2h.dueOn).toBe('2026-12-23');
+    expect(dem2h.dueOn).toBe('2026-12-24');
     expect(dem2h.dueTime).toBe('02:00');
 
     const dem12h = parseVoiceCaptureTranscript('Khóa sổ 12h đêm ngày mai', {
       todayIso: TODAY_ISO,
       locale: 'vi',
     });
-    expect(dem12h.dueOn).toBe('2026-12-23');
+    expect(dem12h.dueOn).toBe('2026-12-24');
     expect(dem12h.dueTime).toBe('00:00');
+
+    const dem12hNay = parseVoiceCaptureTranscript('Khóa sổ 12h đêm nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(dem12hNay.dueOn).toBe('2026-12-23');
+    expect(dem12hNay.dueTime).toBe('00:00');
+
+    const dem1hNay = parseVoiceCaptureTranscript('Chạy đối soát 1h đêm nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(dem1hNay.dueOn).toBe('2026-12-23');
+    expect(dem1hNay.dueTime).toBe('01:00');
 
     const pronounToi = parseVoiceCaptureTranscript('Lúc 8h tôi gọi khách ngày mai', {
       todayIso: TODAY_ISO,
@@ -470,13 +486,60 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(luongTrungBinh.todoPriority).toBe(4);
     expect(luongTrungBinh.title).toBe('Tính lương trung bình tháng 12');
 
-    // "12h tối mai" resolves to 00:00 (midnight), not 12:00 noon
+    // "12h tối mai" rolls to 2026-12-24 00:00 (end of tomorrow night, not start of tomorrow)
     const midnightToi = parseVoiceCaptureTranscript('Khóa sổ 12h tối mai', {
       todayIso: TODAY_ISO,
       locale: 'vi',
     });
-    expect(midnightToi.dueOn).toBe('2026-12-23');
+    expect(midnightToi.dueOn).toBe('2026-12-24');
     expect(midnightToi.dueTime).toBe('00:00');
+
+    // Half-hour ("rưỡi") and "kém N" times
+    const ruoi = parseVoiceCaptureTranscript('Họp 2 giờ rưỡi chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(ruoi.dueOn).toBe('2026-12-23');
+    expect(ruoi.dueTime).toBe('14:30');
+    expect(ruoi.title).toBe('Họp');
+
+    const kem15 = parseVoiceCaptureTranscript('Họp 3 giờ kém 15 chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(kem15.dueOn).toBe('2026-12-23');
+    expect(kem15.dueTime).toBe('14:45');
+    expect(kem15.title).toBe('Họp');
+
+    // "thứ 3 tuần này" on Tuesday 2026-12-22 keeps today (delta = 0, not +7 days)
+    const thu3ThisWeek = parseVoiceCaptureTranscript('Gửi báo giá thứ 3 tuần này', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu3ThisWeek.dueOn).toBe(TODAY_ISO);
+    expect(thu3ThisWeek.title).toBe('Gửi báo giá');
+
+    // Negated priority phrases must NOT set urgent/high priority or strip words
+    const khongGap = parseVoiceCaptureTranscript('Việc này không gấp', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khongGap.todoPriority).toBe(4);
+    expect(khongGap.title).toBe('Việc này không gấp');
+
+    const notUrgent = parseVoiceCaptureTranscript('Clean up archive not urgent', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(notUrgent.todoPriority).toBe(4);
+    expect(notUrgent.title).toBe('Clean up archive not urgent');
+
+    const khongQuanTrong = parseVoiceCaptureTranscript('Mục này không quan trọng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khongQuanTrong.todoPriority).toBe(4);
+    expect(khongQuanTrong.title).toBe('Mục này không quan trọng');
 
     // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
     const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {

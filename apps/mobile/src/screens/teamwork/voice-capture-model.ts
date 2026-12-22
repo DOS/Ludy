@@ -586,11 +586,15 @@ function dayOfWeekUtc(ymd: string): number {
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
 }
 
-function resolveNextWeekday(todayIso: string, targetDow: number, forceNextWeek: boolean): string {
+function resolveNextWeekday(
+  todayIso: string,
+  targetDow: number,
+  weekMode: 'auto' | 'next' | 'this' = 'auto',
+): string {
   const currentDow = dayOfWeekUtc(todayIso);
   let delta = (targetDow - currentDow + 7) % 7;
-  if (delta === 0) delta = 7;
-  if (forceNextWeek && delta < 7) {
+  if (delta === 0 && weekMode !== 'this') delta = 7;
+  if (weekMode === 'next' && delta < 7) {
     // When user explicitly says "thu 5 tuan sau" / "next thursday", advance to next week's occurrence
     const daysToNextMonday = currentDow === 0 ? 1 : 8 - currentDow;
     const offsetFromMon = targetDow === 0 ? 6 : targetDow - 1;
@@ -632,6 +636,7 @@ function parseDueDateAndTime(
   // 1. Parse optional time first into candidate state, but only strip time from title if a date is also found.
   let workingAfterTime = working;
   let timeHadExplicitPeriod = false;
+  let overnightRollover = false;
   {
     const { folded, map } = foldWithIndexMap(working);
     const workingHasDiacritics = hasNonAsciiChar(working);
@@ -643,12 +648,21 @@ function parseDueDateAndTime(
       dem: /^đêm$/i,
     };
     const durationPrefixRe = /(?:^|[\s,])(?:trong|khoang|mat|het|duoc|for|about|in|after)$/;
-    const timePatterns: RegExp[] = [
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])(?:h|\s+gio)(?:\s*([0-5]\d)(?:\s*phut)?)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
-      /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
+    const timePatterns: ReadonlyArray<{ kind: 'colon' | 'vn' | 'ampm'; re: RegExp }> = [
+      {
+        kind: 'colon',
+        re: /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
+      },
+      {
+        kind: 'vn',
+        re: /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])(?:h|\s+gio)(?:\s*(ruoi|kem\s+([1-5]?\d)|([0-5]\d)(?:\s*phut)?))?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
+      },
+      {
+        kind: 'ampm',
+        re: /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
+      },
     ];
-    for (const re of timePatterns) {
+    for (const { kind, re } of timePatterns) {
       re.lastIndex = 0;
       let m = re.exec(folded);
       let matched = false;
@@ -669,8 +683,35 @@ function parseDueDateAndTime(
         }
 
         let hour = Number(m[1]);
-        const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
-        let period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
+        let minute = 0;
+        let kemMinutes = 0;
+        let period = '';
+
+        if (kind === 'colon') {
+          minute = m[2] ? Number(m[2]) : 0;
+          period = m[3] ?? '';
+        } else if (kind === 'ampm') {
+          period = m[2] ?? '';
+        } else {
+          // kind === 'vn': m[2] = 'ruoi' | 'kem N' | 'MM', m[3] = kem N, m[4] = MM, m[5] = period
+          const sub = m[2] ?? '';
+          if (sub === 'ruoi') {
+            if (workingHasDiacritics && !/(?:^|\s)rưỡi(?=$|[\s,.;!?])/i.test(origFullTime)) {
+              m = re.exec(folded);
+              continue;
+            }
+            minute = 30;
+          } else if (m[3]) {
+            if (workingHasDiacritics && !/(?:^|\s)kém(?=$|[\s,.;!?])/i.test(origFullTime)) {
+              m = re.exec(folded);
+              continue;
+            }
+            kemMinutes = Number(m[3]);
+          } else if (m[4]) {
+            minute = Number(m[4]);
+          }
+          period = m[5] ?? '';
+        }
 
         // Guard ALL Vietnamese day periods ("đem" != "đêm", "tôi" != "tối", "sang" != "sáng", etc.)
         const expectedPeriodRe = vnPeriodAccentRe[period];
@@ -705,9 +746,20 @@ function parseDueDateAndTime(
           if (hour === 12) hour = 0;
         }
 
+        if (kemMinutes >= 1 && kemMinutes <= 59) {
+          const baseTotal = (hour === 0 ? 24 : hour) * 60 - kemMinutes;
+          const normalizedTotal = ((baseTotal % 1440) + 1440) % 1440;
+          hour = Math.floor(normalizedTotal / 60);
+          minute = normalizedTotal % 60;
+        }
+
+        // Midnight and after-midnight small hours (00:00..05:59) attached to "đêm"/"tối"
+        // belong to the night of the named day, rolling the calendar date forward by +1 day.
+        overnightRollover = (period === 'toi' || period === 'dem') && hour >= 0 && hour <= 5;
+
         if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
           dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-          // Handle "3h chiều nay" / "3h chiều mai" / "9h sáng nay" / "8h tối nay"
+          // Handle "3h chiều nay" / "3h chiều mai" / "12h đêm nay" / "12h tối mai"
           if (
             period === 'sang' ||
             period === 'trua' ||
@@ -726,8 +778,8 @@ function parseDueDateAndTime(
               );
               if (!hasNonAsciiChar(followOrig)) {
                 spanEnd += dayFollow[0].length;
-                const resolvedDay =
-                  dayFollow[1] === 'mai' ? addLocalDays(todayIso, 1) : todayIso;
+                const baseDay = dayFollow[1] === 'mai' ? addLocalDays(todayIso, 1) : todayIso;
+                const resolvedDay = overnightRollover ? addLocalDays(baseDay, 1) : baseDay;
                 const validDay = validateDueDateYmd(resolvedDay);
                 if (validDay.ok) {
                   dueOn = validDay.ymd;
@@ -824,13 +876,22 @@ function parseDueDateAndTime(
     let hh = Number(parts[0]);
     const mm = parts[1] ?? '00';
     if (Number.isNaN(hh)) return;
+    let rolledOver = false;
     if (datePeriod === 'trua' && hh >= 1 && hh <= 2) hh += 12;
     else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) hh += 12;
     else if (datePeriod === 'toi') {
-      if (hh === 12) hh = 0;
-      else if (hh >= 1 && hh < 12) hh += 12;
+      if (hh === 12) {
+        hh = 0;
+        rolledOver = true;
+      } else if (hh >= 1 && hh < 12) {
+        hh += 12;
+      }
     } else if (datePeriod === 'sang' && hh === 12) hh = 0;
     dueTime = `${String(hh).padStart(2, '0')}:${mm}`;
+    if (rolledOver && dueOn) {
+      const next = validateDueDateYmd(addLocalDays(dueOn, 1));
+      if (next.ok) dueOn = next.ymd;
+    }
   };
 
   const dayRelativeMatchers: ReadonlyArray<{
@@ -936,7 +997,9 @@ function parseDueDateAndTime(
         m = item.re.exec(folded);
         continue;
       }
-      if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
+      const baseDate = item.resolve();
+      const effectiveDate = overnightRollover ? addLocalDays(baseDate, 1) : baseDate;
+      if (tryApplyDate(effectiveDate, spanStart, spanEnd)) {
         applyDatePeriodToDueTime(item.datePeriod ?? null);
         return { dueOn, dueTime, cleanedText: working };
       }
@@ -1013,14 +1076,15 @@ function parseDueDateAndTime(
         }
 
         if (!rejected) {
-          const forceNextWeek = m[5] === 'tuan sau' || m[5] === 'tuan toi';
-          if (
-            tryApplyDate(
-              resolveNextWeekday(todayIso, targetDow, forceNextWeek),
-              spanStart,
-              spanEnd,
-            )
-          ) {
+          const weekMode: 'auto' | 'next' | 'this' =
+            m[5] === 'tuan sau' || m[5] === 'tuan toi'
+              ? 'next'
+              : m[5] === 'tuan nay'
+                ? 'this'
+                : 'auto';
+          const baseDate = resolveNextWeekday(todayIso, targetDow, weekMode);
+          const effectiveDate = overnightRollover ? addLocalDays(baseDate, 1) : baseDate;
+          if (tryApplyDate(effectiveDate, spanStart, spanEnd)) {
             return { dueOn, dueTime, cleanedText: working };
           }
         }
@@ -1067,7 +1131,7 @@ function parseDueDateAndTime(
       if (targetDow !== undefined && !hasNonAsciiChar(origSpan)) {
         if (
           tryApplyDate(
-            resolveNextWeekday(todayIso, targetDow, m[1] === 'next'),
+            resolveNextWeekday(todayIso, targetDow, m[1] === 'next' ? 'next' : 'auto'),
             spanStart,
             spanEnd,
           )
@@ -1166,6 +1230,11 @@ function parsePriority(
       const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
       const spanStart = m.index + offset;
       const spanEnd = m.index + m[0].length;
+      const beforePriority = folded.slice(0, spanStart).trimEnd();
+      if (/(?:^|[\s,.;:(])(?:khong|chua|not|non)$/.test(beforePriority)) {
+        m = rule.re.exec(folded);
+        continue;
+      }
       const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
       // Reject English "gap" when locale === 'en', and reject unaccented "khan"/"gap" inside
       // diacritic-bearing Vietnamese ("hàng khan hiếm", "Gặp khách hàng A").

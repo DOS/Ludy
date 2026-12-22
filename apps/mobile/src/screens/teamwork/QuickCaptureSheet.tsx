@@ -94,6 +94,7 @@ export interface QuickCaptureSheetProps {
   onSubmitVoiceProjectTask?: (draft: VoiceCaptureConfirmDraft) => Promise<boolean>;
   onSubmitVoiceOnlineTodo?: (draft: VoiceCaptureConfirmDraft) => Promise<boolean>;
   onResetVoiceAi?: () => void;
+  onClearVoicePendingRetry?: () => void;
   onSyncNow: () => void;
   onRetryItem: (itemId: string) => void;
   onRemoveItem: (itemId: string) => void;
@@ -195,6 +196,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     onSubmitVoiceProjectTask,
     onSubmitVoiceOnlineTodo,
     onResetVoiceAi,
+    onClearVoicePendingRetry,
     onSyncNow,
     onRetryItem,
     onRemoveItem,
@@ -293,7 +295,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setClipboardNotice(null);
     setOfflineParsedNotice(false);
     onResetVoiceAi?.();
-  }, [scopeKey, defaultKind, webSpeechAvailable, onResetVoiceAi]);
+    onClearVoicePendingRetry?.();
+  }, [scopeKey, defaultKind, webSpeechAvailable, onResetVoiceAi, onClearVoicePendingRetry]);
 
   // Dispose any active Web Speech recognition on unmount or mode exit.
   useEffect(() => {
@@ -531,6 +534,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setClipboardNotice(null);
     setOfflineParsedNotice(false);
     onResetVoiceAi?.();
+    onClearVoicePendingRetry?.();
   }
 
   async function handlePasteTranscript() {
