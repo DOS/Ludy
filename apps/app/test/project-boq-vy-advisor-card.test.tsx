@@ -592,6 +592,52 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.code).toBe('BOQ-01');
     expect(items[0]?.plannedAmount).toBe('500000');
+    // Post-save read-only cell must display '500.000 VND' (NOT '500 VND').
+    const readonlyVnd = findByTestId(container, 'project-boq-vy-starter-amount-readonly-BOQ-01');
+    expect(readonlyVnd).not.toBeNull();
+    expect(readonlyVnd!.textContent).toBe('500.000 VND');
+
+    // Verify USD in vi locale: typing '1.500' saves '1500' and renders post-save read-only cell as '1.500 USD' (NOT '1,50 USD').
+    const usdStarterResult: ProjectBoqAdvisorResult = {
+      ...SAMPLE_STARTER_RESULT,
+      metrics: { ...SAMPLE_STARTER_RESULT.metrics, currency: 'USD', projectBudgetAmount: '10000.0000' },
+      starterRows: [
+        {
+          ...SAMPLE_STARTER_RESULT.starterRows[0]!,
+          plannedAmount: '2000.0000',
+        },
+      ],
+    };
+    state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => usdStarterResult);
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
+    });
+    const usdAmountInput = findByTestId(container, 'project-boq-vy-starter-amount-BOQ-01');
+    expect(usdAmountInput).not.toBeNull();
+    await act(async () => {
+      setInputValue(usdAmountInput!, '1.500');
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
+    });
+    const usdUpsertCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.bulkUpsert',
+    );
+    const usdItems = (
+      usdUpsertCalls[usdUpsertCalls.length - 1]!.input as {
+        items: Array<{ code: string; plannedAmount: string }>;
+      }
+    ).items;
+    expect(usdItems[0]?.plannedAmount).toBe('1500');
+    const readonlyUsd = findByTestId(container, 'project-boq-vy-starter-amount-readonly-BOQ-01');
+    expect(readonlyUsd).not.toBeNull();
+    expect(readonlyUsd!.textContent).toBe('1.500 USD');
+
+    // Restore VND starter mock for duplicate-skip test below.
+    state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => SAMPLE_STARTER_RESULT);
 
     // Re-run Starter with atomic server-side onConflict='skip' returning BOQ-01 as skipped -> BOQ-02 saves, BOQ-01 stays editable, and notice names BOQ-01.
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => ({

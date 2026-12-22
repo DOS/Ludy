@@ -125,6 +125,16 @@ function parseEditablePlannedAmount(
   return DECIMAL_MONEY_RE.test(normalized) ? normalized : null;
 }
 
+function formatEditableAmountDisplay(
+  raw: string,
+  currency: string,
+  locale: 'vi' | 'en',
+): string {
+  const parsed = parseEditablePlannedAmount(raw, currency, locale);
+  if (parsed === null) return raw;
+  return formatMoneyAmount(parsed, currency, locale);
+}
+
 function computeParsedStarterTotal(
   rows: readonly ProjectBoqAdvisorStarterRow[],
   currency: string,
@@ -1043,7 +1053,9 @@ export function ProjectBoqVyAdvisorCard({
                               }
                             />
                           ) : (
-                            formatMoneyAmount(row.plannedAmount, currency, locale)
+                            <span data-testid={`project-boq-vy-starter-amount-readonly-${row.code}`}>
+                              {formatEditableAmountDisplay(row.plannedAmount, currency, locale)}
+                            </span>
                           )}
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums text-muted-foreground">
