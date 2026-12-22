@@ -549,6 +549,16 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng bơ đã hoàn tất, cần nhắc khách hoàn tất thanh toán.', 'Hợp đồng bơ đã hoàn tất, cần giao hàng và hoàn tất thanh toán.'], [contract('Bơ', DONE)], true);
   });
 
+  it('reads a thing sent before the signature as past, and a record to sign as no contract', () => {
+    const signed = ['Khách đã gửi phản hồi và ký hợp đồng bơ.', 'Khách đã chuyển cọc và ký hợp đồng bơ.'];
+    all(signed, [contract('Bơ', NOBODY)], false);
+    all(signed, [contract('Bơ', DONE)], true);
+    const record: Fact = { kind: 'task', text: 'Open task: Khách ký biên bản nghiệm thu', title: 'Khách ký biên bản nghiệm thu' };
+    all(['Hợp đồng bơ đã hoàn tất, đang chờ khách ký biên bản nghiệm thu.'], [contract('Bơ', DONE), record], true);
+    all(['Hợp đồng bơ đã hoàn tất, đang chờ khách ký biên bản nghiệm thu.', 'Hợp đồng bơ đã ký xong.'], [contract('Bơ', NOBODY), record], false);
+    all(['Hợp đồng bơ đã hoàn tất, đang chờ khách ký.'], [contract('Bơ', DONE), record], false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

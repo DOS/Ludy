@@ -128,7 +128,7 @@ const DATE_FIRST = /^ ?(?:(?:đến|vào|tới) )?(?:ngày )?\uf001 (?:thì )?(?
 const GOVERNED_TWO = /(?<!\p{L})(cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy)(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
 // "đã rà soát và ký": the "đã" of the first verb is the second one's too; "đã gửi cho khách xem và ký" hands it over to be signed.
 const PAST_TWO = /(?<!\p{L})đã(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
-const NOT_PAST = /(?<!\p{L})(?:cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy|chưa|chờ|đợi|để|gửi|chuyển|đưa|trình|mời)(?!\p{L})/u;
+const NOT_PAST = /(?<!\p{L})(?:cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy|chưa|chờ|đợi|để|(?:gửi|chuyển|đưa|trình|mời)(?: \S+){0,4}? (?:cho|khách|đối tác|hai bên|các bên|bên|sếp|giám đốc|\uf000))(?!\p{L})/u;
 // "cần làm: ký xong hợp đồng bơ", "mục tiêu buổi họp: ...": the label says what follows is still to do.
 const TO_DO_LABEL = /((?:^|[.;!?\n] ?)(?:(?:các |những )?việc )?(?:cần làm|mục tiêu|ưu tiên|đề xuất|gợi ý)(?: [^\s.,;:!?()]+){0,4}) ?: ?(?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
 const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
@@ -379,6 +379,8 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     const match = /(?<!\p{L})(?:ký(?: (?:xong|hết|đủ|kết))?(?: ([\p{L}\p{N}]+))?|signed)(?!\p{L})/u.exec(clause);
     return match !== null && (match[1] === undefined || STATUS_WORDS.has(match[1]) || !otherWords.has(match[1]));
   };
+  // "đang chờ khách ký biên bản" beside a fact about that record: the signature is not the contract's, though the clause goes on after one about the contract.
+  const signsOther = (clause: string): boolean => /(?<!\p{L})ký(?: (?:xong|hết|đủ|kết))? \p{L}/u.test(clause) && !speaksOfSigning(clause);
   const saidElsewhere = (clause: string, { claim, words: wording }: Said): boolean =>
     others.some((other) => {
       if (other.text.startsWith('confirmed obligation')) {
@@ -420,7 +422,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
       every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || NONE_OF_THEM.test(clause) || joined.length > 0));
       subject = list;
       // An aside with no predicate ("hợp đồng bơ (Tiệm Bánh Nắng Mai) đã hoàn tất") keeps the subject.
-    } else if (others.length > 0 && !GOES_ON.test(clause) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
+    } else if (others.length > 0 && (!GOES_ON.test(clause) || signsOther(clause)) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
     // "tất cả đều đã hoàn tất": all of the contracts the sentence is about, unless it counts the signers.
     if (!about && subject !== null && subject.length > 1 && COLLECTIVE.test(clause) && !SIGNERS.test(clause)) every = true;
     if (subject === null) {
