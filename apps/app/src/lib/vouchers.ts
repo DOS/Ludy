@@ -17,9 +17,10 @@ import {
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import type { ChartAccount } from './accounts.ts';
-import { fromUnits, isZeroAmount, toUnits } from './decimal.ts';
+import { isZeroAmount, toUnits } from './decimal.ts';
 import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
 import type { Translate } from '../i18n/runtime.ts';
@@ -33,21 +34,67 @@ export function canEnterVoucher(role: string | null | undefined): boolean {
   return Boolean(role && REQUESTERS.includes(role));
 }
 
-// An amount as typed, as the digits the API takes: "1.500.000", "1 500 000" and "1,500,000" are 1500000. Only plain
-// digits or digits grouped by three with one kind of separator are read; anything else (letters, a sign, a decimal
-// part such as "12.34" or "1,5", or a misplaced separator) is returned as typed, so the form refuses it. Stripping
-// every separator first read "12.34" as 1234 (#1391 review).
+export function minorUnitsOf(currency = 'VND'): number {
+  const code = currency.trim().toUpperCase();
+  return CURRENCY_MINOR_UNITS[code] ?? 0;
+}
+
+function canonicalDecimal(value: Decimal): string {
+  const fixed = value.toFixed();
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+}
+
+// An amount as typed, as the canonical decimal string the API takes:
+// - For 0-decimal currencies (VND, JPY, KRW): "1.500.000", "1 500 000" and "1,500,000" are "1500000". Only plain
+//   digits or digits grouped by three with one kind of separator are read; anything else (letters, a sign, a decimal
+//   part such as "12.34" or "1,5", or a misplaced separator) is returned as typed, so the form refuses it (#1391).
+// - For decimal currencies (USD 2, KWD 3, CLF 4): standard decimal input ("12.34" -> "12.34", "1.234" KWD -> "1.234",
+//   "1,234.56" -> "1234.56") is accepted up to the currency's minor units; excess decimals or misplaced separators are
+//   returned as typed so the form refuses them (#11618).
 const GROUPED = /^(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+)$/;
-export function normalizeAmount(text: string): string {
+const DECIMAL_PLAIN = /^\d+(?:\.\d+)?$/;
+const DECIMAL_COMMA_GROUPED = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+const DECIMAL_SPACE_GROUPED = /^\d{1,3}(?: \d{3})+(?:\.\d+)?$/;
+
+export function normalizeAmount(text: string, currency = 'VND'): string {
+  const minor = minorUnitsOf(currency);
   const value = text.trim().replace(/\s+/g, ' ');
-  if (!/^\d+$/.test(value) && !GROUPED.test(value)) return text.trim();
-  return value.replace(/[ .,]/g, '').replace(/^0+(?=\d)/, '');
+  if (minor === 0) {
+    if (!/^\d+$/.test(value) && !GROUPED.test(value)) return text.trim();
+    return value.replace(/[ .,]/g, '').replace(/^0+(?=\d)/, '');
+  }
+  let plain: string;
+  if (DECIMAL_PLAIN.test(value)) {
+    plain = value;
+  } else if (DECIMAL_COMMA_GROUPED.test(value)) {
+    plain = value.replace(/,/g, '');
+  } else if (DECIMAL_SPACE_GROUPED.test(value)) {
+    plain = value.replace(/ /g, '');
+  } else {
+    return text.trim();
+  }
+  const [whole = '', fraction] = plain.split('.');
+  const cleanWhole = whole.replace(/^0+(?=\d)/, '');
+  if (fraction === undefined) return cleanWhole;
+  if (fraction.length > minor) return text.trim();
+  const cleanFraction = fraction.replace(/0+$/, '');
+  return cleanFraction ? `${cleanWhole}.${cleanFraction}` : cleanWhole;
 }
 
 const WHOLE = /^\d{1,15}$/;
 
-export function isVoucherAmount(value: string): boolean {
-  return WHOLE.test(value) && /[1-9]/.test(value);
+export function isVoucherAmount(value: string, currency = 'VND'): boolean {
+  const minor = minorUnitsOf(currency);
+  if (minor === 0) {
+    return WHOLE.test(value) && /[1-9]/.test(value);
+  }
+  const decimalPattern = new RegExp(`^\\d{1,15}(?:\\.\\d{1,${minor}})?$`);
+  if (!decimalPattern.test(value)) return false;
+  try {
+    return new Decimal(value).gt(0);
+  } catch {
+    return false;
+  }
 }
 
 // The cash or bank accounts a voucher of this type may move: 111 or 112 and their sub-accounts that are in use.
@@ -74,40 +121,59 @@ export interface VoucherCopyStart {
 // entry view, so a copy has none.
 export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string }> } | { ok: false; reason: 'foreign' | 'complex' };
 
-const wholeDong = (value: string): string | null => {
-  const m = /^(\d{1,15})(?:\.0+)?$/.exec(value.trim());
-  return m?.[1] !== undefined && /[1-9]/.test(m[1]) ? m[1] : null;
+const voucherAmountOf = (value: string, currency = 'VND'): string | null => {
+  const minor = minorUnitsOf(currency);
+  const trimmed = value.trim();
+  if (minor === 0) {
+    const m = /^(\d{1,15})(?:\.0+)?$/.exec(trimmed);
+    return m?.[1] !== undefined && /[1-9]/.test(m[1]) ? m[1] : null;
+  }
+  const m = /^(\d{1,15})(?:\.(\d+))?$/.exec(trimmed);
+  if (!m?.[1]) return null;
+  const whole = m[1].replace(/^0+(?=\d)/, '');
+  const frac = (m[2] ?? '').replace(/0+$/, '');
+  if (frac.length > minor) return null;
+  const canonical = frac ? `${whole}.${frac}` : whole;
+  try {
+    return new Decimal(canonical).gt(0) ? canonical : null;
+  } catch {
+    return null;
+  }
 };
 
 export function voucherCopyOf(
   voucher: { type: VoucherType; cashAccount: string; amount: string; fxSettlements?: readonly unknown[] | undefined },
   entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> },
+  currency = 'VND',
 ): VoucherCopy {
   if (voucher.fxSettlements && voucher.fxSettlements.length > 0) return { ok: false, reason: 'foreign' };
   const inflow = isInflow(voucher.type);
   const cashSide = inflow ? 'debit' : 'credit';
   const counterSide = inflow ? 'credit' : 'debit';
-  const amount = wholeDong(voucher.amount);
+  const amount = voucherAmountOf(voucher.amount, currency);
   if (amount === null) return { ok: false, reason: 'complex' };
-  let cash = 0n;
-  let counter = 0n;
+  const expected = new Decimal(amount);
+  let cash = new Decimal(0);
+  let counter = new Decimal(0);
   const lines: Array<{ account: string; amount: string }> = [];
   for (const line of entry.lines.toSorted((a, b) => a.lineNo - b.lineNo)) {
     const onCash = !isZeroAmount(line[cashSide]);
     const onCounter = !isZeroAmount(line[counterSide]);
     if (onCash === onCounter) return { ok: false, reason: 'complex' };
     if (onCash) {
-      const value = wholeDong(line[cashSide]);
+      const value = voucherAmountOf(line[cashSide], currency);
       if (value === null || line.accountCode !== voucher.cashAccount) return { ok: false, reason: 'complex' };
-      cash += BigInt(value);
+      cash = cash.plus(value);
     } else {
-      const value = wholeDong(line[counterSide]);
+      const value = voucherAmountOf(line[counterSide], currency);
       if (value === null) return { ok: false, reason: 'complex' };
-      counter += BigInt(value);
+      counter = counter.plus(value);
       lines.push({ account: line.accountCode, amount: value });
     }
   }
-  if (lines.length === 0 || lines.length > VOUCHER_MAX_LINES || cash !== BigInt(amount) || counter !== BigInt(amount)) return { ok: false, reason: 'complex' };
+  if (lines.length === 0 || lines.length > VOUCHER_MAX_LINES || !cash.equals(expected) || !counter.equals(expected)) {
+    return { ok: false, reason: 'complex' };
+  }
   return { ok: true, lines };
 }
 
@@ -120,37 +186,16 @@ export interface VoucherForm {
   lines: Array<{ account: string; amount: string; fxSettlement?: VoucherFxSettlement | undefined; fxError?: string | null | undefined }>;
 }
 
-const FX_SCALE_AMOUNT = 100_000_000n;
-const FX_SCALE_RATE = 10_000_000_000n;
-const FX_DENOM = FX_SCALE_AMOUNT * FX_SCALE_RATE;
-const MAX_VND = 999_999_999_999_999n;
-
-function parseScaledFx(value: string, scale: bigint, digits: number): bigint {
-  const negative = value.startsWith('-');
-  const [i = '0', f = ''] = (negative ? value.slice(1) : value).split('.');
-  const units = BigInt(i || '0') * scale + BigInt((f + '0'.repeat(digits)).slice(0, digits));
-  return negative ? -units : units;
-}
-
-function divRoundAway(n: bigint, d: bigint): bigint {
-  const negative = n < 0n;
-  const q = ((negative ? -n : n) * 2n + d) / (2n * d);
-  return negative ? -q : q;
-}
+const MAX_BOOK_AMOUNT = new Decimal('999999999999999');
 
 export function maxForeignScaleFor(invoice: Pick<OpenForeignInvoice, 'currency' | 'foreignTotal'>): number {
   const frac = invoice.foreignTotal.split('.')[1]?.replace(/0+$/, '') ?? '';
   return Math.max(CURRENCY_MINOR_UNITS[invoice.currency] ?? 4, frac.length);
 }
 
-// Exact BigInt decimal string addition (up to 8 decimals), so client previews never use JS floating-point numbers (#963).
+// Exact Decimal string addition, so client previews never use JS floating-point numbers (#963).
 export function addExactAmounts(a: string, b: string): string {
-  const total = parseScaledFx(a, FX_SCALE_AMOUNT, 8) + parseScaledFx(b, FX_SCALE_AMOUNT, 8);
-  const negative = total < 0n;
-  const abs = negative ? -total : total;
-  const whole = abs / FX_SCALE_AMOUNT;
-  const frac = (abs % FX_SCALE_AMOUNT).toString().padStart(8, '0').replace(/0+$/, '');
-  return `${negative ? '-' : ''}${whole}${frac ? `.${frac}` : ''}`;
+  return canonicalDecimal(new Decimal(a).plus(b));
 }
 
 // Reads a foreign-currency amount cleanly without misreading canonical decimals like "1.234" as thousands (#963).
@@ -188,18 +233,23 @@ function parseSettlementRate(text: string, bookRate: string): string | null {
   if (/^\d{1,3}[.,]\d{3}$/.test(trimmed)) {
     const asDecimal = trimmed.replace(',', '.').replace(/^0+(?=\d)/, '');
     const asThousands = trimmed.replace(/[.,]/g, '').replace(/^0+(?=\d)/, '');
-    const bookScaled = parseScaledFx(bookRate, FX_SCALE_RATE, 10);
-    const decScaled = parseScaledFx(asDecimal, FX_SCALE_RATE, 10);
-    const thouScaled = parseScaledFx(asThousands, FX_SCALE_RATE, 10);
-    if (decScaled > 0n && bookScaled > 0n && decScaled * thouScaled > bookScaled * bookScaled) {
-      return asDecimal.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+    try {
+      const bookD = new Decimal(bookRate);
+      const decD = new Decimal(asDecimal);
+      const thouD = new Decimal(asThousands);
+      if (decD.gt(0) && bookD.gt(0) && decD.times(thouD).gt(bookD.times(bookD))) {
+        return canonicalDecimal(decD);
+      }
+    } catch {
+      // Fall through to thousands check below.
     }
     return /[1-9]/.test(asThousands) ? asThousands : null;
   }
   return parseExchangeRate(trimmed);
 }
 
-// Client-side BigInt mirror of computeFxSettlement in @ludy/mod-finance for instant form previews (#963).
+// Client-side Decimal mirror of computeFxSettlement in @ludy/mod-finance and ludy_finance.check_cash_voucher_fx_settlement()
+// for instant form previews across all org base currencies (#963, #11618).
 export function computeFxSettlementPreview(params: {
   voucherType: VoucherType;
   invoice: OpenForeignInvoice;
@@ -207,49 +257,54 @@ export function computeFxSettlementPreview(params: {
   settlementRateText: string;
   extraSettledForeign?: string;
   extraSettledBookVnd?: string;
+  baseCurrency?: string;
 }): FxPreviewResult {
+  const minor = minorUnitsOf(params.baseCurrency ?? 'VND');
+  const step = new Decimal(1).div(new Decimal(10).pow(minor));
   const maxScale = maxForeignScaleFor(params.invoice);
   const paidForeignStr = parseForeignAmount(params.foreignAmountText, maxScale);
   if (!paidForeignStr) return { ok: false, code: 'INVALID_FOREIGN_AMOUNT' };
   const payRateStr = parseSettlementRate(params.settlementRateText.trim(), params.invoice.bookRate);
   if (!payRateStr) return { ok: false, code: 'INVALID_FX_RATE' };
 
-  const remainingForeign =
-    parseScaledFx(params.invoice.remainingForeign, FX_SCALE_AMOUNT, 8) -
-    parseScaledFx(params.extraSettledForeign ?? '0', FX_SCALE_AMOUNT, 8);
-  const remainingBookVndUnits = toUnits(params.invoice.remainingBookVnd) - toUnits(params.extraSettledBookVnd ?? '0');
-  const paidForeignScaled = parseScaledFx(paidForeignStr, FX_SCALE_AMOUNT, 8);
+  const remainingForeign = new Decimal(params.invoice.remainingForeign).minus(params.extraSettledForeign ?? '0');
+  const remainingBookVnd = new Decimal(params.invoice.remainingBookVnd).minus(params.extraSettledBookVnd ?? '0');
+  const paidForeign = new Decimal(paidForeignStr);
 
-  if (remainingForeign <= 0n || remainingBookVndUnits <= 0n || paidForeignScaled > remainingForeign) {
+  if (remainingForeign.lte(0) || remainingBookVnd.lte(0) || paidForeign.gt(remainingForeign)) {
     return { ok: false, code: 'OVER_SETTLED' };
   }
 
-  const payRateScaled = parseScaledFx(payRateStr, FX_SCALE_RATE, 10);
-  const paidVnd = divRoundAway(paidForeignScaled * payRateScaled, FX_DENOM);
-  if (paidVnd <= 0n) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
-  if (paidVnd > MAX_VND) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
+  const payRate = new Decimal(payRateStr);
+  const paidVnd = paidForeign.times(payRate).toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+  if (paidVnd.lte(0)) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
+  if (paidVnd.gt(MAX_BOOK_AMOUNT)) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
 
-  const bookRateScaled = parseScaledFx(params.invoice.bookRate, FX_SCALE_RATE, 10);
-  const paidVndUnits = paidVnd * 10_000n;
-  let bookVndUnits: bigint;
-  if (paidForeignScaled === remainingForeign) {
-    bookVndUnits = remainingBookVndUnits;
+  const bookRate = new Decimal(params.invoice.bookRate);
+  let bookVnd: Decimal;
+  if (paidForeign.equals(remainingForeign)) {
+    bookVnd = remainingBookVnd;
   } else {
-    if (remainingBookVndUnits <= 10_000n) return { ok: false, code: 'OVER_SETTLED' };
-    const rawBookUnits = divRoundAway(paidForeignScaled * bookRateScaled, FX_DENOM) * 10_000n;
-    const maxPartialUnits = remainingBookVndUnits - 10_000n;
-    bookVndUnits = rawBookUnits > maxPartialUnits ? maxPartialUnits : rawBookUnits;
+    if (remainingBookVnd.lte(step)) return { ok: false, code: 'OVER_SETTLED' };
+    const rawBook = paidForeign.times(bookRate).toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    const maxPartial = remainingBookVnd.minus(step);
+    bookVnd = rawBook.gt(maxPartial) ? maxPartial : rawBook;
   }
-  if (bookVndUnits <= 0n) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
-  if (bookVndUnits > MAX_VND * 10_000n) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
+  if (bookVnd.lte(0)) return { ok: false, code: 'AMOUNT_TOO_SMALL' };
+  if (bookVnd.gt(MAX_BOOK_AMOUNT)) return { ok: false, code: 'AMOUNT_TOO_LARGE' };
 
-  const bookVnd = fromUnits(bookVndUnits);
-  const diffUnits = paidVndUnits - bookVndUnits;
-  const absDiff = diffUnits < 0n ? -diffUnits : diffUnits;
-  const fxDiffVnd = fromUnits(absDiff);
+  const diff = paidVnd.minus(bookVnd);
+  const fxDiffVnd = canonicalDecimal(diff.abs());
   const inflow = isInflow(params.voucherType);
-  const fxDiffAccount =
-    diffUnits === 0n ? null : inflow ? (diffUnits > 0n ? '515' : '635') : diffUnits > 0n ? '635' : '515';
+  const fxDiffAccount = diff.isZero()
+    ? null
+    : inflow
+      ? diff.gt(0)
+        ? '515'
+        : '635'
+      : diff.gt(0)
+        ? '635'
+        : '515';
 
   return {
     ok: true,
@@ -261,8 +316,8 @@ export function computeFxSettlementPreview(params: {
       foreignAmount: paidForeignStr,
       bookRate: params.invoice.bookRate,
       settlementRate: payRateStr,
-      bookVnd,
-      paidVnd: paidVnd.toString(),
+      bookVnd: canonicalDecimal(bookVnd),
+      paidVnd: canonicalDecimal(paidVnd),
       fxDiffAccount,
       fxDiffVnd,
     },
@@ -270,10 +325,10 @@ export function computeFxSettlementPreview(params: {
 }
 
 // The first problem with the form, or null when it can be sent.
-export function voucherFormError(form: VoucherForm, t: Translate): string | null {
+export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VND'): string | null {
   const fields: VoucherField[] = ['date', 'cashAccount', 'description', 'lines', ...form.lines.map((_, i) => i), 'party'];
   for (const field of fields) {
-    const error = voucherFieldError(form, field, t);
+    const error = voucherFieldError(form, field, t, currency);
     if (error) return error;
   }
   return null;
@@ -283,7 +338,7 @@ export function voucherFormError(form: VoucherForm, t: Translate): string | null
 export type VoucherField = 'date' | 'cashAccount' | 'description' | 'lines' | 'party' | number;
 
 // The problem with one field of the form, or null.
-export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Translate): string | null {
+export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Translate, currency = 'VND'): string | null {
   switch (field) {
     case 'date':
       return isCalendarDate(form.date) ? null : t('vouchers.errors.date');
@@ -305,15 +360,22 @@ export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Tra
         return t('vouchers.errors.fxAccount', { line: field + 1, account: expectedFxRoot });
       }
       if (line.fxError) return line.fxError;
-      if (!isVoucherAmount(normalizeAmount(line.amount))) return t('vouchers.errors.amount', { line: field + 1 });
+      if (!isVoucherAmount(normalizeAmount(line.amount, currency), currency)) return t('vouchers.errors.amount', { line: field + 1 });
       return null;
     }
   }
 }
 
-// The sum of whole-VND amounts as a decimal string (BigInt: never a JS number).
-export function voucherTotal(lines: ReadonlyArray<{ amount: string }>): string {
-  return lines.reduce((acc, l) => acc + (isVoucherAmount(normalizeAmount(l.amount)) ? BigInt(normalizeAmount(l.amount)) : 0n), 0n).toString();
+// The sum of book-currency voucher line amounts as a canonical decimal string (Decimal: never a JS number).
+export function voucherTotal(lines: ReadonlyArray<{ amount: string }>, currency = 'VND'): string {
+  let sum = new Decimal(0);
+  for (const l of lines) {
+    const normalized = normalizeAmount(l.amount, currency);
+    if (isVoucherAmount(normalized, currency)) {
+      sum = sum.plus(normalized);
+    }
+  }
+  return canonicalDecimal(sum);
 }
 
 export interface VoucherJournalLine {
@@ -340,16 +402,17 @@ export function previewVoucherJournal(
     lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
     feeSettlement?: VoucherBankFeeSettlement | undefined;
   },
-  options?: { feeMemo?: string | undefined },
+  options?: { feeMemo?: string | undefined; currency?: string | undefined },
 ): VoucherJournalLine[] {
-  const total = voucherTotal(voucher.lines);
+  const currency = options?.currency ?? 'VND';
+  const total = voucherTotal(voucher.lines, currency);
   const inflow = isInflow(voucher.type);
   const cash: VoucherJournalLine = { accountCode: voucher.cashAccount, debit: inflow ? total : '0', credit: inflow ? '0' : total };
   if (voucher.feeSettlement && voucher.lines.length === 1) {
     const fee = voucher.feeSettlement;
     const only = voucher.lines[0]!;
-    const feeAmount = normalizeAmount(fee.feeAmount);
-    const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount);
+    const feeAmount = normalizeAmount(fee.feeAmount, currency);
+    const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount, currency);
     const feeMemo = options?.feeMemo?.trim() || 'Phí ngân hàng / cổng thanh toán';
     const controlMemo = only.memo?.trim() || voucher.description?.trim();
     const feeLine: VoucherJournalLine = {
@@ -370,7 +433,7 @@ export function previewVoucherJournal(
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;
     if (!fx) {
-      const amount = normalizeAmount(l.amount);
+      const amount = normalizeAmount(l.amount, currency);
       lines.push({
         accountCode: l.account,
         debit: inflow ? '0' : amount,
@@ -435,10 +498,10 @@ export const parseVouchersSearch = (search: Record<string, unknown>): VouchersSe
 // An amount as typed or as the API sends it ("1.500.000", "1500000", "1500000.0000"), in ledger units, or null when it is
 // not an amount. Two amounts are the same when their units are, whatever the spelling: a string comparison would
 // call "1500000" and "1500000.0000" different.
-export function amountUnits(value: string): bigint | null {
+export function amountUnits(value: string, currency = 'VND'): bigint | null {
   if (value.trim() === '') return null;
   try {
-    return toUnits(normalizeAmount(value));
+    return toUnits(normalizeAmount(value, currency));
   } catch {
     return null;
   }
@@ -466,8 +529,12 @@ export interface VoucherMatchInput {
 
 const counterpartyKey = (partyId: string | null, personName: string | null) => (partyId ? `party:${partyId}` : `name:${(personName ?? '').trim().toLocaleLowerCase()}`);
 
-export function findDuplicateVoucher<T extends VoucherMatchRow>(rows: readonly T[], input: VoucherMatchInput): T | null {
-  const total = amountUnits(input.total);
+export function findDuplicateVoucher<T extends VoucherMatchRow>(
+  rows: readonly T[],
+  input: VoucherMatchInput,
+  currency = 'VND',
+): T | null {
+  const total = amountUnits(input.total, currency);
   if (total === null || total <= 0n || !isCalendarDate(input.date)) return null;
   const key = counterpartyKey(input.partyId || null, input.personName);
   return (
@@ -476,7 +543,7 @@ export function findDuplicateVoucher<T extends VoucherMatchRow>(rows: readonly T
         !r.reversal &&
         r.date === input.date &&
         isInflow(r.type) === isInflow(input.type) &&
-        amountUnits(r.amount) === total &&
+        amountUnits(r.amount, currency) === total &&
         counterpartyKey(r.party?.id ?? null, r.personName) === key,
     ) ?? null
   );

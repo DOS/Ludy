@@ -402,8 +402,9 @@ export function VoucherCard({
 }) {
   const t = useTranslations('inboxDetail');
   const root = useTranslations();
+  const bookCurrency = useOrgCurrency();
   const f = useFormat();
-  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo') });
+  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo'), currency: bookCurrency });
   const pending = attribution?.pending ?? code === null;
   const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
   const feeSettlement = voucher.lines.length === 1 ? voucher.feeSettlement : undefined;

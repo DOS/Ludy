@@ -2,8 +2,9 @@
 // The value the form keeps is what was typed; normalizeAmount reads either back as the same digits.
 import { useState, type ComponentProps } from 'react';
 import { Input } from '@ludy/ui/components/input';
-import { useLocaleSetting } from '../i18n/provider.tsx';
+import { useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
+import { minorUnitsOf } from '../lib/vouchers.ts';
 
 type Passed = Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'>;
 
@@ -12,17 +13,21 @@ export function AmountInput({
   onChange,
   onFocus,
   onBlur,
-  inputMode = 'numeric',
+  inputMode,
+  currency,
   ...props
-}: Passed & { value: string; onChange: (value: string) => void }) {
+}: Passed & { value: string; onChange: (value: string) => void; currency?: string | undefined }) {
   const { locale } = useLocaleSetting();
+  const orgCurrency = useOrgCurrency();
+  const activeCurrency = currency ?? orgCurrency;
+  const resolvedInputMode = inputMode ?? (minorUnitsOf(activeCurrency) > 0 ? 'decimal' : 'numeric');
   const [focused, setFocused] = useState(false);
   return (
     <Input
       {...props}
-      inputMode={inputMode}
+      inputMode={resolvedInputMode}
       autoComplete="off"
-      value={focused ? value : groupAmount(value, locale)}
+      value={focused ? value : groupAmount(value, locale, activeCurrency)}
       onChange={(e) => onChange(e.target.value)}
       onFocus={(e) => {
         setFocused(true);

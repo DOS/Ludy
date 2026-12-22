@@ -37,7 +37,7 @@ import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
@@ -51,6 +51,7 @@ import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 import { UnbookedAdInvoicesStrip } from '../components/unbooked-ad-invoices-strip.tsx';
 import {
   addExactAmounts,
+  amountUnits,
   canEnterVoucher,
   cashAccountChoices,
   computeFxSettlementPreview,
@@ -100,6 +101,7 @@ type FormField = 'date' | 'cashAccount' | 'description' | 'party' | `line:${stri
 function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: CashVoucherView; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('vouchers');
+  const bookCurrency = useOrgCurrency();
   const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.journalEntryId ?? '' } }), enabled: Boolean(voucher.journalEntryId) });
   const refuse = (message: string) => (
     <FormPanel
@@ -136,7 +138,7 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
     );
   }
   if (!entry.data) return refuse(t('copy.complex'));
-  const result = voucherCopyOf(voucher, entry.data);
+  const result = voucherCopyOf(voucher, entry.data, bookCurrency);
   if (!result.ok) return refuse(t(result.reason === 'foreign' ? 'copy.foreign' : 'copy.complex'));
   return (
     <VoucherFormPanel
@@ -167,6 +169,7 @@ export function VoucherFormPanel({
 }) {
   const root = useTranslations();
   const t = useTranslations('vouchers');
+  const bookCurrency = useOrgCurrency();
   const f = useFormat();
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
@@ -292,6 +295,7 @@ export function VoucherFormPanel({
       settlementRateText: l.fxRateText,
       extraSettledForeign: prevForeignStr,
       extraSettledBookVnd: prevBookStr,
+      baseCurrency: bookCurrency,
     });
     if (!res.ok) {
       return { effectiveAmount: l.amount, fxSettlement: undefined, fxError: fxErrorText(res.code, idx + 1), invoice: inv };
@@ -319,20 +323,28 @@ export function VoucherFormPanel({
       fxError: lineComputations[idx]?.fxError,
     })),
   };
-  const total = voucherTotal(form.lines);
-  const totalProblem = prefill && total !== prefill.amount ? t('form.lineTotal', { amount: f.money(prefill.amount) }) : null;
-  const problem = voucherFormError(form, root) ?? totalProblem;
+  const total = voucherTotal(form.lines, bookCurrency);
+  const totalProblem =
+    prefill && amountUnits(total, bookCurrency) !== amountUnits(prefill.amount, bookCurrency)
+      ? t('form.lineTotal', { amount: f.money(prefill.amount) })
+      : null;
+  const problem = voucherFormError(form, root, bookCurrency) ?? totalProblem;
   // Each problem sits under its field or its line, checked on leaving it and on submit (DESIGN.md §4.2, #2004); only
   // the count of lines and a total that differs from the statement line stay below them, after a submit.
   const ids = useId();
   const idOf = (field: FormField) => `${ids}-${field.replace(':', '-')}`;
   const fields = useFieldErrors<FormField>((field) =>
-    voucherFieldError(form, field.startsWith('line:') ? lines.findIndex((l) => `line:${l.key}` === field) : (field as Exclude<FormField, `line:${string}`>), root),
+    voucherFieldError(
+      form,
+      field.startsWith('line:') ? lines.findIndex((l) => `line:${l.key}` === field) : (field as Exclude<FormField, `line:${string}`>),
+      root,
+      bookCurrency,
+    ),
   );
   const control = (field: FormField) => fieldControl(idOf(field), { error: Boolean(fields.of(field)) });
-  const formLevel = touched ? (voucherFieldError(form, 'lines', root) ?? totalProblem) : null;
-  const journal = previewVoucherJournal(form);
-  const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName });
+  const formLevel = touched ? (voucherFieldError(form, 'lines', root, bookCurrency) ?? totalProblem) : null;
+  const journal = previewVoucherJournal(form, { currency: bookCurrency });
+  const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName }, bookCurrency);
   const advancePartyIds = voucherAdvancePartyIds({ type, partyId, lines }, parties.data);
   const accountName = (code: string) => chart.find((a) => a.code === code)?.name ?? '';
   const refusedProblem = voucherProblem(request.error);
@@ -433,7 +445,7 @@ export function VoucherFormPanel({
               const fx = comp?.fxSettlement;
               return {
                 account: l.account,
-                amount: normalizeAmount(comp?.effectiveAmount ?? l.amount),
+                amount: normalizeAmount(comp?.effectiveAmount ?? l.amount, bookCurrency),
                 ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
                 ...(fx ? { fxSettlement: { documentId: fx.documentId, foreignAmount: fx.foreignAmount, exchangeRate: fx.settlementRate } } : {}),
               };

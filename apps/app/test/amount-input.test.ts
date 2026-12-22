@@ -23,4 +23,16 @@ describe('amount input', () => {
     expect(normalizeAmount(groupAmount('32832000', 'vi'))).toBe('32832000');
     expect(normalizeAmount(groupAmount('32832000', 'en'))).toBe('32832000');
   });
+
+  it('groups decimal currencies (USD/KWD) cleanly without turning 1.234 KWD into 1234', () => {
+    expect(groupAmount('1234.56', 'en', 'USD')).toBe('1,234.56');
+    expect(groupAmount('1234.56', 'vi', 'USD')).toBe('1,234.56');
+    expect(groupAmount('12.34', 'en', 'USD')).toBe('12.34');
+    expect(groupAmount('1234.567', 'en', 'USD')).toBe('1234.567');
+    expect(groupAmount('1.234', 'vi', 'KWD')).toBe('1.234');
+    expect(groupAmount('1234', 'vi', 'KWD')).toBe('1,234');
+    expect(normalizeAmount(groupAmount('1234.56', 'en', 'USD'), 'USD')).toBe('1234.56');
+    expect(normalizeAmount(groupAmount('1.234', 'vi', 'KWD'), 'KWD')).toBe('1.234');
+    expect(normalizeAmount(groupAmount('1234', 'vi', 'KWD'), 'KWD')).toBe('1234');
+  });
 });
