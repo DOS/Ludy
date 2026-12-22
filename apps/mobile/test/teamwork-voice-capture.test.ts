@@ -1064,6 +1064,70 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(standaloneQuanTrong.todoPriority).toBe(2);
     expect(standaloneQuanTrong.title).toBe('gửi hợp đồng');
 
+    // Spoken VN duration/cost "N tháng M lần/triệu" must NOT parse as calendar dates
+    const acEvery6Months = parseVoiceCaptureTranscript('Kiểm tra máy lạnh 6 tháng 1 lần', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(acEvery6Months.dueOn).toBeNull();
+    expect(acEvery6Months.title).toBe('Kiểm tra máy lạnh 6 tháng 1 lần');
+
+    const warehouseRent = parseVoiceCaptureTranscript('Thuê kho 12 tháng 5 triệu', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(warehouseRent.dueOn).toBeNull();
+    expect(warehouseRent.title).toBe('Thuê kho 12 tháng 5 triệu');
+
+    const maintenanceTomorrow = parseVoiceCaptureTranscript(
+      'Bảo trì 3 tháng 1 lần, bắt đầu ngày mai',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(maintenanceTomorrow.dueOn).toBe('2026-12-23');
+    expect(maintenanceTomorrow.title).toContain('3 tháng 1 lần');
+
+    // Midnight 0h / 00:30 / 12:30am combined with "đêm nay" / "tonight" rolls over to next day
+    const demNay0h = parseVoiceCaptureTranscript('Chạy batch đêm nay lúc 0h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(demNay0h.dueOn).toBe('2026-12-23');
+    expect(demNay0h.dueTime).toBe('00:00');
+    expect(demNay0h.title).toBe('Chạy batch');
+
+    const tonight1230am = parseVoiceCaptureTranscript('Run batch 12:30am tonight', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(tonight1230am.dueOn).toBe('2026-12-23');
+    expect(tonight1230am.dueTime).toBe('00:30');
+    expect(tonight1230am.title).toBe('Run batch');
+
+    // Approximate clock prefixes ("khoảng 3h chiều mai", "about 3pm tomorrow") still parse clock times
+    const khoang3hChieu = parseVoiceCaptureTranscript('Gặp khách khoảng 3h chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khoang3hChieu.dueOn).toBe('2026-12-23');
+    expect(khoang3hChieu.dueTime).toBe('15:00');
+    expect(khoang3hChieu.title).toBe('Gặp khách');
+
+    const about3pm = parseVoiceCaptureTranscript('Call Bob about 3pm tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(about3pm.dueOn).toBe('2026-12-23');
+    expect(about3pm.dueTime).toBe('15:00');
+    expect(about3pm.title).toBe('Call Bob');
+
+    // Plain "này" suffix after Vietnamese weekday ("Họp thứ 6 này") is consumed cleanly
+    const thu6Nay = parseVoiceCaptureTranscript('Họp thứ 6 này', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu6Nay.dueOn).toBe('2026-12-25');
+    expect(thu6Nay.title).toBe('Họp');
+
     const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
       todayIso: TODAY_ISO,
       locale: 'vi',

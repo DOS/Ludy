@@ -757,6 +757,7 @@ function parseDueDateAndTime(
   // 1. Parse optional time first into candidate state, but only strip time from title if a date is also found.
   let workingAfterTime = working;
   let timeHadExplicitPeriod = false;
+  let explicitTimePeriod = '';
   let overnightRollover = false;
   let rawSpokenHour: number | null = null;
   let pendingKemMinutes = 0;
@@ -770,7 +771,8 @@ function parseDueDateAndTime(
       toi: /^tối$/i,
       dem: /^đêm$/i,
     };
-    const durationPrefixRe = /(?:^|[\s,])(?:trong|khoang|mat|het|duoc|for|about|in|after)$/;
+    const strictDurationPrefixRe = /(?:^|[\s,])(?:trong|mat|het|duoc|for)$/;
+    const approxDurationPrefixRe = /(?:^|[\s,])(khoang|about|in|after)$/;
     const timePatterns: ReadonlyArray<{ kind: 'colon' | 'vn' | 'ampm'; re: RegExp }> = [
       {
         kind: 'colon',
@@ -790,13 +792,13 @@ function parseDueDateAndTime(
       let m = re.exec(folded);
       let matched = false;
       while (m) {
-        const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
+        let spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
         let spanEnd = m.index + m[0].length;
 
-        // Guard durations ("trong 3 giờ", "mất 2 giờ") and accented non-"giờ" words ("giỏ", "gió")
+        // Guard strict durations ("trong 3 giờ", "mất 2 giờ") and accented non-"giờ" words ("giỏ", "gió")
         const beforeTime = folded.slice(0, spanStart).trimEnd();
         const origFullTime = sliceOriginalByFoldedSpan(working, map, spanStart, spanEnd);
-        if (durationPrefixRe.test(beforeTime)) {
+        if (strictDurationPrefixRe.test(beforeTime)) {
           m = re.exec(folded);
           continue;
         }
@@ -873,8 +875,23 @@ function parseDueDateAndTime(
           }
         }
 
+        // Guard approximate prefixes ("khoảng", "about", "after", "in"): skip as duration when
+        // no day period or am/pm is present, and consume "khoảng"/"about"/"after" when a clock period is present.
+        const approxMatch = approxDurationPrefixRe.exec(beforeTime);
+        if (approxMatch?.[1]) {
+          if (period.length === 0) {
+            m = re.exec(folded);
+            continue;
+          }
+          if (approxMatch[1] !== 'in') {
+            const approxLead = approxMatch[0].startsWith(' ') || approxMatch[0].startsWith(',') ? 1 : 0;
+            spanStart = approxMatch.index + approxLead;
+          }
+        }
+
         const spokenBaseHour = hour;
         timeHadExplicitPeriod = period.length > 0;
+        explicitTimePeriod = period;
         if (period === 'trua') {
           if (hour >= 1 && hour <= 2) hour += 12;
         } else if (period === 'pm' || period === 'chieu') {
@@ -963,9 +980,26 @@ function parseDueDateAndTime(
   const applyDatePeriodToDueTime = (
     datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem' | null,
   ) => {
-    if (!datePeriod || !dueTime || timeHadExplicitPeriod) return;
+    if (!datePeriod || !dueTime) return;
     const parts = dueTime.split(':');
-    let hh = rawSpokenHour !== null ? rawSpokenHour : Number(parts[0]);
+    const currentHh = Number(parts[0]);
+    if (timeHadExplicitPeriod) {
+      // Roll overnight when an explicit early-morning/midnight time ("12:30am", "1am", "0h sáng")
+      // is paired with a night date ("tonight", "đêm nay", "đêm mai").
+      if (
+        (datePeriod === 'toi' || datePeriod === 'dem') &&
+        (explicitTimePeriod === 'am' || explicitTimePeriod === 'sang') &&
+        !Number.isNaN(currentHh) &&
+        currentHh >= 0 &&
+        currentHh <= 5 &&
+        dueOn
+      ) {
+        const next = validateDueDateYmd(addLocalDays(dueOn, 1));
+        if (next.ok) dueOn = next.ymd;
+      }
+      return;
+    }
+    let hh = rawSpokenHour !== null ? rawSpokenHour : currentHh;
     let mmNum = pendingKemMinutes > 0 ? 0 : Number(parts[1] ?? '0');
     if (Number.isNaN(hh) || Number.isNaN(mmNum)) return;
     let rolledOver = false;
@@ -974,14 +1008,14 @@ function parseDueDateAndTime(
     } else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) {
       hh += 12;
     } else if (datePeriod === 'toi') {
-      if (hh === 12) {
+      if (hh === 0 || hh === 12) {
         hh = 0;
         rolledOver = true;
       } else if (hh >= 1 && hh < 12) {
         hh += 12;
       }
     } else if (datePeriod === 'dem') {
-      if (hh === 12) {
+      if (hh === 0 || hh === 12) {
         hh = 0;
         rolledOver = true;
       } else if (hh >= 6 && hh <= 11) {
@@ -1123,12 +1157,14 @@ function parseDueDateAndTime(
     }
 
     const vnSpokenDateRe =
-      /(?:^|[\s,])(?:(?:han|truoc|vao)\s+)?(?:ngay\s+)?([0-3]?\d)\s+thang\s+([01]?\d)(?:\s+nam\s+(\d{4}))?(?=$|[\s,.;!?])/g;
+      /(?:^|[\s,])(?:(han|truoc|vao)\s+)?(?:(ngay)\s+)?([0-3]?\d)\s+thang\s+([01]?\d)(?:\s+nam\s+(\d{4}))?(?=$|[\s,.;!?])/g;
     const vnSpokenAccentRe =
       /^(?:(?:hạn|trước|vào)\s+)?(?:ngày\s+)?[0-3]?\d\s+tháng\s+[01]?\d(?:\s+năm\s+\d{4})?$/i;
+    const spokenUnitAfterRe =
+      /^\s*(?:lan|trieu|tr|nghin|ngan|ty|ti|k|dong|vnd|usd|ngay|thang|nam|cai|chiec|bo|phan|trang|buoc|gio|phut)(?=$|[\s,.;!?])/;
     let spokenMatch = vnSpokenDateRe.exec(folded);
     while (spokenMatch) {
-      if (spokenMatch[1] && spokenMatch[2]) {
+      if (spokenMatch[3] && spokenMatch[4]) {
         const offset = spokenMatch[0].startsWith(' ') || spokenMatch[0].startsWith(',') ? 1 : 0;
         const rawSpanStart = spokenMatch.index + offset;
         const spanEnd = spokenMatch.index + spokenMatch[0].length;
@@ -1138,13 +1174,22 @@ function parseDueDateAndTime(
           rawSpanStart,
           spanEnd,
         ).trim();
+        const spanStart = consumeLeadingVnWeekday(rawSpanStart);
+        const hasLeadingWeekday = spanStart < rawSpanStart;
+        const hasDateCue =
+          Boolean(spokenMatch[1]) ||
+          Boolean(spokenMatch[2]) ||
+          Boolean(spokenMatch[5]) ||
+          hasLeadingWeekday;
+        const afterSpoken = folded.slice(spanEnd);
         if (
-          !(hasNonAsciiChar(origSpan) || dateHasDiacritics) ||
-          vnSpokenAccentRe.test(origSpan)
+          hasDateCue &&
+          !spokenUnitAfterRe.test(afterSpoken) &&
+          (!(hasNonAsciiChar(origSpan) || dateHasDiacritics) || vnSpokenAccentRe.test(origSpan))
         ) {
-          const dd = Number(spokenMatch[1]);
-          const mm = Number(spokenMatch[2]);
-          const explicitYear = spokenMatch[3] ? Number(spokenMatch[3]) : null;
+          const dd = Number(spokenMatch[3]);
+          const mm = Number(spokenMatch[4]);
+          const explicitYear = spokenMatch[5] ? Number(spokenMatch[5]) : null;
           const todayYear = Number(todayIso.slice(0, 4)) || 2026;
           let resolved = `${String(explicitYear ?? todayYear).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
           if (explicitYear === null && validateDueDateYmd(resolved).ok && resolved < todayIso) {
@@ -1153,7 +1198,6 @@ function parseDueDateAndTime(
               resolved = nextYearYmd;
             }
           }
-          const spanStart = consumeLeadingVnWeekday(rawSpanStart);
           if (tryApplyDate(resolved, spanStart, spanEnd)) {
             return { dueOn, dueTime, cleanedText: working };
           }
@@ -1333,7 +1377,7 @@ function parseDueDateAndTime(
       bay: 6,
     };
     const vnRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi))?(?=$|[\s,.;!?])/g;
+      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi|nay))?(?=$|[\s,.;!?])/g;
     const textHasDiacritics = hasNonAsciiChar(workingAfterTime);
     const amountUnitAfterRe =
       /^\s*(?:trieu|tr|nghin|ngan|ty|ti|k|dong|vnd|usd|ngay|thang|nam|cai|chiec|bo|phan|trang|buoc|gio|phut)(?=$|[\s,.;!?])/;
@@ -1367,6 +1411,23 @@ function parseDueDateAndTime(
             // Keep "tới" (or unaccented "toi") as weekday modifier.
           } else {
             // Pronoun "tôi" or other accented word: do not consume it as a weekday suffix.
+            let trimmedEnd = spanEnd - 3;
+            while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+              trimmedEnd -= 1;
+            }
+            effectiveSpanEnd = trimmedEnd;
+            effectiveSuffix = undefined;
+          }
+        } else if (effectiveSuffix === 'nay') {
+          const suffixOrig = sliceOriginalByFoldedSpan(
+            workingAfterTime,
+            map,
+            spanEnd - 3,
+            spanEnd,
+          ).trim();
+          if (/^này$/i.test(suffixOrig) || !textHasDiacritics) {
+            // Keep "này" (or unaccented "nay") as upcoming weekday modifier.
+          } else {
             let trimmedEnd = spanEnd - 3;
             while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
               trimmedEnd -= 1;
