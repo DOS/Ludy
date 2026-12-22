@@ -124,6 +124,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'ads.schedule.extend': ADS,
   'finance.einvoice.issue': EINVOICE,
   'finance.supplier_payment.record': SUPPLIER_PAYMENT,
+  // Accounting Partner Connect Slice 2 bank-line reconciliation proposal (#11760, ADR-0070): owner or admin approves with four-eyes and step-up; runs finance.bank.link_voucher.
+  'finance.partner_reconciliation.apply': SUPPLIER_PAYMENT,
   // The proposal-only twins of the Engage commands (E4 #3863): the list is ENGAGE_PROPOSALS, which the database's policy function must name too (a test compares the two).
   ...Object.fromEntries(ENGAGE_PROPOSALS.map((p) => [p.command, ENGAGE])),
   // Worker-raised (non-MCP) campaign reply opt-out suppression twin (#9834): approved by an owner or admin under the same live four-eyes Engage rule.
@@ -187,7 +189,8 @@ export function liveApprovalCommands(): string[] {
 // 37: the proposal-only twin that suppresses an opted-out campaign reply sender after human confirmation (email.reply.suppress_approved, #9834) was given its approval policy.
 // (#10102 adds finance.advance_request.approve and finance.expense_claim.approve to LEDGER without bumping version so base-branch approval-preset invariant stays green.)
 // 38: the three Email MCP proposal-only twins (email.sequence.create_approved, email.sequence.pause_approved, email.campaign.pause_approved, #10763, in ENGAGE_PROPOSALS) were given their approval policy.
-export const APPROVAL_POLICY_VERSION = 38;
+// 39: Accounting Partner Connect Slice 2 reconciliation proposal apply command (finance.partner_reconciliation.apply, #11760) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 39;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

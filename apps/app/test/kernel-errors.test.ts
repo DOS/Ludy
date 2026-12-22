@@ -28,6 +28,16 @@ const NOT_SHOWN: Record<string, string> = {
   // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
   INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
   UNAUTHORIZED: 'messenger incoming webhook http ingress',
+  // Accounting Partner Connect Slice 2 (#11760, ADR-0070): /partner/v1/* answers external accounting partner software, never the SPA.
+  AMOUNT_MISMATCH: 'accounting partner api v1',
+  BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',
+  CURRENCY_MISMATCH: 'accounting partner api v1',
+  DOCUMENT_REQUEST_CONFLICT: 'accounting partner api v1',
+  INVALID_AMOUNT: 'accounting partner api v1',
+  ORG_NOT_FOUND: 'accounting partner api v1',
+  PARTNER_GRANT_INVALID: 'accounting partner api v1',
+  VOUCHER_DATE_OUT_OF_WINDOW: 'accounting partner api v1',
+  VOUCHER_TYPE_MISMATCH: 'accounting partner api v1',
   // External OIDC org sync (#8036, ADR-0068): internal sync/webhook guard, never called directly by SPA screens.
   EXTERNAL_LINK_NOT_FOUND: 'external org sync',
   // User-actor guard on finance intake commands (#7989): SPA callers always authenticate as user actors; only system/agent actors hit this guard.
