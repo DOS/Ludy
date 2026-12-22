@@ -98,6 +98,10 @@ describe('strict TranscriptFileError-only runtime and getter safety (#11493)', (
       },
     ) as { defaultSpeaker?: string };
     expect(catchTranscriptError(() => parseTranscriptFile('txt', validTxt, throwingProxy)).reason).toBe('NOT_TEXT');
+
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(catchTranscriptError(() => parseTranscriptFile('txt', validTxt, revocable.proxy as { defaultSpeaker?: string })).reason).toBe('NOT_TEXT');
   });
 
   it('accepts omitted options or undefined defaultSpeaker with default fallback', () => {

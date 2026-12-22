@@ -532,11 +532,13 @@ export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, o
   if (!isTranscriptFileFormat(format)) throw new TranscriptFileError('NOT_TEXT');
   let rawDefaultSpeaker: string | undefined;
   if (options !== undefined) {
-    if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TranscriptFileError('NOT_TEXT');
+    if (options === null || typeof options !== 'object') throw new TranscriptFileError('NOT_TEXT');
     let candidate: unknown;
     try {
+      if (Array.isArray(options)) throw new TranscriptFileError('NOT_TEXT');
       candidate = (options as { defaultSpeaker?: unknown }).defaultSpeaker;
-    } catch {
+    } catch (error) {
+      if (error instanceof TranscriptFileError) throw error;
       throw new TranscriptFileError('NOT_TEXT');
     }
     if (candidate !== undefined) {
