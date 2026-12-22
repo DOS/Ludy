@@ -348,6 +348,7 @@ export const zProjectMaterialReturnInput = z.object({
     .refine(noNul, 'invalid control character')
     .nullable()
     .optional(),
+  financeLotId: zId.nullable().optional(),
   syncFinanceStock: z.boolean().optional(),
 });
 export type ProjectMaterialReturnInput = z.infer<typeof zProjectMaterialReturnInput>;

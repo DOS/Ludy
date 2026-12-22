@@ -300,11 +300,7 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
 
   it('runs standalone Finance-OFF lifecycle, rolls 3-pillar margin + alerts + profitability, creates zero expenses, and locks budgetCurrency', async () => {
     const owner = await person('owner-off');
-    const org = await createOrg(db, {
-      name: 'Materials Off Org',
-      slug: `mat-off-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rtNoFinance, asUser(owner.userId), 'Materials Off Org');
     const today = vnToday();
 
     const proj = await execNoFinance<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
@@ -504,16 +500,8 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     const viewer = await person('viewer-fin');
     const outsider = await person('outsider-fin');
 
-    const org = await createOrg(db, {
-      name: 'Materials Finance Org',
-      slug: `mat-fin-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
-    const otherOrg = await createOrg(db, {
-      name: 'Other Org',
-      slug: `mat-other-${randomUUID().slice(0, 6)}`,
-      ownerUserId: outsider.userId,
-    });
+    const org = await createOrg(rtFull, asUser(owner.userId), 'Materials Finance Org');
+    const otherOrg = await createOrg(rtFull, asUser(outsider.userId), 'Other Org');
 
     await inviteAndJoin(org.orgId, owner.userId, adminUser, 'admin');
     await inviteAndJoin(org.orgId, owner.userId, pmMember, 'member');

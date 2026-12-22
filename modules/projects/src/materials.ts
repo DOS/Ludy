@@ -687,26 +687,57 @@ export const projectMaterialFinanceCatalog = defineQuery({
       };
     }
 
-    const [itemsRes, warehousesRes, reportRes] = await Promise.all([
-      ctx.query<StockItem[]>('finance.stock_item.list', {
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
-        ...(input.search ? { search: input.search } : {}),
+    let effectiveLegalEntityId = input.legalEntityId;
+    let warehouses: StockWarehouseListResult['warehouses'];
+    let itemsRes;
+    let reportRes;
+
+    if (input.warehouseId && !effectiveLegalEntityId) {
+      const warehousesRes = await ctx.query<StockWarehouseListResult>('finance.stock_warehouse.list', {
         includeInactive: false,
-        limit: 200,
-      }),
-      ctx.query<StockWarehouseListResult>('finance.stock_warehouse.list', {
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
-        includeInactive: false,
-      }),
-      ctx.query<StockReportRow[]>('finance.stock.report', {
-        month,
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
-        ...(input.warehouseId ? { warehouseId: input.warehouseId } : {}),
-      }),
-    ]);
+      });
+      warehouses = warehousesRes.status === 'ok' ? warehousesRes.value.warehouses : [];
+      const matchedWarehouse = warehouses.find((w) => w.id === input.warehouseId);
+      if (matchedWarehouse) {
+        effectiveLegalEntityId = matchedWarehouse.legalEntityId;
+      }
+      [itemsRes, reportRes] = await Promise.all([
+        ctx.query<StockItem[]>('finance.stock_item.list', {
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          ...(input.search ? { search: input.search } : {}),
+          includeInactive: false,
+          limit: 200,
+        }),
+        ctx.query<StockReportRow[]>('finance.stock.report', {
+          month,
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          warehouseId: input.warehouseId,
+        }),
+      ]);
+    } else {
+      const [iRes, warehousesRes, rRes] = await Promise.all([
+        ctx.query<StockItem[]>('finance.stock_item.list', {
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          ...(input.search ? { search: input.search } : {}),
+          includeInactive: false,
+          limit: 200,
+        }),
+        ctx.query<StockWarehouseListResult>('finance.stock_warehouse.list', {
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          includeInactive: false,
+        }),
+        ctx.query<StockReportRow[]>('finance.stock.report', {
+          month,
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          ...(input.warehouseId ? { warehouseId: input.warehouseId } : {}),
+        }),
+      ]);
+      itemsRes = iRes;
+      warehouses = warehousesRes.status === 'ok' ? warehousesRes.value.warehouses : [];
+      reportRes = rRes;
+    }
 
     const stockItems = itemsRes.status === 'ok' ? itemsRes.value : [];
-    const warehouses = warehousesRes.status === 'ok' ? warehousesRes.value.warehouses : [];
     const reportRows = reportRes.status === 'ok' ? reportRes.value : [];
     const reportByItemId = new Map(reportRows.map((r) => [r.itemId, r]));
 
@@ -741,8 +772,7 @@ export const projectMaterialFinanceCatalog = defineQuery({
               money(m.quantity).isNegative() &&
               !m.reversed &&
               !m.isOpening &&
-              m.source !== 'reversal' &&
-              m.source !== 'transfer',
+              m.source === 'manual',
           );
           if (candidates.length > 0) {
             const candidateIds = candidates.map((m) => m.id);
@@ -1095,11 +1125,11 @@ export const projectMaterialLinkFinanceMove = defineCommand({
         'Phát sinh xuất kho này đã bị đảo bên Tài chính nên không thể liên kết',
       );
     }
-    if (move.isOpening || move.source === 'reversal' || move.source === 'transfer') {
+    if (move.isOpening || move.source !== 'manual') {
       throw new DomainError(
         'PROJECT_MATERIAL_FINANCE_MOVE_INVALID_SOURCE',
         422,
-        'Không thể liên kết tồn đầu kỳ, bút toán đảo hoặc chuyển kho nội bộ làm vật tư tiêu hao dự án',
+        'Chỉ có thể liên kết phiếu xuất kho thủ công (không liên kết tồn đầu kỳ, hóa đơn bán hàng, chuyển kho hay bút toán đảo)',
       );
     }
 
@@ -1457,11 +1487,25 @@ export const projectMaterialReturn = defineCommand({
         });
         financeReturnMoveId = reversed.id;
       } else if (existing.finance_stock_item_id !== null) {
+        let lotId = input.financeLotId ?? null;
+        if (!lotId && existing.finance_stock_move_id !== null) {
+          const origMovesRes = await ctx.query<StockMove[]>('finance.stock_move.list', {
+            itemId: existing.finance_stock_item_id,
+            limit: 500,
+          });
+          if (origMovesRes.status === 'ok') {
+            const origMove = origMovesRes.value.find((m) => m.id === existing.finance_stock_move_id);
+            if (origMove?.lotId) {
+              lotId = origMove.lotId;
+            }
+          }
+        }
         const inbound = await ctx.run<{ id: string }>('finance.stock_move.record', {
           itemId: existing.finance_stock_item_id,
           date: input.returnedOn,
           quantity: returnQtyPlain,
           ...(existing.finance_warehouse_id ? { warehouseId: existing.finance_warehouse_id } : {}),
+          ...(lotId ? { lotId } : {}),
         });
         financeReturnMoveId = inbound.id;
       }
@@ -1676,7 +1720,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       if (!row.finance_stock_item_id) continue;
       const cacheKey = `${row.finance_stock_item_id}::${row.issued_on.slice(0, 7)}`;
       const card = cardCache.get(cacheKey);
-      if (!card || card.unitCost === null) {
+      if (!card || (card.unitCost === null && card.provisional)) {
         if (row.unit_cost_provisional) stillProvisionalCount += 1;
         continue;
       }

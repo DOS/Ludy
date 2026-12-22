@@ -309,6 +309,7 @@ export function ProjectMaterialsCard({
   });
 
   const data = listQuery.data ?? initialListData;
+  const summary = data?.summary;
   const effectiveCurrency = data?.projectCurrency ?? projectCurrency;
   const canDirectStockWrite = data?.canDirectStockWrite ?? initialCatalogData?.canDirectStockWrite ?? false;
 
@@ -320,7 +321,7 @@ export function ProjectMaterialsCard({
     canView &&
     projectId !== '' &&
     effectiveFinanceEnabled &&
-    (issueOpen || syncRateOpen) &&
+    (issueOpen || syncRateOpen || Boolean(summary?.hasProvisionalCost)) &&
     initialCatalogData === undefined;
 
   const catalogQueryOptions = orpc.projects.materials.financeCatalog.queryOptions({
@@ -355,7 +356,11 @@ export function ProjectMaterialsCard({
 
   const totalCount = data?.totalCount ?? issues.length;
   const hasMore = (extraHasMore ?? (data?.hasMore ?? false)) && issues.length < totalCount;
-  const summary = data?.summary;
+
+  const selectedCatalogItem = useMemo(
+    () => (catalogData?.items ?? []).find((item) => item.id === issueDraft.financeStockItemId) ?? null,
+    [catalogData?.items, issueDraft.financeStockItemId],
+  );
 
   const issueMutation = useMutation(orpc.projects.materials.issue.mutationOptions());
   const linkMoveMutation = useMutation(orpc.projects.materials.linkFinanceMove.mutationOptions());
@@ -420,11 +425,6 @@ export function ProjectMaterialsCard({
       return next;
     });
   };
-
-  const selectedCatalogItem = useMemo(
-    () => (catalogData?.items ?? []).find((item) => item.id === issueDraft.financeStockItemId) ?? null,
-    [catalogData?.items, issueDraft.financeStockItemId],
-  );
 
   const handleIssueSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -1409,6 +1409,22 @@ export function ProjectMaterialsCard({
             {t('editFormTitle')}
           </h4>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="space-y-1">
+              <Label htmlFor={`${idPrefix}-edit-code`} className="text-xs">
+                {t('itemCodeLabel')}
+              </Label>
+              <Input
+                id={`${idPrefix}-edit-code`}
+                maxLength={PROJECT_MATERIAL_ITEM_CODE_MAX}
+                value={editDraft.itemCode}
+                onChange={(e) => {
+                  setEditError(null);
+                  editIdempotencyRef.current.rotate();
+                  setEditDraft((prev) => ({ ...prev, itemCode: e.target.value }));
+                }}
+                className="min-h-11 text-xs"
+              />
+            </div>
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor={`${idPrefix}-edit-name`} className="text-xs">
                 {t('itemNameLabel')}
@@ -1492,6 +1508,23 @@ export function ProjectMaterialsCard({
                   editIdempotencyRef.current.rotate();
                   setEditDraft((prev) => ({ ...prev, issuedOn: val }));
                 }}
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2 lg:col-span-3">
+              <Label htmlFor={`${idPrefix}-edit-note`} className="text-xs">
+                {t('noteLabel')}
+              </Label>
+              <Textarea
+                id={`${idPrefix}-edit-note`}
+                rows={2}
+                maxLength={PROJECT_MATERIAL_NOTE_MAX}
+                value={editDraft.note}
+                onChange={(e) => {
+                  setEditError(null);
+                  editIdempotencyRef.current.rotate();
+                  setEditDraft((prev) => ({ ...prev, note: e.target.value }));
+                }}
+                className="text-xs"
               />
             </div>
           </div>
@@ -1793,6 +1826,7 @@ export function ProjectMaterialsCard({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          aria-expanded={historyOpen}
                           className="min-h-11 text-xs md:min-h-8"
                           onClick={() => toggleHistory(item.id)}
                           data-testid={`material-history-toggle-${item.id}`}
