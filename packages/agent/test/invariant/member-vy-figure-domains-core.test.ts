@@ -194,6 +194,14 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+  // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
+  ['Có 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Có 2 người không ký.', [SIGN_FREE]],
+  ['Có 2 người đang xem xét.', [SIGN_FREE]],
+  ['Còn 2 người sẽ ký vào thứ sáu.', [SIGN_FREE]],
+  ['Hợp đồng có 2 người sẽ ký.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người sắp ký.', [SIGN_FREE]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });

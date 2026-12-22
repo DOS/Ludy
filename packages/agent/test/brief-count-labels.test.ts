@@ -59,7 +59,7 @@ describe('sentenceCountsOf: the label a sentence gives a count', () => {
   });
 
   it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
-    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [] }]);
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [], people: true }]);
     expect(sentenceCountsOf('Hóa đơn trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
   });
 });
@@ -344,6 +344,28 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 });
 
 // The allow-list of the sentences that the readings of #11388 may keep where the reader of dev drops them (the frozen reader is `brief-count-labels-base.ts`): exact tokens, the whole sentence, a name only when it is a cited fact's.
+describe('a count of people with a tail that is not on the list (#11547)', () => {
+  const TITLE_2 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+  const MINUTES = 'Biên bản: 3 người tham gia họp.';
+  it('is not held by a number that a title writes, and is by a number only another cited text writes', () => {
+    expect(briefFiguresPaired('Có 2 người sẽ ký.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Có 2 người không ký.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
+  });
+
+  it('keeps the honest counts of signing', () => {
+    expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 1 người ký.', [TITLE_2])).toBe(true);
+    expect(briefFiguresPaired('Có 1 người đã ký vào hôm qua.', [TITLE_2])).toBe(true);
+  });
+
+  it('marks only the count that no wording of the list reads and the counting word of people follows', () => {
+    expect(sentenceCountsOf('Có 2 người sẽ ký')[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Có 2 người đã ký')[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Có 2 hóa đơn mới')[0]?.people).toBeUndefined();
+  });
+});
+
 describe('honestShape: the only keeps beyond dev', () => {
   it('names the shapes of the honest rows', () => {
     for (const text of ['Còn 1 nghĩa vụ quá hạn.', 'Có 2 nghĩa vụ chờ xử lý.', 'Còn 2 nghĩa vụ.', 'Còn 1 quá hạn, là nghĩa vụ.', 'Có 1 quá hạn nhưng đều là hóa đơn.']) {

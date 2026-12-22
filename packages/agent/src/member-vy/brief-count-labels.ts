@@ -400,6 +400,15 @@ export interface SentenceCount {
   readonly classes: readonly SentenceClass[];
   /** What the head nouns of its window count ("hóa đơn": invoices, "nghĩa vụ": obligations); empty when there is none. */
   readonly subjects: readonly Subject[];
+  /** Set only on a count of no wording of the list that is followed by the counting word of people ("2 người sẽ ký"): a number that a title or a name writes does not hold it (#11547). */
+  readonly people?: true;
+}
+
+// The words that say a count of people is claimed ("Có 2 người sẽ ký", "Còn 2 bên", "Mới có 1 người"), not named: a figure after a head noun ("Hợp đồng 2 bên cung cấp bơ") is a title quoted as it is written and is left to the other rules.
+const CLAIM_LEAD = new Set(['co', 'con', 'tong', 'moi', 'gom', 'ca', 'du', 'chi', 'da', 'se', 'them', 'hien', 'dang']);
+function claimsCount(tokens: readonly Token[], at: number): boolean {
+  const before = tokens[at - 1];
+  return before === undefined || before.barrier || (!before.figure && CLAIM_LEAD.has(before.text));
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
@@ -428,7 +437,8 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
       }
     }
     const found = around(tokens, i, i + 1);
-    out.push({ value: noZeros(token.text), classes: found.classes.length > 0 ? found.classes : ['unknown'], subjects: found.subjects });
+    const unlisted = found.classes.length === 0;
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleCounted(tokens, i + 1) && claimsCount(tokens, i) ? { people: true as const } : {}) });
   });
   return out;
 }
@@ -527,6 +537,8 @@ function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolea
       // A count of no wording of the list that a head noun of a later clause gives a kind of fact ("2 khoản, đều là nghĩa vụ"; "2 khoản nhưng hóa đơn") says nothing the fact can hold: dropped (fail closed), never through a number
       // that a name or a title writes, and never as a count of that kind either.
       if (cls === 'unknown' && count.subjects.length > 0) return false;
+      // A count of people with no wording of the list ("Có 2 người sẽ ký") is held by no number that the fact writes, a title or a name included: "Hợp đồng 2 bên" does not make it true (#11547).
+      if (cls === 'unknown' && count.people === true) return held === undefined && !fact.free.has(count.value);
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
       // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.
