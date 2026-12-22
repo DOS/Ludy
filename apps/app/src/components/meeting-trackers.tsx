@@ -450,7 +450,10 @@ function TermEditor({ scopeSlug, activeOrgRef }: { scopeSlug: string; activeOrgR
   useEffect(() => {
     if (focusListRetryRef.current && !retryingList && !list.isFetching) {
       focusListRetryRef.current = false;
-      if (list.isError) listRetryBtnRef.current?.focus();
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (list.isError && (active === null || active === document.body || active === listRetryBtnRef.current)) {
+        listRetryBtnRef.current?.focus();
+      }
     }
   }, [retryingList, list.isFetching, list.isError]);
 
@@ -772,7 +775,10 @@ export function TrackersWeek({ slug }: { slug: string }) {
   useEffect(() => {
     if (focusWeekRetryRef.current && !retryingWeek && !week.isFetching) {
       focusWeekRetryRef.current = false;
-      if (week.error) weekRetryBtnRef.current?.focus();
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (week.error && (active === null || active === document.body || active === weekRetryBtnRef.current)) {
+        weekRetryBtnRef.current?.focus();
+      }
     }
   }, [retryingWeek, week.isFetching, week.error]);
 
@@ -962,8 +968,8 @@ export function TrackersWeek({ slug }: { slug: string }) {
             {data.cut && <p className="text-xs text-muted-foreground">{t('cut')}</p>}
           </section>
         )}
-        {canEdit && <TermEditor key={slug} scopeSlug={slug} activeOrgRef={activeSlugRef} />}
-        <AlertSwitch key={slug} scopeSlug={slug} activeOrgRef={activeSlugRef} />
+        {canEdit && <TermEditor key={`editor-${slug}`} scopeSlug={slug} activeOrgRef={activeSlugRef} />}
+        <AlertSwitch key={`alert-${slug}`} scopeSlug={slug} activeOrgRef={activeSlugRef} />
       </CardContent>
     </Card>
   );

@@ -370,6 +370,7 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     );
 
     const termInput = container.querySelector('[data-testid="tracker-term-input"]')!;
+    expect(container.querySelectorAll('[data-testid="tracker-term-input"]')).toHaveLength(1);
     const form = termInput.closest('form')!;
     await act(async () => {
       typeInto(termInput, 'đối thủ');
@@ -377,18 +378,21 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     await act(async () => {
       submit(form);
     });
+    await settle();
     expect(callsTo('meetings.tracker.add')).toEqual([{ term: 'đối thủ' }]);
 
     const removeBtn = container.querySelector('[data-testid="tracker-words"]')!.querySelector('button')!;
     await act(async () => {
       click(removeBtn);
     });
+    await settle();
     expect(callsTo('meetings.tracker.remove')).toEqual([{ termId: T1 }]);
 
     const alertInput = container.querySelector('[data-testid="tracker-alert-label"]')!.querySelector('input')!;
     await act(async () => {
       toggleCheckbox(alertInput, true);
     });
+    await settle();
     expect(callsTo('meetings.tracker.alertSet')).toEqual([{ on: true, language: 'vi' }]);
 
     // Switch to org-b while org-a mutations are still in flight.
@@ -671,6 +675,7 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     const pendingListError = container.querySelector('[data-testid="tracker-words-error"]');
     expect(pendingListError).not.toBeNull();
     expect(pendingListError?.textContent).not.toContain('0/20');
+    expect(container.querySelectorAll('[data-testid="tracker-list-retry"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="tracker-list-retry"]')?.disabled).toBe(true);
     expect(container.querySelector('[data-testid="trackers-week-error"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="trackers-week-retry"]')?.disabled).toBe(true);
@@ -688,10 +693,7 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
 
   it('keeps loaded TermEditor terms and form visible when a background list refetch fails', async () => {
     seedWeekCache({ role: 'owner' });
-    state.client
-      .getQueryCache()
-      .build(state.client, { queryKey: ['meetings', 'tracker', 'list'] })
-      .setState({ data: SAMPLE_TERMS, error: new Error('refresh failed'), status: 'error', fetchStatus: 'idle' } as never);
+    state.queryHandlers['meetings.tracker.list'] = () => Promise.reject(new Error('refresh failed'));
 
     const { container } = await mountNode(() => (
       <QueryClientProvider client={state.client}>
@@ -700,7 +702,9 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
         </IntlProvider>
       </QueryClientProvider>
     ));
+    await settle();
 
+    expect(container.querySelectorAll('[data-testid="tracker-term-input"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="tracker-words-error"]')?.textContent).toContain('refresh failed');
     expect(container.querySelector('[data-testid="tracker-list-retry"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="tracker-words"]')).not.toBeNull();
