@@ -348,13 +348,16 @@ describe('honestShape: the only keeps beyond dev', () => {
     for (const text of ['Còn 1 nghĩa vụ quá hạn.', 'Có 2 nghĩa vụ chờ xử lý.', 'Còn 2 nghĩa vụ.', 'Còn 1 quá hạn, là nghĩa vụ.', 'Có 1 quá hạn nhưng đều là hóa đơn.']) {
       expect(honestShape(text, [RECEIVABLE])).toBe(true);
     }
-    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE])).toBe(true);
   });
 
   it('names nothing else: a negator, another subject, a tail, a name that is not a cited fact name, a colon', () => {
     for (const text of ['Nghĩa vụ có cả 2 người đã ký.', 'Tổng 2 hóa đơn mở.', 'Khách có tổng 2 hóa đơn.', 'Có 2 nghĩa vụ không quá hạn.', 'Có 2 nghĩa vụ chưa quá hạn.', 'Nghĩa vụ: cả 2 đều đã ký.', 'Còn 1 nghĩa vụ quá hạn nữa.', 'Còn 1 nghĩa vụ quá hạn, hợp đồng đã ký xong.', 'Công ty Lạ còn 3 hóa đơn mở.', 'Có 1 đã ký nhưng là nghĩa vụ.', 'Có 2 khoản, đều là nghĩa vụ.', 'Hợp đồng có cả 2 người đã ký.']) {
       expect(honestShape(text, [RECEIVABLE])).toBe(false);
     }
-    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [])).toBe(false);
+    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE])).toBe(false);
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [])).toBe(false);
+    // exactly one labelled fact: with two cited facts a number can belong to the other one
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, OBLIGATION])).toBe(false);
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, 'Decision: giữ hợp đồng'])).toBe(true);
   });
 });

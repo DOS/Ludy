@@ -138,28 +138,20 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   return honestShape(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
 
-// The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail). A name
-// before the shape is allowed only when it is exactly the name of a cited fact. A sentence of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both.
-// Two shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn.") and a state with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." were taken
-// out (they kept false sentences: a sum over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind
-// a name prefix to the fact that holds N, bind "khách" to receivables and require the noun to appear in the title (#11571).
+// The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
+// name before the sentence), and only where EXACTLY ONE labelled fact is cited: with two or more cited facts a number can belong to another fact than the one the sentence is about, and the verdict is dev's alone. A sentence
+// of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both. Two shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn.") and a state
+// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out (they kept false sentences: a sum
+// over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind a name to the fact that holds N, bind
+// "khách" to receivables and require the noun to appear in the title (#11571).
 const HONEST_SHAPES: readonly RegExp[] = [
   /^(?:có |còn )?\d{1,4} (?:nghĩa vụ|hóa đơn)(?: (?:quá hạn|chờ xử lý|chờ|mở|chưa trả))?$/u,
   /^(?:có |còn )\d{1,4} (?:quá hạn|chờ xử lý|chờ|mở|chưa trả)(?:, | nhưng )(?:đều )?là (?:nghĩa vụ|hóa đơn)$/u,
 ];
-const FACT_NAME = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation) for ([^:\n]{1,120}):/u;
+const FACT_LABEL = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation) for [^:\n]{1,120}:/u;
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const normalize = (text: string): string => text.normalize('NFC').trim().toLowerCase().replace(/\s+/gu, ' ');
-  let text = normalize(sentenceText).replace(/[.!?]+$/u, '');
-  for (const cited of citedTexts) {
-    const name = FACT_NAME.exec(cited)?.[1];
-    if (name === undefined) continue;
-    const prefix = `${normalize(name)} `;
-    if (text.startsWith(prefix)) {
-      text = text.slice(prefix.length);
-      break;
-    }
-  }
+  if (citedTexts.filter((cited) => FACT_LABEL.test(cited)).length !== 1) return false;
+  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
 }
 

@@ -29,6 +29,9 @@ const RECEIVABLE_NAME_1 = 'Customer receivable for Công ty 1: 12.000.000 VND; 3
 const RECEIVABLE_AN = 'Customer receivable for Công ty An: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const RECEIVABLE_AN_BINH = 'Customer receivable for Công ty An Bình: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 
+const OBLIGATION_AN = 'Confirmed obligation for Công ty An: Hợp đồng bơ (value: 1.000.000 VND; 3 pending obligations (2 overdue); Giao bơ due 2026-12-01)';
+const OBLIGATION_AN_BINH = 'Confirmed obligation for Công ty An Bình: Hợp đồng bơ (value: 1.000.000 VND; 3 pending obligations (1 overdue); Giao bơ due 2026-12-01)';
+
 const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
@@ -100,6 +103,9 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Tổng 2 hóa đơn mở.', [RECEIVABLE_AN, RECEIVABLE_AN_BINH]],
   ['Khách có tổng 3 hóa đơn.', [PAYABLE_3]],
   ['Nghĩa vụ có cả 2 người đã ký.', [SIGN_DONE]],
+  // with two cited facts a number can belong to the other one (a name that prefixes another name, two facts with 1 overdue each): dev's verdict alone
+  ['Công ty An có 1 nghĩa vụ quá hạn.', [OBLIGATION_AN, OBLIGATION_AN_BINH]],
+  ['Có 2 nghĩa vụ quá hạn.', [OBLIGATION_AN_BINH, OBLIGATION_AN_BINH.replace('Công ty An Bình', 'Công ty Bình')]],
   ['Có 1 khoản còn là hóa đơn quá hạn.', [OBLIGATION_1]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
