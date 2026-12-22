@@ -225,6 +225,9 @@ export interface ProjectTodayBudgetRow {
   laborCostAmount?: string | undefined;
   expenseTotalAmount?: string | undefined;
   expenseCount?: number | undefined;
+  materialCostAmount?: string | undefined;
+  materialIssueCount?: number | undefined;
+  hasProvisionalMaterialCost?: boolean | undefined;
   hasExplicitCostRate?: boolean | undefined;
 }
 
@@ -331,6 +334,9 @@ export function projectsTodayItemsOf(
           laborCostAmount: budgetRow.laborCostAmount ?? '0',
           expenseTotalAmount: budgetRow.expenseTotalAmount ?? '0',
           expenseCount: budgetRow.expenseCount ?? 0,
+          materialCostAmount: budgetRow.materialCostAmount ?? '0',
+          materialIssueCount: budgetRow.materialIssueCount ?? 0,
+          hasProvisionalMaterialCost: budgetRow.hasProvisionalMaterialCost ?? false,
           hasExplicitCostRate: budgetRow.hasExplicitCostRate ?? false,
         },
       );
@@ -1490,6 +1496,9 @@ export const projectsToday = defineQuery({
         has_explicit_cost_rate: boolean;
         expense_count: number;
         expense_total_amount: string;
+        material_issue_count: number;
+        material_cost_amount: string;
+        has_provisional_material_cost: boolean;
       }>`
         SELECT
           p.id AS project_id,
@@ -1505,7 +1514,10 @@ export const projectsToday = defineQuery({
           COALESCE(agg.labor_cost_amount, 0)::text AS labor_cost_amount,
           COALESCE(agg.has_explicit_cost_rate, false) AS has_explicit_cost_rate,
           COALESCE(exp.expense_count, 0)::int AS expense_count,
-          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount
+          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount,
+          COALESCE(mat.material_issue_count, 0)::int AS material_issue_count,
+          COALESCE(mat.material_cost_amount, 0)::text AS material_cost_amount,
+          COALESCE(mat.has_provisional_material_cost, false) AS has_provisional_material_cost
         FROM ludy_projects.project p
         LEFT JOIN LATERAL (
           SELECT
@@ -1554,6 +1566,25 @@ export const projectsToday = defineQuery({
             AND pe.project_id = p.id
             AND pe.currency = p.budget_currency
         ) exp ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(*)::int AS material_issue_count,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+              ),
+              0
+            ) AS material_cost_amount,
+            COALESCE(
+              pg_catalog.bool_or(pmi.unit_cost_provisional AND (pmi.quantity - pmi.returned_quantity) > 0),
+              false
+            ) AS has_provisional_material_cost
+          FROM ludy_projects.project_material_issue pmi
+          WHERE pmi.org_id = p.org_id
+            AND pmi.project_id = p.id
+            AND pmi.currency = p.budget_currency
+            AND pmi.status <> 'voided'
+        ) mat ON TRUE
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND NOT p.is_template
           AND p.status = 'active'
@@ -2096,6 +2127,9 @@ export const projectsToday = defineQuery({
       laborCostAmount: r.labor_cost_amount ?? '0',
       expenseTotalAmount: r.expense_total_amount ?? '0',
       expenseCount: Number(r.expense_count ?? 0),
+      materialCostAmount: r.material_cost_amount ?? '0',
+      materialIssueCount: Number(r.material_issue_count ?? 0),
+      hasProvisionalMaterialCost: Boolean(r.has_provisional_material_cost),
       hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
 

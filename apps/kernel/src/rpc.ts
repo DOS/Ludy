@@ -38,10 +38,9 @@ import {
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
-  type SealedCaConnectionSecret,
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createSandboxCaAdapter, verifyMisaTwoFactorOtpSession } from '@ludy/sign';
+import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
@@ -176,7 +175,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -461,6 +460,10 @@ import type { NotesWikiSopAuditInputs } from '@ludy/mod-notes';
 import { notesWikiSopAuditAi, prepareNotesWikiSopAudit } from './notes-wiki-sop-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
+import {
+  prepareProjectCostControlAudit,
+  projectCostControlAuditAi,
+} from './project-cost-control-audit-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
 import {
   prepareProjectChangeOrderDraft,
@@ -2244,6 +2247,15 @@ export function createRpcHandler(
       ? {
           projectExpenseCostAudit:
             conversationReader.projectExpenseCostAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectCostControlAuditCoworker = projectCostControlAuditAi(
+    conversationReader?.projectCostControlAudit
+      ? {
+          projectCostControlAudit:
+            conversationReader.projectCostControlAudit.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -15672,6 +15684,68 @@ export function createRpcHandler(
           projectsCommand('projects.cash_advance.reset_finance_link'),
         ),
       },
+      materials: {
+        list: os.projects.materials.list.handler(projectsQuery('projects.material.list')),
+        get: os.projects.materials.get.handler(projectsQuery('projects.material.get')),
+        financeCatalog: os.projects.materials.financeCatalog.handler(
+          projectsQuery('projects.material.finance_catalog'),
+        ),
+        issue: os.projects.materials.issue.handler(projectsCommand('projects.material.issue')),
+        linkFinanceMove: os.projects.materials.linkFinanceMove.handler(
+          projectsCommand('projects.material.link_finance_move'),
+        ),
+        updateManual: os.projects.materials.updateManual.handler(
+          projectsCommand('projects.material.update_manual'),
+        ),
+        returnMaterial: os.projects.materials.returnMaterial.handler(
+          projectsCommand('projects.material.return'),
+        ),
+        syncFinanceCosts: os.projects.materials.syncFinanceCosts.handler(
+          projectsCommand('projects.material.sync_finance_costs'),
+        ),
+      },
+      costControl: {
+        summary: os.projects.costControl.summary.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectCostControlAuditSource>(
+              'projects.cost_control.audit_source',
+              { projectId: input.projectId, ...(input.locale ? { locale: input.locale } : {}) },
+              { actor, orgId },
+            );
+            return {
+              projectId: source.projectId,
+              projectName: source.projectName,
+              asOfDate: source.asOfDate,
+              locale: source.locale,
+              financeEnabled: source.financeEnabled,
+              truncated: source.truncated,
+              overallRisk: source.overallRisk,
+              metrics: source.metrics,
+              flags: source.flags,
+              flaggedAdvances: source.flaggedAdvances,
+              flaggedMaterials: source.flaggedMaterials,
+              duplicatePairs: source.duplicatePairs,
+              recommendedActions: source.recommendedActions,
+            };
+          }),
+        ),
+        vyAudit: os.projects.costControl.vyAudit.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectCostControlAuditSource>(
+              'projects.cost_control.audit_source',
+              { projectId: input.projectId, ...(input.locale ? { locale: input.locale } : {}) },
+              { actor, orgId },
+            );
+            return prepareProjectCostControlAudit(
+              projectCostControlAuditCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -16727,73 +16801,15 @@ export function createRpcHandler(
             if (!conn || conn.provider !== 'misa_wesign') {
               throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign');
             }
-            const broker = channels?.broker;
-            if (!broker || broker.id === 'none') {
-              throw new DomainError(
-                'BROKER_NOT_CONFIGURED',
-                503,
-                'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
-              );
+            if (conn.status !== 'active') {
+              throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign đang tắt');
             }
-            const sealedSecret = await runtime.query<SealedCaConnectionSecret>(
-              'sign.ca.connection.secret',
-              { connectionId: conn.id },
-              { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-            );
-            const rawSecret = broker.open(
-              {
-                keyId: sealedSecret.keyId,
-                envelope: Buffer.from(sealedSecret.secretEnvelope, 'base64'),
-              },
-              {
-                orgId,
-                provider: 'sign_ca:misa_wesign',
-                externalAccountId: conn.id,
-              },
-            );
-            const verified = await verifyMisaTwoFactorOtpSession(
-              rawSecret,
-              input.otp,
-              input.challengeId ? { challengeId: input.challengeId } : {},
-            );
-            let recordedState = verified.state;
-            if (verified.state === 'works' && verified.updatedSecret) {
-              // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
-              const latestSecret = await runtime.query<SealedCaConnectionSecret>(
-                'sign.ca.connection.secret',
-                { connectionId: conn.id },
-                { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-              );
-              if (
-                latestSecret.keyId === sealedSecret.keyId &&
-                latestSecret.secretEnvelope === sealedSecret.secretEnvelope
-              ) {
-                const resealed = broker.seal(verified.updatedSecret, {
-                  orgId,
-                  provider: 'sign_ca:misa_wesign',
-                  externalAccountId: conn.id,
-                });
-                await runtime.execute<SignCaConnectionRecord>(
-                  'sign.ca.connection.save',
-                  {
-                    id: conn.id,
-                    provider: 'misa_wesign',
-                    label: conn.label,
-                    certRef: conn.certRef,
-                    status: conn.status,
-                    keyId: resealed.keyId,
-                    secretEnvelope: resealed.envelope.toString('base64'),
-                  },
-                  { actor, orgId },
-                );
-              } else {
-                recordedState = 'signing_needs_person';
-              }
-            }
-            return runtime.execute<SignCaConnectionRecord>(
-              'sign.ca.connection.record_test',
-              { connectionId: conn.id, state: recordedState },
-              { actor, orgId },
+            // Worker-only secret boundary (#11552, follow-up #11585): ludy_app must never call
+            // worker-only ca_connection_secret_get or perform live MISA OTP calls in the API process.
+            throw new DomainError(
+              'SIGN_CA_PROVIDER_NOT_READY',
+              503,
+              'Live MISA eSign 2FA OTP verification runs through the background worker once #62 is enabled',
             );
           }),
         ),

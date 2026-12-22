@@ -852,6 +852,35 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCostControlAudit: async () => ({
+      output: {
+        summary:
+          'Du an Thi cong gian hang SME co 1 khoan tam ung TK 141 dang mo 4.000.000 VND qua han 10 ngay va phoi nhiem chi phi 11.000.000 VND vuot ngân sách 1.000.000 VND.',
+        highlights: [
+          'Khoan tam ung 4.000.000 VND cua Tran Van Hung da mo 19 ngay va chua lien ket TK 141.',
+          'Phieu xuat vat tu Khung nhom gian hang 5.000.000 VND van dang dung don gia tam tinh.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'follow_up_overdue_advance',
+            priority: 'high',
+            flagCode: 'OVERDUE_CASH_ADVANCE',
+            citedAdvanceIds: ['01900000-0000-7000-8000-000000000994'],
+            citedMaterialIssueIds: [],
+            citedExpenseIds: [],
+            label: 'Don doc hoan ung TK 141 qua han',
+            rationale: 'Ra soat khoan 4.000.000 VND da qua han 10 ngay de nguoi phu trach phe duyet hoan ung.',
+          },
+        ],
+        verifiedFlagCodes: [
+          'OVERDUE_CASH_ADVANCE',
+          'ADVANCE_EXPOSURE_MARGIN_EROSION',
+          'PROVISIONAL_MATERIAL_COST',
+          'UNLINKED_FINANCE_ADVANCE',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectMessengerThreadActions: async () => ({
       output: {
         summary: 'Nhom da thong nhat ke hoach kiem thu va chuan bi ban giao giao dien moi.',

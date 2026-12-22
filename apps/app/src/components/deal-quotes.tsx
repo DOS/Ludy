@@ -6,7 +6,7 @@
 // holds one, and a person uses or drops it; a used line is only a line in this editor until the person saves.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CURRENCY_MINOR_UNITS,
@@ -250,17 +250,64 @@ export function QuoteSuggestions({
   const [answer, setAnswer] = useState<QuoteSuggested | null>(null);
   const [shown, setShown] = useState<SuggestedLine[]>([]);
   const [applied, setApplied] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [isPending, setIsPending] = useState(false);
+  const mountedRef = useRef(true);
+  const activeCurrencyRef = useRef(currency);
+  activeCurrencyRef.current = currency;
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
+  // Reset rendered suggestions and invalidate any in-flight suggestion response when deal or quote currency changes (#11549).
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    setAnswer(null);
+    setShown([]);
+    setApplied(false);
+    setError(null);
+    setIsPending(false);
+  }, [dealId, currency]);
+
   const ask = useMutation({
-    mutationFn: () => {
-      const parsed = zBaseCurrency.safeParse(currency);
-      return client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+    mutationFn: async (vars: { seq: number; requestCurrency: string }) => {
+      const parsed = zBaseCurrency.safeParse(vars.requestCurrency);
+      const result = await client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+      return { result, ...vars };
     },
-    onSuccess: (next) => {
-      setAnswer(next);
-      setShown(next.lines);
+    onMutate: () => {
+      setError(null);
+      setIsPending(true);
+    },
+    onSuccess: ({ result, seq, requestCurrency }) => {
+      if (!mountedRef.current || requestSeqRef.current !== seq || activeCurrencyRef.current !== requestCurrency) {
+        return;
+      }
+      setIsPending(false);
+      setError(null);
+      setAnswer(result);
+      setShown(result.lines);
       setApplied(false);
     },
+    onError: (err, vars) => {
+      if (!mountedRef.current || requestSeqRef.current !== vars.seq || activeCurrencyRef.current !== vars.requestCurrency) {
+        return;
+      }
+      setIsPending(false);
+      setError(err);
+    },
   });
+  const triggerAsk = () => {
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+    ask.mutate({ seq, requestCurrency: currency });
+  };
   const use = (lines: SuggestedLine[]) => {
     const take = lines.slice(0, Math.max(0, room));
     if (take.length === 0) return;
@@ -272,7 +319,7 @@ export function QuoteSuggestions({
   return (
     <ProposalSurface proposed className="space-y-2.5 p-3.5" data-testid="quote-suggest">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} loading={ask.isPending} disabled={ask.isPending || room <= 0} onClick={() => ask.mutate()} data-testid="quote-suggest-ask">
+        <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} loading={isPending} disabled={isPending || room <= 0} onClick={triggerAsk} data-testid="quote-suggest-ask">
           {t('button')}
         </Button>
         <p className="text-xs text-subtle-foreground">{t('hint')}</p>
@@ -318,7 +365,7 @@ export function QuoteSuggestions({
       )}
       {room <= 0 && <p className="text-xs text-muted-foreground">{t('full')}</p>}
       {applied && <p className="text-xs text-foreground" role="status" data-testid="quote-suggest-applied">{t('applied')}</p>}
-      {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
+      {error !== null && <ErrorText>{errorMessage(error)}</ErrorText>}
     </ProposalSurface>
   );
 }
@@ -333,6 +380,7 @@ export function QuoteEditor({
   onSent,
   onClose,
   fallbackCurrency,
+  orgBaseCurrency: orgBaseCurrencyProp,
   isGlobal,
   signEnabled,
   signEnvelope,
@@ -349,6 +397,7 @@ export function QuoteEditor({
   onSent: (done: SentState) => void;
   onClose: () => void;
   fallbackCurrency?: string | undefined;
+  orgBaseCurrency?: string | undefined;
   isGlobal?: boolean | undefined;
   signEnabled?: boolean | undefined;
   signEnvelope?: SignEnvelopeBySourceItem | null | undefined;
@@ -384,8 +433,12 @@ export function QuoteEditor({
     }),
   );
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
-  const orgBaseCurrency = defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
-  const presetsMatchQuoteCurrency = quoteCurrency === orgBaseCurrency;
+  const resolvedOrgBaseCurrency = defaults.data?.baseCurrency ?? orgBaseCurrencyProp;
+  const orgBaseCurrency = resolvedOrgBaseCurrency ?? fallbackCurrency ?? 'VND';
+  const presetsMatchQuoteCurrency =
+    resolvedOrgBaseCurrency !== undefined
+      ? quoteCurrency === resolvedOrgBaseCurrency
+      : !defaults.isPending && !defaults.isError && quoteCurrency === orgBaseCurrency;
   const currencyOptions = useMemo(() => {
     const known = Object.keys(CURRENCY_MINOR_UNITS);
     return known.includes(quoteCurrency) ? known : [quoteCurrency, ...known];
@@ -561,6 +614,7 @@ export function QuoteEditor({
                   </div>
                 )}
                 <QuoteSuggestions
+                  key={quoteCurrency}
                   dealId={quote.dealId}
                   room={QUOTE_LINES_MAX - lines.length}
                   vat={vat}
@@ -1064,8 +1118,8 @@ export function DealQuotes({
   const org = useQuery(orpc.org.get.queryOptions());
   const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
   const isGlobalOrg = org.data?.localizationPack === 'global';
-  const rawDealCurrency: string | undefined = deal.currency;
-  const dealCurrency = rawDealCurrency && rawDealCurrency !== 'VND' ? rawDealCurrency : orgBaseCurrency;
+  const rawDealCurrency: string | undefined = deal.currency?.trim().toUpperCase() || undefined;
+  const dealCurrency = rawDealCurrency ?? orgBaseCurrency;
   const kpi = useMemo(() => summarizeDealQuotesByCurrency(quotes.data ?? [], dealCurrency), [quotes.data, dealCurrency]);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -1195,7 +1249,19 @@ export function DealQuotes({
               </Button>
             )}
             {canEdit && (
-              <Button size="sm" className={PHONE_TARGET} loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>
+              <Button
+                size="sm"
+                className={PHONE_TARGET}
+                loading={create.isPending}
+                onClick={() => {
+                  const parsedCurrency = rawDealCurrency ? zBaseCurrency.safeParse(rawDealCurrency) : null;
+                  create.mutate({
+                    dealId: deal.id,
+                    ...(parsedCurrency?.success ? { currency: parsedCurrency.data } : {}),
+                    lines: [],
+                  });
+                }}
+              >
                 {t('create')}
               </Button>
             )}
@@ -1299,6 +1365,7 @@ export function DealQuotes({
             canEdit={canEdit}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
+            orgBaseCurrency={org.data?.baseCurrency}
             isGlobal={isGlobalOrg}
             signEnabled={signEnabled}
             signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}

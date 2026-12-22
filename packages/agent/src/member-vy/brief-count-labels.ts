@@ -8,8 +8,8 @@
 
 /** What a count of a labelled fact counts. */
 export type FactClass = 'signed' | 'signers' | 'open_invoices' | 'unpaid_bills' | 'overdue_invoices' | 'overdue_obligations' | 'pending_obligations' | 'other_currencies';
-/** What a sentence says a count counts: one of the wordings of the allow-list, or nothing the list knows ('unknown'). */
-export type SentenceClass = 'signed' | 'all_signed' | 'signers' | 'signing' | 'open_docs' | 'overdue' | 'pending' | 'other_currencies' | 'unknown';
+/** What a sentence says a count counts: one of the wordings of the allow-list, nothing the list knows ('unknown'), or a reading that must be dropped whatever the fact writes ('blocked', the fail closed readings). */
+export type SentenceClass = 'signed' | 'all_signed' | 'signers' | 'signing' | 'open_docs' | 'overdue' | 'pending' | 'other_currencies' | 'unknown' | 'blocked';
 
 export interface LabelledFact {
   /** The counts the fact labels, by value (digits, no leading zero): the classes it gives to a count of that value. */
@@ -179,13 +179,38 @@ function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; l
 }
 
 // A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
-const NOUNS = new Set(['hoa don', 'invoices', 'invoice', 'bills', 'bill']);
+// "nghĩa vụ" (an obligation) is a head noun too: "1 nghĩa vụ quá hạn" is an overdue one (#11388).
+const NOUNS = new Set(['hoa don', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+/** What a head noun counts: a count of "hóa đơn" is a count of invoices and bills, a count of "nghĩa vụ" of obligations, whatever qualifier stands beside it. */
+export type Subject = 'invoices' | 'obligations';
+const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
+// The counts of a fact that a subject may be: nothing of the other kind, and no count of people who sign.
+const SUBJECT_KINDS: Readonly<Record<Subject, ReadonlySet<FactClass>>> = {
+  invoices: new Set<FactClass>(['open_invoices', 'unpaid_bills', 'overdue_invoices']),
+  obligations: new Set<FactClass>(['pending_obligations', 'overdue_obligations']),
+};
+
+// What a class is about: the people who sign a contract, or the documents and obligations of an account. A wording of one does not label a count of the other ("3 hóa đơn mở và hợp đồng đã ký xong": the contract is not
+// about the invoices) (#11388). 'unknown' is about neither.
+type Domain = 'signing' | 'documents';
+function domainOf(cls: SentenceClass): Domain | null {
+  if (cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing') return 'signing';
+  return cls === 'unknown' || cls === 'blocked' ? null : 'documents';
+}
 
 interface Found {
   readonly cls: SentenceClass;
   /** Words from the figure: 1 is the word next to it. */
   readonly distance: number;
   readonly noun: boolean;
+  /** What the head noun counts, when this wording is one. */
+  readonly subject?: Subject;
+  /** A wording of an orphan stretch (see `orphanAfter`): read only where it is about what the rest of the window is about. */
+  readonly orphan?: boolean;
+  /** The wording stands in front of the figure. */
+  readonly before?: boolean;
+  /** "tổng" on its own: a total of the signers, except where a wording of documents stands beside it and no signing wording does ("tổng 2 hóa đơn" is a total of invoices). */
+  readonly weak?: boolean;
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
@@ -195,7 +220,9 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
     const hit = phraseAt(tokens, at);
     if (hit === null) continue;
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun });
+    const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
+    const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}) });
   }
 }
 
@@ -218,12 +245,67 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (token.figure) return;
     if (hard(token)) break;
     const hit = token.barrier ? null : phraseAt(tokens, k);
-    if (hit !== null && !NOUNS.has(tokens.slice(k, k + hit.length).map((t) => t.text).join(' '))) found.push({ cls: hit.cls, distance: k - from + 1, noun: false });
+    if (hit === null) continue;
+    const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
+    // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
+    else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
 }
 
+// The counting word of people directly after a figure: "người", "bên" or "chữ ký", and not the start of a head noun of the documents ("1 bên hóa đơn" is not a count of people).
+function peopleWordLength(tokens: readonly Token[], at: number): number {
+  const word = tokens[at];
+  if (word === undefined || word.figure || word.barrier) return 0;
+  const length = word.text === 'nguoi' || word.text === 'ben' ? 1 : word.text === 'chu' && tokens[at + 1]?.text === 'ky' && !tokens[at + 1]!.figure ? 2 : 0;
+  if (length === 0) return 0;
+  const next = tokens[at + length];
+  const hit = next === undefined || next.figure || next.barrier ? null : phraseAt(tokens, at + length);
+  return hit === null || !NOUNS.has(tokens.slice(at + length, at + length + hit.length).map((t) => t.text).join(' ')) ? length : 0;
+}
+function peopleCounted(tokens: readonly Token[], at: number): boolean {
+  return peopleWordLength(tokens, at) > 0;
+}
+
+// What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
+// "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
+// "kí" is left out: the wordings of the list read folded text, where "kí" is "ki", not "ky", so "đã kí" never gets the class of signing; fail closed (a follow-up of its own).
+const SIGNING_TAIL = new Set(['ký', 'đã', 'đều', 'cùng']);
+function signingTailOnly(tokens: readonly Token[], from: number): boolean {
+  let end = tokens.length;
+  while (end > from && /^[,;.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  if (end === from) return true;
+  let signs = false;
+  // The RAW spellings: a folded "da", "ky" or "cung" is also "dạ", "kỳ", "cũng". A tail that is not empty must hold the word "ký" itself.
+  for (let k = from; k < end; k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || !SIGNING_TAIL.has(word.raw)) return false;
+    if (word.raw === 'ký') signs = true;
+  }
+  return signs;
+}
+
+// A word that says the people of a count have NOT signed or are still to ("chưa ký", "chờ ký", "chờ", "đang chờ", "chưa"), within a few words after the counting word: it is no wording of the list, so a count of people next to it is a
+// count of the others than the signers.
+function notSignedAfter(tokens: readonly Token[], from: number): boolean {
+  for (let k = from; k < from + 4; k += 1) {
+    const word = tokens[k];
+    if (word === undefined || word.figure || word.barrier) return false;
+    if (word.raw === 'chưa' || word.raw === 'chờ' || word.text === 'chua' || (word.text === 'cho' && tokens[k + 1]?.text === 'ky')) return true;
+  }
+  return false;
+}
+
+interface Around {
+  readonly classes: SentenceClass[];
+  /** What the head nouns of the window count (empty when there is none): the count must be of that kind of fact, whatever qualifier stands beside the noun. */
+  readonly subjects: Subject[];
+}
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
+  return around(tokens, i, afterFrom, quantifier, near).classes;
+}
+function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
@@ -236,17 +318,43 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number, qua
   if (!near) orphanAfter(tokens, afterFrom, found);
   const ownAfter = found.some((hit) => !hit.noun);
   if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);
-  const qualifiers = found.filter((hit) => !hit.noun);
-  const classes = new Set<SentenceClass>((qualifiers.length > 0 ? qualifiers : found).map((hit) => hit.cls));
-  if (classes.size === 0) return [];
+  // The wordings of the window itself: "tổng" alone is no word of signing unless a signing wording stands beside it, and an orphan stretch counts only where it is about what the window is about.
+  const own = found.filter((hit) => hit.orphan !== true);
+  const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
+  const signingBeside = own.some((hit) => !hit.noun && hit.weak !== true && signingFamily(hit.cls));
+  // A head noun in front of the figure of a count of people ("Hợp đồng xuất hóa đơn có tổng 2 người") is part of a title, not a wording of documents beside "tổng".
+  const people = peopleCounted(tokens, afterFrom);
+  // "2 người chưa ký", "1 bên chờ", "2 người chờ ký": the people who have not signed are not the signers of the fact, whatever "tổng" or a title says: of no kind of fact (fail closed).
+  if (people && !near && notSignedAfter(tokens, afterFrom + 1)) return { classes: ['blocked'], subjects: [] };
+  const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
+  const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
+  const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
+  const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
+  const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
+  // The head nouns of an orphan stretch say what the count is of too, whatever the count is about (a count of signers is no count of obligations).
+  const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
+  // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
+  const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
+  // No wording of the list, but a head noun of an orphan stretch says what the count is of ("1 khoản nhưng là nghĩa vụ"): the subjects go on, and the count is held by a count of that kind, not by a number that a name writes.
+  if (classes.size === 0) return { classes: [], subjects: orphanSubjects };
+  // A counting word of people right after the figure ("1 người", "2 bên", "3 chữ ký") on a count that is ONLY a count of signing ("1 người đã ký") says what the count is of: a head noun in front of the figure ("Hợp đồng xuất hóa đơn
+  // có 1 người đã ký": the noun is part of a title) narrows nothing then. Every other subject stays: a noun after the counting word, an orphan one, and every noun of a count that has a class of documents ("2 người quá hạn hóa đơn").
+  const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
+  // A count of people under a class of documents ("Có 1 người quá hạn", "Hợp đồng xuất hóa đơn có tổng 2 người quá hạn"), with or without a head noun in front, is not read as a count of those documents: it is of no kind of fact (fail closed, #11454).
+  if (people && !signingOnly) return { classes: ['blocked'], subjects: [] };
+  // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
+  if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['blocked'], subjects: [] };
+  let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');
     classes.delete('signing');
     classes.add('all_signed');
+    // "all of them signed": a head noun in front of the figure is part of a title ("Hợp đồng xuất hóa đơn có cả 1 đã ký"); only a noun that comes after it ("Cả 2 nghĩa vụ đã ký") counts something else than the signers.
+    subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && hit.before !== true).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   }
   if (quantifier && [...classes].some(signing) && tokens[i - 1]?.text === 'can' && !tokens[i - 1]!.figure) classes.add('signers');
-  return [...classes];
+  return { classes: [...classes], subjects };
 }
 
 /**
@@ -268,10 +376,30 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
   return [...classes];
 }
 
+/**
+ * What the head nouns of a clause with NO figure count ("đều là nghĩa vụ", "là nghĩa vụ", "nghĩa vụ"): the kind of fact the count before it is of, a candidate like the qualifiers of `orphanClassesOf`. Same reading range as
+ * `orphanClassesOf`. Linear.
+ */
+export function orphanSubjectsOf(clause: string): Subject[] {
+  const tokens = tokensOf(clause);
+  const subjects = new Set<Subject>();
+  for (let at = 0; at < tokens.length; at += 1) {
+    const token = tokens[at]!;
+    if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
+    if (token.barrier) continue;
+    const hit = phraseAt(tokens, at);
+    const phrase = hit === null ? '' : tokens.slice(at, at + hit.length).map((t) => t.text).join(' ');
+    if (NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
+  }
+  return [...subjects];
+}
+
 export interface SentenceCount {
   readonly value: string;
   /** Every class the wordings in reach give the count; ['unknown'] when none is on the list. */
   readonly classes: readonly SentenceClass[];
+  /** What the head nouns of its window count ("hóa đơn": invoices, "nghĩa vụ": obligations); empty when there is none. */
+  readonly subjects: readonly Subject[];
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
@@ -285,18 +413,22 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const classes = classAround(tokens, i, next + 1, false);
+        const found = around(tokens, i, next + 1, false);
+        const classes = found.classes;
         const family = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
         const pair = classes.some(family);
         const others = classes.filter((cls) => !family(cls));
-        out.push({ value: noZeros(token.text), classes: pair ? ['signed', ...others] : ['unknown'] });
-        out.push({ value: noZeros(tokens[next]!.text), classes: pair ? ['signers', ...others] : ['unknown'] });
+        // The head nouns of the window say what the pair counts: "1 trên 2 nghĩa vụ đã ký" is a pair of obligations, not of signers, so both numbers keep them (and the fact is asked to count that kind of thing).
+        const subjects = pair ? found.subjects : [];
+        const failClosed = classes.includes('blocked');
+        out.push({ value: noZeros(token.text), classes: failClosed ? ['blocked'] : pair ? ['signed', ...others] : ['unknown'], subjects });
+        out.push({ value: noZeros(tokens[next]!.text), classes: failClosed ? ['blocked'] : pair ? ['signers', ...others] : ['unknown'], subjects });
         taken.add(next);
         return;
       }
     }
-    const classes = classAround(tokens, i, i + 1);
-    out.push({ value: noZeros(token.text), classes: classes.length > 0 ? classes : ['unknown'] });
+    const found = around(tokens, i, i + 1);
+    out.push({ value: noZeros(token.text), classes: found.classes.length > 0 ? found.classes : ['unknown'], subjects: found.subjects });
   });
   return out;
 }
@@ -373,6 +505,7 @@ const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
   pending: ['pending_obligations'],
   other_currencies: ['other_currencies'],
   unknown: [],
+  blocked: [],
 };
 
 /**
@@ -389,10 +522,17 @@ function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolea
     const held = fact.byValue.get(count.value);
     // Every class the wordings give the count has to be one the fact gives to a count of that value.
     return count.classes.every((cls) => {
+      // A reading that fails closed is dropped whenever the fact writes the count at all, and never through a count that a title or a name writes (the Codex review of #11401).
+      if (cls === 'blocked') return false;
+      // A count of no wording of the list that a head noun of a later clause gives a kind of fact ("2 khoản, đều là nghĩa vụ"; "2 khoản nhưng hóa đơn") says nothing the fact can hold: dropped (fail closed), never through a number
+      // that a name or a title writes, and never as a count of that kind either.
+      if (cls === 'unknown' && count.subjects.length > 0) return false;
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
-      if (cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers');
-      return held !== undefined && COMPATIBLE[cls].some((fc) => held.has(fc));
+      // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.
+      if (cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers') && count.subjects.length === 0;
+      // The head noun narrows: of the counts the class could be, only those of the kind of fact the noun counts.
+      return held !== undefined && COMPATIBLE[cls].some((fc) => held.has(fc) && count.subjects.every((subject) => SUBJECT_KINDS[subject].has(fc)));
     });
   });
 }

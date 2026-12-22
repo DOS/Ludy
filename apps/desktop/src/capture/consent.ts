@@ -31,7 +31,9 @@ export const CONSENT_METHODS: readonly ConsentMethod[] = Object.freeze([
 ] as const);
 const CONSENT_METHOD_SET: ReadonlySet<string> = new Set(CONSENT_METHODS);
 const INVISIBLE_TITLE_CHARS_RE =
-  /[\p{Cc}\p{Cf}\u00AD\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB]|\u034F|\u180B|\u180C|\u180D/gu;
+  /[\p{Cc}\p{Cf}\u00AD\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|[\u180B-\u180D]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/gu;
+const NON_PRINTABLE_ASCII_RE = /[^ -~]/;
+export const MAX_CONSENT_TITLE_SCAN_CHARS = 4096;
 const ISO_TIMESTAMP_MAX_CHARS = 64;
 const MINUTE_MS = 60_000;
 const STRICT_ISO_DATE_RE =
@@ -84,12 +86,26 @@ function stripLoneSurrogates(raw: string): string {
   return start < raw.length ? out + raw.slice(start) : out;
 }
 
+function sliceUtf16Prefix(raw: string, maxUnits: number): string {
+  if (raw.length <= maxUnits) return raw;
+  let end = maxUnits;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    const nextCode = raw.charCodeAt(end);
+    if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return raw.slice(0, end);
+}
+
 function stripInvisibleAndLoneSurrogates(text: string): string {
   return stripLoneSurrogates(text).replace(INVISIBLE_TITLE_CHARS_RE, '');
 }
 
 function parseStrictIsoDate(raw: string): Date | null {
   if (raw.length === 0 || raw.length > ISO_TIMESTAMP_MAX_CHARS) return null;
+  if (NON_PRINTABLE_ASCII_RE.test(raw)) return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
   const match = STRICT_ISO_DATE_RE.exec(trimmed);
@@ -195,7 +211,8 @@ export function consentBlocker(input: {
   if (!isRecordObject(input)) return 'title';
   const titleRead = readOwnProperty(input, 'title');
   if (!titleRead.ok || !titleRead.present || typeof titleRead.value !== 'string') return 'title';
-  if (stripInvisibleAndLoneSurrogates(titleRead.value).trim().length === 0) return 'title';
+  const boundedTitle = sliceUtf16Prefix(titleRead.value, MAX_CONSENT_TITLE_SCAN_CHARS);
+  if (stripInvisibleAndLoneSurrogates(boundedTitle).trim().length === 0) return 'title';
 
   const methodRead = readOwnProperty(input, 'consentMethod');
   if (!methodRead.ok || !methodRead.present || typeof methodRead.value !== 'string' || !CONSENT_METHOD_SET.has(methodRead.value)) {
