@@ -30,6 +30,9 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, fact: Fact]> = [
   ['Hợp đồng bơ có 2 người đã ký.', contract('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05')],
   ['Cả 2 người đã ký.', contract('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05')],
   ['Hợp đồng bơ có 2 trên 2 người đã ký.', contract('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05')],
+  // the party's name is a title head and a number: it is no title, so a claim that starts with it is not a quote of the title (#11547)
+  ['Hợp đồng 2 bên sẽ ký.', contract('Hợp đồng 2 bên', 'Hợp đồng cung cấp bơ', 'in progress; signed: 0 of 3; expires: 2026-12-05')],
+  ['Hợp đồng 2 bên cùng ký.', contract('Hợp đồng 2 bên', 'Hợp đồng cung cấp bơ', 'in progress; signed: 0 of 3; expires: 2026-12-05')],
   // the party's name writes the grammar
   ['Hợp đồng bơ có 2 người đã ký.', contract('Công ty signed: 2 of 2', 'Hợp đồng bơ', 'in progress; signed: 1 of 2; expires: 2026-12-05')],
   // a receivable whose party name writes "N open invoices" or "N overdue"

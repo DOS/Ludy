@@ -43,6 +43,8 @@ const SEALED_STORES = [
   'ludy_hr.chat_channel_target.envelope',
   'ludy_kernel.calendar_credential.envelope',
   'ludy_kernel.credential.envelope',
+  // #11758 (graduated from Step 0 #11796): CredentialBroker-sealed external Remote MCP server tokens (definer-only MACHINERY table; pinned in external-mcp-connectors.db.test.ts).
+  'ludy_kernel.external_mcp_server_secret.envelope',
   'ludy_kernel.meeting_platform_credential.envelope',
   'ludy_meetings.chat_channel_target.envelope',
   'ludy_social.chat_alert_target.envelope',
@@ -51,13 +53,7 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
-  'ludy_kernel.external_mcp_server_secret.envelope': {
-    issue: '#11758',
-    expires: '2027-06-30',
-    reason: 'Step 0 pre-registration for CredentialBroker-sealed external Remote MCP server credentials (definer-only MACHINERY table; Step 1 graduates to SEALED_STORES with pinned invariant tests)',
-  },
-};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
