@@ -696,9 +696,9 @@ describe('capture.ts hardening (#11676)', () => {
       expect(hostOf(null)).toBeNull();
 
       // Embedded credentials or embedded control characters are refused.
-      expect(hostOf('https://user:pass@meet.google.com/abc')).toBeNull();
-      expect(hostOf('https://user@meet.google.com/abc')).toBeNull();
-      expect(hostOf('https://:pass@meet.google.com/abc')).toBeNull();
+      expect(hostOf('https://user:pass@example.com/abc')).toBeNull();
+      expect(hostOf('https://user@example.com/abc')).toBeNull();
+      expect(hostOf('https://:pass@example.com/abc')).toBeNull();
       expect(hostOf('https://meet\n.google.com/abc')).toBeNull();
       expect(hostOf('https://meet\u0000.google.com/abc')).toBeNull();
 
@@ -728,7 +728,7 @@ describe('capture.ts hardening (#11676)', () => {
             title: 'x'.repeat(250),
             starts_at: new Date('2026-11-10T03:20:00.000Z'),
             ends_at: new Date('2026-11-10T03:50:00.000Z'),
-            join_url: 'https://user:secret@meet.google.com/abc',
+            join_url: 'https://user:secret@example.com/abc',
           },
         ],
       });
