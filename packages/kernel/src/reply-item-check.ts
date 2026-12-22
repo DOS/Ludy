@@ -55,10 +55,11 @@ const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 const ISO_DATE_RE = /(?<![\p{L}\p{N}_-])\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?(?![\p{L}\p{N}_])/giu;
 const FULL_DMY_DATE_RE = /(?<![\p{L}\p{N}_-])\d{1,2}[/-]\d{1,2}[/-]\d{2,4}(?![\p{L}\p{N}_])/giu;
-// Strict short date: ONLY after explicit `ngày`/`day`/`date` cue, valid DD/MM day/month range, and NOT followed by any money or quantity unit.
-// Never matches `từ`/`đến` so fabricated ranges like "giá từ 15-20 triệu" or "hiện còn từ 10-20 túi" are never stripped.
+// Strict short date: ONLY after explicit date/delivery/appointment cue, valid DD/MM day/month range, and NOT followed
+// by any money or quantity unit. Never matches `từ`/`đến` so fabricated ranges like "giá từ 15-20 triệu" or
+// "hiện còn từ 10-20 túi" are never stripped.
 const SHORT_DATE_WITH_CUE_RE =
-  /(?<![\p{L}\p{N}_-])(?:ngày|ngay|day|date)\s+(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])(?![\p{L}\p{N}_]|[.,]\d|\s*(?:triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|vnđ|vnd|đồng|dong|usd|eur|đ|₫|d|cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bo|túi|tui|chai|lon|gói|goi|kg|g|lít|lit|l|pcs|units?|items?)(?![\p{L}\p{N}_]))/giu;
+  /(?<![\p{L}\p{N}_-])(?:ngày|ngay|day|date|giao|hẹn|hen|nhận|nhan|trước|truoc)\s+(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])(?![\p{L}\p{N}_]|[.,]\d|\s*(?:triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|vnđ|vnd|đồng|dong|usd|eur|đ|₫|d|cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bo|túi|tui|chai|lon|gói|goi|kg|g|lít|lit|l|pcs|units?|items?)(?![\p{L}\p{N}_]))/giu;
 const YEAR_WITH_CUE_RE = /(?<![\p{L}\p{N}_-])(?:năm|nam|year)\s+(?:19|20)\d{2}(?![\p{L}\p{N}_])/giu;
 const CLOCK_TIME_RE = /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|pm|giờ|gio|h))?(?![\p{L}\p{N}_])/giu;
 // Vietnamese clock times and business-hour ranges (`8h`, `21h`, `14h30`, `8h-21h`, `8h00`).
@@ -129,11 +130,12 @@ const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
   /(?:^|[\s,;.\n!?])(?:neu|khi|if|when|whether|lieu)\s+(?:[^,;.\n!?]{0,18}\s)?$/i;
 
 // Qualitative availability claims checked against `onHand > 0` ("còn hàng", "còn nhiều hàng", "còn rất nhiều hàng",
-// "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "in stock", "on hand", plus diacritic-strict bare "vẫn còn ạ" / "còn nhiều ạ").
+// "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "in stock", "on hand", "available", plus diacritic-strict bare
+// "vẫn còn ạ" / "vẫn có ạ" / "còn nhiều ạ").
 const IN_STOCK_CLAIM_RE =
-  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*hàng|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand)(?![\p{L}\p{N}_])/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*hàng|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
-  /(?<![\p{L}\p{N}_])(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?|(?:vẫn|hiện)\s+có)(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
 
 // Spelled-out Vietnamese or English number words ("giá hai mươi nghìn", "hai trăm nghìn", "còn hai mươi túi",
 // "còn vài trăm cái", "còn hai mươi ạ", "price two hundred") that must fail closed rather than silently passing.
@@ -296,10 +298,10 @@ const FIGURE_SCAN_RE = new RegExp(
   'giu',
 );
 
-// Catches price/stock figures glued directly onto a preceding letter cue (e.g. `giá199k`, `còn50`) after item labels
-// and reference codes have already been masked, so glued figures fail closed as `unrecognized` instead of being skipped.
+// Catches price/stock figures glued directly onto a preceding letter cue (`giá199k`, `còn50`) OR any letter-glued
+// money/large number (`chỉ199k`, `chỉ199.000`) after item labels and reference codes have already been masked.
 const ATTACHED_CUE_FIGURE_RE =
-  /(?<![\p{L}\p{N}_])(?:giá|gia|còn|con|tồn|ton)\d[\d.,]*(?:[\p{L}$%₫]+)?/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:giá|gia|còn|con|tồn|ton)\d[\d.,]*(?:[\p{L}$%₫]+)?|[\p{L}]+(?:\d[\d.,]*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$)|\d{4,}|\d{1,3}(?:[.,]\d{3})+))(?![\p{L}\p{N}_])/giu;
 
 const NEXT_WORD_RE = /^\s+([\p{L}]+)/u;
 const TRAILING_CURRENCY_RE = /^\s*(vnđ|vnd|usd|eur|đồng|dong|\$|₫|đ)(?![\p{L}\p{N}_])/iu;
@@ -1540,6 +1542,7 @@ export function checkReplyItemFigures(
   const matched: string[] = [];
   const unmatched: string[] = [];
   const seenUnmatched = new Set<string>();
+  const seenMentionIds = new Set<string>();
   let checkedCount = 0;
 
   let activeItems: readonly VerifiedReplyItemSource[] = items;
@@ -1554,6 +1557,7 @@ export function checkReplyItemFigures(
   for (const clause of clauses) {
     const clauseWords = exemptions?.savedReplyPrices?.length ? meaningfulContextWords(clause) : new Set<string>();
     const mentions = findMentionedItemSpans(clause, items);
+    for (const m of mentions) seenMentionIds.add(m.item.id);
     const figures = extractFiguresFromClause(clause, items, mentions);
 
     let currentTargets: readonly VerifiedReplyItemSource[] = activeItems;
@@ -1681,6 +1685,21 @@ export function checkReplyItemFigures(
     }
     activeItems = currentTargets;
     activeOrderQty = clauseOrderQty;
+  }
+
+  // When multiple items are cited and the body checks figures or availability claims, require EVERY cited item
+  // to have at least one recognized mention span so shortened/unmatched names ("trà" instead of "Trà xanh hữu cơ")
+  // can never silently borrow figures or availability from a previously mentioned item.
+  if (items.length > 1 && checkedCount > 0) {
+    for (const item of items) {
+      if (!seenMentionIds.has(item.id)) {
+        const label = item.sku || item.name;
+        if (!seenUnmatched.has(label)) {
+          seenUnmatched.add(label);
+          if (unmatched.length < MAX_UNMATCHED_REPORTED) unmatched.push(label);
+        }
+      }
+    }
   }
 
   return {

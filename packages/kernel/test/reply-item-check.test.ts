@@ -902,5 +902,26 @@ describe('reply-item-check (#6821)', () => {
     const barePronounZero = await evaluateReplyItemGrounding('Cốc vẫn còn anh nhé.', [CUP_ID], fullCatalogQuery);
     expect(barePronounZero.checkStatus).toBe('mismatch');
     expect(barePronounZero.blocked).toBe(true);
+
+    // 27. Multi-item cited replies MUST recognize every cited item (shortened "trà" cannot borrow Coffee's stock/price);
+    // letter-glued prices (`chỉ199k`), "available"/"vẫn có" at zero stock fail closed; delivery dates (`giao 25/12`) pass.
+    const shortenedStock = checkReplyItemFigures(
+      'Cà phê Arabica 500g còn 12.5 túi, trà cũng còn hàng ạ.',
+      [COFFEE, UNPRICED_TEA],
+    );
+    expect(shortenedStock.status).toBe('mismatch');
+    expect(shortenedStock.unmatched).toContain('TRA-XANH');
+
+    const shortenedPrice = checkReplyItemFigures(
+      'Cà phê Arabica 500g giá 250.000đ, trà giá 250.000đ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(shortenedPrice.status).toBe('mismatch');
+    expect(shortenedPrice.unmatched).toContain('TRA-XANH');
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g chỉ199k ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('The cup is available now.', [cupZeroSource]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cốc bên em vẫn có ạ.', [cupZeroSource]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giao 25/12 ạ.', [COFFEE]).status).toBe('verified');
   });
 });
