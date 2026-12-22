@@ -294,6 +294,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed partner access audit definer appending one immutable row into ludy_finance.partner_access_audit after verifying (org_id, grant_id) ownership in ludy_kernel.partner_grant; stores structured endpoint, scope, status, and opaque request_ref only (#11699)',
     { reason: '#11699 (Accounting Partner Connect Slice 1 partner_access_audit_record definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_kernel.external_mcp_secret_put(uuid,text,bytea)',
+    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); stores CredentialBroker-sealed bearer/OAuth token envelope for an org external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
+    { reason: '#11758 (Pillar 3 External MCP server secret seal definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.external_mcp_secret_get(uuid)',
+    'sealed-context ludy_kernel definer (requires ctx_org_id, active tenant, and active org member role in user context, limiting non-admin members to enabled servers); reads CredentialBroker-sealed token envelope for SSRF-guarded MCP calls (kernel is always effective per ADR-0053, #11758)',
+    { reason: '#11758 (Pillar 3 External MCP server secret read definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.external_mcp_secret_drop(uuid)',
+    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); drops CredentialBroker-sealed token envelope when removing or clearing credentials of an external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
+    { reason: '#11758 (Pillar 3 External MCP server secret drop definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
