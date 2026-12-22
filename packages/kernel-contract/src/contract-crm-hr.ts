@@ -395,9 +395,11 @@ import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
 import {
   zDealQuotesQuery,
   zQuote,
+  zQuoteConfirmPayment,
   zQuoteDefaults,
   zQuoteDefaultsQuery,
   zQuoteDeleted,
+  zQuoteDismissPaymentProposal,
   zQuotePreset,
   zQuotePresetArchive,
   zQuotePresetCreate,
@@ -421,6 +423,8 @@ import {
   zQuoteSuggestInput,
   zQuoteSuggested,
   zQuoteSummary,
+  zQuoteSyncPaymentMatches,
+  zQuoteSyncPaymentMatchesResult,
 } from './crm-quotes.ts';
 import {
   zBoard,
@@ -1589,6 +1593,10 @@ export const crmContract = {
     // A person records that the customer accepted (one frozen sales order is made) or declined a sent quote (#2696, ADR-0050).
     accept: oc.input(zQuoteAccept).output(zQuoteDecided),
     decline: oc.input(zQuoteDecline).output(zQuoteDecided),
+    // Human-only quote payment confirmation, proposal dismissal, and bank-feed match sync (#6822).
+    confirmPayment: oc.input(zQuoteConfirmPayment).output(zQuote),
+    dismissPaymentProposal: oc.input(zQuoteDismissPaymentProposal).output(zQuote),
+    syncPaymentMatches: oc.input(zQuoteSyncPaymentMatches).output(zQuoteSyncPaymentMatchesResult),
     setSetting: oc.input(zQuoteSettingSet).output(zQuoteSetting),
     setLogo: oc.input(zQuoteLogoSet).output(zQuoteSetting),
     removeLogo: oc.input(z.strictObject({})).output(zQuoteSetting),

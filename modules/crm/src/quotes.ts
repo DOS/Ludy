@@ -57,6 +57,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -318,6 +319,14 @@ export interface SummaryRow {
   accepted_note: string | null;
   accepted_at: Date | string | null;
   accepted_line_nos: number[] | null;
+  payment_code: string | null;
+  payment_status: string;
+  payment_proposed_at: Date | string | null;
+  payment_proposed_source: string | null;
+  payment_proposed_amount: string | null;
+  payment_paid_at: Date | string | null;
+  payment_paid_source: string | null;
+  payment_paid_amount: string | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -363,6 +372,14 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.accepted_note',
       'q.accepted_at',
       'q.accepted_line_nos',
+      'q.payment_code',
+      'q.payment_status',
+      'q.payment_proposed_at',
+      'q.payment_proposed_source',
+      'q.payment_proposed_amount',
+      'q.payment_paid_at',
+      'q.payment_paid_source',
+      'q.payment_paid_amount',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -411,6 +428,14 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     acceptedNote: r.accepted_note ?? null,
     acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
     acceptedLineNos: r.accepted_line_nos ?? null,
+    paymentCode: r.payment_code ?? null,
+    paymentStatus: (r.payment_status ?? 'unpaid') as QuoteSummary['paymentStatus'],
+    paymentProposedAt: r.payment_proposed_at === null || r.payment_proposed_at === undefined ? null : iso(r.payment_proposed_at),
+    paymentProposedSource: (r.payment_proposed_source ?? null) as QuoteSummary['paymentProposedSource'],
+    paymentProposedAmount: r.payment_proposed_amount === null || r.payment_proposed_amount === undefined ? null : money(r.payment_proposed_amount).toFixed(),
+    paymentPaidAt: r.payment_paid_at === null || r.payment_paid_at === undefined ? null : iso(r.payment_paid_at),
+    paymentPaidSource: (r.payment_paid_source ?? null) as QuoteSummary['paymentPaidSource'],
+    paymentPaidAmount: r.payment_paid_amount === null || r.payment_paid_amount === undefined ? null : money(r.payment_paid_amount).toFixed(),
   };
 }
 
@@ -958,6 +983,7 @@ export const quoteSend = defineCommand({
       currency: quote.currency,
       localizationPack,
     });
+    const paymentCode = quote.currency === 'VND' ? await allocateQuotePaymentCode(ctx) : null;
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
@@ -980,6 +1006,7 @@ export const quoteSend = defineCommand({
         buyer_tax_code: party.tax_code,
         buyer_address: party.address,
         buyer_email: buyerEmail,
+        payment_code: paymentCode,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: sentAt,

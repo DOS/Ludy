@@ -4238,6 +4238,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
       return;
     }
+    // Payment-collection webhook for a CRM quote (#6822): stages deterministic `proposed` match (never `paid`), works with AI off.
+    if (job.data.type === PAYMENT_COLLECTION_RECEIVED_EVENT) {
+      if (!deps.runtime.installed('crm')) return;
+      try {
+        await deps.runtime.execute(
+          'crm.quote.sync_payment_matches',
+          {},
+          { actor: { type: 'system', component: 'crm.quote_payment_sync' }, orgId: job.data.orgId },
+        );
+      } catch (error) {
+        if (moduleOffOf(error) === null) throw error;
+      }
+      return;
+    }
     // Public quote customer self-accept finalization and zero-PII Dy wake (#9750):
     // Always creates the frozen sales order inside Runtime.execute() even when wake/AI is off.
     if (job.data.type === CRM_QUOTE_SELF_ACCEPTED_EVENT) {
@@ -6443,6 +6457,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Public quote customer self-accept order finalization & Dy wake (#9750): runs even when wake/AI is off.
               if (row.type === CRM_QUOTE_SELF_ACCEPTED_EVENT && deps.runtime.installed('crm')) {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              // Payment-collection webhook matched to a CRM quote (#6822): stage human-confirmable `proposed` status (runs with AI off).
+              if (row.type === PAYMENT_COLLECTION_RECEIVED_EVENT && row.payload.referenceKind === 'quote' && deps.runtime.installed('crm')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
                   retryLimit: NOTIFY_RETRY_LIMIT,

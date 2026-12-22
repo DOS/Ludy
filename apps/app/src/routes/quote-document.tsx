@@ -114,6 +114,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const logoUrl = useLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
   const [vaCopyStatus, setVaCopyStatus] = useState('');
+  const [vietQrCopyStatus, setVietQrCopyStatus] = useState('');
   const [selectedOverride, setSelectedOverride] = useState<{ key: string; lineNos: number[] } | null>(null);
   const [acceptedByName, setAcceptedByName] = useState('');
   const [acceptedNote, setAcceptedNote] = useState('');
@@ -126,9 +127,19 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const pc = doc?.paymentCollection ?? null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+  const vietQr = doc?.vietQr ?? null;
+  const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const handleCopyVa = async (va: string) => {
     const ok = await copyTextToClipboard(va);
     setVaCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+  };
+  const handleCopyVietQrField = async (value: string, field: 'account' | 'code') => {
+    const ok = await copyTextToClipboard(value);
+    setVietQrCopyStatus(
+      ok
+        ? t(field === 'account' ? 'vietQr.copiedAccountStatus' : 'vietQr.copiedCodeStatus')
+        : t('vietQr.copyFailedStatus'),
+    );
   };
   // Discount and tax columns only when some line has one (#3644); the text lines span what is left.
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
@@ -168,6 +179,18 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
       (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
   const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
+  const isVndQuote = quoteCurrency.trim().toUpperCase() === 'VND';
+  const pendingVietQrMatchesTotal =
+    vietQr?.status !== 'pending' ||
+    (isVndQuote && vietQr.currency === 'VND' && decMoney(displayTotals.total).equals(decMoney(vietQr.amount)));
+  const showVietQr = Boolean(
+    !showPaymentCollection &&
+      isVndQuote &&
+      vietQr &&
+      (doc?.status !== 'declined' || vietQr.status === 'paid') &&
+      pendingVietQrMatchesTotal &&
+      (vietQr.status === 'paid' || (vietQrSvg && vietQrSvg.ok)),
+  );
 
   const acceptMutation = useMutation({
     mutationFn: (payload: { token: string; selectedLineNos: number[]; acceptedByName: string; acceptedNote: string | null }) =>
@@ -188,6 +211,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           acceptedAt: result.acceptedAt,
           lines: doc.lines.map((l) => ({ ...l, selected: l.kind === 'text' || locked.has(l.lineNo) })),
         });
+        if (!decMoney(result.total).equals(decMoney(doc.total))) {
+          void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
+        }
       }
     },
   });
@@ -275,6 +301,13 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               </p>
               {doc.status === 'accepted' && <p className="font-medium text-foreground">{t('accepted')}</p>}
               {doc.status === 'declined' && <p className="font-medium text-foreground">{t('declined')}</p>}
+              {doc.paymentStatus === 'paid' && !showPaymentCollection && !showVietQr && (
+                <p className="font-medium text-foreground" data-testid="quote-paid-header">
+                  {doc.paymentPaidAt
+                    ? t('vietQr.paidOn', { date: f.date(vietnamToday(new Date(doc.paymentPaidAt))) })
+                    : t('vietQr.paidBadge')}
+                </p>
+              )}
             </div>
           </header>
 
@@ -628,6 +661,26 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                     </dd>
                   </div>
                 )}
+                {vietQr?.transferCode && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.transferCodeLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-payment-collection-transfer-code">
+                        {vietQr.transferCode}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('vietQr.copyCodeAria')}
+                        onClick={() => void handleCopyVietQrField(vietQr.transferCode, 'code')}
+                      >
+                        {t('vietQr.copyCodeButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
               </dl>
               {pcPayUrl && (
                 <div className="print:hidden">
@@ -643,7 +696,102 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                 </div>
               )}
               <div role="status" aria-live="polite" className="sr-only" data-testid="quote-payment-collection-copy-status">
-                {vaCopyStatus}
+                {vaCopyStatus || vietQrCopyStatus}
+              </div>
+            </section>
+          )}
+          {showVietQr && vietQr && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:break-inside-avoid"
+              aria-labelledby="quote-vietqr-title"
+              data-testid="quote-vietqr"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="quote-vietqr-title" className="text-sm font-medium text-foreground">
+                  {t('vietQr.title')}
+                </h3>
+                <Badge variant={vietQr.status === 'paid' ? 'default' : 'secondary'} data-testid="quote-vietqr-status">
+                  {vietQr.status === 'paid' ? t('vietQr.paidBadge') : t('vietQr.pendingBadge')}
+                </Badge>
+              </div>
+              {vietQr.status === 'paid' && vietQr.paidAt && (
+                <p className="text-xs text-muted-foreground" data-testid="quote-vietqr-paid-at">
+                  {t('vietQr.paidOn', { date: f.date(vietnamToday(new Date(vietQr.paidAt))) })}
+                </p>
+              )}
+              {vietQr.status === 'pending' && vietQrSvg && vietQrSvg.ok && (
+                <div className="flex flex-col items-center gap-1.5 pt-1">
+                  <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                    <svg
+                      viewBox={vietQrSvg.viewBox}
+                      className="h-48 w-48"
+                      role="img"
+                      aria-label={t('vietQr.qrAlt', { number: doc.number })}
+                      shapeRendering="crispEdges"
+                      data-testid="quote-vietqr-svg"
+                    >
+                      <path d={vietQrSvg.d} fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">{t('vietQr.scanHint')}</p>
+                </div>
+              )}
+              <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('vietQr.amountLabel')}</dt>
+                  <dd className="font-semibold tabular-nums text-foreground" data-testid="quote-vietqr-amount">
+                    {f.money(vietQr.amount, 'VND')}
+                  </dd>
+                </div>
+                {vietQr.bankCode && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.bankCodeLabel')}</dt>
+                    <dd className="font-medium text-foreground" data-testid="quote-vietqr-bank">
+                      {vietQr.bankCode}
+                    </dd>
+                  </div>
+                )}
+                {vietQr.accountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.accountLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-vietqr-account">
+                        {vietQr.accountNumber}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('vietQr.copyAccountAria')}
+                        onClick={() => void handleCopyVietQrField(vietQr.accountNumber as string, 'account')}
+                      >
+                        {t('vietQr.copyAccountButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('vietQr.transferCodeLabel')}</dt>
+                  <dd className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-foreground" data-testid="quote-vietqr-code">
+                      {vietQr.transferCode}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                      aria-label={t('vietQr.copyCodeAria')}
+                      onClick={() => void handleCopyVietQrField(vietQr.transferCode, 'code')}
+                    >
+                      {t('vietQr.copyCodeButton')}
+                    </Button>
+                  </dd>
+                </div>
+              </dl>
+              <div role="status" aria-live="polite" className="sr-only" data-testid="quote-vietqr-copy-status">
+                {vietQrCopyStatus}
               </div>
             </section>
           )}
