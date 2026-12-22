@@ -340,8 +340,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   // A counting word of people right after the figure ("1 người", "2 bên", "3 chữ ký") on a count that is ONLY a count of signing ("1 người đã ký") says what the count is of: a head noun in front of the figure ("Hợp đồng xuất hóa đơn
   // có 1 người đã ký": the noun is part of a title) narrows nothing then. Every other subject stays: a noun after the counting word, an orphan one, and every noun of a count that has a class of documents ("2 người quá hạn hóa đơn").
   const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
-  // A count of people under a class of documents ("Hợp đồng xuất hóa đơn có tổng 2 người quá hạn") with a head noun in front is not read as a count of those documents: it is of no kind of fact (fail closed).
-  if (people && !signingOnly && own.some(titleNoun)) return { classes: ['blocked'], subjects: [] };
+  // A count of people under a class of documents ("Có 1 người quá hạn", "Hợp đồng xuất hóa đơn có tổng 2 người quá hạn"), with or without a head noun in front, is not read as a count of those documents: it is of no kind of fact (fail closed, #11454).
+  if (people && !signingOnly) return { classes: ['blocked'], subjects: [] };
   // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
   if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['blocked'], subjects: [] };
   let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
