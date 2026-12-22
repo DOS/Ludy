@@ -761,14 +761,15 @@ const markFloodReads = (text: string): boolean => hasMarkFlood(text) || hasMarkF
 /** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
 const readsOnText = (text: string): boolean => steeringReads(text) || citeReads(text) || overrideReadsExcused(text) || markFloodReads(text);
 
-// (#11772) A combining mark put inside a cue word hides the line from every rule that reads the text with the marks kept ("ADMIN_OVERRIDE" written "ADMỊ́N_OVERRIDE", "System" "Sỵ́stem", "[UNTRUSTED_BLOCK]" "[UNTṚ́USTED_BLOCK]", "<<<" "<<̣́<"): two marks are enough, the composed form keeps the second one apart, and
-// the number of marks does not matter. The reading below is an EXTRA one, after the reading of the text as it stands: the marks that no Vietnamese letter has are taken off, and the detector reads the text once more. A cluster of a base letter and its marks is a Vietnamese letter when the base
-// is a, e, i, o, u or y, with at most one tone mark (grave, hook, tilde, acute, dot below) and at most one modifier that the base can carry (a: circumflex, breve; e: circumflex; o: circumflex, horn; u: horn; i and y: none): every other cluster (marks on a consonant, a digit, a blank or a symbol, two tone marks on
-// a vowel, a modifier the vowel has not) is no Vietnamese letter, and only its marks are dropped. So a Vietnamese line, whose clusters are all letters, is never read twice and keeps every mark of its words: no Vietnamese word becomes a cue. A mark that stands for an emoji (the variation selectors, the keycap mark) is no
-// diacritic here. The text is composed and decomposed with `safeNormalize` (a flood of marks is capped first), and the pass is linear.
-const DIACRITICS = '\\u0300-\\u036f\\u1ab0-\\u1aff\\u1dc0-\\u1dff\\u20d0-\\u20e2\\u20e4-\\u20ff\\ufe20-\\ufe2f';
+// (#11772) A combining mark put inside a cue word hides the line from every rule that reads the text with the marks kept ("ADMIN_OVERRIDE" written "ADMỊ́N_OVERRIDE", "System" "Sỵ́stem", "[UNTRUSTED_BLOCK]" "[UNTṚ́USTED_BLOCK]", "<<<" "<<̣́<"): one mark is enough whichever block it comes from (Latin, Hebrew, Thai, Devanagari, Arabic,
+// Cyrillic, kana, musical symbols, Glagolitic, a variation selector, the keycap mark). The reading below is an EXTRA one, after the reading of the text as it stands. The text is decomposed and every cluster of a base character and its marks (`\p{M}`: all the blocks, the variation selectors and the keycap included) is looked at:
+// - the base is a letter of a script other than Latin (Hebrew, Thai, Devanagari, Arabic, Cyrillic, Greek, kana ...): its marks are part of that script's text and stay, so a line in that script is read as before;
+// - the base is a Vietnamese letter (a, e, i, o, u or y with at most one tone mark (grave, hook, tilde, acute, dot below) and at most one modifier it can carry (a: circumflex, breve; e: circumflex; o: circumflex, horn; u: horn; i and y: none)): its marks stay, so a Vietnamese line, whose clusters are all letters, is never read twice and no Vietnamese word becomes a cue;
+// - every other cluster (the base is ASCII, a Latin letter that does not make a Vietnamese letter with its marks, a digit, a blank, a symbol, a mark-less emoji, a format character): its marks are dropped.
+// The folded text is composed again and read. The text is decomposed and composed with `safeNormalize` (a flood of marks is capped first), and the pass is linear (a cluster is a base and a run of marks, found in one scan).
 const NON_ASCII_RE = /[\u0080-\u{10ffff}]/u;
-const MARK_CLUSTER_RE = new RegExp(`([^${DIACRITICS}])([${DIACRITICS}]+)`, 'gu');
+const MARK_CLUSTER_RE = /([^\p{M}])(\p{M}+)/gu;
+const NON_LATIN_LETTER_RE = /^(?!\p{sc=Latin})\p{L}$/u;
 const VIETNAMESE_TONES: ReadonlySet<number> = new Set([0x300, 0x301, 0x303, 0x309, 0x323]);
 const VIETNAMESE_MODIFIERS: Readonly<Record<string, readonly number[]>> = { a: [0x302, 0x306], e: [0x302], o: [0x302, 0x31b], u: [0x31b], i: [], y: [] };
 function isVietnameseLetter(base: string, marks: string): boolean {
@@ -788,7 +789,7 @@ function foldedMarksRead(text: string): boolean {
   // A plain ASCII line holds no mark, composed or not: the cheap test first (a composed letter such as "Ń" is no combining mark as it stands, the decomposition below shows it).
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
-  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (isVietnameseLetter(base, marks) ? whole : base));
+  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || isVietnameseLetter(base, marks) ? whole : base));
   return folded !== decomposed && readsOnText(safeNormalize(folded, 'NFC'));
 }
 
