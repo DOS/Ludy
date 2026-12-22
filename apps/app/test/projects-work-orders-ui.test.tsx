@@ -267,6 +267,7 @@ function makeWorkOrderItem(overrides: Partial<ProjectWorkOrderItem> = {}): Proje
     projectId: PROJECT_ID,
     taskId: null,
     milestoneId: null,
+    budgetLineId: null,
     vendorKind: 'person',
     vendorPartyId: null,
     vendorName: 'Nguyen Minh Anh',
@@ -386,6 +387,7 @@ function makeExpense(overrides: Partial<ProjectExpense> = {}): ProjectExpense {
   return {
     id: EXPENSE_ID,
     projectId: PROJECT_ID,
+    budgetLineId: null,
     category: 'contractor',
     title: 'Landing page UI design',
     vendorName: 'Nguyen Minh Anh',

@@ -73,6 +73,7 @@ export const zProjectMaterialIssue = z.object({
   projectId: zId,
   taskId: zId.nullable(),
   milestoneId: zId.nullable(),
+  budgetLineId: zId.nullable(),
   sourceKind: zProjectMaterialSourceKind,
   financeStockItemId: zId.nullable(),
   financeWarehouseId: zId.nullable(),
@@ -130,6 +131,7 @@ export type ProjectMaterialSummary = z.infer<typeof zProjectMaterialSummary>;
 
 export const zProjectMaterialListInput = z.object({
   projectId: zId,
+  budgetLineId: zId.optional(),
   status: zProjectMaterialStatus.optional(),
   sourceKind: zProjectMaterialSourceKind.optional(),
   limit: z.number().int().min(1).max(PROJECT_MATERIAL_LIST_MAX).optional(),
@@ -238,6 +240,7 @@ export const zProjectMaterialIssueInput = z.object({
   sourceKind: zProjectMaterialSourceKind.default('manual'),
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   issuedOn: zLocalDate,
   quantity: zProjectMaterialQuantityInput,
   currency: zProjectCashAdvanceCurrency.optional(),
@@ -283,6 +286,7 @@ export const zProjectMaterialLinkFinanceMoveInput = z.object({
   financeStockMoveId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   exchangeRate: zProjectCashAdvanceExchangeRate.nullable().optional(),
   note: z
     .string()
@@ -301,6 +305,7 @@ export const zProjectMaterialUpdateManualInput = z.object({
   issueId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   itemCode: z
     .string()
     .trim()
@@ -353,11 +358,33 @@ export const zProjectMaterialReturnInput = z.object({
 });
 export type ProjectMaterialReturnInput = z.infer<typeof zProjectMaterialReturnInput>;
 
-export const zProjectMaterialSyncFinanceCostsInput = z.object({
+export const zProjectMaterialSyncCursor = z.strictObject({
+  issuedOn: zLocalDate,
+  id: zId,
+});
+export type ProjectMaterialSyncCursor = z.infer<typeof zProjectMaterialSyncCursor>;
+
+export const zProjectMaterialSyncFinanceCostsFields = z.object({
   projectId: zId,
   issueIds: z.array(zId).min(1).max(PROJECT_MATERIAL_SYNC_MAX).optional(),
+  cursor: zProjectMaterialSyncCursor.optional(),
   exchangeRate: zProjectCashAdvanceExchangeRate.nullable().optional(),
 });
+
+export const validProjectMaterialSyncFinanceCostsInput = (v: {
+  issueIds?: readonly string[] | undefined;
+  cursor?: ProjectMaterialSyncCursor | undefined;
+}): boolean => !(v.issueIds !== undefined && v.cursor !== undefined);
+
+export const PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE = {
+  message: 'Cannot provide both issueIds and cursor',
+  path: ['cursor'],
+};
+
+export const zProjectMaterialSyncFinanceCostsInput = zProjectMaterialSyncFinanceCostsFields.refine(
+  validProjectMaterialSyncFinanceCostsInput,
+  PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE,
+);
 export type ProjectMaterialSyncFinanceCostsInput = z.infer<
   typeof zProjectMaterialSyncFinanceCostsInput
 >;
@@ -379,9 +406,13 @@ export type ProjectMaterialReturnResult = z.infer<typeof zProjectMaterialReturnR
 export const zProjectMaterialSyncFinanceCostsResult = z.object({
   projectId: zId,
   checkedCount: z.number().int().nonnegative(),
+  processedCount: z.number().int().nonnegative(),
   updatedCount: z.number().int().nonnegative(),
   finalizedCount: z.number().int().nonnegative(),
   stillProvisionalCount: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+  nextCursor: zProjectMaterialSyncCursor.nullable(),
+  remainingProvisionalCount: z.number().int().nonnegative(),
   marginSummary: zProjectMarginSummary,
 });
 export type ProjectMaterialSyncFinanceCostsResult = z.infer<
