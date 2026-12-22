@@ -331,6 +331,11 @@ function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
   return root.querySelector(`[data-testid="${testId}"]`);
 }
 
+function getSelectedOptionValue(select: FakeDomNode | null): string | undefined {
+  if (!select) return undefined;
+  return (select.options.find((o) => o.selected) ?? select.options[0])?.value;
+}
+
 function renderSsr(locale: 'vi' | 'en', node: React.ReactElement): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
@@ -1122,14 +1127,14 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
 
     const select = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
     expect(select).not.toBeNull();
-    expect(select?.value).toBe(HASH_EMAIL);
+    expect(getSelectedOptionValue(select)).toBe(HASH_EMAIL);
     expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
 
     // User explicitly picks contact #2.
     await act(async () => {
       setInputValue(select!, HASH_EMAIL_2);
     });
-    expect(select?.value).toBe(HASH_EMAIL_2);
+    expect(getSelectedOptionValue(select)).toBe(HASH_EMAIL_2);
     expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')?.textContent).toContain(
       'b***@minhanh.vn',
     );
@@ -1139,7 +1144,8 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
 
     // Must fail closed: contact #1 is NOT silently selected, inline alert renders, submit is disabled and blocked.
     const selectAfterRefetch = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
-    expect(selectAfterRefetch?.value).toBe('');
+    expect(getSelectedOptionValue(selectAfterRefetch)).toBe('');
+    expect(selectAfterRefetch?.options.find((o) => o.value === HASH_EMAIL)?.selected).toBe(false);
     expect(selectAfterRefetch?.getAttribute('aria-invalid')).toBe('true');
     expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')).toBeNull();
 
@@ -1165,7 +1171,7 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
       setInputValue(selectAfterRefetch!, HASH_EMAIL);
     });
     expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
-    expect(selectAfterRefetch?.value).toBe(HASH_EMAIL);
+    expect(getSelectedOptionValue(selectAfterRefetch)).toBe(HASH_EMAIL);
     expect(findByTestId(mounted.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
 
     await act(async () => {
