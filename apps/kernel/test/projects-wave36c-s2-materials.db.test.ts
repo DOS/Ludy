@@ -1764,6 +1764,12 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     expect(synced.checkedCount).toBe(1);
     expect(synced.finalizedCount).toBe(0);
     expect(synced.stillProvisionalCount).toBe(1);
+    const healed = await queryFull<ProjectMaterialGetResult>(org.orgId, owner.userId, 'projects.material.get', {
+      projectId,
+      issueId: advanced.issue.id,
+    });
+    expect(healed.issue.issuedOn).toBe(advancedDate);
+    expect(healed.issue.unitCost).toBe(advanced.issue.unitCost);
 
     // The original stock-out is older than the latest 500 moves: the return still finds it, and is dated as booked.
     const returned = await execFull<ProjectMaterialReturnResult>(org.orgId, owner.userId, 'projects.material.return', {
@@ -1777,6 +1783,17 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     const returnDate = await moveDate(returned.materialReturn.financeReturnMoveId!);
     expect(returnDate > '2026-08-31').toBe(true);
     expect(returned.materialReturn.returnedOn).toBe(returnDate);
+
+    // A void carries the date of the Finance reversal, not the typed one.
+    const toVoid = await issue(rtFull, '2026-09-02');
+    const voided = await execFull<ProjectMaterialReturnResult>(org.orgId, owner.userId, 'projects.material.return', {
+      projectId,
+      issueId: toVoid.issue.id,
+      returnKind: 'void',
+      returnedOn: '2026-09-03',
+    });
+    expect(voided.materialReturn.returnedOn).toBe(await moveDate(voided.materialReturn.financeReturnMoveId!));
+    expect(voided.materialReturn.returnedOn > '2026-09-03').toBe(true);
 
     // When Finance cannot show the created move, the issue is refused and the nested Finance move rolls back.
     const shipped = ['kernel', 'projects', 'finance'] as const;

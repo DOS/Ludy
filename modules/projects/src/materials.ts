@@ -949,11 +949,6 @@ export const projectMaterialIssue = defineCommand({
       // Validate FX rules before mutating Finance stock so we never record a move only to reject on FX.
       convertBookUnitCostToProjectCurrency('0', currency, bookCurrency, input.exchangeRate);
 
-      const preCard = await readFinanceStockCard(ctx, input.financeStockItemId, input.issuedOn.slice(0, 7));
-      if (!preCard) {
-        throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này trong kho Tài chính');
-      }
-
       const recorded = await ctx.run<{ id: string }>('finance.stock_move.record', {
         itemId: input.financeStockItemId,
         date: input.issuedOn,
@@ -1579,7 +1574,7 @@ export const projectMaterialReturn = defineCommand({
 
     let financeReturnMoveId: string | null = null;
     let returnedOn = input.returnedOn;
-    if (shouldSyncFinance && !origMoveAlreadyReversed) {
+    if (shouldSyncFinance && !origMoveAlreadyReversed && existing.finance_stock_item_id !== null) {
       if (input.returnKind === 'void' && existing.finance_stock_move_id !== null) {
         const reason = sliceUtf16Safe(
           sanitizeFinanceText(returnNote ?? `Hủy xuất vật tư dự án ${project.name}`),
@@ -1590,7 +1585,7 @@ export const projectMaterialReturn = defineCommand({
           reason: reason.length > 0 ? reason : 'Hủy xuất vật tư dự án',
         });
         financeReturnMoveId = reversed.id;
-      } else if (existing.finance_stock_item_id !== null) {
+      } else {
         const lotId = input.financeLotId ?? origMove?.lotId ?? null;
         const inbound = await ctx.run<{ id: string }>('finance.stock_move.record', {
           itemId: existing.finance_stock_item_id,
@@ -1601,9 +1596,9 @@ export const projectMaterialReturn = defineCommand({
           ...(existing.finance_stock_move_id ? { returnOfMoveId: existing.finance_stock_move_id } : {}),
         });
         financeReturnMoveId = inbound.id;
-        // Same as an issue: a return dated in a closed period is booked on the date Finance moved it to.
-        returnedOn = (await requireRecordedStockMove(ctx, existing.finance_stock_item_id, inbound.id)).date;
       }
+      // Same as an issue: the return or void carries the date Finance really booked its move on.
+      returnedOn = (await requireRecordedStockMove(ctx, existing.finance_stock_item_id, financeReturnMoveId)).date;
     }
 
     const financeMoveReversedByVoid = input.returnKind === 'void' && financeReturnMoveId !== null;
@@ -1742,6 +1737,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', [
+      'issued_on',
       'unit_cost',
       'unit_cost_provisional',
       'updated_at',
@@ -1819,13 +1815,18 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       return card;
     };
     // A linked move missing from the card of issued_on's month was booked in another month (rows written before
-    // #11802 could keep the closed month): cost it from its own month, or leave it as it is when unverified.
-    const cardForRow = async (itemId: string, moveId: string | null, issuedOn: string): Promise<StockCard | null> => {
+    // #11802 could keep the closed month): use its own date and month, or leave the row as it is when unverified.
+    const costSourceOf = async (
+      itemId: string,
+      moveId: string | null,
+      issuedOn: string,
+    ): Promise<{ card: StockCard; issuedOn: string } | null> => {
       const card = await cachedCard(itemId, issuedOn.slice(0, 7));
-      if (!card || moveId === null || card.moves.some((m) => m.id === moveId)) return card;
+      if (!card) return null;
+      if (moveId === null || card.moves.some((m) => m.id === moveId)) return { card, issuedOn };
       const move = await orNullWhenHidden(readFinanceStockMove(ctx, itemId, moveId));
       const moveCard = move ? await cachedCard(itemId, move.date.slice(0, 7)) : null;
-      return moveCard?.moves.some((m) => m.id === moveId) ? moveCard : null;
+      return move && moveCard?.moves.some((m) => m.id === moveId) ? { card: moveCard, issuedOn: move.date } : null;
     };
 
     let updatedCount = 0;
@@ -1834,11 +1835,12 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
 
     for (const row of targetRows) {
       if (!row.finance_stock_item_id) continue;
-      const card = await cardForRow(row.finance_stock_item_id, row.finance_stock_move_id, row.issued_on);
-      if (!card) {
+      const source = await costSourceOf(row.finance_stock_item_id, row.finance_stock_move_id, row.issued_on);
+      if (!source) {
         if (row.unit_cost_provisional) stillProvisionalCount += 1;
         continue;
       }
+      const { card, issuedOn } = source;
       const bookUnitCost = resolveCardMoveUnitCost(card, row.finance_stock_move_id);
       if (bookUnitCost === null) {
         if (row.unit_cost_provisional) stillProvisionalCount += 1;
@@ -1854,10 +1856,15 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       const nextProvisional = card.provisional;
       const prevUnitCost = formatCostDecimalOutput(row.unit_cost) ?? '0.0000';
 
-      if (converted.unitCost !== prevUnitCost || nextProvisional !== row.unit_cost_provisional) {
+      if (
+        converted.unitCost !== prevUnitCost ||
+        nextProvisional !== row.unit_cost_provisional ||
+        issuedOn !== row.issued_on
+      ) {
         await ctx.trx
           .updateTable('ludy_projects.project_material_issue')
           .set({
+            issued_on: issuedOn,
             unit_cost: converted.unitCost,
             unit_cost_provisional: nextProvisional,
             updated_at: ctx.now,
