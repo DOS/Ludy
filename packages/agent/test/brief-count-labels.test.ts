@@ -181,6 +181,8 @@ describe('count labels: open gaps (#11333)', () => {
   it.todo('keeps "Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn." for a confirmed obligation titled "overdue" (the cut lands inside "(1 overdue)") #11502');
 });
 
+const RECEIVABLE_3_CLAUSE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
 describe('the pieces a person typed (#11333)', () => {
   const NAME = 'Tiệm Bánh Nắng Mai';
   const contract = (title: string, parts: string) => ({ text: `eSign contract for ${NAME}: ${title} (${parts})`, typed: [NAME, title] });
@@ -267,6 +269,11 @@ describe('the pieces a person typed (#11333)', () => {
     expect(eSignTail('eSign contract for A: B (completed; signed: 2 of 2; completed: )')).toMatchObject({ status: 'completed', signed: '2', total: '2' });
     expect(eSignTail('eSign contract for A: B (signed: 1 of 2)')).toMatchObject({ status: '', signed: '1', total: '2' });
     expect(eSignTail('eSign contract for A: B (completed; signed: 3 of 3) (in progress; signed: 0 of 2; expires: )')).toMatchObject({ status: 'in progress', signed: '0', total: '2' });
+    expect(eSignTail('eSign contract for A: B (completed; signed: 2 of 2; completed: x)')?.dates).toBe('; completed: x');
+    expect(eSignTail('eSign contract for A: B (in progress; signed: 1 of 2; expires: x)')?.dates).toBe('; expires: x');
+    // a completed contract that also writes an expiry is no shape code writes: the clause "hợp đồng đã ký xong" is not grounded on it (#11555)
+    const completedExpiring = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng sữa (completed; signed: 2 of 2; expires: 2026-12-20)';
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3_CLAUSE, completedExpiring])).toBe(false);
     expect(eSignTail('Customer receivable for A: B (signed: 1 of 2)')).toBeNull();
     expect(eSignTail('eSign contractor: B (signed: 1 of 2)')).toBeNull();
     expect(eSignTail('eSign contract for A: B (signed: 1 of 2) more')).toBeNull();

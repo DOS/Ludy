@@ -183,7 +183,8 @@ export function honestContractClause(sentenceText: string, citedTexts: readonly 
   // The status and the signed counts are read from the parenthesis code writes at the END of the line (`eSign contract[ for <name>]: <title> (<status>; signed: A of B[; expires|completed: <date>])`, `briefLines` in
   // kernel-contract/meeting-brief.ts): a title a person typed sits before it and may hold a parenthesis of the same words, so the text is never searched for the words, only anchored at its end.
   const done = eSignTail(contract);
-  return done !== null && done.status === 'completed' && done.signed === done.total && Number(done.signed) >= 1;
+  // A completed contract writes no date or its completion date, never an expiry (the shape of #11736).
+  return done !== null && done.status === 'completed' && done.signed === done.total && Number(done.signed) >= 1 && (done.dates === '' || /^; completed:[^;]*$/u.test(done.dates));
 }
 
 function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {

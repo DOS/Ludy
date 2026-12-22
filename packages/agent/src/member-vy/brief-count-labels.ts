@@ -71,16 +71,16 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
 
 // The tail that code writes at the end of an eSign contract line (`briefLines`): "(<status>; signed: A of B; expires: <date>)" or "...; completed: <date>)". The title before it is typed by a person, but the tail is the last
 // parenthesis of the line and holds no parenthesis or semicolon of its own, so no title can write it or move it: a title that spells the tail ("Bơ (completed; signed: 3 of 3)") sits before the real one (#11771).
-const ESIGN_TAIL = /\((?:(?<status>[^();]+); )?signed: (?<signed>\d{1,4}) of (?<total>\d{1,4})(?:; (?:expires|completed):[^();]*)*\)\s*$/u;
+const ESIGN_TAIL = /\((?:(?<status>[^();]+); )?signed: (?<signed>\d{1,4}) of (?<total>\d{1,4})(?<dates>(?:; (?:expires|completed):[^();]*)*)\)\s*$/u;
 
-/** The code-written tail of an eSign contract line (text without its dates): its start, its status ('' when the line writes none) and its signed and total counts as digits. Null for any other line and for an eSign line with no such tail. The ONE reader of the tail: `labelledFactOf` and the sentence shapes that need the status of the contract use it. */
-export function eSignTail(text: string): { index: number; status: string; signed: string; total: string } | null {
+/** The code-written tail of an eSign contract line (text without its dates): its start, its status ('' when the line writes none), its signed and total counts as digits and the date parts that follow them ("; expires: <date>" or "; completed: <date>", as written). Null for any other line and for an eSign line with no such tail. The ONE reader of the tail: `labelledFactOf` and the sentence shapes that need the status of the contract use it. */
+export function eSignTail(text: string): { index: number; status: string; signed: string; total: string; dates: string } | null {
   // The word boundary is checked here too: this is exported, and "eSign contractor" is no eSign line.
   if (!text.startsWith('eSign contract') || /^[\p{L}\p{N}]/u.test(text.slice('eSign contract'.length))) return null;
   const match = ESIGN_TAIL.exec(text);
   if (match === null) return null;
-  const { status, signed, total } = match.groups as { status?: string; signed: string; total: string };
-  return { index: match.index, status: status ?? '', signed, total };
+  const { status, signed, total, dates } = match.groups as { status?: string; signed: string; total: string; dates: string };
+  return { index: match.index, status: status ?? '', signed, total, dates };
 }
 
 /** Where the code-written tail of an eSign contract line starts, or 0 (the whole line is read) for any other line and for an eSign line that has no such tail. */
