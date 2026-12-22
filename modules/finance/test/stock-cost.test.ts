@@ -799,5 +799,39 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       },
     );
     expect(legacyReplay?.figures).toMatchObject({ outValue: '-202', closingValue: '202' });
+
+    // 9) MWA same-month return followed by a later-month return restores exact 201 VND (no 1 VND stranded in COGS).
+    const mwaSameThenLater = foldOpenMonthsWithLayers(
+      [
+        { id: 'm1-out-w', date: '2026-10-05', quantity: '-2', value: null },
+        { id: 'm1-ret-w', date: '2026-10-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-w' },
+        { id: 'm2-ret-w', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-w' },
+      ],
+      '2026-11',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '2', value: '201' },
+      },
+    );
+    expect(mwaSameThenLater.get('2026-10')?.figures).toMatchObject({ outValue: '101', closingValue: '100' });
+    expect(mwaSameThenLater.get('2026-11')?.figures).toMatchObject({ outValue: '-101', closingValue: '201' });
+
+    // 10) Legacy replay restores pre-#11832 same-day priority for moving-average closed months (issue before void by id -> 333).
+    const legacyMaSameDay = monthFiguresWithMoveCosts(
+      [
+        { id: 'a-issue', date: '2026-11-05', quantity: '-1', value: null },
+        { id: 'b-void', date: '2026-11-05', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm1-ret' },
+      ],
+      '2026-11',
+      {
+        method: 'moving_average',
+        scale: 0,
+        opening: { quantity: '3', value: '400' },
+        priorMoveUnitCosts: new Map([['m1-ret', '200']]),
+        legacyPerReturnRounding: true,
+      },
+    );
+    expect(legacyMaSameDay?.figures).toMatchObject({ outValue: '333', closingValue: '67' });
   });
 });

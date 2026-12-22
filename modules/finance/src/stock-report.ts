@@ -419,11 +419,13 @@ async function resolvePriorMoveContextInternal(
     id: string;
     item_id: string;
     legal_entity_id: string;
+    quantity: string;
     month: string;
     return_of_move_id: string | null;
     reverses_move_id: string | null;
   }>`
     SELECT m.id::text AS id, m.item_id::text AS item_id, m.legal_entity_id::text AS legal_entity_id,
+           m.quantity::text AS quantity,
            pg_catalog.to_char(m.move_date, 'YYYY-MM') AS month,
            m.return_of_move_id::text AS return_of_move_id,
            m.reverses_move_id::text AS reverses_move_id
@@ -431,6 +433,7 @@ async function resolvePriorMoveContextInternal(
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.id = ANY (${[...missingRefIds]}::uuid[])`.execute(ctx.trx);
   if (origRows.length === 0) return { unitCostsByItem: result, returnsByItem };
+  const origMetaById = new Map(origRows.map((r) => [r.id, { month: r.month, quantity: r.quantity }]));
 
   const byEntityMonth = new Map<
     string,
@@ -637,6 +640,7 @@ async function resolvePriorMoveContextInternal(
       // Replay each closed month containing surviving prior returns (oldest first, memoized & snapshot-verified)
       // so each return carries its exact originally posted value even when earlier returns were voided or closed pre-#11832.
       const postedReturnUnitCost = new Map<string, string>();
+      const methodByEntityMonth = new Map<string, StockCostingMethod>();
       const orderedRetMonths = [...retEntityMonths.values()].sort((a, b) =>
         a.month < b.month ? -1 : a.month > b.month ? 1 : a.legalEntityId < b.legalEntityId ? -1 : a.legalEntityId > b.legalEntityId ? 1 : 0,
       );
@@ -645,6 +649,7 @@ async function resolvePriorMoveContextInternal(
         const closedAtRm = await loadClosedMemo(ctx, rm.month, rm.legalEntityId, ids, memo);
         if (closedAtRm.lastByEntity.get(rm.legalEntityId) !== rm.month) continue;
         const rmMethod = closedAtRm.methodByEntity.get(rm.legalEntityId) ?? 'monthly_weighted_average';
+        methodByEntityMonth.set(`${rm.legalEntityId}::${rm.month}`, rmMethod);
         const perItemCosts = await computeClosedMonthMoveUnitCosts(
           ctx,
           rm.month,
@@ -666,9 +671,23 @@ async function resolvePriorMoveContextInternal(
         const unitCostStr = result.get(itemId)?.get(origMoveId);
         if (!unitCostStr) continue;
         const unitCost = money(unitCostStr);
+        const origMeta = origMetaById.get(origMoveId);
+
+        // Under monthly_weighted_average, returns occurring in the SAME closed month as the original issue
+        // were netted before rounding: the month posted `round((N - k) * c)`, implying restored value
+        // `round(N * c) - round((N - k) * c)` rather than `round(k * c)`.
+        const sameMonthMwaRows = origMeta
+          ? liveRows.filter(
+              (row) =>
+                row.month === origMeta.month &&
+                methodByEntityMonth.get(`${row.legalEntityId}::${row.month}`) === 'monthly_weighted_average',
+            )
+          : [];
+        const sameMonthMwaIds = new Set(sameMonthMwaRows.map((row) => row.id));
+        const laterRows = liveRows.filter((row) => !sameMonthMwaIds.has(row.id));
 
         // Fallback chronological replay (including prior voids) when any surviving return lacks a snapshot-verified posted cost.
-        const allPostedKnown = liveRows.every((row) => postedReturnUnitCost.has(row.id));
+        const allPostedKnown = laterRows.every((row) => postedReturnUnitCost.has(row.id));
         const fallbackValByMoveId = new Map<string, ReturnType<typeof money>>();
         if (!allPostedKnown) {
           type HistEvent = { date: string; prio: number; id: string; kind: 'ret' | 'void'; qty: ReturnType<typeof money> };
@@ -702,7 +721,29 @@ async function resolvePriorMoveContextInternal(
         let cumQty = money(0);
         let cumVal = money(0);
         const priorMoves: Array<{ moveId: string; quantity: string; value: string }> = [];
-        for (const row of liveRows) {
+        if (sameMonthMwaRows.length > 0 && origMeta) {
+          const origQty = money(origMeta.quantity).negated();
+          const k = sameMonthMwaRows.reduce((sum, row) => sum.plus(money(row.quantity)), money(0));
+          const impliedTotal = Decimal.max(
+            money(0),
+            origQty.times(unitCost).toDecimalPlaces(closeScale).minus(origQty.minus(k).times(unitCost).toDecimalPlaces(closeScale)),
+          );
+          let runQty = money(0);
+          let runVal = money(0);
+          for (const row of sameMonthMwaRows) {
+            const q = money(row.quantity);
+            runQty = runQty.plus(q);
+            const target = runQty.equals(k)
+              ? impliedTotal
+              : runQty.times(impliedTotal).dividedBy(k).toDecimalPlaces(closeScale);
+            const val = Decimal.max(money(0), target.minus(runVal));
+            runVal = runVal.plus(val);
+            cumQty = cumQty.plus(q);
+            cumVal = cumVal.plus(val);
+            priorMoves.push({ moveId: row.id, quantity: plain(q.toFixed()), value: plain(val.toFixed()) });
+          }
+        }
+        for (const row of laterRows) {
           const q = money(row.quantity);
           const postedUc = postedReturnUnitCost.get(row.id);
           const val =
