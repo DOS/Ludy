@@ -47427,6 +47427,11 @@ export const vi = {
       },
     },
     finance: {
+      partner: {
+        audit: {
+          list: 'Xem nhật ký truy cập của đối tác kế toán',
+        },
+      },
       document_request: {
         create: 'Tạo yêu cầu chứng từ',
         cancel: 'Hủy yêu cầu',
@@ -49979,6 +49984,13 @@ export const vi = {
           signals_check: 'Kiểm tra các tín hiệu đã gửi báo thức',
           target: 'Đọc địa chỉ nhận báo thức của một quyền kết nối',
           test: 'Gửi thử một tin nhắn đánh thức tới ứng dụng AI',
+        },
+      },
+      partner: {
+        grant: {
+          approve: 'Cấp quyền kết nối cho đối tác kế toán',
+          list: 'Xem các đối tác kế toán đã kết nối',
+          revoke: 'Thu hồi kết nối của đối tác kế toán',
         },
       },
       session: {

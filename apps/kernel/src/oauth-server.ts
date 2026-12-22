@@ -40,7 +40,6 @@ export const PARTNER_DOC_REQUEST_SCOPE = 'finance:partner:doc-request';
 export const PARTNER_PROPOSE_SCOPE = 'finance:partner:propose';
 export const PARTNER_OPTIONAL_SCOPES = [PARTNER_DOSSIER_SCOPE, PARTNER_DOC_REQUEST_SCOPE, PARTNER_PROPOSE_SCOPE] as const;
 export const PARTNER_OFFERED_SCOPES = [PARTNER_READ_SCOPE, ...PARTNER_OPTIONAL_SCOPES] as const;
-export type PartnerScopeId = (typeof PARTNER_OFFERED_SCOPES)[number];
 const MCP_SCOPE_SET: ReadonlySet<string> = new Set(MCP_OFFERED_SCOPES);
 const PARTNER_SCOPE_SET: ReadonlySet<string> = new Set(PARTNER_OFFERED_SCOPES);
 
@@ -276,8 +275,8 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
       if (isPartner && isMcp) throw new errors.InvalidGrant('mixed audience is not allowed');
       if (isPartner) {
         const { rows } = await run((db) =>
-          sql<{ grant_id: string; org_id: string; expires_at: Date | null }>`
-            SELECT grant_id, org_id, expires_at FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text)
+          sql<{ grant_id: string; org_id: string; user_id: string; client_id: string; expires_at: Date | null }>`
+            SELECT grant_id, org_id, user_id, client_id, expires_at FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text)
           `.execute(db),
         );
         const row = rows[0];
@@ -296,11 +295,19 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
           }
         }
         if (row.expires_at === null) {
-          // Continuous partner grants remain active until explicitly revoked: advance exp before save() so remainingTTL extends by GRANT_SECONDS.
+          // Continuous partner grants remain active until explicitly revoked: verify grant ownership and advance exp before save(),
+          // then re-check live standing so a concurrent revoke cannot leave a resurrected provider grant.
           const liveGrant = await provider.Grant.find(grantId);
-          if (liveGrant) {
+          if (liveGrant && liveGrant.accountId === row.user_id && liveGrant.clientId === row.client_id) {
             liveGrant.exp = Math.floor(Date.now() / 1000) + GRANT_SECONDS;
             await liveGrant.save();
+            const { rows: stillLive } = await run((db) =>
+              sql<{ grant_id: string }>`SELECT grant_id FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text)`.execute(db),
+            );
+            if (!stillLive[0]) {
+              await liveGrant.destroy().catch(() => undefined);
+              throw new errors.InvalidGrant('the partner grant is no longer valid');
+            }
           }
         }
         return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };

@@ -478,9 +478,11 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     expect(afterRevoke.rows).toHaveLength(0);
 
     await expect(
-      sharedRuntime.orgless((db) =>
-        sql`SELECT ludy_kernel.partner_grant_check(${claims!.grantId}::uuid, ${claims!.userId}::uuid, ${orgA.orgId}::uuid)`.execute(db),
-      ),
+      pool.query(`SELECT ludy_kernel.partner_grant_check($1::uuid, $2::uuid, $3::uuid)`, [
+        claims!.grantId,
+        claims!.userId,
+        orgA.orgId,
+      ]),
     ).rejects.toThrow(/PARTNER_GRANT_INVALID/);
 
     const refreshAfterRevoke = await refreshToken(conn.clientId, conn.refresh, partnerResource);
@@ -596,19 +598,9 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
 
     // Cross-tenant audit insert (Org B claiming Org A's grant) is refused.
     await expect(
-      sharedRuntime.orgless((db) =>
-        sql`
-          SELECT ludy_finance.partner_access_audit_record(
-            ${orgB.orgId}::uuid,
-            ${claims!.grantId}::uuid,
-            ${conn.clientId}::text,
-            'finance:partner:read'::text,
-            'GET'::text,
-            '/partner/v1/org'::text,
-            200::integer,
-            'req-cross-org'::text
-          )
-        `.execute(db),
+      pool.query(
+        `SELECT ludy_finance.partner_access_audit_record($1::uuid, $2::uuid, $3::text, 'finance:partner:read'::text, 'GET'::text, '/partner/v1/org'::text, 200::integer, 'req-cross-org'::text)`,
+        [orgB.orgId, claims!.grantId, conn.clientId],
       ),
     ).rejects.toThrow(/PARTNER_AUDIT_INVALID/);
 

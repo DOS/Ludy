@@ -55,7 +55,8 @@ export const financePartnerAuditList = defineQuery({
     }>`
       SELECT id, grant_id, client_id, scope_used, http_method, endpoint, http_status, request_ref, created_at
       FROM ludy_finance.partner_access_audit
-      WHERE (${grantId}::uuid IS NULL OR grant_id = ${grantId}::uuid)
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND (${grantId}::uuid IS NULL OR grant_id = ${grantId}::uuid)
         AND (${scopeUsed}::text IS NULL OR scope_used = ${scopeUsed}::text)
       ORDER BY created_at DESC, id DESC
       LIMIT ${input.limit}
