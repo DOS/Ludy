@@ -58,6 +58,9 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Đảm bảo bên em có hàng cho anh ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn Cà phê Arabica 500g còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Còn hàng chắc chắn ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Cà phê Arabica 500g còn hàng 100% ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Cà phê Arabica 500g 100% còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Cà phê Arabica 500g còn 12.5 túi chắc chắn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
@@ -73,6 +76,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Chắc chắn con bạn sẽ thích sản phẩm này ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có sản phẩm chính hãng 100% ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Đảm bảo có 12 tháng bảo hành chính hãng ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Áo 100% cotton, hiện còn hàng tại shop ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('We cannot guarantee availability until checkout.')).toBeNull();
     expect(detectStockAvailabilityPromise('Stock is not guaranteed in stock after today.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện tại trong kho đang còn 12.5 túi tại thời điểm kiểm tra ạ.')).toBeNull();
@@ -712,5 +716,24 @@ describe('reply-item-check (#6821)', () => {
     const citedPercentOk = checkReplyItemFigures('Cà phê Arabica 500g 100% nguyên chất, giá 250.000đ ạ.', [COFFEE]);
     expect(citedPercentOk.status).toBe('verified');
     expect(citedPercentOk.checkedCount).toBe(1);
+
+    // 21. Comma-grouped thousands (`5,000 túi`, `12,500 túi`, `$5,000`) NEVER match 1000x smaller values;
+    // uncited bare `Dạ 199000 ạ` and item-clause total `Cà phê Arabica 500g tổng cộng 199k ạ` both fail closed.
+    const fiveStock: VerifiedReplyItemSource = { ...COFFEE, onHand: '5', lastSoldPrice: '5', currency: 'USD' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g còn 5,000 túi ạ.', [fiveStock]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g còn 12,500 túi ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá $5,000 ạ.', [fiveStock]).status).toBe('mismatch');
+
+    const bareUngroupedNoUnit = await evaluateReplyItemGrounding('Dạ 199000 ạ', undefined, fullCatalogQuery);
+    expect(bareUngroupedNoUnit.checkStatus).toBe('missing_source');
+    expect(bareUngroupedNoUnit.blocked).toBe(true);
+
+    const itemWithTotalBad = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g tổng cộng 199k ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(itemWithTotalBad.checkStatus).toBe('mismatch');
+    expect(itemWithTotalBad.blocked).toBe(true);
   });
 });
