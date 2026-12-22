@@ -230,7 +230,7 @@ export const nextMeetingStatus = defineQuery({
       userId,
       candidates.length > 0 ? candidates.map((c) => c.day) : freeDays.map((f) => f.day),
     );
-    const withFlags = candidates.map((c) => ({ day: c.day, itemTitle: stripUnsafeUnicode(c.itemTitle), added: addedDays.has(c.day) }));
+    const withFlags = candidates.map((c) => ({ day: c.day, itemTitle: stripUnsafeUnicode(c.itemTitle) || '...', added: addedDays.has(c.day) }));
     const suggestions = freeDays.map((f) => ({ ...f, added: addedDays.has(f.day) }));
     // The agenda: the published items still open, as the previous meeting of a series is read for the next one (a done or cancelled task is not listed).
     const agenda = (await openItemsOf(ctx.trx, ctx.orgId, meetingId))
