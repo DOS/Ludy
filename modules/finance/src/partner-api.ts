@@ -4,7 +4,6 @@
 // Every handler enforces explicit org_id scoping on top of RLS, decimal-string money serialization,
 // microsecond-preserving cursor pagination (<= 100), and zero direct ledger posting (all partner
 // proposals enter the human approval queue as pending tainted proposals).
-import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -87,16 +86,9 @@ import { latestRevision, reversedSource } from './source-entry.ts';
 import { refuseSecondVatOffset, vatOffsetKeyReserved } from './vat-offset.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
-const PARTNER_PROPOSAL_FLAG = 'partner_proposal';
-const PARTNER_JOURNAL_FLAG = 'partner_journal';
-const PARTNER_RECONCILIATION_FLAG = 'partner_reconciliation';
 const PARTNER_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/;
 const ISO_TS_US_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const ZERO = money('0');
-
-function partnerClientFlag(clientId: string): string {
-  return `partner_client:${createHash('sha256').update(clientId, 'utf8').digest('hex').slice(0, 24)}`;
-}
 
 function requirePartner(ctx: Pick<QueryContext, 'actor' | 'orgId'>): PartnerGrant {
   if (ctx.actor.type !== 'user' || !ctx.actor.partner || ctx.actor.partner.orgId !== ctx.orgId) {
@@ -732,7 +724,7 @@ export const partnerTaxSnapshotsList = defineQuery({
       calculated_at: Date;
       cursor_ts: string;
     }>`
-      WITH latest_brief AS (
+      WITH latest_vat_brief AS (
         SELECT DISTINCT ON (otc.legal_entity_id, otc.period)
           otc.id,
           otc.legal_entity_id,
@@ -741,7 +733,27 @@ export const partnerTaxSnapshotsList = defineQuery({
           otc.confirmed_at
         FROM ludy_finance.owner_tax_confirmation otc
         WHERE otc.org_id = ${ctx.orgId}::uuid
+          AND otc.brief_snapshot ? 'vat'
         ORDER BY otc.legal_entity_id, otc.period, otc.confirmed_at DESC, otc.id DESC
+      ),
+      latest_cit_brief AS (
+        SELECT DISTINCT ON (
+          otc.legal_entity_id,
+          COALESCE(NULLIF(otc.brief_snapshot #>> '{cit,quarter}', ''), otc.period)
+        )
+          otc.id,
+          otc.legal_entity_id,
+          COALESCE(NULLIF(otc.brief_snapshot #>> '{cit,quarter}', ''), otc.period) AS period,
+          otc.brief_snapshot,
+          otc.confirmed_at
+        FROM ludy_finance.owner_tax_confirmation otc
+        WHERE otc.org_id = ${ctx.orgId}::uuid
+          AND otc.brief_snapshot ? 'cit'
+        ORDER BY
+          otc.legal_entity_id,
+          COALESCE(NULLIF(otc.brief_snapshot #>> '{cit,quarter}', ''), otc.period),
+          otc.confirmed_at DESC,
+          otc.id DESC
       ),
       snapshots AS (
         SELECT
@@ -753,8 +765,7 @@ export const partnerTaxSnapshotsList = defineQuery({
           COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,inputVat}', ''), '0') AS input_tax,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,payable}', ''), '0') AS net_payable,
           lb.confirmed_at AS calculated_at
-        FROM latest_brief lb
-        WHERE lb.brief_snapshot ? 'vat'
+        FROM latest_vat_brief lb
 
         UNION ALL
 
@@ -767,8 +778,7 @@ export const partnerTaxSnapshotsList = defineQuery({
           '0'::text AS input_tax,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{cit,payable}', ''), '0') AS net_payable,
           lb.confirmed_at AS calculated_at
-        FROM latest_brief lb
-        WHERE lb.brief_snapshot ? 'cit'
+        FROM latest_cit_brief lb
       )
       SELECT
         id,
@@ -826,7 +836,6 @@ export const partnerSyncDeltaList = defineQuery({
   partner: { scope: 'finance:partner:read' },
   handler: async (ctx, input): Promise<PartnerSyncDeltaResponse> => {
     const grant = requirePartner(ctx);
-    const clientFlag = partnerClientFlag(grant.clientId);
     const cursor = input.cursor ? decodeDeltaCursor(input.cursor) : null;
     const limit = input.limit;
 
@@ -1021,6 +1030,21 @@ export const partnerSyncDeltaList = defineQuery({
         UNION ALL
 
         SELECT
+          'document_request'::text AS entity_type,
+          dri.request_id AS entity_id,
+          'updated'::text AS change_type,
+          COALESCE(dri.resolved_at, dr.updated_at) AS occurred_at,
+          dri.xmin::text::bigint AS row_xid
+        FROM ludy_finance.document_request_item dri
+        JOIN ludy_finance.document_request dr
+          ON dr.org_id = dri.org_id
+          AND dr.id = dri.request_id
+        WHERE dri.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('dri')}
+
+        UNION ALL
+
+        SELECT
           'proposal_decision'::text AS entity_type,
           p.id AS entity_id,
           'updated'::text AS change_type,
@@ -1028,7 +1052,7 @@ export const partnerSyncDeltaList = defineQuery({
           p.xmin::text::bigint AS row_xid
         FROM ludy_kernel.proposal p
         WHERE p.org_id = ${ctx.orgId}::uuid
-          AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
+          AND p.request_input ->> '_partnerClientId' = ${grant.clientId}
           AND p.decided_at IS NOT NULL
           AND ${committedBeforeInFlight('p')}
       ),
@@ -1109,6 +1133,8 @@ export const partnerDossiersList = defineQuery({
       id: string;
       legal_entity_id: string | null;
       period_label: string;
+      period_from: string | null;
+      period_to: string | null;
       readiness_status: 'draft' | 'ready' | 'exported';
       document_count: number;
       generated_at: Date;
@@ -1122,6 +1148,14 @@ export const partnerDossiersList = defineQuery({
             ELSE NULL::uuid
           END AS legal_entity_id,
           COALESCE(ae.detail ->> 'period', ae.detail ->> 'year', pg_catalog.to_char(ae.occurred_at, 'YYYY-MM')) AS period_label,
+          CASE
+            WHEN (ae.detail ->> 'period_from') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN ae.detail ->> 'period_from'
+            ELSE NULL::text
+          END AS period_from,
+          CASE
+            WHEN (ae.detail ->> 'period_to') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN ae.detail ->> 'period_to'
+            ELSE NULL::text
+          END AS period_to,
           'exported'::text AS readiness_status,
           CASE
             WHEN (ae.detail ->> 'documents') ~ '^[0-9]+$' THEN (ae.detail ->> 'documents')::int
@@ -1141,6 +1175,8 @@ export const partnerDossiersList = defineQuery({
           otc.id,
           otc.legal_entity_id,
           otc.period AS period_label,
+          NULL::text AS period_from,
+          NULL::text AS period_to,
           'ready'::text AS readiness_status,
           0::int AS document_count,
           otc.confirmed_at AS generated_at
@@ -1152,6 +1188,8 @@ export const partnerDossiersList = defineQuery({
         id,
         legal_entity_id,
         period_label,
+        period_from,
+        period_to,
         readiness_status,
         document_count,
         generated_at,
@@ -1167,7 +1205,10 @@ export const partnerDossiersList = defineQuery({
     const items: PartnerDossierSummary[] = page.map((r) => {
       let fromDate: string;
       let toDate: string;
-      if (/^\d{4}-(0[1-9]|1[0-2])$/.test(r.period_label)) {
+      if (r.period_from && r.period_to) {
+        fromDate = r.period_from;
+        toDate = r.period_to;
+      } else if (/^\d{4}-(0[1-9]|1[0-2])$/.test(r.period_label)) {
         const range = monthRange(r.period_label);
         fromDate = range.fromDate;
         toDate = range.toDate;
@@ -1324,7 +1365,7 @@ export const partnerDocumentRequestCreate = defineCommand({
       .execute();
 
     if (existing.length > 0) {
-      throw new DomainError('document_request_conflict', 409, 'Some bank lines already have an active document request');
+      throw new DomainError('DOCUMENT_REQUEST_CONFLICT', 409, 'Some bank lines already have an active document request');
     }
 
     const dueDate = payload.dueDate ?? addDays(vietnamToday(), 7);
@@ -1433,7 +1474,7 @@ export const partnerJournalProposalCreate = defineCommand({
       partyId: null as string | null,
       debit: formatMoney(l.debit),
       credit: formatMoney(l.credit),
-      memo: l.memo.trim(),
+      memo: typeof l.memo === 'string' ? l.memo.trim() : '',
     }));
     await checkJournalVoucherLines(ctx, checkedLines, false, { legalEntityId, date: input.entryDate });
     await refuseSecondFeeAccrual(ctx, legalEntityId, input.description);
@@ -1484,6 +1525,9 @@ export const partnerJournalProposalCreate = defineCommand({
         credit: l.credit,
         ...(l.memo ? { memo: l.memo } : {}),
       })),
+      _partnerClientId: grant.clientId,
+      _partnerGrantId: grant.grantId,
+      _partnerProposalKind: 'journal' as const,
     };
 
     const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, JOURNAL_VOUCHER_COMMAND);
@@ -1501,7 +1545,6 @@ export const partnerJournalProposalCreate = defineCommand({
         eligible_approvers: approvers,
         authors: JSON.stringify([authorRef]),
         tainted: true,
-        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_JOURNAL_FLAG, partnerClientFlag(grant.clientId)],
         legal_entity_id: legalEntityId,
       })
       .returning(['id', 'legal_entity_id', 'status', 'title', 'decision_note', 'created_at', 'decided_at'])
@@ -1681,11 +1724,17 @@ export const partnerReconciliationProposalCreate = defineCommand({
         command: 'finance.partner_reconciliation.apply',
         title: summary,
         payload: JSON.stringify(payload),
-        request_input: JSON.stringify({ legalEntityId, bankLineId: input.bankLineId, voucherId: input.voucherId }),
+        request_input: JSON.stringify({
+          legalEntityId,
+          bankLineId: input.bankLineId,
+          voucherId: input.voucherId,
+          _partnerClientId: grant.clientId,
+          _partnerGrantId: grant.grantId,
+          _partnerProposalKind: 'reconciliation',
+        }),
         eligible_approvers: approvers,
         authors: JSON.stringify([authorRef]),
         tainted: true,
-        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_RECONCILIATION_FLAG, partnerClientFlag(grant.clientId)],
         legal_entity_id: legalEntityId,
       })
       .returning(['id', 'legal_entity_id', 'status', 'title', 'decision_note', 'created_at', 'decided_at'])
@@ -1729,24 +1778,18 @@ export const partnerProposalsList = defineQuery({
   partner: { scope: 'finance:partner:propose' },
   handler: async (ctx, input): Promise<PartnerProposalsListResponse> => {
     const grant = requirePartner(ctx);
-    const clientFlag = partnerClientFlag(grant.clientId);
     const bookCurrency = await orgBookCurrency(ctx);
     const cursor = input.cursor ? decodeTimestampCursor(input.cursor) : null;
     const limit = input.limit;
     const dbStatuses = input.status ? dbStatusesForPartnerStatus(input.status) : null;
-    const kindFlag =
-      input.kind === 'journal'
-        ? PARTNER_JOURNAL_FLAG
-        : input.kind === 'reconciliation'
-          ? PARTNER_RECONCILIATION_FLAG
-          : null;
+    const kindFilter = input.kind ?? null;
 
     const { rows } = await sql<{
       id: string;
       legal_entity_id: string | null;
       status: string;
       title: string;
-      policy_flags: string[] | null;
+      partner_kind: string | null;
       payload: Record<string, unknown> | null;
       decision_note: string | null;
       created_at: Date;
@@ -1758,7 +1801,7 @@ export const partnerProposalsList = defineQuery({
         p.legal_entity_id,
         p.status,
         p.title,
-        p.policy_flags,
+        p.request_input ->> '_partnerProposalKind' AS partner_kind,
         p.payload,
         p.decision_note,
         p.created_at,
@@ -1766,8 +1809,8 @@ export const partnerProposalsList = defineQuery({
         pg_catalog.to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM ludy_kernel.proposal p
       WHERE p.org_id = ${ctx.orgId}::uuid
-        AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
-        AND (${kindFlag}::text IS NULL OR p.policy_flags @> ARRAY[${kindFlag}]::text[])
+        AND p.request_input ->> '_partnerClientId' = ${grant.clientId}
+        AND (${kindFilter}::text IS NULL OR p.request_input ->> '_partnerProposalKind' = ${kindFilter}::text)
         AND (${dbStatuses === null}::boolean OR p.status = ANY(${dbStatuses ?? []}::text[]))
         AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (p.created_at, p.id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
       ORDER BY p.created_at DESC, p.id DESC
@@ -1777,8 +1820,7 @@ export const partnerProposalsList = defineQuery({
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const items: PartnerProposalSummary[] = page.map((r) => {
-      const flags = r.policy_flags ?? [];
-      const kind: PartnerProposalKind = flags.includes(PARTNER_RECONCILIATION_FLAG) ? 'reconciliation' : 'journal';
+      const kind: PartnerProposalKind = r.partner_kind === 'reconciliation' ? 'reconciliation' : 'journal';
       const payload = r.payload ?? {};
       const rawCurrency = typeof payload.currency === 'string' ? payload.currency : bookCurrency;
       const rawAmount =

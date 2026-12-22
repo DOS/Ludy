@@ -32,6 +32,7 @@ const NOT_SHOWN: Record<string, string> = {
   AMOUNT_MISMATCH: 'accounting partner api v1',
   BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',
   CURRENCY_MISMATCH: 'accounting partner api v1',
+  DOCUMENT_REQUEST_CONFLICT: 'accounting partner api v1',
   INVALID_AMOUNT: 'accounting partner api v1',
   ORG_NOT_FOUND: 'accounting partner api v1',
   PARTNER_GRANT_INVALID: 'accounting partner api v1',

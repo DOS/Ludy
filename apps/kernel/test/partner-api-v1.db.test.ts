@@ -255,7 +255,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
         // Seed a foreign-currency purchase bill (USD 1,000 booked at 25,000 VND/USD)
         const party = await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, kind, name)
-           VALUES ($1, 'vendor', 'Global SaaS Vendor') RETURNING id`,
+           VALUES ($1, 'organization', 'Global SaaS Vendor') RETURNING id`,
           [orgId],
         );
         const pd = await c.query<{ id: string }>(

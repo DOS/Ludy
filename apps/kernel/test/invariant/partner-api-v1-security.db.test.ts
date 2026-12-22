@@ -489,8 +489,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* security invariants (#11
         ],
       }),
     });
-    expect(propRes.status).toBe(201);
     const propJson = (await propRes.json()) as { proposal: { id: string; status: string } };
+    expect(propRes.status, JSON.stringify(propJson)).toBe(201);
     expect(propJson.proposal.status).toBe('pending_approval');
 
     // Verify ZERO rows in journal_entry and journal_voucher for Org A
