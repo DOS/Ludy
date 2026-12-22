@@ -1117,5 +1117,28 @@ describe('reply-item-check (#6821)', () => {
       expect(uRes.checkStatus, `uncited: ${badSavedOrder}`).toBe('mismatch');
       expect(uRes.blocked, `uncited: ${badSavedOrder}`).toBe(true);
     }
+
+    // 36. Emoji variation selectors (U+FE0F `❤️`) and keycap marks (U+20E3 `1️⃣`) NEVER shift mention span masks
+    // onto preceding prices (accented & unaccented, cited & uncited); false out-of-stock claims fail closed.
+    for (const emojiBadPrice of [
+      '❤️❤️❤️❤️❤️ Gia 199k Tra xanh huu co a',
+      '❤️❤️❤️❤️❤️ Giá 199k Tra xanh huu co ạ',
+      '❤️❤️❤️❤️❤️ Giá 199k Trà xanh hữu cơ ạ',
+      '1️⃣1️⃣1️⃣ Gia 199k Tra xanh huu co a',
+      '1️⃣1️⃣1️⃣ Giá 199k Trà xanh hữu cơ ạ',
+    ]) {
+      const cRes = await evaluateReplyItemGrounding(emojiBadPrice, [TEA_ID], fullCatalogQuery);
+      expect(cRes.checkStatus, `cited: ${emojiBadPrice}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${emojiBadPrice}`).toBe(true);
+
+      const uRes = await evaluateReplyItemGrounding(emojiBadPrice, undefined, fullCatalogQuery);
+      expect(uRes.checkStatus, `uncited: ${emojiBadPrice}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${emojiBadPrice}`).toBe(true);
+    }
+
+    expect(checkReplyItemFigures('1️⃣ Cà phê Arabica 500g giá 250.000đ ạ.', [COFFEE]).status).toBe('verified');
+    expect(checkReplyItemFigures('Dạ Cà phê Arabica 500g hết hàng rồi ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Dạ Cốc hết hàng rồi ạ.', [cupZeroSource]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, nếu hết hàng shop sẽ báo ạ.', [COFFEE]).status).toBe('verified');
   });
 });

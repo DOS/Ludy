@@ -72,6 +72,7 @@ const VN_HOTLINE_SHORT_RE =
 const CUED_HOTLINE_OR_ACCOUNT_RE =
   /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|gọi|goi|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:1[89]00[\s-]?\d{4,6}|\+?\d(?:[\s-]?\d){8,23})(?![\p{L}\p{N}_.,]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
 const REF_CODE_RE = /(?<![\p{L}\p{N}_])(?:#\d{2,10}|(?:BG|DH|SO|HD|INV|QT|SKU|PO)[-/]\d[\dA-Za-z-]{1,24})(?![\p{L}\p{N}_])/giu;
+const KEYCAP_EMOJI_RE = /[0-9#*]\uFE0F?\u20E3/gu;
 const HAS_VI_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
 const RECIPIENT_GAP_FOLDED = '(?:(?:voi|cho)\\s+(?:anh|chi|ban|khach|quy\\s+khach|em)\\s+)?';
@@ -135,6 +136,9 @@ const IN_STOCK_CLAIM_RE =
   /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*(?:hàng|hang)|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+(?:hàng|hang))?|dang\s+san(?:\s+(?:hàng|hang))?|(?:không|khong|chưa|chua)(?:\s+(?:bao\s+giờ|bao\s+gio|lo|sợ|so|thể|the|có\s+chuyện|co\s+chuyen))?\s+(?:hết|het)\s+(?:hàng|hang)|(?:never|won't|will\s+not)\s+(?:be\s+|run\s+)?out\s+of\s+stock|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
   /(?<![\p{L}\p{N}_])(?:(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?|(?:vẫn|hiện)\s+có)(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
+// Unconditional out-of-stock claims checked against `onHand <= 0` so false "hết hàng" answers are caught.
+const OUT_OF_STOCK_CLAIM_RE =
+  /(?<![\p{L}\p{N}_])(?:hết\s+hàng|het\s+hang|không\s+còn\s+hàng|khong\s+con\s+hang|hết\s+sẵn|out\s+of\s+stock|sold\s+out)(?![\p{L}\p{N}_])/giu;
 
 // Spelled-out Vietnamese or English number words ("giá hai mươi nghìn", "hai trăm nghìn", "còn hai mươi túi",
 // "còn vài trăm cái", "còn hai mươi ạ", "price two hundred") that must fail closed rather than silently passing.
@@ -632,7 +636,8 @@ function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSou
     .replace(CUED_HOTLINE_OR_ACCOUNT_RE, maskUnlessPriceCue)
     .replace(VN_HOTLINE_SHORT_RE, maskUnlessPriceCue)
     .replace(VN_PHONE_RE, maskLengthPreserving)
-    .replace(REF_CODE_RE, maskLengthPreserving);
+    .replace(REF_CODE_RE, maskLengthPreserving)
+    .replace(KEYCAP_EMOJI_RE, maskLengthPreserving);
 }
 
 interface MentionSpan {
@@ -676,11 +681,61 @@ function runMentionPass(
 }
 
 /**
+ * Builds a lowercase (and optionally diacritic-folded) search string alongside per-code-unit index maps back to
+ * `normalized`, so characters whose length changes under folding or lowercasing (such as emoji variation selectors
+ * U+FE0F, keycap combining marks U+20E3, or Turkish `İ`) never shift mention span offsets.
+ */
+function buildMappedSearchText(
+  normalized: string,
+  fold: boolean,
+): { text: string; startMap: number[]; endMap: number[] } {
+  let text = '';
+  const startMap: number[] = [];
+  const endMap: number[] = [];
+  for (let i = 0; i < normalized.length; ) {
+    const cp = normalized.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const step = ch.length;
+    const mapped = fold
+      ? ch.replace(/đ/g, 'd').replace(/Đ/g, 'D').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
+      : ch.toLowerCase();
+    if (mapped.length > 0) {
+      text += mapped;
+      for (let j = 0; j < mapped.length; j += 1) {
+        startMap.push(i);
+        endMap.push(i + step);
+      }
+    }
+    i += step;
+  }
+  return { text, startMap, endMap };
+}
+
+function mapSpansToNormalized(
+  rawSpans: readonly MentionSpan[],
+  startMap: readonly number[],
+  endMap: readonly number[],
+): MentionSpan[] {
+  const mapped: MentionSpan[] = [];
+  for (const s of rawSpans) {
+    if (s.end <= s.start || s.start < 0 || s.end > endMap.length) continue;
+    const origStart = startMap[s.start];
+    const origEnd = endMap[s.end - 1];
+    if (origStart !== undefined && origEnd !== undefined && origEnd > origStart) {
+      mapped.push({ item: s.item, start: origStart, end: origEnd });
+    }
+  }
+  return mapped;
+}
+
+/**
  * Finds active catalog item mention spans in `text` using longest-first non-overlapping matching:
  * - Preserves Vietnamese diacritics on single-word names when `text` contains diacritics (preventing "Bàn" <-> "bạn"
  *   and "Cốc" <-> "cọc").
  * - Runs a secondary diacritic-folded pass for multi-word item names (>= 6 chars) on remaining unmasked text so mixed
  *   replies like "Tra xanh huu co giá 250.000đ" still detect un-cited multi-word catalog items.
+ * - Maps all match offsets back to `normalized` coordinates via `buildMappedSearchText` so emoji variation selectors
+ *   (U+FE0F) or keycap marks (U+20E3) can never shift spans over preceding figures.
  * - Masks each matched longer label before checking shorter labels so a prefix item ("Cà phê Arabica") never falsely
  *   triggers inside a cited longer item ("Cà phê Arabica 500g"), while preserving all items sharing the exact same label.
  */
@@ -688,7 +743,7 @@ function findMentionedItemSpans(text: string, items: readonly VerifiedReplyItemS
   if (items.length === 0) return [];
   const normalized = normalizePreservingDiacritics(text);
   const useDiacritics = HAS_VI_DIACRITICS_RE.test(normalized);
-  const searchSource = useDiacritics ? normalized.toLowerCase() : foldDiacritics(normalized).toLowerCase();
+  const pass1Mapped = buildMappedSearchText(normalized, !useDiacritics);
 
   const primaryGroups = new Map<string, { literal: string; items: VerifiedReplyItemSource[] }>();
   const addTo = (
@@ -721,9 +776,10 @@ function findMentionedItemSpans(text: string, items: readonly VerifiedReplyItemS
     }
   }
 
-  const pass1 = runMentionPass(searchSource, [...primaryGroups.values()], useDiacritics);
-  const spans = [...pass1.spans];
-  let currentMasked = pass1.maskedText;
+  const pass1 = runMentionPass(pass1Mapped.text, [...primaryGroups.values()], useDiacritics);
+  const pass1NormSpans = mapSpansToNormalized(pass1.spans, pass1Mapped.startMap, pass1Mapped.endMap);
+  const spans: MentionSpan[] = [...pass1NormSpans];
+  let currentMasked = maskMentionSpans(normalized, pass1NormSpans);
 
   // Match purely numeric SKUs (e.g. barcodes `8934567`) only when immediately preceded by `mã`/`SKU` so they are
   // recognized as item mentions and masked before figure extraction without interfering with normal prices/quantities.
@@ -772,15 +828,9 @@ function findMentionedItemSpans(text: string, items: readonly VerifiedReplyItemS
       }
     }
     if (multiWordFoldedGroups.size > 0) {
-      const foldedRemaining = foldDiacritics(currentMasked).toLowerCase();
-      const pass2 = runMentionPass(foldedRemaining, [...multiWordFoldedGroups.values()], false);
-      if (foldedRemaining.length === currentMasked.length) {
-        spans.push(...pass2.spans);
-      } else {
-        for (const s of pass2.spans) {
-          spans.push({ item: s.item, start: Math.min(s.start, normalized.length), end: Math.min(s.end, normalized.length) });
-        }
-      }
+      const pass2Mapped = buildMappedSearchText(currentMasked, true);
+      const pass2 = runMentionPass(pass2Mapped.text, [...multiWordFoldedGroups.values()], false);
+      spans.push(...mapSpansToNormalized(pass2.spans, pass2Mapped.startMap, pass2Mapped.endMap));
     }
   }
 
@@ -880,13 +930,21 @@ function isPositiveStock(item: VerifiedReplyItemSource): boolean {
   }
 }
 
+function isZeroOrLessStock(item: VerifiedReplyItemSource): boolean {
+  try {
+    return new Decimal(item.onHand).lte(0);
+  } catch {
+    return false;
+  }
+}
+
 interface ExtractedFigure {
   raw: string;
   /** Numeric core without attached unit suffix (e.g. `12.125` for `12.125kg`). */
   numPart?: string;
   start: number;
   end: number;
-  kind: 'price' | 'stock' | 'order_qty' | 'in_stock_claim' | 'bare' | 'unrecognized';
+  kind: 'price' | 'stock' | 'order_qty' | 'in_stock_claim' | 'out_of_stock_claim' | 'bare' | 'unrecognized';
   candidates: string[];
   explicitCurrency: 'VND' | 'USD' | 'EUR' | null;
   explicitUnit: string | null;
@@ -1553,6 +1611,33 @@ function extractFiguresFromClause(
     }
   }
 
+  // Catch unconditional out-of-stock claims ("hết hàng", "không còn hàng", "out of stock", "sold out") so false
+  // out-of-stock answers fail closed when `onHand > 0`, while respecting questions, conditionals, and negated forms.
+  for (const oos of cleaned.matchAll(OUT_OF_STOCK_CLAIM_RE)) {
+    const start = oos.index ?? 0;
+    const end = start + oos[0].length;
+    if (out.some((f) => start < f.end && end > f.start)) continue;
+    if (isAvailabilityAskedAsQuestion(start, end)) continue;
+    const beforeFolded = foldDiacritics(cleaned.slice(Math.max(0, start - 48), start));
+    const localBefore = beforeFolded.split(/[,;.\n!?]/).at(-1) ?? '';
+    if (NEGATION_BEFORE_PROMISE_RE.test(localBefore)) continue;
+    if (CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE.test(localBefore) && !/\b(?:thi|then)\b/i.test(localBefore)) continue;
+    out.push({
+      raw: oos[0].trim(),
+      start,
+      end,
+      kind: 'out_of_stock_claim',
+      candidates: [],
+      explicitCurrency: null,
+      explicitUnit: null,
+      isUnitPriceCue: false,
+      nonItemMoneyKind: 'none',
+      thousandsGrouped: false,
+      largeBareNumber: false,
+      cueDriven: true,
+    });
+  }
+
   out.sort((a, b) => a.start - b.start);
   return out;
 }
@@ -1565,6 +1650,9 @@ function figureMatchesTargets(
   if (targets.length === 0 || fig.kind === 'unrecognized' || fig.kind === 'order_qty') return false;
   if (fig.kind === 'in_stock_claim') {
     return targets.every(isPositiveStock);
+  }
+  if (fig.kind === 'out_of_stock_claim') {
+    return targets.every(isZeroOrLessStock);
   }
   const checkOne = (item: VerifiedReplyItemSource): boolean => {
     if (fig.kind === 'price') {
@@ -1847,7 +1935,7 @@ export function checkReplyItemFigures(
         const gapToNext = clause.slice(fig.end, nextMention.start);
         const bindsForward =
           (fig.kind === 'stock' && isQuantityDirectlyBeforeItem(gapToNext, itemUnitsFolded)) ||
-          (fig.kind === 'in_stock_claim' && isAvailabilityDirectlyBeforeItem(gapToNext)) ||
+          ((fig.kind === 'in_stock_claim' || fig.kind === 'out_of_stock_claim') && isAvailabilityDirectlyBeforeItem(gapToNext)) ||
           (fig.kind === 'price' && isPriceDirectlyBeforeItem(gapToNext, itemUnitsFolded));
         if (bindsForward) {
           const sameSpanItems = mentions
@@ -2153,7 +2241,7 @@ export async function evaluateReplyItemGrounding(
           preClauses.some(({ clauseWords, figures }) =>
             figures.some((fig) => {
               if (isExemptBySavedReply(fig, clauseWords, savedPrices, [])) return false;
-              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
+              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim' || fig.kind === 'out_of_stock_claim') return true;
               if (fig.kind === 'unrecognized') return fig.cueDriven;
               if (fig.kind === 'price') return fig.nonItemMoneyKind === 'none';
               if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber || fig.cueDriven)) {
