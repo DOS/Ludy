@@ -94,12 +94,12 @@ const MACHINERY = new Set([
   'ludy_kernel.credential',
   // #3173 (meetings integrations C1): the sealed tokens of a member's meeting platform connection: reached only by definers, no login role grant.
   'ludy_kernel.meeting_platform_credential',
-  // #11758 (Pillar 3 External MCP Connectors, Step 0): definer-only CredentialBroker-sealed bearer/OAuth token envelope per external MCP server: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
-  'ludy_kernel.external_mcp_server_secret',
   // #2582: one-time PKCE authorization codes for the Ludy extension. Definer-only, no login role grant.
   'ludy_kernel.extension_auth_code',
   // #2582: scoped extension tokens (one org, one member, 90 days, hashed). Definer-only, no login role grant.
   'ludy_kernel.extension_token',
+  // #11758 (Pillar 3 External MCP Connectors, Step 0): definer-only CredentialBroker-sealed bearer/OAuth token envelope per external MCP server: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.external_mcp_server_secret',
   'ludy_kernel.native_push_sent',
   'ludy_kernel.oauth_state',
   'ludy_kernel.inbound_drop',
@@ -991,7 +991,6 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
-  'ludy_kernel.external_mcp_action_proposal',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
   'ludy_projects.portal_csat_rating',
@@ -1068,7 +1067,6 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
-  ['ludy_kernel.external_mcp_action_proposal', ['SELECT', 'INSERT', 'UPDATE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_tool', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -13823,6 +13821,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('tool_name' in baseRow ? { tool_name: `tool_${tag()}` } : {}),
+              ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
