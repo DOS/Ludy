@@ -1056,5 +1056,38 @@ describe('reply-item-check (#6821)', () => {
 
     expect(checkReplyItemFigures('Cà phê Arabica 500g 1 túi giá 250.000đ ạ.', [COFFEE]).status).toBe('verified');
     expect(checkReplyItemFigures('Cà phê Arabica 500g 1 thùng giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+
+    // 34. Foreign currencies (`€`, `euro`, `đô`, `£`) fail closed against VND/USD (while EUR matches EUR items);
+    // spelled-out discounts (accented, unaccented, English) fail closed; service-team availability passes;
+    // quantity ranges with `cuộn` are not stripped as dates; accented SKUs (`ĐEN-01`) are detected in accented replies.
+    const usdItem: VerifiedReplyItemSource = { ...COFFEE, lastSoldPrice: '20', currency: 'USD' };
+    const eurItem: VerifiedReplyItemSource = { ...COFFEE, lastSoldPrice: '20', currency: 'EUR' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000€ ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000 euro ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá €20 ạ.', [usdItem]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 20 đô ạ.', [usdItem]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá £20 ạ.', [usdItem]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá €20 ạ.', [eurItem]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 20 euro ạ.', [eurItem]).status).toBe('verified');
+
+    for (const spelledDiscount of [
+      'Cà phê Arabica 500g giá 250.000đ, giảm năm mươi phần trăm ạ.',
+      'Ca phe Arabica 500g gia 250.000d, giam nam muoi phan tram a.',
+      'Cà phê Arabica 500g giá 250.000đ, giảm một nửa ạ.',
+      'Cà phê Arabica 500g giá 250.000đ, giảm nửa giá ạ.',
+      'Cà phê Arabica 500g is 250,000 VND, twenty percent off.',
+      'Cà phê Arabica 500g is 250,000 VND, half price.',
+    ]) {
+      expect(checkReplyItemFigures(spelledDiscount, [COFFEE]).status, spelledDiscount).toBe('mismatch');
+    }
+
+    expect(detectStockAvailabilityPromise('Our team is always available to help.')).toBeNull();
+    expect(detectStockAvailabilityPromise('We are always available to assist you.')).toBeNull();
+
+    const rollItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'cuộn', onHand: '0' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g bên em giao 10-12 cuộn ạ.', [rollItem]).status).toBe('mismatch');
+
+    const accentedSkuItem: VerifiedReplyItemSource = { ...TEA, sku: 'ĐEN-01', name: 'Bút bi' };
+    expect(checkReplyItemFigures('Mã ĐEN-01 giá 250.000đ ạ.', [COFFEE, accentedSkuItem]).status).toBe('mismatch');
   });
 });
