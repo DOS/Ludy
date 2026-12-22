@@ -715,6 +715,7 @@ async function insertHumanTask(
     status?: 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
     sourceRef: Record<string, unknown> | null;
     tainted: boolean;
+    suppressCreatedEvent?: boolean;
   },
 ): Promise<{ taskId: string }> {
   if (input.assigneePositionId) {
@@ -741,7 +742,9 @@ async function insertHumanTask(
   if (input.status !== 'done') {
     await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
   }
-  await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  if (!input.suppressCreatedEvent) {
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  }
   return { taskId: task.id };
 }
 
@@ -1009,6 +1012,9 @@ export const createTaskFromImport = defineCommand({
       status: input.status,
       sourceRef: null,
       tainted: true,
+      // Suppress per-task kernel.task.created notifications during bulk migration import so importing
+      // up to 200 tasks does not flood assignees or org owners; projects.project.imported summarizes the batch.
+      suppressCreatedEvent: true,
     });
     ctx.audit({
       taskId: created.taskId,

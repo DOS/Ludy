@@ -212,9 +212,10 @@ export function foldProjectImportHeader(text: string): string {
     .trim();
 }
 
+// Preserves diacritics (e.g. "Đặt bàn" vs "Đặt bán"), symbols ("C++" vs "C#"), and non-Latin scripts
+// while normalizing Unicode composition (NFC), case, and internal whitespace for duplicate detection.
 export function projectImportTitleKey(title: string): string {
-  const folded = foldProjectImportHeader(title);
-  return folded || title.trim().toLowerCase();
+  return title.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 export function inferImportTaskStatus(raw: string | null | undefined): ProjectImportStatus {
@@ -230,27 +231,6 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     /\b(chua|khong|not)\s+(hoan thanh|xong|done|completed|complete|finished|started)\b/.test(folded)
   ) {
     return 'todo';
-  }
-
-  if (
-    folded === 'done' ||
-    folded === 'completed' ||
-    folded === 'complete' ||
-    folded === 'closed' ||
-    folded === 'finished' ||
-    folded === 'shipped' ||
-    folded === 'resolved' ||
-    folded === 'xong' ||
-    folded === 'hoan thanh' ||
-    folded === 'da xong' ||
-    folded === 'da hoan thanh' ||
-    folded === 'ket thuc' ||
-    folded === 'dong' ||
-    folded === 'true' ||
-    folded === 'yes' ||
-    /\b(hoan thanh|da xong|done|completed|finished)\b/.test(folded)
-  ) {
-    return 'done';
   }
 
   if (
@@ -287,9 +267,39 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     folded === 'dang xu ly' ||
     folded === 'dang cho' ||
     folded === 'trien khai' ||
-    /\b(in progress|doing|dang lam|dang thuc hien)\b/.test(folded)
+    /^(dang|sap|partially|almost|nearly)\b/.test(folded) ||
+    /\b(in progress|doing|dang lam|dang thuc hien|partially completed|almost done)\b/.test(folded)
   ) {
     return 'in_progress';
+  }
+
+  // Guard future/prospective completion wording ("Cần hoàn thành", "Chờ hoàn thành", "To be completed", "Pending").
+  if (
+    /^(can|cho|se|to be|pending|planned|scheduled)\b/.test(folded) ||
+    /\b(to be|can)\s+(hoan thanh|xong|done|completed|complete|finished)\b/.test(folded)
+  ) {
+    return 'todo';
+  }
+
+  if (
+    folded === 'done' ||
+    folded === 'completed' ||
+    folded === 'complete' ||
+    folded === 'closed' ||
+    folded === 'finished' ||
+    folded === 'shipped' ||
+    folded === 'resolved' ||
+    folded === 'xong' ||
+    folded === 'hoan thanh' ||
+    folded === 'da xong' ||
+    folded === 'da hoan thanh' ||
+    folded === 'ket thuc' ||
+    folded === 'dong' ||
+    folded === 'true' ||
+    folded === 'yes' ||
+    /\b(hoan thanh|da xong|done|completed|finished)\b/.test(folded)
+  ) {
+    return 'done';
   }
 
   return 'todo';
@@ -399,14 +409,15 @@ export function normalizeImportDueDate(
     return isCalendarDate(localDate) ? localDate : null;
   }
 
-  // Date-only ISO or naive local timestamp (YYYY-MM-DD or YYYY-MM-DD HH:mm...)
-  const isoPrefix = /^(\d{4}-\d{2}-\d{2})(?:[T\s]\d{2}:\d{2}.*)?$/.exec(trimmed);
-  if (isoPrefix?.[1]) {
-    return isCalendarDate(isoPrefix[1]) ? isoPrefix[1] : null;
+  // Date-only ISO / slash-YMD or naive local timestamp (YYYY-MM-DD, YYYY/MM/DD, with optional HH:mm...)
+  const ymdPrefix = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM))?)?$/i.exec(trimmed);
+  if (ymdPrefix) {
+    const iso = `${ymdPrefix[1]}-${ymdPrefix[2]!.padStart(2, '0')}-${ymdPrefix[3]!.padStart(2, '0')}`;
+    return isCalendarDate(iso) ? iso : null;
   }
 
-  // Vietnam / EU DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
-  const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(trimmed);
+  // Vietnam / EU DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY with optional local time suffix (e.g. 15/06/2026 17:00)
+  const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?)?$/i.exec(trimmed);
   if (dmy) {
     const dd = dmy[1]!.padStart(2, '0');
     const mm = dmy[2]!.padStart(2, '0');
@@ -699,12 +710,21 @@ const TABULAR_FIELD_ALIASES: Record<ProjectImportTabularField, readonly string[]
 };
 
 export function deduplicateHeaders(rawHeaders: readonly string[]): string[] {
-  const seen = new Map<string, number>();
+  const used = new Set<string>();
   return rawHeaders.map((raw, idx) => {
     const base = cleanSingleLine(raw, 80) || `Column ${idx + 1}`;
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base} (${count + 1})`;
+    if (!used.has(base)) {
+      used.add(base);
+      return base;
+    }
+    let suffix = 2;
+    let candidate = `${base} (${suffix})`;
+    while (used.has(candidate)) {
+      suffix += 1;
+      candidate = `${base} (${suffix})`;
+    }
+    used.add(candidate);
+    return candidate;
   });
 }
 

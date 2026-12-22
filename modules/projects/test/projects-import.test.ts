@@ -12,6 +12,7 @@ import {
   PROJECT_IMPORT_TITLE_MAX,
   buildProjectImportRejectsCsv,
   buildProjectTasksFromTable,
+  deduplicateHeaders,
   guessProjectColumnMapping,
   inferImportTaskStatus,
   neutralizeFormulaCell,
@@ -20,6 +21,7 @@ import {
   parseImportChecklistCell,
   parseImportLabelsCell,
   parseProjectImportText,
+  projectImportTitleKey,
   zProjectImportInput,
 } from '@ludy/kernel-contract';
 import { projectImport, projectImportSeats } from '../src/index.ts';
@@ -245,6 +247,10 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(inferImportTaskStatus('Đã hoàn thành')).toBe('done');
     expect(inferImportTaskStatus('Chưa hoàn thành')).toBe('todo');
     expect(inferImportTaskStatus('Chưa xong')).toBe('todo');
+    expect(inferImportTaskStatus('Cần hoàn thành')).toBe('todo');
+    expect(inferImportTaskStatus('To be completed')).toBe('todo');
+    expect(inferImportTaskStatus('Sắp hoàn thành')).toBe('in_progress');
+    expect(inferImportTaskStatus('Partially completed')).toBe('in_progress');
     expect(inferImportTaskStatus('Not done')).toBe('todo');
     expect(inferImportTaskStatus('Not completed')).toBe('todo');
     expect(inferImportTaskStatus('Undone')).toBe('todo');
@@ -253,7 +259,17 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(inferImportTaskStatus('In review')).toBe('in_review');
     expect(normalizeImportPriority('P0')).toBe('urgent');
     expect(normalizeImportDueDate('15 May 2026')).toBe('2026-05-15');
+    expect(normalizeImportDueDate('2026/06/15')).toBe('2026-06-15');
+    expect(normalizeImportDueDate('15/06/2026 17:00')).toBe('2026-06-15');
     expect(normalizeImportDueDate('2026-02-31')).toBeNull();
+    // Title dedupe key preserves Vietnamese diacritics, symbols, and non-Latin scripts while normalizing NFC/case/spaces
+    expect(projectImportTitleKey('Đặt bàn')).not.toBe(projectImportTitleKey('Đặt bán'));
+    expect(projectImportTitleKey('Learn C++')).not.toBe(projectImportTitleKey('Learn C#'));
+    expect(projectImportTitleKey('Задача 1')).not.toBe(projectImportTitleKey('Отчет 1'));
+    expect(projectImportTitleKey('Đặt bàn'.normalize('NFD'))).toBe(projectImportTitleKey('  đặt   bàn  '));
+    // deduplicateHeaders never produces colliding header keys
+    expect(deduplicateHeaders(['A', 'A', 'A (2)'])).toEqual(['A', 'A (2)', 'A (2) (2)']);
+    expect(deduplicateHeaders(['A (2)', 'A', 'A'])).toEqual(['A (2)', 'A', 'A (3)']);
     // ISO timestamp crossing UTC midnight in Asia/Ho_Chi_Minh (+07:00): 18:00Z = 01:00 next day in VN
     expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'Asia/Ho_Chi_Minh')).toBe('2026-05-15');
     expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'UTC')).toBe('2026-05-14');
