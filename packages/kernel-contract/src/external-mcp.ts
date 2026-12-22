@@ -15,7 +15,7 @@ export const EXTERNAL_MCP_TOOL_ACCESS_MODES = ['read_only', 'approval_required']
 export type ExternalMcpToolAccessMode = (typeof EXTERNAL_MCP_TOOL_ACCESS_MODES)[number];
 export const zExternalMcpToolAccessMode = z.enum(EXTERNAL_MCP_TOOL_ACCESS_MODES);
 
-export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'executed', 'failed'] as const;
+export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'executed', 'failed', 'unknown'] as const;
 export type ExternalMcpProposalStatus = (typeof EXTERNAL_MCP_PROPOSAL_STATUSES)[number];
 export const zExternalMcpProposalStatus = z.enum(EXTERNAL_MCP_PROPOSAL_STATUSES);
 

@@ -715,6 +715,7 @@ export const vi = {
     proposerSummaryLabel: 'Mô tả từ người đề xuất (chưa kiểm chứng)',
     proposalArgumentsLabel: 'Tham số thực thi thực tế (JSON)',
     proposalFailedFallback: 'Thực thi hành động MCP ngoài thất bại.',
+    proposalUnknownFallback: 'Không rõ kết quả sau khi gửi lệnh. Vui lòng kiểm tra hệ thống ngoài trước khi thử lại.',
     proposalExecutedNotice: 'Đã thực thi thành công công cụ {tool}.',
     taintedBadge: 'Dữ liệu ngoài',
     approve: 'Duyệt & Chạy',
@@ -725,6 +726,7 @@ export const vi = {
       rejected: 'Đã từ chối',
       executed: 'Đã thực thi',
       failed: 'Thất bại',
+      unknown: 'Không rõ kết quả',
     },
     status: {
       pending: 'Chưa kiểm tra',

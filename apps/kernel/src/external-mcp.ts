@@ -118,7 +118,14 @@ function openServerToken(
   orgId: string,
   execCtx: ExternalMcpExecutionContext,
 ): string | null {
-  if (execCtx.authMode === 'none' || !execCtx.sealedCredential) return null;
+  if (execCtx.authMode === 'none') return null;
+  if (!execCtx.sealedCredential) {
+    throw new DomainError(
+      'EXTERNAL_MCP_CREDENTIAL_REQUIRED',
+      422,
+      'Máy chủ MCP này yêu cầu token xác thực nhưng chưa có token được lưu',
+    );
+  }
   if (!broker || broker.id === 'none') {
     throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
   }
@@ -291,9 +298,13 @@ export async function decideAndExecuteExternalMcpProposal(
   }
   const transport = deps.transport ?? defaultTransport();
 
+  let dispatched = false;
+  let output: { isError: boolean; content: string } | null = null;
+  let caughtError: unknown = null;
+
   try {
     const token = openServerToken(deps.broker, orgId, execCtx);
-    const output = await invokeExternalMcpTool(
+    output = await invokeExternalMcpTool(
       {
         serverId: execCtx.serverId,
         serverUrl: execCtx.serverUrl,
@@ -304,7 +315,15 @@ export async function decideAndExecuteExternalMcpProposal(
       decided.toolName,
       decided.arguments,
       transport,
+      () => {
+        dispatched = true;
+      },
     );
+  } catch (error) {
+    caughtError = error;
+  }
+
+  if (output) {
     return deps.runtime.execute<ExternalMcpProposalView>(
       'kernel.external_mcp.action.record_result',
       {
@@ -315,18 +334,30 @@ export async function decideAndExecuteExternalMcpProposal(
       },
       { actor, orgId },
     );
-  } catch (error) {
-    return deps.runtime.execute<ExternalMcpProposalView>(
-      'kernel.external_mcp.action.record_result',
-      {
-        proposalId: decided.id,
-        outcome: 'failed',
-        resultPreview: null,
-        errorMessage: sanitizeErrorMessage(error),
-      },
-      { actor, orgId },
-    );
   }
+
+  const definiteRejection =
+    !dispatched ||
+    (caughtError instanceof ExternalMcpClientError &&
+      caughtError.code === 'HTTP_ERROR' &&
+      caughtError.status !== undefined &&
+      caughtError.status >= 400 &&
+      caughtError.status < 500);
+  const outcome = definiteRejection ? 'failed' : 'unknown';
+  const errorMessage = definiteRejection
+    ? sanitizeErrorMessage(caughtError)
+    : `Outcome unknown after dispatch (verify on remote MCP server before retrying): ${sanitizeErrorMessage(caughtError)}`.slice(0, 500);
+
+  return deps.runtime.execute<ExternalMcpProposalView>(
+    'kernel.external_mcp.action.record_result',
+    {
+      proposalId: decided.id,
+      outcome,
+      resultPreview: null,
+      errorMessage,
+    },
+    { actor, orgId },
+  );
 }
 
 export async function invokeExternalMcpReadTool(

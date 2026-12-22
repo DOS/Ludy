@@ -105,9 +105,12 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   const decideProposalMutation = useMutation(
     orpc.externalMcp.decideProposal.mutationOptions({
       onSuccess: (result) => {
-        if (result.status === 'failed') {
+        if (result.status === 'failed' || result.status === 'unknown') {
           setActionNotice(null);
-          setActionError(result.errorMessage ?? t('proposalFailedFallback'));
+          setActionError(
+            result.errorMessage ??
+              (result.status === 'unknown' ? t('proposalUnknownFallback') : t('proposalFailedFallback')),
+          );
         } else if (result.status === 'executed') {
           setActionError(null);
           setActionNotice(t('proposalExecutedNotice', { tool: result.toolName }));
@@ -557,7 +560,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-foreground">{proposal.serverName}</span>
                       <code className="text-subtle-foreground">{proposal.toolName}</code>
-                      <Badge variant={proposal.status === 'failed' ? 'destructive' : 'secondary'}>
+                      <Badge variant={proposal.status === 'failed' || proposal.status === 'unknown' ? 'destructive' : 'secondary'}>
                         {t(`proposalStatus.${proposal.status}`)}
                       </Badge>
                     </div>

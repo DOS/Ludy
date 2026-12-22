@@ -344,6 +344,162 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.external_mcp_secret_drop(uuid) TO ludy_app;
 
+-- Worker-only credential-reseal helpers for CREDENTIAL_KEY rotation (#11758).
+-- Never granted to ludy_app or tenant roles; callable solely by ludy_worker inside worker reseal passes.
+CREATE OR REPLACE FUNCTION ludy_kernel.external_mcp_secret_reseal_due(
+  p_key_id text,
+  p_limit integer,
+  p_after_sealed timestamptz,
+  p_after_id uuid
+)
+RETURNS TABLE (org_id uuid, server_id uuid, key_id text, sealed_at timestamptz)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'EXTERNAL_MCP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.org_id, k.server_id, k.key_id, k.updated_at AS sealed_at
+  FROM ludy_kernel.external_mcp_server_secret k
+  JOIN ludy_kernel.external_mcp_server s
+    ON s.org_id = k.org_id AND s.id = k.server_id AND s.auth_mode <> 'none'
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id AND t.status IN ('active', 'offboarding')
+  WHERE k.key_id <> p_key_id
+    AND (p_after_sealed IS NULL OR (k.updated_at, k.server_id) > (p_after_sealed, p_after_id))
+  ORDER BY k.updated_at, k.server_id
+  LIMIT LEAST(GREATEST(p_limit, 1), 1000);
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.external_mcp_secret_key_counts()
+RETURNS TABLE (key_id text, active bigint, inactive bigint)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'EXTERNAL_MCP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.key_id,
+    pg_catalog.count(*) FILTER (WHERE s.auth_mode <> 'none' AND t.status IN ('active', 'offboarding')),
+    pg_catalog.count(*) FILTER (WHERE s.auth_mode IS NOT DISTINCT FROM 'none' OR t.status IS NULL OR t.status NOT IN ('active', 'offboarding'))
+  FROM ludy_kernel.external_mcp_server_secret k
+  LEFT JOIN ludy_kernel.external_mcp_server s ON s.org_id = k.org_id AND s.id = k.server_id
+  LEFT JOIN ludy_kernel.tenant t ON t.org_id = k.org_id
+  GROUP BY k.key_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.external_mcp_secret_reseal_get(
+  p_org uuid,
+  p_server_id uuid
+)
+RETURNS TABLE (server_id uuid, server_url text, key_id text, envelope bytea)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'EXTERNAL_MCP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.server_id, s.server_url, k.key_id, k.envelope
+  FROM ludy_kernel.external_mcp_server_secret k
+  JOIN ludy_kernel.external_mcp_server s
+    ON s.org_id = k.org_id AND s.id = k.server_id AND s.auth_mode <> 'none'
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id AND t.status IN ('active', 'offboarding')
+  WHERE k.org_id = p_org AND k.server_id = p_server_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.external_mcp_secret_reseal(
+  p_org uuid,
+  p_server_id uuid,
+  p_from_key_id text,
+  p_from_sha256 text,
+  p_key_id text,
+  p_envelope bytea
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_secret ludy_kernel.external_mcp_server_secret%ROWTYPE;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'EXTERNAL_MCP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_secret
+  FROM ludy_kernel.external_mcp_server_secret k
+  WHERE k.org_id = p_org AND k.server_id = p_server_id
+  FOR UPDATE;
+  IF NOT FOUND
+     OR v_secret.key_id IS DISTINCT FROM p_from_key_id
+     OR p_from_key_id = p_key_id
+     OR pg_catalog.encode(pg_catalog.sha256(v_secret.envelope), 'hex') IS DISTINCT FROM p_from_sha256
+     OR NOT EXISTS (
+       SELECT 1
+       FROM ludy_kernel.external_mcp_server s
+       JOIN ludy_kernel.tenant t ON t.org_id = s.org_id
+       WHERE s.org_id = p_org
+         AND s.id = p_server_id
+         AND s.auth_mode <> 'none'
+         AND t.status IN ('active', 'offboarding')
+     ) THEN
+    RETURN false;
+  END IF;
+  UPDATE ludy_kernel.external_mcp_server_secret k
+  SET key_id = p_key_id,
+      envelope = p_envelope,
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE k.org_id = p_org AND k.server_id = p_server_id;
+  RETURN true;
+END $$;
+
+REVOKE ALL ON FUNCTION
+  ludy_kernel.external_mcp_secret_reseal_due(text, integer, timestamptz, uuid),
+  ludy_kernel.external_mcp_secret_key_counts(),
+  ludy_kernel.external_mcp_secret_reseal_get(uuid, uuid),
+  ludy_kernel.external_mcp_secret_reseal(uuid, uuid, text, text, text, bytea)
+FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION '
+      'ludy_kernel.external_mcp_secret_reseal_due(text, integer, timestamptz, uuid), '
+      'ludy_kernel.external_mcp_secret_key_counts(), '
+      'ludy_kernel.external_mcp_secret_reseal_get(uuid, uuid), '
+      'ludy_kernel.external_mcp_secret_reseal(uuid, uuid, text, text, text, bytea) FROM %I',
+      v_role
+    );
+  END LOOP;
+END $$;
+
+GRANT EXECUTE ON FUNCTION
+  ludy_kernel.external_mcp_secret_reseal_due(text, integer, timestamptz, uuid),
+  ludy_kernel.external_mcp_secret_key_counts(),
+  ludy_kernel.external_mcp_secret_reseal_get(uuid, uuid),
+  ludy_kernel.external_mcp_secret_reseal(uuid, uuid, text, text, text, bytea)
+TO ludy_worker;
+
 -- ============================================================================
 -- 3. ludy_kernel.external_mcp_tool (cached tool schemas & toggles)
 -- ============================================================================
@@ -458,7 +614,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.external_mcp_action_proposal (
   arguments jsonb NOT NULL DEFAULT '{}'::jsonb,
   summary text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(summary)) BETWEEN 1 AND 1000),
   tainted boolean NOT NULL DEFAULT true,
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'executed', 'failed')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'executed', 'failed', 'unknown')),
   proposed_by uuid NOT NULL,
   decided_by uuid NULL,
   decided_at timestamptz NULL,

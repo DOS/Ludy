@@ -481,8 +481,10 @@ export async function invokeExternalMcpTool(
   toolName: string,
   args: Record<string, unknown>,
   transport: ExternalMcpHttpTransport,
+  onToolCallSent?: () => void,
 ): Promise<ExternalMcpTaintedToolOutput> {
   const init = await initializeMcpSession(target, transport);
+  onToolCallSent?.();
   const called = await sendJsonRpc(
     target,
     transport,

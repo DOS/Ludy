@@ -693,6 +693,7 @@ export const en = {
     proposerSummaryLabel: 'Proposer summary (unverified)',
     proposalArgumentsLabel: 'Exact execution arguments (JSON)',
     proposalFailedFallback: 'External MCP action execution failed.',
+    proposalUnknownFallback: 'Outcome unknown after dispatch. Check the remote system before retrying.',
     proposalExecutedNotice: 'Executed tool {tool} successfully.',
     taintedBadge: 'External data',
     approve: 'Approve & Run',
@@ -703,6 +704,7 @@ export const en = {
       rejected: 'Rejected',
       executed: 'Executed',
       failed: 'Failed',
+      unknown: 'Outcome unknown',
     },
     status: {
       pending: 'Pending',

@@ -25,6 +25,7 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
+  hasFreshMfa,
   type CommandContext,
   type CommandDef,
   type QueryContext,
@@ -84,6 +85,16 @@ function assertHumanUser(ctx: CommandContext | QueryContext, message: string): s
     throw new DomainError('FORBIDDEN', 403, message);
   }
   return ctx.actor.userId;
+}
+
+function assertFreshMfaIfAal2(ctx: CommandContext, actionLabel: string): void {
+  if (ctx.actor.type === 'user' && ctx.actor.aal === 'aal2' && !hasFreshMfa(ctx.actor)) {
+    throw new DomainError(
+      'STEP_UP_REQUIRED',
+      403,
+      `Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ${actionLabel}`,
+    );
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -191,7 +202,7 @@ const zActionDecideCmdInput = z.object({
 
 const zActionRecordResultCmdInput = z.object({
   proposalId: zId,
-  outcome: z.enum(['executed', 'failed']),
+  outcome: z.enum(['executed', 'failed', 'unknown']),
   resultPreview: z.string().max(4000).nullable().optional(),
   errorMessage: z.string().max(500).nullable().optional(),
 });
@@ -278,6 +289,7 @@ export const externalMcpServerUpsert = defineCommand({
   ],
   handler: async (ctx, input): Promise<ExternalMcpServerView> => {
     const userId = assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới quản lý được máy chủ MCP ngoài');
+    assertFreshMfaIfAal2(ctx, 'cấu hình máy chủ MCP ngoài');
     const now = new Date();
     let originChanged = false;
 
@@ -307,6 +319,7 @@ export const externalMcpServerUpsert = defineCommand({
         .select(['id', 'server_url', 'masked_token_suffix', 'status', 'enabled'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.serverId)
+        .forUpdate()
         .executeTakeFirst();
       if (!existing) {
         throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
@@ -539,12 +552,27 @@ export const externalMcpToolUpdate = defineCommand({
   writes: [tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_tool', ['enabled', 'access_mode', 'updated_at'])],
   handler: async (ctx, input): Promise<ExternalMcpToolView> => {
     assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được công cụ MCP ngoài');
+    if (input.accessMode === 'read_only') {
+      assertFreshMfaIfAal2(ctx, 'chuyển công cụ MCP ngoài sang chế độ chỉ đọc');
+    }
+    // Lock parent server row so concurrent URL change or rediscovery resets cannot be overwritten.
+    const parentServer = await ctx.trx
+      .selectFrom('ludy_kernel.external_mcp_server')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.serverId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!parentServer) {
+      throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
+    }
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.external_mcp_tool')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('server_id', '=', input.serverId)
       .where('id', '=', input.toolId)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('EXTERNAL_MCP_TOOL_NOT_FOUND', 404, 'Không tìm thấy công cụ MCP ngoài');
@@ -562,12 +590,11 @@ export const externalMcpToolUpdate = defineCommand({
       );
     }
     const now = new Date();
-    const nextEnabled = input.enabled ?? existing.enabled;
     const updated = await ctx.trx
       .updateTable('ludy_kernel.external_mcp_tool')
       .set({
-        enabled: nextEnabled,
-        access_mode: nextAccessMode,
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.accessMode !== undefined ? { access_mode: input.accessMode } : {}),
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -687,6 +714,9 @@ export const externalMcpActionDecide = defineCommand({
   ],
   handler: async (ctx, input): Promise<ExternalMcpProposalView> => {
     const userId = assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới duyệt được đề xuất MCP ngoài');
+    if (input.decision === 'approve') {
+      assertFreshMfaIfAal2(ctx, 'phê duyệt thực thi hành động MCP ngoài');
+    }
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.external_mcp_action_proposal')
       .selectAll()
