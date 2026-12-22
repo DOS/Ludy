@@ -1258,21 +1258,30 @@ describe('popup.ts security, tenancy, sanitization, and accessibility hardening 
       expect(prepCopyStatuses[0]?.textContent).toBe(VIETNAMESE.agendaPrepCopied);
     });
 
-    // Stale sequence protection STILL holds within the same card: a second click on Card 1 supersedes its own pending first click.
+    // Per-card synchronous in-flight lock (#11467): a rapid 2nd click on Card 1 while its 1st click is still pending is ignored,
+    // and once the 1st click settles, a subsequent click proceeds normally (including error handling).
     clipDeferreds.delete('card1');
+    const copiesBefore = ui.copiedTexts.filter((text) => text.includes('Buổi trước 1')).length;
     prepCopyBtns[0]!.click();
     await waitForUi(() => {
       expect(clipDeferreds.has('card1')).toBe(true);
     });
-    const staleCard1Copy = clipDeferreds.get('card1')!;
+    const inFlightCard1Copy = clipDeferreds.get('card1')!;
     failSecondCard1Copy = true;
+    prepCopyBtns[0]!.click();
+    await settle();
+    expect(ui.copiedTexts.filter((text) => text.includes('Buổi trước 1'))).toHaveLength(copiesBefore + 1);
+    expect(prepCopyStatuses[0]?.textContent).toBe(VIETNAMESE.agendaPrepCopied);
+
+    inFlightCard1Copy.resolve();
+    await settle();
+    expect(prepCopyStatuses[0]?.textContent).toBe(VIETNAMESE.agendaPrepCopied);
+
+    // After the in-flight copy settles, the next click runs and reports clipboard failure cleanly.
     prepCopyBtns[0]!.click();
     await waitForUi(() => {
       expect(prepCopyStatuses[0]?.textContent).toBe(VIETNAMESE.agendaPrepCopyFailed);
       expect(prepCopyStatuses[0]?.className).toContain('is-error');
     });
-    staleCard1Copy.resolve();
-    await settle();
-    expect(prepCopyStatuses[0]?.textContent).toBe(VIETNAMESE.agendaPrepCopyFailed);
   });
 });
