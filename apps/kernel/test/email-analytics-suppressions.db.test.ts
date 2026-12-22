@@ -516,21 +516,43 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
 
     // 9. A live manual row that subsequently absorbs a spam complaint, hard bounce (last_blocked_at),
     // or unsubscribe_all (last_unsubscribed_at) MUST report canLift: false and be strictly refused on remove.
-    const absorbedRows = await admin<{ id: string; scope: string; tag: string }>(
-      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, last_blocked_at, last_unsubscribed_at)
-       VALUES
-         ($1, ludy_kernel.mail_address_hash('manual-then-complaint@example.test'), 'marketing', 'manual', now(), NULL),
-         ($1, ludy_kernel.mail_address_hash('manual-then-bounce@example.test'), 'all', 'manual', now(), NULL),
-         ($1, ludy_kernel.mail_address_hash('manual-then-unsub@example.test'), 'marketing', 'manual', NULL, now())
-       RETURNING id, scope,
-         CASE
-           WHEN last_blocked_at IS NOT NULL AND scope = 'marketing' THEN 'complaint'
-           WHEN last_blocked_at IS NOT NULL AND scope = 'all' THEN 'hard_bounce'
-           ELSE 'unsubscribe'
-         END AS tag`,
+    // Insert plain manual rows first (mail_suppression_guard forbids non-null timestamps on INSERT),
+    // then stamp last_blocked_at / last_unsubscribed_at via UPDATE as triggers do when later events arrive.
+    const absorbedComplaintRows = await admin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('manual-then-complaint@example.test'), 'marketing', 'manual')
+       RETURNING id`,
       [orgAId],
     );
-    const absorbedByTag = new Map(absorbedRows.map((r) => [r.tag, r.id]));
+    const absorbedBounceRows = await admin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('manual-then-bounce@example.test'), 'all', 'manual')
+       RETURNING id`,
+      [orgAId],
+    );
+    const absorbedUnsubRows = await admin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('manual-then-unsub@example.test'), 'marketing', 'manual')
+       RETURNING id`,
+      [orgAId],
+    );
+    const absorbedComplaintId = absorbedComplaintRows[0]!.id;
+    const absorbedBounceId = absorbedBounceRows[0]!.id;
+    const absorbedUnsubId = absorbedUnsubRows[0]!.id;
+
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET last_blocked_at = GREATEST(created_at, pg_catalog.clock_timestamp())
+        WHERE org_id = $1 AND id IN ($2::uuid, $3::uuid)`,
+      [orgAId, absorbedComplaintId, absorbedBounceId],
+    );
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET last_unsubscribed_at = GREATEST(created_at, pg_catalog.clock_timestamp())
+        WHERE org_id = $1 AND id = $2::uuid`,
+      [orgAId, absorbedUnsubId],
+    );
+
     const afterAbsorb = await api.query<EmailSuppressionListResult>(
       'email.suppression.list',
       { reason: 'manual' },
@@ -542,7 +564,7 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
     await expectDomainError(
       api.execute(
         'email.suppression.remove',
-        { id: absorbedByTag.get('complaint')!, reason: 'Try lift manual after complaint' },
+        { id: absorbedComplaintId, reason: 'Try lift manual after complaint' },
         { actor: asUser(ownerAId), orgId: orgAId },
       ),
       'MAIL_COMPLAINT_LIFT',
@@ -551,7 +573,7 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
     await expectDomainError(
       api.execute(
         'email.suppression.remove',
-        { id: absorbedByTag.get('hard_bounce')!, reason: 'Try lift manual after hard bounce' },
+        { id: absorbedBounceId, reason: 'Try lift manual after hard bounce' },
         { actor: asUser(ownerAId), orgId: orgAId },
       ),
       'MAIL_HARD_BOUNCE_LIFT',
@@ -560,7 +582,7 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
     await expectDomainError(
       api.execute(
         'email.suppression.remove',
-        { id: absorbedByTag.get('unsubscribe')!, reason: 'Try lift manual after unsubscribe' },
+        { id: absorbedUnsubId, reason: 'Try lift manual after unsubscribe' },
         { actor: asUser(ownerAId), orgId: orgAId },
       ),
       'SUPPRESSION_LIFT_FORBIDDEN',
