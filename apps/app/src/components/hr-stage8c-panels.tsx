@@ -44,7 +44,14 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import {
+  hrCurrencyMinorUnits,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -72,18 +79,19 @@ export function computeLiveAllowancePreview(
   amountStr: string,
   exemptStr: string,
   refMonth: string,
+  decimals = 0,
 ): { capLimit: string; exemptAmount: string; taxableAmount: string; capExceeded: boolean } {
   const capInfo = resolveRecurringAllowanceCap(code, refMonth, PAYROLL_RULES);
   const capDec = money(capInfo.cap);
   if (!amountOk(amountStr)) {
     return { capLimit: capInfo.cap, exemptAmount: '0', taxableAmount: '0', capExceeded: false };
   }
-  const amtDec = money(amountStr).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const amtDec = money(amountStr).toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP);
   let exDec: InstanceType<typeof Decimal>;
   if (exemptStr.trim() === '') {
     exDec = amtDec.lessThanOrEqualTo(capDec) ? amtDec : capDec;
   } else if (nonNegAmountOk(exemptStr)) {
-    exDec = money(exemptStr).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    exDec = money(exemptStr).toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP);
   } else {
     exDec = money(0);
   }
@@ -204,6 +212,9 @@ export function HrRecurringAllowancesPanel({
 }) {
   const t = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const isVndOrg = orgCurrency === 'VND';
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const refMonth = vietnamToday().slice(0, 7);
 
   const [showInactive, setShowInactive] = useState(false);
@@ -212,7 +223,9 @@ export function HrRecurringAllowancesPanel({
   const [calcBasis, setCalcBasis] = useState<HrRecurringAllowanceCalcBasis>(initialCalcBasis);
   const [prorateCapDays, setProrateCapDays] = useState('');
   const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState(initialCalcBasis === 'per_worked_day' ? '50000' : '730000');
+  const [amount, setAmount] = useState(() =>
+    !isVndOrg ? '' : initialCalcBasis === 'per_worked_day' ? '50000' : '730000',
+  );
   const [taxExemptAmount, setTaxExemptAmount] = useState('');
   const [namedInContract, setNamedInContract] = useState(true);
   const [effectiveFrom, setEffectiveFrom] = useState('');
@@ -251,11 +264,24 @@ export function HrRecurringAllowancesPanel({
 
   const selectedEmpId = employeeId || employees[0]?.id || '';
   const defaultLabel = label.trim() || t(`allowanceCodes.${code}`);
-  const preview = computeLiveAllowancePreview(code, amount, taxExemptAmount, refMonth);
+  const normalizedAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale);
+  const normalizedExempt =
+    isVndOrg && taxExemptAmount.trim() !== ''
+      ? normalizeHrCurrencyInput(taxExemptAmount, orgCurrency, locale)
+      : '';
+  const exemptValid =
+    !isVndOrg || taxExemptAmount.trim() === '' || (normalizedExempt !== '' && nonNegAmountOk(normalizedExempt));
+  const preview = computeLiveAllowancePreview(
+    code,
+    normalizedAmount,
+    normalizedExempt,
+    refMonth,
+    hrCurrencyMinorUnits(orgCurrency),
+  );
   const perDayPreview = computePerWorkedDayAllowancePreview({
     code,
-    dailyRateStr: amount,
-    dailyExemptStr: taxExemptAmount,
+    dailyRateStr: normalizedAmount,
+    dailyExemptStr: normalizedExempt,
     standardWorkingDaysStr: standardWorkingDays,
     prorateCapDaysStr: prorateCapDays,
     refMonth,
@@ -269,12 +295,12 @@ export function HrRecurringAllowancesPanel({
         employeeId: selectedEmpId,
         code,
         label: defaultLabel,
-        amount,
+        amount: normalizedAmount,
         calcBasis,
         ...(calcBasis === 'per_worked_day' && prorateCapDays.trim() !== ''
           ? { prorateCapDays: prorateCapDays.trim() }
           : {}),
-        ...(taxExemptAmount.trim() !== '' ? { taxExemptAmount: taxExemptAmount.trim() } : {}),
+        ...(isVndOrg && normalizedExempt !== '' ? { taxExemptAmount: normalizedExempt } : {}),
         namedInContract,
         ...(effectiveFrom ? { effectiveFrom } : {}),
         ...(effectiveTo ? { effectiveTo } : {}),
@@ -297,10 +323,10 @@ export function HrRecurringAllowancesPanel({
   const rows = allowancesOverride ?? allowancesQ.data ?? [];
   const canSubmit =
     selectedEmpId !== '' &&
-    amountOk(amount) &&
+    amountOk(normalizedAmount) &&
     !capDaysInvalid &&
-    (taxExemptAmount.trim() === '' || nonNegAmountOk(taxExemptAmount)) &&
-    (calcBasis === 'per_worked_day' ? perDayPreview.valid : !preview.capExceeded) &&
+    exemptValid &&
+    (!isVndOrg || (calcBasis === 'per_worked_day' ? perDayPreview.valid : !preview.capExceeded)) &&
     (!effectiveFrom || !effectiveTo || effectiveTo >= effectiveFrom);
 
   const handleSubmit = (event: FormEvent) => {
@@ -339,8 +365,8 @@ export function HrRecurringAllowancesPanel({
                   setCalcBasis(basis);
                   if (basis === 'flat_monthly') {
                     setProrateCapDays('');
-                    if (amount === '50000') setAmount('730000');
-                  } else if (amount === '730000') {
+                    if (isVndOrg && amount === '50000') setAmount('730000');
+                  } else if (isVndOrg && amount === '730000') {
                     setAmount('50000');
                   }
                 }}
@@ -433,29 +459,31 @@ export function HrRecurringAllowancesPanel({
                 className={PHONE_TARGET}
                 inputMode="decimal"
                 value={amount}
-                onChange={(e) => setAmount(normalizeNumeric(e.target.value))}
+                onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                 data-testid="hr-allowance-amount"
               />
             </div>
 
-            <div className="space-y-1">
-              <Label htmlFor="hr-allow-exempt">
-                {calcBasis === 'per_worked_day' ? t('allowanceDailyExempt') : t('allowanceExempt')}
-              </Label>
-              <Input
-                id="hr-allow-exempt"
-                className={PHONE_TARGET}
-                inputMode="decimal"
-                value={taxExemptAmount}
-                placeholder={
-                  money(preview.capLimit).greaterThan(0)
-                    ? t('allowanceExemptAutoHint', { cap: f.money(preview.capLimit) })
-                    : '0'
-                }
-                onChange={(e) => setTaxExemptAmount(normalizeNumeric(e.target.value))}
-                data-testid="hr-allowance-exempt"
-              />
-            </div>
+            {isVndOrg && (
+              <div className="space-y-1">
+                <Label htmlFor="hr-allow-exempt">
+                  {calcBasis === 'per_worked_day' ? t('allowanceDailyExempt') : t('allowanceExempt')}
+                </Label>
+                <Input
+                  id="hr-allow-exempt"
+                  className={PHONE_TARGET}
+                  inputMode="decimal"
+                  value={taxExemptAmount}
+                  placeholder={
+                    money(preview.capLimit).greaterThan(0)
+                      ? t('allowanceExemptAutoHint', { cap: f.money(preview.capLimit) })
+                      : '0'
+                  }
+                  onChange={(e) => setTaxExemptAmount(sanitizeHrMoneyInput(e.target.value))}
+                  data-testid="hr-allowance-exempt"
+                />
+              </div>
+            )}
 
             <div className="space-y-1">
               <Label htmlFor="hr-allow-from">{t('allowanceEffectiveFrom')}</Label>
@@ -503,22 +531,23 @@ export function HrRecurringAllowancesPanel({
                   total: f.money(perDayPreview.estimatedMonthlyTotal),
                 })}
               </span>
-              {money(perDayPreview.capLimit).greaterThan(0) ? (
-                <Badge
-                  variant={perDayPreview.capExceeded ? 'warning' : 'secondary'}
-                  data-testid="hr-allowance-per-day-pit-split"
-                >
-                  {t('allowancePerDayPitSplitBadge', {
-                    exempt: f.money(perDayPreview.exemptAmount),
-                    taxable: f.money(perDayPreview.taxableAmount),
-                    cap: f.money(perDayPreview.capLimit),
-                  })}
-                </Badge>
-              ) : (
-                <Badge variant="outline" data-testid="hr-allowance-per-day-pit-split">
-                  {t('allowanceFullyTaxableBadge')}
-                </Badge>
-              )}
+              {isVndOrg &&
+                (money(perDayPreview.capLimit).greaterThan(0) ? (
+                  <Badge
+                    variant={perDayPreview.capExceeded ? 'warning' : 'secondary'}
+                    data-testid="hr-allowance-per-day-pit-split"
+                  >
+                    {t('allowancePerDayPitSplitBadge', {
+                      exempt: f.money(perDayPreview.exemptAmount),
+                      taxable: f.money(perDayPreview.taxableAmount),
+                      cap: f.money(perDayPreview.capLimit),
+                    })}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" data-testid="hr-allowance-per-day-pit-split">
+                    {t('allowanceFullyTaxableBadge')}
+                  </Badge>
+                ))}
               {perDayPreview.cappedByDays && (
                 <Badge variant="outline">
                   {t('allowancePerDayCapApplied', { days: perDayPreview.effectiveDays })}
@@ -529,20 +558,24 @@ export function HrRecurringAllowancesPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant={money(preview.capLimit).greaterThan(0) ? 'secondary' : 'outline'}>
-                {money(preview.capLimit).greaterThan(0)
-                  ? t('allowanceCapBadge', { cap: f.money(preview.capLimit) })
-                  : t('allowanceFullyTaxableBadge')}
-              </Badge>
-              <span className="text-muted-foreground" data-testid="hr-allowance-taxable-preview">
-                {t('allowanceTaxablePreview', {
-                  amount: f.money(
-                    calcBasis === 'per_worked_day' && perDayPreview.valid
-                      ? perDayPreview.taxableAmount
-                      : preview.taxableAmount,
-                  ),
-                })}
-              </span>
+              {isVndOrg && (
+                <>
+                  <Badge variant={money(preview.capLimit).greaterThan(0) ? 'secondary' : 'outline'}>
+                    {money(preview.capLimit).greaterThan(0)
+                      ? t('allowanceCapBadge', { cap: f.money(preview.capLimit) })
+                      : t('allowanceFullyTaxableBadge')}
+                  </Badge>
+                  <span className="text-muted-foreground" data-testid="hr-allowance-taxable-preview">
+                    {t('allowanceTaxablePreview', {
+                      amount: f.money(
+                        calcBasis === 'per_worked_day' && perDayPreview.valid
+                          ? perDayPreview.taxableAmount
+                          : preview.taxableAmount,
+                      ),
+                    })}
+                  </span>
+                </>
+              )}
               <label className="ml-2 flex min-h-11 cursor-pointer items-center gap-1.5 text-foreground">
                 <Checkbox
                   checked={namedInContract}
@@ -945,6 +978,7 @@ export function HrRaiseSimulatorPanel({
 }) {
   const t = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
+  const raiseOrgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [open, setOpen] = useState(defaultOpen || simulationOverride !== undefined);
@@ -1050,7 +1084,7 @@ export function HrRaiseSimulatorPanel({
                 onChange={(e) => {
                   const next = e.target.value as HrRaiseMode;
                   setDefaultMode(next);
-                  setDefaultValue(next === 'percent' ? '10' : '1500000');
+                  setDefaultValue(next === 'percent' ? '10' : raiseOrgCurrency === 'VND' ? '1500000' : '');
                   setImpact(null);
                 }}
                 data-testid="hr-sim-mode"

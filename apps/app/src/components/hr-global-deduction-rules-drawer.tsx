@@ -36,9 +36,11 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { CodeText, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  formatHrCanonicalForLocale,
   hrCurrencyMinorUnits,
   normalizeHrCurrency,
   normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
   useHrMoney,
 } from '../lib/hr-currency.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -83,18 +85,14 @@ export function draftFromGlobalDeductionRule(
   rule: HrGlobalDeductionRuleView,
   locale: Locale = 'en',
 ): HrGlobalDeductionRuleDraft {
-  const formatCanonicalForLocale = (value: string | null): string => {
-    if (!value) return '';
-    return locale === 'vi' ? value.replace('.', ',') : value;
-  };
   return {
     id: rule.id,
     code: rule.code,
     label: rule.label,
     kind: rule.kind,
     calcMode: rule.calcMode,
-    flatAmount: formatCanonicalForLocale(rule.flatAmount),
-    ratePct: formatCanonicalForLocale(rule.ratePct),
+    flatAmount: formatHrCanonicalForLocale(rule.flatAmount, locale),
+    ratePct: formatHrCanonicalForLocale(rule.ratePct, locale),
     appliesToAll: rule.appliesToAll,
     employeeId: rule.employeeId ?? '',
     note: rule.note ?? '',
@@ -524,13 +522,13 @@ export function HrGlobalDeductionRulesDrawer({
                     id={`${uid}-flat-amount`}
                     value={draft.flatAmount}
                     inputMode="decimal"
-                    placeholder={minorUnits === 0 ? '5000' : '150.00'}
+                    placeholder={minorUnits === 0 ? '5000' : locale === 'vi' ? '150,00' : '150.00'}
                     aria-invalid={validationErrorKey === 'validation.flatAmount'}
                     aria-describedby={validationErrorKey === 'validation.flatAmount' ? `${uid}-form-error` : undefined}
                     onChange={(e) =>
                       setDraft((cur) => ({
                         ...cur,
-                        flatAmount: e.target.value.replace(/[^\d.,]/g, ''),
+                        flatAmount: sanitizeHrMoneyInput(e.target.value),
                       }))
                     }
                     className={PHONE_INPUT}

@@ -103,6 +103,21 @@ export function formatHrSignedMoney(
 }
 
 /**
+ * Formats a canonical dot-decimal money string for display inside an editable input in the active locale.
+ */
+export function formatHrCanonicalForLocale(value: string | null | undefined, locale: Locale = 'en'): string {
+  if (!value) return '';
+  return locale === 'vi' ? value.replace('.', ',') : value;
+}
+
+/**
+ * Strips everything except digits and grouping/decimal separators while the user types a money amount.
+ */
+export function sanitizeHrMoneyInput(raw: string): string {
+  return raw.replace(/[^\d.,]/g, '');
+}
+
+/**
  * Normalizes a locale-formatted non-negative money input string (e.g. "5,000" JPY or "1,500.50" USD in en,
  * "1.500" or "1.500,50" in vi) into a canonical dot-decimal string respecting CURRENCY_MINOR_UNITS.
  * Returns '' for invalid, ambiguous, or over-precision inputs so grouped thousands are never misread as decimals.

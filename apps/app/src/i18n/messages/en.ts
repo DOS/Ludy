@@ -4085,6 +4085,7 @@ export const en = {
       nextActionsTitle: 'Suggested next steps',
       checkFlagCount: '{count} flagged',
       checkAliasesLabel: 'Pseudonymized aliases: {aliases}',
+      fixMissingPayoutDetailsLink: 'Update employee bank details',
       checks: {
         global_missing_payout_details: 'Missing payout details',
         global_net_variance_outlier: 'Net variance outlier (+/-25%)',

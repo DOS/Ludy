@@ -73,7 +73,15 @@ import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, Pa
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { downloadBase64File, normalizeHrCurrency, useHrCurrency } from '../lib/hr-currency.ts';
+import {
+  downloadBase64File,
+  formatHrCanonicalForLocale,
+  normalizeHrCurrency,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
+import type { Locale } from '../i18n/locale.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { toast } from '../lib/toast.ts';
@@ -130,8 +138,9 @@ interface InputsState {
 }
 
 const str = (v: unknown, fallback = '0') => (typeof v === 'string' ? v : fallback);
-export function stateOf(inputs: Record<string, unknown>): InputsState {
+export function stateOf(inputs: Record<string, unknown>, locale: Locale = 'en'): InputsState {
   const list = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  const moneyStr = (v: unknown, fallback = '0') => formatHrCanonicalForLocale(str(v, fallback), locale);
   return {
     unpaidLeaveDays: str(inputs.unpaidLeaveDays),
     sicknessBhxhDays: str(inputs.sicknessBhxhDays),
@@ -139,16 +148,22 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     daysNotEmployed: str(inputs.daysNotEmployed),
     workedHours: str(inputs.workedHours, ''),
     pieceCount: str(inputs.pieceCount, ''),
-    bonus: str(inputs.bonus),
-    retroPay: str(inputs.retroPay),
-    expenseReimbursement: str(inputs.expenseReimbursement),
-    advance: str(inputs.advance),
-    offsetDeduction: str(inputs.offsetDeduction),
+    bonus: moneyStr(inputs.bonus),
+    retroPay: moneyStr(inputs.retroPay),
+    expenseReimbursement: moneyStr(inputs.expenseReimbursement),
+    advance: moneyStr(inputs.advance),
+    offsetDeduction: moneyStr(inputs.offsetDeduction),
     nightHours: str(inputs.nightHours),
     contractTermMonths: typeof inputs.contractTermMonths === 'number' ? String(inputs.contractTermMonths) : '',
     overtime: list<InputsState['overtime'][number]>(inputs.overtime),
-    allowances: list<InputsState['allowances'][number]>(inputs.allowances),
-    deductions: list<InputsState['deductions'][number]>(inputs.deductions),
+    allowances: list<InputsState['allowances'][number]>(inputs.allowances).map((a) => ({
+      ...a,
+      amount: formatHrCanonicalForLocale(a.amount, locale),
+    })),
+    deductions: list<InputsState['deductions'][number]>(inputs.deductions).map((d) => ({
+      ...d,
+      amount: formatHrCanonicalForLocale(d.amount, locale),
+    })),
     rest: {
       otherRegularPay: inputs.otherRegularPay,
       voluntaryPension: inputs.voluntaryPension,
@@ -170,7 +185,12 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
     },
   };
 }
-export const inputsOf = (s: InputsState): HrPayrollInputs =>
+const parseLineMoney = (raw: string, currency?: string, locale?: Locale): string =>
+  currency && locale ? normalizeHrCurrencyInput(raw, currency, locale) : raw;
+const lineMoneyOk = (raw: string, currency?: string, locale?: Locale): boolean =>
+  currency && locale ? normalizeHrCurrencyInput(raw, currency, locale) !== '' : amountOk(raw);
+
+export const inputsOf = (s: InputsState, currency?: string, locale?: Locale): HrPayrollInputs =>
   ({
     ...s.rest,
     unpaidLeaveDays: s.unpaidLeaveDays,
@@ -179,24 +199,30 @@ export const inputsOf = (s: InputsState): HrPayrollInputs =>
     daysNotEmployed: s.daysNotEmployed,
     workedHours: s.workedHours === '' ? null : s.workedHours,
     pieceCount: s.pieceCount === '' ? null : s.pieceCount,
-    bonus: s.bonus,
-    retroPay: s.retroPay,
-    expenseReimbursement: s.expenseReimbursement,
-    advance: s.advance,
-    offsetDeduction: s.offsetDeduction,
+    bonus: parseLineMoney(s.bonus, currency, locale),
+    retroPay: parseLineMoney(s.retroPay, currency, locale),
+    expenseReimbursement: parseLineMoney(s.expenseReimbursement, currency, locale),
+    advance: parseLineMoney(s.advance, currency, locale),
+    offsetDeduction: parseLineMoney(s.offsetDeduction, currency, locale),
     nightHours: s.nightHours,
     contractTermMonths: s.contractTermMonths === '' ? null : Number(s.contractTermMonths),
     overtime: s.overtime,
-    allowances: s.allowances,
-    deductions: s.deductions,
+    allowances: s.allowances.map((a) => ({
+      ...a,
+      amount: parseLineMoney(a.amount, currency, locale),
+    })),
+    deductions: s.deductions.map((d) => ({
+      ...d,
+      amount: parseLineMoney(d.amount, currency, locale),
+    })),
   }) as HrPayrollInputs;
 const dayOk = (v: string) => /^\d{1,2}(\.\d)?$/.test(v);
 const bhxhDayOk = (v: string) => /^\d{1,2}(\.\d{1,2})?$/.test(v);
 const hoursOk = (v: string) => /^\d{1,3}(\.\d{1,2})?$/.test(v);
 const workUnitsOk = (v: string) => /^\d{1,7}(\.\d{1,2})?$/.test(v);
-export const formOk = (s: InputsState) =>
-  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && amountOk(s.bonus) && amountOk(s.retroPay) && amountOk(s.expenseReimbursement) && amountOk(s.advance) && amountOk(s.offsetDeduction) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
-  s.overtime.every((o) => hoursOk(o.hours)) && s.allowances.every((a) => a.label.trim() !== '' && amountOk(a.amount)) && s.deductions.every((d) => d.label.trim() !== '' && amountOk(d.amount));
+export const formOk = (s: InputsState, currency?: string, locale?: Locale) =>
+  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && lineMoneyOk(s.bonus, currency, locale) && lineMoneyOk(s.retroPay, currency, locale) && lineMoneyOk(s.expenseReimbursement, currency, locale) && lineMoneyOk(s.advance, currency, locale) && lineMoneyOk(s.offsetDeduction, currency, locale) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
+  s.overtime.every((o) => hoursOk(o.hours)) && s.allowances.every((a) => a.label.trim() !== '' && lineMoneyOk(a.amount, currency, locale)) && s.deductions.every((d) => d.label.trim() !== '' && lineMoneyOk(d.amount, currency, locale));
 
 export { expenseReimbursementOf, splitBonusAndRetroPay };
 
@@ -284,8 +310,10 @@ export function overtimeEntriesEqual(
 export function buildLineInputsUpdatePayload(
   s: InputsState,
   initialOvertime: readonly InputsState['overtime'][number][],
+  currency?: string,
+  locale?: Locale,
 ): Omit<HrPayrollInputs, 'overtime'> & { overtime?: HrPayrollInputs['overtime'] } {
-  const full = inputsOf(s);
+  const full = inputsOf(s, currency, locale);
   if (overtimeEntriesEqual(s.overtime, initialOvertime)) {
     const { overtime: _overtime, ...rest } = full;
     return rest;
@@ -293,15 +321,33 @@ export function buildLineInputsUpdatePayload(
   return full;
 }
 
-export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => void }) {
+const LINE_MONEY_KEYS = new Set([
+  'bonus',
+  'retroPay',
+  'expenseReimbursement',
+  'advance',
+  'offsetDeduction',
+]);
+
+export function InputsForm({
+  line,
+  onDone,
+  currency: currencyProp,
+}: {
+  line: HrLineView;
+  onDone: () => void;
+  currency?: string | undefined;
+}) {
   const t = useTranslations('hrPayroll');
-  const [initialOvertime] = useState(() => stateOf(line.inputs).overtime);
-  const [s, setS] = useState(() => stateOf(line.inputs));
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const activeCurrency = useHrCurrency(currencyProp);
+  const [initialOvertime] = useState(() => stateOf(line.inputs, locale).overtime);
+  const [s, setS] = useState(() => stateOf(line.inputs, locale));
   const save = useMutation({
     mutationFn: () =>
       client.hr.payroll.lines.setInputs({
         lineId: line.id,
-        inputs: buildLineInputsUpdatePayload(s, initialOvertime),
+        inputs: buildLineInputsUpdatePayload(s, initialOvertime, activeCurrency, locale),
       }),
     onSuccess: async () => {
       await refresh();
@@ -327,7 +373,20 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
   ) => (
     <div className="space-y-1">
       <Label htmlFor={`in-${line.id}-${key}`}>{label}</Label>
-      <Input id={`in-${line.id}-${key}`} value={s[key]} inputMode="decimal" onChange={(e) => setS({ ...s, [key]: normalizePayrollNumericInput(e.target.value) })} data-testid={`hr-input-${key}`} />
+      <Input
+        id={`in-${line.id}-${key}`}
+        value={s[key]}
+        inputMode="decimal"
+        onChange={(e) =>
+          setS({
+            ...s,
+            [key]: LINE_MONEY_KEYS.has(key)
+              ? sanitizeHrMoneyInput(e.target.value)
+              : normalizePayrollNumericInput(e.target.value),
+          })
+        }
+        data-testid={`hr-input-${key}`}
+      />
     </div>
   );
   return (
@@ -377,7 +436,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         {s.allowances.map((a, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
             <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={120} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
-            <Input aria-label={t('in.amount')} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: normalizePayrollNumericInput(e.target.value) } : x)) })} />
+            <Input aria-label={t('in.amount')} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
             <NativeSelect aria-label={t('in.allowanceType')} value={a.type} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, type: e.target.value as typeof a.type } : x)) })}>
               {HR_ALLOWANCE_TYPES.map((k) => (
                 <NativeSelectOption key={k} value={k}>
@@ -403,7 +462,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         {s.deductions.map((d, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
             <Input aria-label={t('in.label')} className="w-40" value={d.label} maxLength={100} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
-            <Input aria-label={t('in.amount')} className="w-32" value={d.amount} inputMode="decimal" onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, amount: normalizePayrollNumericInput(e.target.value) } : x)) })} />
+            <Input aria-label={t('in.amount')} className="w-32" value={d.amount} inputMode="decimal" onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
             <NativeSelect aria-label={t('in.deductionKind')} value={d.kind} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, kind: e.target.value as typeof d.kind } : x)) })}>
               {HR_DEDUCTION_KINDS.map((k) => (
                 <NativeSelectOption key={k} value={k}>
@@ -422,7 +481,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
       </fieldset>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="flex gap-2">
-        <Button loading={save.isPending} disabled={!formOk(s)} onClick={() => save.mutate()} data-testid="hr-inputs-save">
+        <Button loading={save.isPending} disabled={!formOk(s, activeCurrency, locale)} onClick={() => save.mutate()} data-testid="hr-inputs-save">
           {t('saveInputs')}
         </Button>
         <Button variant="ghost" onClick={onDone}>
@@ -1851,7 +1910,7 @@ export function Sheet({
                         </Button>
                       )}
                     </div>
-                    {draft && editing === l.id && <InputsForm line={l} onDone={() => setEditing(null)} />}
+                    {draft && editing === l.id && <InputsForm line={l} currency={runCurrency} onDone={() => setEditing(null)} />}
                   </TableCell>
                 </TableRow>,
               );

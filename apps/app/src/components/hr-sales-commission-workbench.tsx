@@ -49,6 +49,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -465,8 +466,14 @@ function tierToDraftRow(tier: HrCommissionTier): TierDraftRow {
   return { min: tier.minAttainmentPct, max: tier.maxAttainmentPct ?? '', ratePct: tier.ratePct };
 }
 
-function defaultTiersForPresetKind(kind: HrCommissionPresetKindValue): TierDraftRow[] {
+function defaultTiersForPresetKind(
+  kind: HrCommissionPresetKindValue,
+  currency = 'VND',
+): TierDraftRow[] {
   if (kind === 'progressive_tiers') {
+    if (currency !== 'VND') {
+      return [{ min: '0', max: '', ratePct: '2' }];
+    }
     return [
       { min: '0', max: '100000000', ratePct: '2' },
       { min: '100000000', max: '300000000', ratePct: '3.5' },
@@ -605,6 +612,7 @@ export function HrSalesCommissionWorkbench({
 }: HrSalesCommissionWorkbenchProps = {}) {
   const t = useTranslations('hrEmployees.stage39cCommissions');
   const f = useFormat();
+  const commOrgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const isAdmin = mode === 'admin';
 
@@ -2162,7 +2170,7 @@ export function HrSalesCommissionWorkbench({
                           ? []
                           : cur.presetKind === nextKind && cur.tiers.length > 0
                             ? cur.tiers
-                            : defaultTiersForPresetKind(nextKind),
+                            : defaultTiersForPresetKind(nextKind, commOrgCurrency),
                     }));
                   }}
                   data-testid="hr-commission-plan-kind-select"

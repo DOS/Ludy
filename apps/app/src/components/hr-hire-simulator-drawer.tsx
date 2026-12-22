@@ -31,13 +31,13 @@ import {
 import { ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
-import { hrCurrencyMinorUnits, hrGrossSalaryPresets, useHrCurrency } from '../lib/hr-currency.ts';
+import { hrGrossSalaryPresets, useHrCurrency } from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_INPUT = 'max-md:min-h-11';
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
-const NON_NEGATIVE_MONEY_RE = /^\d{1,16}(\.\d{1,4})?$/;
+const NON_NEGATIVE_MONEY_RE = /^\d{1,16}(\.\d{1,2})?$/;
 
 /** Normalizes localized money strings (Vietnamese or English grouping) to canonical dot-decimal format. */
 export function normalizeBudgetMoneyInput(
@@ -212,7 +212,8 @@ export function HrHireSimulatorDrawer({
     manualCashInput,
   ]);
 
-  const maxMoneyDecimals = Math.max(2, hrCurrencyMinorUnits(simCurrency));
+  // Match zHrBudgetNonNegativeMoney (up to 2 decimal places on the server contract).
+  const maxMoneyDecimals = 2;
   const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale, maxMoneyDecimals);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
   const trimmedCount = countInput.trim();

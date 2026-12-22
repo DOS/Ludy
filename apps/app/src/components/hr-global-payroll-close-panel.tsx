@@ -565,6 +565,16 @@ export function HrGlobalPayrollClosePanel({
                             {t('checkAliasesLabel', { aliases: check.aliases.join(', ') })}
                           </p>
                         )}
+                        {check.code === 'global_missing_payout_details' && check.count > 0 && orgSlug && (
+                          <Link
+                            to="/$slug/hr/employees"
+                            params={{ slug: orgSlug }}
+                            className="inline-flex min-h-11 items-center text-xs font-medium text-link underline"
+                            data-testid="hr-global-missing-payout-employees-link"
+                          >
+                            {t('fixMissingPayoutDetailsLink')}
+                          </Link>
+                        )}
                       </div>
                     );
                   })}

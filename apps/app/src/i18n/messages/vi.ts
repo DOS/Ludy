@@ -4106,6 +4106,7 @@ export const vi = {
       nextActionsTitle: 'Bước xử lý gợi ý',
       checkFlagCount: '{count} mục cần xem',
       checkAliasesLabel: 'Mã ẩn danh: {aliases}',
+      fixMissingPayoutDetailsLink: 'Cập nhật tài khoản ngân hàng nhân sự',
       checks: {
         global_missing_payout_details: 'Thiếu thông tin tài khoản nhận lương',
         global_net_variance_outlier: 'Biến động thực nhận bất thường (+/-25%)',

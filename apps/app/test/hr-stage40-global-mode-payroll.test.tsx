@@ -153,9 +153,9 @@ const { HrGlobalPayrollClosePanel } = await import(
 const { HrHolidayCalendarPanel } = await import(
   '../src/components/hr-stage11a-holiday-ot-panels.tsx'
 );
-const { HrPayrollContent, Sheet, Payslip, resolvePayrollTabParam } = await import(
-  '../src/routes/hr-payroll.tsx'
-);
+const { HrRecurringAllowancesPanel } = await import('../src/components/hr-stage8c-panels.tsx');
+const { HrPayrollContent, Sheet, Payslip, resolvePayrollTabParam, stateOf, inputsOf, formOk } =
+  await import('../src/routes/hr-payroll.tsx');
 const { SelfPayslipDetail, buildDeterministicPayslipExplanation } = await import(
   '../src/routes/hr-my.tsx'
 );
@@ -604,6 +604,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         expect(html).toContain('$4,500.00');
         expect(html).toContain('data-testid="hr-global-gl-proposal-link"');
         expect(html).toContain('data-testid="hr-global-check-global_missing_payout_details"');
+        expect(html).toContain('data-testid="hr-global-missing-payout-employees-link"');
         expect(html).toContain('data-testid="hr-global-check-global_net_variance_outlier"');
         expect(html).toContain('data-testid="hr-global-check-global_vn_statutory_leak_guard"');
         expect(html).toContain('E2');
@@ -763,6 +764,51 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(html).toContain('data-testid="hr-declarations-global-hidden"');
       expect(html).not.toContain('data-testid="hr-decl-kind"');
       expect(html).not.toContain('data-testid="hr-filing-pack-card"');
+    });
+
+    it('defaults recurring allowances amount to empty with disabled submit and no VN PIT cap in USD orgs', () => {
+      const html = renderUi(
+        <HrRecurringAllowancesPanel
+          legalEntityId={LE_ID}
+          employeesOverride={[{ id: EMP_1, name: 'Alice Morgan' }]}
+          allowancesOverride={[]}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(html).not.toContain('730000');
+      expect(html).not.toContain('50000');
+      expect(html).not.toContain('data-testid="hr-allowance-exempt"');
+      expect(html).not.toContain('data-testid="hr-allowance-taxable-preview"');
+      expect(html).toMatch(/disabled=""[^>]*data-testid="hr-allowance-submit"|data-testid="hr-allowance-submit"[^>]*disabled=""/);
+    });
+
+    it('parses grouped payroll line money inputs cleanly in both en and vi locales', () => {
+      const baseEn = stateOf({ bonus: '150.50', advance: '0' }, 'en');
+      expect(baseEn.bonus).toBe('150.50');
+      const groupedEn = {
+        ...baseEn,
+        bonus: '1,500',
+        allowances: [{ label: 'Commute', amount: '1,250.50', taxable: true }],
+      };
+      expect(formOk(groupedEn, 'USD', 'en')).toBe(true);
+      const parsedEn = inputsOf(groupedEn, 'USD', 'en');
+      expect(parsedEn.bonus).toBe('1500');
+      expect(parsedEn.allowances[0]?.amount).toBe('1250.50');
+
+      const baseVi = stateOf({ bonus: '150.50', advance: '0' }, 'vi');
+      expect(baseVi.bonus).toBe('150,50');
+      expect(formOk(baseVi, 'USD', 'vi')).toBe(true);
+      expect(inputsOf(baseVi, 'USD', 'vi').bonus).toBe('150.50');
+
+      const groupedVi = {
+        ...baseVi,
+        bonus: '1.500',
+        deductions: [{ label: 'Equipment', amount: '2.500,25', kind: 'other' as const }],
+      };
+      expect(formOk(groupedVi, 'USD', 'vi')).toBe(true);
+      const parsedVi = inputsOf(groupedVi, 'USD', 'vi');
+      expect(parsedVi.bonus).toBe('1500');
+      expect(parsedVi.deductions[0]?.amount).toBe('2500.25');
     });
   });
 
@@ -956,7 +1002,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         enMessages.hrAttendance.holidayCalendar,
         viMessages.hrAttendance.holidayCalendar,
       ]);
-      expect(serialized).not.toMatch(/[–—]/);
+      expect(serialized).not.toMatch(/[\u2013\u2014]/);
       expect(serialized).not.toMatch(/Ask Ly|Hỏi Ly|chatbot|assistant|trợ lý/i);
     });
   });

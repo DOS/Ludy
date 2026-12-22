@@ -36,6 +36,12 @@ import { HrTeammateOverlapAlert } from './hr-team-directory-panel.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -224,6 +230,7 @@ export function HrSelfAdvanceTripCards({
   const tAi = useTranslations('hrMy.stage6b.aiStates');
   const th = useTranslations('hrEmployees');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
   const today = vietnamToday();
   const currentMonth = today.slice(0, 7);
@@ -232,7 +239,7 @@ export function HrSelfAdvanceTripCards({
 
   // Salary advance state
   const [advMonth, setAdvMonth] = useState(currentMonth);
-  const [advAmount, setAdvAmount] = useState('1000000');
+  const [advAmount, setAdvAmount] = useState(() => (orgCurrency === 'VND' ? '1000000' : ''));
   const [advInstallmentMonths, setAdvInstallmentMonths] = useState('1');
   const [advReasonKind, setAdvReasonKind] = useState<HrSalaryAdvanceReasonKind>('general');
   const [advReason, setAdvReason] = useState('');
@@ -244,11 +251,11 @@ export function HrSelfAdvanceTripCards({
   useEffect(() => {
     if (!prefill) return;
     setAdvMonth(prefill.month);
-    setAdvAmount(prefill.amount);
+    setAdvAmount(formatHrCanonicalForLocale(prefill.amount, locale));
     setAdvInstallmentMonths(String(prefill.installmentMonths));
     setAdvReasonKind(prefill.advanceReasonKind);
     setAdvReason(prefill.reason);
-  }, [prefill]);
+  }, [prefill, locale]);
 
   // Business trip state
   const [tripDestination, setTripDestination] = useState('');
@@ -271,7 +278,8 @@ export function HrSelfAdvanceTripCards({
 
   const advMonthTrimmedForPreview = advMonth.trim();
   const validPreviewMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmedForPreview);
-  const normalizedPreviewAmount = /^\d{1,12}(\.\d{1,2})?$/.test(advAmount.trim()) ? advAmount.trim() : '0';
+  const normalizedAdvAmount = normalizeHrCurrencyInput(advAmount, orgCurrency, locale);
+  const normalizedPreviewAmount = /^\d{1,12}(\.\d{1,2})?$/.test(normalizedAdvAmount) ? normalizedAdvAmount : '0';
   const parsedInstallmentMonths = Math.max(1, Math.min(12, Number.parseInt(advInstallmentMonths, 10) || 1));
 
   const previewQ = useQuery({
@@ -306,7 +314,7 @@ export function HrSelfAdvanceTripCards({
     mutationFn: () =>
       client.hr.self.salaryAdvance.submit({
         month: advMonth.trim(),
-        amount: advAmount.trim(),
+        amount: normalizedAdvAmount,
         reason: advReason.trim(),
         installmentMonths: parsedInstallmentMonths,
         advanceReasonKind: advReasonKind,
@@ -447,7 +455,7 @@ export function HrSelfAdvanceTripCards({
                 id="adv-amount"
                 inputMode="decimal"
                 value={advAmount}
-                onChange={(e) => setAdvAmount(normalizeAmount(e.target.value))}
+                onChange={(e) => setAdvAmount(sanitizeHrMoneyInput(e.target.value))}
                 className={PHONE_TARGET}
                 data-testid="hr-self-advance-amount"
               />
@@ -1688,11 +1696,14 @@ export function HrPayrollAdjustmentsPanel(props: {
   const t = useTranslations('hrPayroll.stage6b');
   const th = useTranslations('hrEmployees');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const { locale } = useLocaleSetting();
   const adjListRef = useRef<HTMLDivElement>(null);
   const [employeeId, setEmployeeId] = useState(props.employees[0]?.id ?? '');
   const selectedEmployeeId = employeeId || props.employees[0]?.id || '';
   const [kind, setKind] = useState<HrPayrollAdjustmentKind>('retro_pay');
-  const [amount, setAmount] = useState('500000');
+  const [amount, setAmount] = useState(() => (orgCurrency === 'VND' ? '500000' : ''));
+  const normalizedAdjustmentAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale);
   const [reason, setReason] = useState('');
   const [syncNotice, setSyncNotice] = useState<'synced' | 'manual_override' | 'awaiting' | null>(null);
 
@@ -1709,7 +1720,7 @@ export function HrPayrollAdjustmentsPanel(props: {
         employeeId: selectedEmployeeId,
         month: props.month,
         kind,
-        amount: amount.trim(),
+        amount: normalizedAdjustmentAmount,
         reason: reason.trim(),
       }),
     onSuccess: async () => {
@@ -1796,7 +1807,7 @@ export function HrPayrollAdjustmentsPanel(props: {
               id="adj-amount"
               inputMode="decimal"
               value={amount}
-              onChange={(e) => setAmount(normalizeAmount(e.target.value))}
+              onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
               className={PHONE_TARGET}
               data-testid="hr-adj-amount"
             />
@@ -1818,7 +1829,7 @@ export function HrPayrollAdjustmentsPanel(props: {
               type="button"
               size="sm"
               loading={create.isPending}
-              disabled={!selectedEmployeeId || amount.trim() === '' || reason.trim() === ''}
+              disabled={!selectedEmployeeId || normalizedAdjustmentAmount === '' || reason.trim() === ''}
               className={PHONE_TARGET}
               onClick={() => create.mutate()}
               data-testid="hr-adj-create"

@@ -339,6 +339,16 @@ export function HrDeclarationsContent({
             )}
           </AlertDescription>
         </Alert>
+        {initialTab === 'gl' && (
+          <div className="mt-6 min-w-0 [contain:layout_style_paint] print:[contain:none]">
+            <HrPayrollGlReconcilePanel
+              key={`gl-${orgSlug}`}
+              orgSlug={orgSlug}
+              initialMonth={initialMonth}
+              autoFocus={true}
+            />
+          </div>
+        )}
       </PageCanvas>
     );
   }
