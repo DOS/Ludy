@@ -340,6 +340,17 @@ describe('a read that failed', () => {
     expect(button(container, t.add).disabled).toBe(false);
   });
 
+  it('shows no line of an earlier read once a transcript refresh fails, and keeps the rows', async () => {
+    serve(() => answer({ draft: [chapter('c1', 'Opening', 10)] }), [segment(10, 'Secret line')]);
+    const { container, render } = mount();
+    await render();
+    expect(container.textContent).toContain('Secret line');
+    state.handlers[TRANSCRIPT] = () => Promise.reject(new Error('down'));
+    await run(() => void state.client.invalidateQueries({ queryKey: [...TRANSCRIPT.split('.'), { meetingId: 'm1' }] }));
+    expect(container.textContent).not.toContain('Secret line');
+    expect(titleInput(container)?.value).toBe('Opening');
+  });
+
   it('still says there is no transcript when the read worked and has no lines', async () => {
     serve(() => answer(), []);
     const { container, render } = mount();

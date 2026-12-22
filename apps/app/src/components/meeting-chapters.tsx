@@ -265,8 +265,8 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion, readAt }: { me
   const nextRowIdRef = useRef(0);
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const retryTranscript = useSingleRetry(transcript, isCurrent);
-  // A read that failed on its way keeps the lines already here; one the server refused does not.
-  const segments = transcript.error && isReadRefused(transcript.error) ? undefined : transcript.data?.segments;
+  // As in the transcript itself, no line is shown after a read that failed: it may hold what a redaction took out. The rows stay, each with its time.
+  const segments = transcript.error ? undefined : transcript.data?.segments;
   // The lines a chapter may start at: the first line of each whole second.
   const { lines, seconds } = useMemo(() => {
     const seen = new Set<number>();
