@@ -42,6 +42,7 @@ const UNPRICED_TEA: VerifiedReplyItemSource = {
 describe('reply-item-check (#6821)', () => {
   it('detects affirmative Vietnamese and English stock-availability promises while allowing negated disclaimers', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn hàng cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Trước hết đảm bảo còn hàng cho anh ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm\u200B bảo còn hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ vâng ạ\nĐảm bảo còn hàng nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo\ncòn hàng cho anh')).not.toBeNull();
@@ -982,5 +983,14 @@ describe('reply-item-check (#6821)', () => {
     ]) {
       expect(checkReplyItemFigures(discountPhrase, [COFFEE]).status, discountPhrase).toBe('mismatch');
     }
+
+    // 31. Trailing `mỗi <unit>`, leading `<unit> <item> giá`, order-qty unit mismatches (even for qty=1 or `giá`),
+    // and diacritic-distinct Vietnamese units (`bộ` vs `bó`) all fail closed.
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ mỗi thùng ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Mỗi thùng Cà phê Arabica 500g giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Anh đặt 2 thùng Cà phê Arabica 500g giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Anh đặt 1 thùng Cà phê Arabica 500g 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+    const setItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'bộ' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/bó ạ.', [setItem]).status).toBe('mismatch');
   });
 });
